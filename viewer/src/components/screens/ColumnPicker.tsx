@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useEarly } from '../../../style-guide/src/components/useEarly';
+import { traceColumn } from '../../lib/screens/plainly';
 import { beside, type Label } from '../../lib/screens/read';
 
 const page = 12;
@@ -57,7 +58,12 @@ export function ColumnPicker({
   const opener = useRef<HTMLButtonElement>(null);
   const done = useRef<HTMLButtonElement>(null);
   const wanted = text.toLowerCase().split(/\s+/).filter(Boolean);
-  const found = columns.filter((column) =>
+  /* What only a computer needs can still be chosen, after everything a person might want. */
+  const inOrder = [
+    ...columns.filter(({ name }) => !traceColumn(name)),
+    ...columns.filter(({ name }) => traceColumn(name)),
+  ];
+  const found = inOrder.filter((column) =>
     wanted.every((word) => `${column.name} ${column.label}`.toLowerCase().includes(word)),
   );
   useEffect(() => {

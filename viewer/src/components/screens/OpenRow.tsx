@@ -13,6 +13,7 @@ import {
 import { decodeExactBinary } from '../../domain/exact';
 import { findMark, markedText } from '../../lib/screens/mark';
 import { isHash } from '../../lib/screens/hashes';
+import { traceColumn } from '../../lib/screens/plainly';
 import { count } from '../../lib/screens/names';
 import { CountNote } from './CountNotes';
 import { Nested } from './Nested';
@@ -151,9 +152,16 @@ export function Values({
   const [all, setAll] = useState(false);
   const [coded, setCoded] = useState(false);
   /* Long made codes wait below the values a person reads, unless the row holds nothing else. */
-  const codes = given.filter((column) => isHash(cell(row, column.name)));
+  const codes = given.filter(
+    ({ name }) =>
+      isHash(cell(row, name)) || (traceColumn(name) && typeof cell(row, name) === 'string'),
+  );
   const folded = codes.length > 0 && codes.length < given.length ? codes : [];
-  const read = given.filter((column) => !folded.includes(column));
+  const filled = given.filter((column) => !folded.includes(column));
+  /* A few blanks can matter side by side. More than that push the values apart, so one line names them. */
+  const blanks = filled.filter(({ name }) => cell(row, name) === null);
+  const named = blanks.length > 2 && blanks.length < filled.length ? blanks : [];
+  const read = filled.filter((column) => !named.includes(column));
   const columns = coded ? [...read, ...folded] : read;
   const marked = mark
     ? columns.find((column) => {
@@ -196,6 +204,11 @@ export function Values({
           </button>
         </p>
       )}
+      {named.length > 0 && (
+        <p className="quiet small">
+          No value in {count(named.length, 'column')}: {named.map(({ label }) => label).join(', ')}
+        </p>
+      )}
       {folded.length > 0 && (
         <p>
           <button
@@ -207,7 +220,7 @@ export function Values({
               if (!coded) setAll(true);
             }}
           >
-            {coded ? 'Hide' : 'Show'} {count(folded.length, 'long code')} made for computers
+            {coded ? 'Hide' : 'Show'} {count(folded.length, 'value')} made for computers
           </button>
         </p>
       )}

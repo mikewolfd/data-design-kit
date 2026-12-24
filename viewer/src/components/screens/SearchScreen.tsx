@@ -15,6 +15,7 @@ import { madeBy } from '../../../style-guide/src/data/made';
 import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
 import { datasetHref, valueHref } from '../../lib/screens/links';
 import { columnWords, count, namedForComputers } from '../../lib/screens/names';
+import { eachRow } from '../../lib/screens/plainly';
 import { visit } from '../../lib/screens/place';
 import { lookoutHref, lookouts } from '../../lib/screens/subjects';
 import { searchTitle } from '../../lib/screens/titles';
@@ -71,8 +72,20 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
           {twin && <span className="same"> from {entry.publisher}</span>}
         </h2>
         <p style={{ marginTop: 6 }}>
-          {entry.row?.toLowerCase().includes(entry.title.slice(0, 40).toLowerCase()) &&
-          entry.title.length > 40 ? (
+          {entry.says ? (
+            <>
+              <Marked text={entry.says} query={query} />
+              {entry.row && (
+                <>
+                  <br />
+                  <span className="quiet">
+                    <Marked text={eachRow(entry.row)} query={query} />
+                  </span>
+                </>
+              )}
+            </>
+          ) : entry.row?.toLowerCase().includes(entry.title.slice(0, 40).toLowerCase()) &&
+            entry.title.length > 40 ? (
             <span className="quiet">The description repeats the title.</span>
           ) : entry.row ? (
             <Marked text={entry.row} query={query} />
@@ -98,14 +111,16 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
         )}
       </div>
       <div className="why quiet">
-        {made.stated && !made.warn && <p>{made.says}</p>}
-        {made.also && <p>{made.also}</p>}
         <p>From {entry.publisher}</p>
-        <p>
-          {entry.columns.length ? count(entry.columns.length, 'column') : 'Columns not listed'}
-          {entry.joins > 0 && `, connects to ${count(entry.joins, 'dataset')}`}
-        </p>
-        <p>{entry.rows ? 'Rows open here' : 'Description only, no rows here'}</p>
+        {/* Rows that open and values from the original source are what people expect, so only the exceptions are said. */}
+        {!entry.rows ? (
+          <p>Description only, no rows here</p>
+        ) : (
+          entry.total && <p>{entry.total === '1' ? '1 row' : `${entry.total} rows`}</p>
+        )}
+        {entry.joins > 0 && <p>Connects to {count(entry.joins, 'dataset')}</p>}
+        {made.stated && !made.warn && entry.origin !== 'publisher' && <p>{made.says}</p>}
+        {made.also && <p>{made.also}</p>}
         {match.why && <p>{match.why}</p>}
         {match.within && (
           <p>

@@ -1,5 +1,6 @@
 /** Words the new screens show in place of publisher and storage names. Exact names stay one step away. */
 import type { CodeList } from './codes';
+import { saysNothing } from './plainly';
 import {
   columnWords,
   looksLikeName,
@@ -88,7 +89,9 @@ export function apart<T extends { name: string; label: string }>(columns: T[]): 
 export function columnsOf(fields: CatalogField[] | undefined): Column[] {
   const columns = (fields ?? []).map((field): Column => {
     const inside = inner(field);
-    const says = field.description?.replaceAll('`', '').trim();
+    const text = field.description?.replaceAll('`', '').trim();
+    /* A description that only repeats the name is the same as none. */
+    const says = text && !saysNothing(field.name, text) ? text : undefined;
     const given = field.businessName?.trim();
     return {
       name: field.name,

@@ -83,7 +83,7 @@ function described(view: DatasetView): string[] {
   const made = madeBy(view.made);
   const before = [...(made.warn ? [`${made.says}.`] : []), ...view.before.map((item) => item.says)];
   const rest = view.columns.length - columns.length;
-  if (rest > 0) columns.push(`and ${count(rest, 'more column')}, listed at ${view.link}`);
+  if (rest > 0) columns.push(`and ${count(rest, 'more column')}, listed at ${view.page}`);
   return [
     ...(view.example ? [view.example] : []),
     rowMeaning(view),
@@ -101,7 +101,7 @@ function described(view: DatasetView): string[] {
       : []),
     ...factsText(view.facts),
     columns.length
-      ? `Columns${whole ? '' : `, with only the first sentence of each note. The full notes are at ${view.link}`}:\n${list(columns)}`
+      ? `Columns${whole ? '' : `, with only the first sentence of each note. The full notes are at ${view.page}`}:\n${list(columns)}`
       : 'The publisher has not listed the columns.',
   ];
 }
@@ -569,7 +569,7 @@ export function datasetText(
       ? [`Files:\n${view.downloads.map((file) => `- ${file.url} (${file.says})`).join('\n')}`]
       : []),
     ...(links.length ? [`Connects to, in this catalog:\n${links.join('\n')}`] : []),
-    `Credit: ${view.citation}\n${view.citationNote}`,
+    `Credit: ${view.exactCitation ?? view.citation}\n${view.exactCitation ? 'In the publisher’s own words.' : view.citationNote}`,
     `Every dataset in this catalog: ${textHref(origin, { catalog: view.place.catalog })}`,
   ].join('\n\n');
 }

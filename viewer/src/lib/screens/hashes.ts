@@ -14,6 +14,10 @@ export const isHash = (value: unknown): value is string =>
   value.length <= 200 &&
   (digest.test(value) || packed.test(value) || ulid.test(value));
 
+/** Names of columns that lead a computer back to a file and tell a reader nothing. */
+export const traceName =
+  /(^|[_\s.-])(sha\d*|hash|digest|fingerprint|checksum|etag|uuid|guid|locator|locator[_\s]json)$/i;
+
 /** Enough of a long code to tell it from its neighbours. */
 export function shortHash(value: string): string {
   const [, before = '', code = value] = digest.exec(value) ?? [];

@@ -11,6 +11,8 @@ import { questionsOf } from './ask';
 import { builtFromOf } from './built';
 import { guidesOf } from './guides';
 import { keyOf } from './links';
+import { openingOf, sortWords } from './plainly';
+import { openingTotal } from './size';
 
 export type Entry = {
   id: string;
@@ -19,8 +21,12 @@ export type Entry = {
   /** The stored name the title was made from, when the publisher gave none. */
   madeFrom?: string;
   row?: string;
-  /** The publisher's description, which search reads and no list shows. */
+  /** The publisher's description, which search reads in full. */
   about?: string;
+  /** The start of that description in sentences for people, which lists show. */
+  says?: string;
+  /** How many rows it has, where the catalog says. */
+  total?: string;
   columns: string[];
   /** The columns that hold U.S. states, so that one state's rows can be found. */
   states?: StateColumn[];
@@ -95,6 +101,9 @@ function measuredShare(
     ? undefined
     : `The publisher expects at least ${floor}% of rows to match`;
 }
+
+/** Room for a description in a list, where the next result has to stay in sight. */
+const mostSaid = 200;
 
 const stateIdeas = /:geography:concept:state-(abbr|fips)$/;
 /** The columns each dataset has for U.S. states, as the catalog's own list of shared ideas states them. */
@@ -235,6 +244,8 @@ export function compactCatalog(
       const row = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
       const columns = columnsOf(snapshot.definitions?.[dataset.alias]?.properties);
       const rows = datasetRecordAccess(snapshot, dataset).state === 'available';
+      const says = openingOf(sortWords(intro.purpose?.replaceAll('`', '') ?? '').people, mostSaid);
+      const total = rows && openingTotal(snapshot, dataset);
       const made = madeBy(dataset);
       const { madeFrom } = titles.get(dataset.alias)!;
       const inStates = states(
@@ -248,6 +259,8 @@ export function compactCatalog(
         ...(madeFrom ? { madeFrom } : {}),
         ...(row ? { row } : {}),
         ...(intro.purpose && intro.purpose !== row ? { about: intro.purpose } : {}),
+        ...(says && says !== row ? { says } : {}),
+        ...(total ? { total } : {}),
         columns: columns.map((column) => column.name),
         ...(inStates.length ? { states: inStates } : {}),
         joins: 0,

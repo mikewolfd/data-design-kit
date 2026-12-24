@@ -7,16 +7,17 @@ export type DatasetMap = { near: MapItem[]; nearMore: number; far: { id: string;
 const next = (joins: Join[], id: string) => [...new Set(joins.flatMap((join) => (join.from === id ? [join.to] : join.to === id ? [join.from] : [])))];
 
 /** One dataset, what it joins straight to, and a few steps beyond. Counts what it leaves out. */
-export function mapOf(joins: Join[], id: string, nearRoom = 4, farRoom = 4): DatasetMap {
+export function mapOf(joins: Join[], id: string, nearRoom = 4, farRoom = 4, /** Tables that only join others. They come after the ones people read. */ linking: (id: string) => boolean = () => false): DatasetMap {
   const all: MapItem[] = [];
   const list = branches(joins, id);
   /* Take turns between shared things, so a crowded one never hides the others. */
   const queues = list.map((branch) => (branch.hub === id ? branch.others : [branch.hub]).map((other) => ({ id: other, hub: branch.hub, hubColumns: branch.hubColumns })));
   for (let turn = 0; queues.some((queue) => queue.length > turn); turn += 1)
     for (const queue of queues) { const item = queue[turn]; if (item && !all.some((seen) => seen.id === item.id)) all.push(item); }
+  all.sort((a, b) => Number(linking(a.id)) - Number(linking(b.id)));
   const near = all.slice(0, nearRoom);
   const known = new Set([id, ...all.map((item) => item.id)]);
-  const beyond = near.map((item) => next(joins, item.id).filter((other) => !known.has(other)));
+  const beyond = near.map((item) => next(joins, item.id).filter((other) => !known.has(other)).sort((a, b) => Number(linking(a)) - Number(linking(b))));
   const far: DatasetMap['far'] = [];
   const reached = new Set(beyond.flat());
   for (let turn = 0; far.length < farRoom && beyond.some((queue) => queue.length > turn); turn += 1)

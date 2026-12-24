@@ -30,12 +30,15 @@ A rule marked **Decided** was asked for or chosen by the product's owner in Dece
 | --- | --- |
 | U1 | **Decided.** Show real data on the first screen. Never make up an example to fill a gap. |
 | U2 | **Decided.** Give each page one focus and one main action. If the usual action can't work, such as browsing an empty table, lead to something that can. |
-| U3 | **Decided.** Put plain words first. Internal labels and raw IDs never lead. Exact names, file fingerprints and check reports sit one step deeper. |
+| U3 | **Decided.** Put plain words first. Internal labels and raw IDs never lead. Exact names, file fingerprints and check reports sit one step deeper. That holds for citations, notes and the address people copy, too. |
 | U4 | **Decided.** Keep where the data came from one press away. |
 | U5 | **Decided.** Warn only when it could change someone's decision, beside the thing it is about. |
 | U6 | **Decided.** Leave out decoration that explains nothing: tag clutter, card grids and the look of an admin template. A tag must do something, such as filter by publisher. |
 | U7 | Put each tool where its question comes up. There is no tools menu, and a dataset's bar lists only the pages that dataset has. |
 | U8 | Open on a worked example, never an empty box. Keep what the reader is looking at in the address. |
+| U47 | **Decided.** Before anything goes on a page, ask what a person wants to see there and what it lets them do. Open with what the data is, then what one row is, then how much there is. |
+| U48 | Fold away sentences a publisher wrote for computers, such as ones about stored names, fingerprints or checks on files, under a line that counts them. Never rewrite or drop one, and give assistants all of them. `src/lib/screens/plainly.ts` decides. |
+| U49 | Say the usual once or not at all, and the exception where it matters. Facts a publisher left blank share one sentence. A section with nothing in it is not a section. |
 | U9 | **Decided.** Draw every page, control and state here before it is built, as part of the whole design. |
 
 ### Look
@@ -65,7 +68,7 @@ About is for understanding a table. Rows is for working with it. The same value 
 | --- | --- | --- |
 | Numbers | **Decided.** Two decimals. More only where two would mislead, and every digit where the number is a name | As published |
 | IDs that lead to another table | **Decided.** On About, that table's name, with the ID beneath | As published. The heading names the table they lead to |
-| Long codes that only a computer uses | **Decided.** Out of the way | Out of the way until one press shows them. [Not settled](#still-open) |
+| Long codes that only a computer uses | **Decided.** Out of the way | **Decided.** Out of the way until one press shows them |
 | JSON | **Decided.** Said in words | As published, and laid out when a row is opened |
 
 Answers on Ask follow About for numbers and JSON, which is a working choice. Downloads, links, filters and text for assistants always carry the exact value.
@@ -78,7 +81,7 @@ Answers on Ask follow About for numbers and JSON, which is a working choice. Dow
 | U22 | **Decided.** "Choose columns" sits above the table, and a wide table opens with dates and amounts before codes. The viewer design has the [full order](design.md#what-the-pages-promise). |
 | U23 | Open with the newest rows first where that is quick, and always say which order the rows are in. |
 | U24 | A chart or count says what it covers: the rows opened here, or the whole table. |
-| U25 | Decide from the values and what the publisher states, not from how a column's name looks, when you hide a code or name an ID. A docket, bill or case number is something people quote, so it always shows. |
+| U25 | Put tables and columns people read before linking tables, IDs and columns that only trace a file. Decide from the values and what the publisher states, not from how a column's name looks, when you hide a code or name an ID. A docket, bill or case number is something people quote, so it always shows. |
 
 ### Connections
 
@@ -108,7 +111,7 @@ Answers on Ask follow About for numbers and JSON, which is a working choice. Dow
 | --- | --- |
 | U38 | **Decided.** "No matches" must never look like "we couldn't finish looking". It appears only when every catalog answered. Otherwise name who was silent and offer to ask again. |
 | U39 | A state's line comes from what happened. "Try again" appears only when trying again could help. |
-| U40 | Say who made the values in one sentence near the title, and beside each search result. Only a computer model gets the caution mark. When the publisher hasn't said, the dataset page says so and search leaves it out. Never show level names, and never guess. |
+| U40 | Say who made the values in one sentence near the title. Beside a search result, say it only when they are not the original source's own. Only a computer model gets the caution mark. When the publisher hasn't said, the dataset page says so and search leaves it out. Never show level names, and never guess. |
 | U41 | Show the page before the slow part, and keep what already arrived when a later part fails. |
 
 ### For every reader and device
@@ -131,9 +134,10 @@ Answers on Ask follow About for numbers and JSON, which is a working choice. Dow
 6. Has it been tried on live rows? Sample data has hidden real faults.
 7. Do the words follow the [content guide](content-guide.md)?
 
+The [page inventory](page-inventory.md) holds the last check of every page.
+
 ## Still open
 
-- **How raw Rows should be.** The owner asked for Rows to be "more raw", and for long codes to be hidden. The site shows published values there but starts with long codes hidden. The owner hasn't confirmed that reading.
 - **The front page headline,** the first six tables and the limits on sorting and lookup are working choices.
 - **Names in place of IDs** need a stated link and a name column. On December 24, 2026, 234 of 560 tables showed them.
 - **"Works with any AI"** has been tried only with Claude.

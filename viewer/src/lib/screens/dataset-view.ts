@@ -1,5 +1,4 @@
 /** Everything a dataset's screens say, worked out once from the catalog and sent as plain values. */
-import { exactToIntegralBigInt } from '../../domain/exact';
 import type {
   CatalogCheck,
   CatalogDataset,
@@ -32,6 +31,8 @@ import { codesOf } from './codes';
 import { fillsOf, gapsOf, gapWarning, type Fills, type Gap } from './gaps';
 import { keyOf, screenHref, type Place } from './links';
 import { filesOf } from './open-files';
+import { forComputers, openingOf, sortWords } from './plainly';
+import { rowTotal } from './size';
 import { factsOf, originalOf, versionDate, type FactLine, type TableFacts } from './facts';
 
 export type Asked = {
@@ -63,6 +64,8 @@ export type DatasetView = PlainTitle & {
   publisher: string;
   example?: string;
   lead?: string;
+  /** What the data is, in the publisher's sentences for people, short enough for the top of a page. */
+  about?: string;
   row?: string;
   otherNames: string[];
   columns: Column[];
@@ -99,7 +102,14 @@ export type DatasetView = PlainTitle & {
   rows?: string;
   /** The facts every page and text about this dataset shows. */
   facts: TableFacts;
-  before: { says: string; more?: string; href?: string; go?: string }[];
+  before: {
+    says: string;
+    more?: string;
+    href?: string;
+    go?: string;
+    /** Written for computers, so a page folds it away. */
+    technical?: boolean;
+  }[];
   /** Who made the values and what the dataset is for, in the catalog's own words. */
   made: { origin?: string; role?: string };
   /** The catalog says there are no rows in it. */
@@ -111,7 +121,13 @@ export type DatasetView = PlainTitle & {
   canSearchText: boolean;
   /** An address that opens exactly this copy. */
   link: string;
+  /** The short address of this page, which people can read and quote. */
+  page: string;
+  /** How many rows and columns there are, where the catalog says. */
+  size?: string;
   citation: string;
+  /** The publisher's own citation, where it is written around file names or fingerprints. */
+  exactCitation?: string;
   /** Whose words the citation is in, and what it leaves out. */
   citationNote: string;
   original?: string;
@@ -173,6 +189,21 @@ function keysOf(snapshot: CatalogSnapshot, dataset: CatalogDataset): string[] {
   return [];
 }
 
+const unticked = (line: string) => line.replaceAll('`', '');
+
+/** A publisher's warning in one piece. Its summary is often its details cut short, and saying both repeats it. */
+function warningOf(summary: string, details?: string) {
+  const start = unticked(summary).replace(/\s*(\.{3}|…)$/, '');
+  const more = details && unticked(details);
+  return more?.startsWith(start)
+    ? { says: more, technical: sortWords(more).computers !== '' }
+    : {
+        says: unticked(summary),
+        ...(more ? { more } : {}),
+        technical: sortWords(`${summary} ${more ?? ''}`).computers !== '',
+      };
+}
+
 function chosenVersion(snapshot: CatalogSnapshot, dataset: CatalogDataset, asked?: string) {
   const versions = versionsOf(snapshot, dataset);
   const wanted = asked ? versions.find((item) => item.id === asked) : undefined;
@@ -190,17 +221,6 @@ function chosenVersion(snapshot: CatalogSnapshot, dataset: CatalogDataset, asked
 function versionLabel(version: CatalogVersion, at: number, total: number): string {
   const made = versionDate(version);
   return `${total > 1 ? `Version ${at + 1} of ${total}` : 'The only version'}${made ? `. ${made}` : ''}`;
-}
-
-function rowTotal(
-  version: CatalogVersion | undefined,
-  resource: CatalogRepresentation | undefined,
-): string | undefined {
-  const observed = version?.coverage?.find(
-    (item) => /^(rows?|records?)$/i.test(item.unit) && (!item.stage || item.stage === 'published'),
-  )?.observed;
-  const total = resource?.rowCount ?? exactToIntegralBigInt(observed);
-  return total === undefined ? undefined : total.toLocaleString('en-US');
 }
 
 /** More rows, files or bytes than this take too long to sort for a page that is opening. */
@@ -257,6 +277,7 @@ export function datasetView(
     ...(resource ? { representation: resource } : {}),
   });
   const metadata = scopes.flatMap((scope) => (scope.metadata ? [scope.metadata] : []));
+  const about = openingOf(sortWords(unticked(intro.purpose ?? '')).people);
   const lead = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
   const fields = snapshot.definitions?.[dataset.alias]?.properties;
   const codes = codesOf(
@@ -279,7 +300,6 @@ export function datasetView(
 
   const bound = (value: string | number | { $number: string }) =>
     String(typeof value === 'object' ? value.$number : value);
-  const unticked = (line: string) => line.replaceAll('`', '');
   const size = [
     rows && `${rows} ${rows === '1' ? 'row' : 'rows'}`,
     columns.length > 0 && `${count(columns.length, 'column')}`,
@@ -327,14 +347,11 @@ export function datasetView(
         ]
       : []),
   ];
-  const before: { says: string; more?: string }[] = [
+  const before = [
     ...metadata.flatMap((item) =>
-      (item.cautions ?? []).map(({ summary, details }) => ({
-        says: summary,
-        ...(details ? { more: details } : {}),
-      })),
+      (item.cautions ?? []).map(({ summary, details }) => warningOf(summary, details)),
     ),
-    ...(context?.constraints ?? []).map(({ constraint }) => ({ says: constraint })),
+    ...(context?.constraints ?? []).map(({ constraint }) => warningOf(constraint)),
   ];
 
   const downloads = listed.flatMap((item): Download[] => {
@@ -364,6 +381,7 @@ export function datasetView(
     .map((item) => item.citation)
     .filter((item) => item !== undefined)
     .at(-1);
+  const exactCitation = given && forComputers(given.text) ? given.text : undefined;
   const exactLink = new URL('/dataset', origin);
   for (const [key, value] of Object.entries({
     catalog: snapshot.id,
@@ -372,6 +390,15 @@ export function datasetView(
     snapshot: snapshot.identity.catalogSha256,
   }))
     if (value) exactLink.searchParams.set(key, value);
+  /* The address people quote. The one that opens exactly this copy is long, and waits on the Sources page. */
+  const shortLink = new URL(
+    screenHref('dataset', {
+      catalog: place.catalog,
+      dataset: dataset.alias,
+      ...(versions.length > 1 && place.version ? { version: place.version } : {}),
+    }),
+    origin,
+  );
   const original = originalOf(dataset);
   const missing = gapWarning(gapsOf(snapshot, dataset, version).own);
   const facts = factsOf(snapshot, dataset, {
@@ -404,6 +431,7 @@ export function datasetView(
         ? { example: 'Example data. These rows were written by hand and are not the live records.' }
         : {}),
     ...(lead ? { lead } : {}),
+    ...(about ? { about } : {}),
     ...(intro.rowMeaning ? { row: intro.rowMeaning } : {}),
     otherNames: metadata.flatMap((item) =>
       (item.alternateNames ?? []).map(({ name, kind }) =>
@@ -481,10 +509,7 @@ export function datasetView(
             },
           ]
         : []),
-      ...before.map((item) => ({
-        says: unticked(item.says),
-        ...(item.more ? { more: unticked(item.more) } : {}),
-      })),
+      ...before.map(({ technical, ...item }) => ({ ...item, ...(technical ? { technical } : {}) })),
     ],
     downloads,
     opens: Boolean(
@@ -498,21 +523,28 @@ export function datasetView(
     ),
     canSearchText: snapshot.capabilities.search === true,
     link: exactLink.href,
-    citation: given
-      ? given.text
-      : [
-          `${credited.length ? credited.join(', ') : snapshot.title}.`,
-          `${names.title}.`,
-          ...(facts.updated.stated ? [`${facts.updated.short}.`] : []),
-          ...(version ? [`Version ${version.id}.`] : []),
-          ...(credited.length ? [`From ${snapshot.title}.`] : []),
-          exactLink.href,
-        ].join(' '),
-    citationNote: given
-      ? 'In the publisher’s own words.'
-      : credited.length
-        ? 'The publisher gave no citation, so this one uses the names the catalog lists.'
-        : 'The publisher gave no citation. This one names the catalog, so add the original source if you know it.',
+    page: shortLink.href,
+    ...(size.length ? { size: size.join(', ') } : {}),
+    ...(exactCitation ? { exactCitation } : {}),
+    citation:
+      given && !exactCitation
+        ? given.text
+        : [
+            `${credited.length ? credited.join(', ') : snapshot.title}.`,
+            `${names.title}.`,
+            ...(facts.updated.stated || version?.dates?.publishedAt
+              ? [`${facts.updated.short}.`]
+              : []),
+            ...(credited.length ? [`From ${snapshot.title}.`] : []),
+            shortLink.href,
+          ].join(' '),
+    citationNote: exactCitation
+      ? 'The publisher’s own citation names the exact files. It is on the Sources page, under “Exact names and fingerprints”.'
+      : given
+        ? 'In the publisher’s own words.'
+        : credited.length
+          ? 'The publisher gave no citation, so this one uses the names the catalog lists.'
+          : 'The publisher gave no citation. This one names the catalog, so add the original source if you know it.',
     ...(original ? { original } : {}),
   };
 }
@@ -582,6 +614,8 @@ export function sourcesView(
     ['Full supplied title', view.titleNote || view.madeFrom ? dataset.title : undefined],
     ['Definition version', definition.version],
     ['Definition fingerprint', definition.source.sha256],
+    ['The publisher’s own citation', view.exactCitation],
+    ['Link to exactly this copy', view.link],
     ['Data version', version?.id],
     ['Data fingerprint', fingerprint(version)],
     ['Catalog', snapshot.catalog.id],

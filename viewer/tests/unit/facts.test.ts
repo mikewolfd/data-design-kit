@@ -161,7 +161,7 @@ test('the day a catalog listed a copy is never told as the day the data was upda
   });
   const { updated } = open(snapshot).facts;
   assert.equal(updated.stated, false);
-  assert.equal(updated.short, 'Last update not stated. The catalog listed it on December 21, 2026');
+  assert.equal(updated.short, 'Listed in the catalog December 21, 2026');
   assert.doesNotMatch(open(snapshot).citation, /December 21/);
 });
 
@@ -174,11 +174,16 @@ test('the day files were published is never told as the day the data was updated
   );
   const { updated } = view.facts;
   assert.equal(updated.stated, false);
-  assert.equal(
-    updated.short,
-    'Last update not stated. These files were published on December 22, 2026',
-  );
-  assert.doesNotMatch(view.citation, /December 22/);
+  assert.equal(updated.short, 'Files published December 22, 2026');
+  assert.match(view.citation, /Files published December 22, 2026\./);
+  assert.doesNotMatch(view.citation, /updated/i);
+});
+
+test('a citation is short enough to read, and the exact copy stays one step away', () => {
+  const view = open(shop());
+  assert.doesNotMatch(view.citation, /[\da-f]{16,}|urn:|snapshot=/);
+  assert.match(view.citation, /\/dataset\?catalog=shop&dataset=daily-revenue$/);
+  assert.match(view.link, /snapshot=a{64}/);
 });
 
 test('the steps a publisher writes down between its datasets are used on every page', () => {

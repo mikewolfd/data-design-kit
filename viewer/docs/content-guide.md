@@ -117,7 +117,8 @@ Keep a specialist term when readers will meet it elsewhere, and explain it where
 
 - **Headings say what you will find.** "What it leaves out", not "Limitations".
 - **Buttons say what will happen.** "Download 132 rows", not "Export".
-- **Say it once.** If a caution sits beside the number, don't repeat it at the bottom.
+- **Say it once.** If a caution sits beside the number, don't repeat it at the bottom. If four facts are missing, one sentence can say so.
+- **Keep a citation short enough to read.** Who, what, when it was published, where from and a short address. The link to one exact copy waits under "Exact names and fingerprints".
 - **Warn only when it could change what someone does or writes.** Too many warnings hide the one that matters.
 - **Say "we" for what this site did,** such as "We couldn't finish looking". Name the publisher for what they did.
 - **Don't say "nobody" or "never" unless you checked everybody.** Write "No publisher here lists a link", not "Nobody has linked this".
