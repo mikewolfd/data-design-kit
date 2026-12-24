@@ -113,6 +113,7 @@ async function withTables<T>(
   work: Work,
   use: (connection: AsyncDuckDBConnection, columns: Typed[]) => Promise<T>,
 ): Promise<T> {
+  const asked = inner(work.sql);
   /* A new database each time, so nothing one question set up is there for the next. Files are read in parts. */
   await db.open({
     filesystem: {
@@ -135,7 +136,7 @@ async function withTables<T>(
     for (const step of lockSql(work.tables)) await connection.query(step);
     return await use(
       connection,
-      names(await askOne(connection, `DESCRIBE SELECT * FROM ${inner(work.sql)}`)),
+      names(await askOne(connection, `DESCRIBE SELECT * FROM ${asked}`)),
     );
   } finally {
     await connection.close().catch(() => {});

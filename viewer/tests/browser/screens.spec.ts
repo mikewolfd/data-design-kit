@@ -1401,6 +1401,16 @@ test('a link to a row opens at the words it points to in a long text', async ({ 
   await page.goto(`${row}&mark=About+220,000+comments`);
   await expect(page.locator('mark')).toHaveText(/about\s220,000 comments/);
   await expect(page.locator('mark')).toBeInViewport();
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.evaluate((mode) => (document.documentElement.dataset.mode = mode), colorScheme);
+    const [words, row] = await page
+      .locator('mark')
+      .evaluate((mark) =>
+        [mark, mark.closest('.opened-row')!].map((e) => getComputedStyle(e).backgroundColor),
+      );
+    expect(words).not.toBe(row);
+  }
   await page.getByRole('button', { name: /^Show all \d+ lines/ }).click();
   await expect(page.locator('mark')).toHaveCount(1);
   await page.goto(`${row}&mark=zebra`);

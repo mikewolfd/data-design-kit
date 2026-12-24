@@ -89,6 +89,60 @@ test('only the named files and shown columns can be read, and nothing can be cha
   }
 });
 
+test('the engine’s own settings, secrets and lists can’t be read', async () => {
+  for (const sql of [
+    'SELECT * FROM duckdb_settings()',
+    'SELECT * FROM "duckdb_settings"()',
+    'SELECT * FROM system.main.DuckDB_Settings()',
+    'SELECT * FROM duckdb_secrets()',
+    "SELECT current_setting('threads') FROM gifts",
+    "SELECT current_setting/* a note */('threads')",
+    "SELECT 'threads'.current_setting()",
+    "SELECT current_setting\u200b('threads')",
+    'SELECT * FROM pg_settings',
+    'SELECT * FROM information_schema.tables',
+    "SELECT * FROM 'sqlite_master'",
+    "SELECT * FROM query('SELECT * FROM duckdb_' || 'settings()')",
+    "SELECT * FROM query_table('gifts')",
+    'SHOW threads',
+    'SELECT * FROM (SHOW threads)',
+    'SELECT 1 UNION ALL SHOW threads',
+    'SELECT * FROM (/* a note */ show threads)',
+    'SELECT * FROM (-- a note\nshow threads)',
+    'SELECT * FROM enable_logging()',
+  ]) {
+    const said = await ask(sql);
+    assert.equal(said.problem, 'sql', `${sql}: ${JSON.stringify(said)}`);
+    assert.match(said.says, /^Permission Error: .*own settings/, sql);
+  }
+  /* Ordinary words, and functions about values, still work. */
+  const fine = `WITH shown AS (SELECT donor AS query, 'pg. 4' AS checkpoint FROM gifts)
+    SELECT query, checkpoint, pg_typeof(query) AS kind FROM shown LIMIT 1`;
+  assert.deepEqual((await ask(fine)).rows, [
+    { query: 'donor 0', checkpoint: 'pg. 4', kind: 'varchar' },
+  ]);
+});
+
+/** An engine update can bring new ones. Each has to be refused, or listed here as harmless. */
+test('every function of the engine that can stand for a table is refused or known', async () => {
+  const connection = await (await DuckDBInstance.create()).connect();
+  const names = (
+    await connection.runAndReadAll(`SELECT DISTINCT function_name FROM duckdb_functions()
+      WHERE function_type IN ('table', 'table_macro') UNION
+      SELECT DISTINCT view_name FROM duckdb_views() WHERE internal AND schema_name = 'main'`)
+  )
+    .getRowsJS()
+    .flat();
+  const values =
+    /^(generate_series|range|repeat|repeat_row|unnest|json_each|json_tree|histogram(_values)?|icu_calendar_names|pg_timezone_names|sql_tokenize|summary|test_all_types|test_vector_types|seq_scan|arrow_scan(_dumb)?)$/;
+  /* These open files, and the lock refuses every file but the question's own. */
+  const files = /^(read_\w+|parquet_\w+|glob|sniff_csv)$/;
+  for (const name of names) {
+    if (values.test(name) || files.test(name)) continue;
+    assert.match(String((await ask(`SELECT * FROM ${name}()`)).says), /own settings/, name);
+  }
+});
+
 test('a question that takes too much is stopped, and the next one is answered', async () => {
   const large = await ask("SELECT list(range || repeat('x', 500)) FROM range(20000000)");
   assert.match(String(large.problem), /^(memory|sql|time)$/);
