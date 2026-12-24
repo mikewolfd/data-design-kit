@@ -218,6 +218,13 @@
       "coverage": "exercised"
     },
     {
+      "id": "CASE-IMPACT-005-ONE-VALUE",
+      "tests": [
+        "tests/test_table_compare.py::test_with_a_key_one_changed_value_is_found"
+      ],
+      "coverage": "exercised"
+    },
+    {
       "id": "CASE-IMPACT-005-ACCEPTED",
       "tests": [
         "tests/test_table_compare.py::test_an_accepted_difference_covers_only_what_it_names",
