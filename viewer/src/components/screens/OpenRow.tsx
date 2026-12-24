@@ -14,6 +14,7 @@ import { decodeExactBinary } from '../../domain/exact';
 import { findMark, markedText } from '../../lib/screens/mark';
 import { isHash } from '../../lib/screens/hashes';
 import { count } from '../../lib/screens/names';
+import { CountNote } from './CountNotes';
 import { Nested } from './Nested';
 import { Arrow } from '../../../style-guide/src/components/Marks';
 
@@ -178,6 +179,11 @@ export function Values({
                   name={column.name}
                   {...(mark && column === marked ? { mark } : {})}
                 />
+                {column.counts !== undefined && !blankWords(value) && (
+                  <div className="quiet small">
+                    <CountNote name={column.name} says={column.counts} />
+                  </div>
+                )}
               </dd>
             </div>
           );

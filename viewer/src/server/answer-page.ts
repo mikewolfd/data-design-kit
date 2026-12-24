@@ -1,12 +1,27 @@
 /** The page where a person can check an answer that an assistant worked out with SQL. */
 import type { CatalogSnapshot, ExactBinding } from '../domain/types';
 import { plainIds, plainQuestions } from '../lib/screens/ask';
+import { countedOf } from '../lib/screens/counted';
+import type { Counted } from '../lib/screens/counts';
 import { datasetView, type DatasetView } from '../lib/screens/dataset-view';
 import { screenHref } from '../lib/screens/links';
 import { mostTables, tableName } from '../lib/screens/tables';
 
 /** A longer address is likely to be cut somewhere between an assistant and a browser. */
 const longestSql = 1500;
+
+/** What one row is and what the counts count, for each table that SQL reads. */
+export const tablesOf = (
+  origin: string,
+  snapshot: CatalogSnapshot,
+  bindings: Record<string, ExactBinding>,
+): Counted[] =>
+  Object.entries(bindings).flatMap(([name, { datasetId }]) => {
+    const dataset = snapshot.catalog.datasets.find((item) => item.id === datasetId);
+    if (!dataset) return [];
+    const place = { catalog: snapshot.id, dataset: dataset.alias };
+    return [{ ...countedOf(datasetView(snapshot, dataset, place, origin)), as: name }];
+  });
 
 /** The Ask page with the SQL filled in, or the page of each dataset where Ask would name the tables differently. */
 export function answerPages(

@@ -24,7 +24,13 @@ import { columnWords } from '../../../style-guide/src/data/words';
 import { isHash } from './hashes';
 
 export { lower } from './names';
-export type RowColumn = { name: string; label: string; type: string };
+export type RowColumn = {
+  name: string;
+  label: string;
+  type: string;
+  /** What the column counts, when it holds a count. */
+  counts?: string;
+};
 export type Row = ExactObject;
 /** After the rows in hand: more are known to follow, none do, or the reader did not say. */
 export type End = 'more' | 'whole' | 'unknown';

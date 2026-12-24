@@ -14,6 +14,7 @@ import {
   type RowsRead,
 } from '../../lib/screens/assistant';
 import type { Entry } from '../../lib/screens/compact';
+import { countedIn } from '../../lib/screens/counts';
 import type { DatasetView } from '../../lib/screens/dataset-view';
 import { kindOf, sampleOf, typedColumns, typedValue } from '../../lib/screens/find';
 import { columnWords } from '../../lib/screens/names';
@@ -22,7 +23,7 @@ import type { Row } from '../../lib/screens/rows';
 import { resolveRequestContainer } from '../../server/container';
 import { rowsMentioning, until } from '../../server/cross-catalog';
 import { withApi } from '../../server/http';
-import { answerPages } from '../../server/answer-page';
+import { answerPages, tablesOf } from '../../server/answer-page';
 import { datasetPage } from '../../server/page';
 import type { CatalogServicePort } from '../../server/ports';
 import { inferSqlDatasetBindings } from '../../server/read-binding';
@@ -150,7 +151,8 @@ async function workOut(
   if (result.status !== 'ok') fail('not_open', result.reason ?? 'This can’t be worked out.', 422);
   const { rows, columns, hasMore } = result;
   const pages = answerPages(origin, snapshot, sql, bindings);
-  return { sql, rows, columns, more: hasMore === true, ...pages };
+  const counted = countedIn(tablesOf(origin, snapshot, bindings), { sql, columns });
+  return { sql, rows, columns, more: hasMore === true, counted, ...pages };
 }
 
 /** The site as plain text, for assistants that can open a link but not run a page's scripts or call an API. */

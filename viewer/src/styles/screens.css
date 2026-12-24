@@ -168,6 +168,17 @@ h1.name {
 .values .blank-cell {
   color: var(--quiet);
 }
+/* What a number counts is read with the number, so it sits right under it. */
+.counted {
+  max-width: 68ch;
+  margin: 12px 0;
+}
+.counted dl > div + div {
+  margin-top: 6px;
+}
+.counted dt {
+  font-weight: 600;
+}
 
 .use-list > li {
   display: grid;

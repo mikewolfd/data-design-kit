@@ -10,6 +10,8 @@ import { isHash } from '../../lib/screens/hashes';
 import type { Linked } from '../../lib/screens/named';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
+import { CountNotes } from './CountNotes';
+import { shownCounts } from '../../lib/screens/counts';
 import { RowsChart, lookedAt } from './RowsChart';
 import { RowsTable } from './RowsTable';
 import { useNames } from './useNames';
@@ -257,6 +259,7 @@ export function RowsFront({
               {largeWords(front.large)}
             </p>
           )}
+          {!from && <CountNotes tables={shownCounts(front.columns)} />}
           {notes.length > 0 && (
             <p className="quiet small" style={{ marginTop: 8 }}>
               {notes.join(' ')}

@@ -5,8 +5,10 @@ import { request } from '../../lib/client';
 import { available, lookup, type RecordPage } from '../../lib/record-navigation';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count, lower } from '../../lib/screens/names';
+import { columnsIn, type Label } from '../../lib/screens/read';
 import { cell, type Row } from '../../lib/screens/rows';
 import { Values } from './OpenRow';
+import { sourceOf } from './rowSources';
 
 type Props = {
   row: Row;
@@ -28,6 +30,7 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
   const [found, setFound] = useState<{
     link: RecordLink;
     page?: RecordPage;
+    known?: Label[];
     state: 'looking' | 'found' | 'none' | 'failed';
   }>();
   const [all, setAll] = useState(false);
@@ -61,8 +64,14 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
         link,
         abort.signal,
       );
-      if (!abort.signal.aborted)
-        setFound(page ? { link, page, state: 'found' } : { link, state: 'none' });
+      if (abort.signal.aborted) return;
+      setFound(page ? { link, page, state: 'found' } : { link, state: 'none' });
+      if (!page) return;
+      /* The row is shown at once. What its columns are called and count follows, and it reads well without. */
+      const place = { catalog: page.catalogId, dataset: page.binding.datasetId };
+      const { known } = await sourceOf(place).catch(() => ({ known: undefined }));
+      if (known && !abort.signal.aborted)
+        setFound((now) => (now?.page === page ? { ...now, known } : now));
     } catch {
       if (!abort.signal.aborted) setFound({ link, state: 'failed' });
     }
@@ -164,11 +173,10 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
       {first && (
         <Values
           row={first}
-          columns={exactObjectEntries(first).map(([name]) => ({
-            name,
-            label: columnWords(name),
-            type: '',
-          }))}
+          columns={columnsIn(
+            { columns: exactObjectEntries(first).map(([name]) => name) },
+            found?.known ?? [],
+          )}
         />
       )}
     </div>
