@@ -27,7 +27,14 @@ import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
 import { shownCounts } from '../../lib/screens/counts';
-import { beside, codeWords, largeWords, readWhole, type Label } from '../../lib/screens/read';
+import {
+  beside,
+  codeWords,
+  largeWords,
+  askInTurn,
+  readWhole,
+  type Label,
+} from '../../lib/screens/read';
 import {
   cell,
   filtersOf,
@@ -357,7 +364,7 @@ export function TableExplorer({
       unsorted.why === 'large'
         ? `${label} holds too much to sort ${whole ? 'these rows' : 'the whole table'} by.${!whole && canSortFound ? ' Look up a value first, then sort the rows that match.' : ''}`
         : unsorted.why === 'busy'
-          ? 'Someone else is sorting a large table right now. Try again in a moment.'
+          ? 'The site is still busy sorting another large table. Try again in a moment.'
           : `We couldn’t sort by ${lower(label)}, so the rows are in the order they were. You can try again.`,
     );
   }, [unsorted]);
@@ -713,14 +720,16 @@ export function TableExplorer({
     setOpen(rows.indexOf(row));
   };
   /** One row with the columns that were not opened with the table. */
-  const fill = (row: Row, missing: string[], signal: AbortSignal) =>
-    readWhole((body) => request<ReadResult>('/api/read', signal, body), loaded.request, row, {
+  const fill = (row: Row, missing: string[], signal: AbortSignal) => {
+    const ask = (body: ReadRequest) => request<ReadResult>('/api/read', signal, body);
+    return readWhole(loaded.sorted ? askInTurn(ask, signal) : ask, loaded.request, row, {
       offset: rows.indexOf(row),
       seen: [...opened],
       missing,
       all: large.size === 0,
       ...(loaded?.order ? { order: loaded.order } : {}),
     });
+  };
   const leftOut = largeWords(
     known.filter((column) => large.has(column.name)).map((column) => column.label),
   );
@@ -736,6 +745,8 @@ export function TableExplorer({
         : `${count(rows.length, 'row')}, which is the whole table`;
   /* Rows of a whole small table say all there is to say without an order. */
   const dated = loaded.newest ?? (whole ? loaded.later : newestColumn(columns, rows));
+  /** A search that has a date, but couldn't be sorted by it in time. */
+  const unordered = Boolean(whole && !loaded.newest && loaded.later);
   /* Newest first is offered to someone who left it, or where sorting would have kept the rows waiting. */
   const could = loaded.newest ?? loaded.later ?? (filed.current === true ? dated : undefined);
   const canReorder = sortable && !by && !whole && !filtered && Boolean(could);
@@ -908,16 +919,18 @@ export function TableExplorer({
                 ? 'This catalog can’t sort a table that isn’t all on this page.'
                 : canSortFound
                   ? 'This table is too large to sort as a whole. Look up a value first, then sort the rows that match.'
-                  : 'This table is too large to sort here.'}
+                  : 'This table is too large to sort here. Look up a value first. If this page can hold every match, you can sort them.'}
             </p>
           )}
-          {!by && !sorting && dated && (loaded.newest || !ended) && (
+          {!by && !sorting && dated && (loaded.newest || unordered || !ended) && (
             <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
               {loaded.newest
                 ? `Newest first, by ${lower(dated.label)}.`
-                : loaded.order === 'source-row'
-                  ? 'In the order the publisher’s file keeps them, which may not be by date.'
-                  : 'Not sorted by date.'}
+                : unordered
+                  ? `We couldn’t put the newest first, so these are in the order the publisher’s file keeps them.${canSort ? ` Press “${dated.label}” to try again.` : ''}`
+                  : loaded.order === 'source-row'
+                    ? 'In the order the publisher’s file keeps them, which may not be by date.'
+                    : 'Not sorted by date.'}
             </p>
           )}
           {!ended && (
@@ -974,6 +987,8 @@ export function TableExplorer({
           </div>
         )}
       </ColumnPicker>
+      {/* It stands beside the headings and buttons it is about, not below a hundred rows. */}
+      <p role="alert">{problem}</p>
       {openRow && (
         <OpenRow
           box={panel}
@@ -1129,7 +1144,7 @@ export function TableExplorer({
       <p role="alert">
         {failed
           ? 'The next rows didn’t open. The ones above are still good. You can try again.'
-          : problem}
+          : ''}
       </p>
     </>
   );

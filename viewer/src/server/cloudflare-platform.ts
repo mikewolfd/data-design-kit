@@ -51,6 +51,7 @@ import {
   pageLimit,
   parsePointLookupInput,
   fittingRows,
+  fittingSorted,
   resultBudget,
   rowsBudget,
   readBoundedBody,
@@ -1048,7 +1049,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       : !disclosedCols && withheldSet.size > 0
         ? out.rows.map((r) => omitExactColumns(r, withheldSet))
         : out.rows;
-    const finalRows = options?.link ? fittingRows(readRows) : readRows;
+    const finalRows = options?.link ? fittingRows(readRows) : reqSort?.length ? fittingSorted(readRows) : readRows;
     const cut = finalRows.length < readRows.length;
     const hasMore = out.hasMore || cut;
     const finalColumns =

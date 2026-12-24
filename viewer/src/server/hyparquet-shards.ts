@@ -1554,21 +1554,27 @@ export function mergeByteSpans(spans: ByteSpan[], maxSpanBytes = PREFETCH_MAX_SP
 
 export async function prefetchRowGroupSpans(
   session: RangeReaderSession,
-  rg: FileMetaData['row_groups'][number],
+  rg: FileMetaData['row_groups'][number] | FileMetaData['row_groups'],
   neededCols: readonly string[],
   maxBytesRemaining: number,
   fileSize: number,
   maxDataColBytes?: number,
   maxUnindexedDataColBytes?: number,
+  /** Columns whose page bounds are read too, because a filter prunes by them. */
+  boundsOf?: ReadonlySet<string>,
 ): Promise<void> {
   if (fileSize <= 0 || maxBytesRemaining <= 0) return;
   const needed = new Set(neededCols);
   const indexSpans: ByteSpan[] = [];
   const dataSpans: ByteSpan[] = [];
 
-  for (const col of rg.columns ?? []) {
+  for (const col of [rg].flat().flatMap((group) => group.columns ?? [])) {
     const rootName = col.meta_data?.path_in_schema?.[0];
     if (!rootName || !needed.has(rootName)) continue;
+    const boundsStart = Number(col.column_index_offset ?? 0);
+    const boundsLength = Number(col.column_index_length ?? 0);
+    if (boundsOf?.has(rootName) && boundsStart > 0 && boundsLength > 0 && !singlePageRange(col))
+      indexSpans.push({ start: boundsStart, end: Math.min(fileSize, boundsStart + boundsLength) });
     const offStart = Number(col.offset_index_offset ?? 0);
     const offLen = Number(col.offset_index_length ?? 0);
     const offEnd = Math.min(fileSize, offStart + offLen);
@@ -1666,7 +1672,8 @@ export function readBudget(options: RemoteReadOptions): { maxReq: number; maxByt
   const wholeSort = Boolean(options.sort?.length) && !options.filters?.length;
   const plainSlice = !options.filters?.length && !options.sort?.length;
   return {
-    maxReq: options.maxRequests ?? (plainSlice || wholeSort || options.pointLookup ? 512 : 256),
+    // Cloudflare allows a paid Worker 10,000 requests for each one it answers.
+    maxReq: options.maxRequests ?? (plainSlice || options.sort?.length || options.pointLookup ? 512 : 256),
     maxBytes: options.maxBytesFetched ??
       (options.pointLookup ? 48 : wholeSort ? 96 : 32) * 1024 * 1024,
   };
@@ -1745,10 +1752,18 @@ const FILL_BYTES = 40 * 1024 * 1024;
  */
 const LARGE_SORT_ROWS = 100_000;
 const LARGE_SORT_BYTES = 20 * 1024 * 1024;
+/**
+ * Someone who leaves can keep the end of a sort from running, so its mark lasts only this long. A sort at work
+ * renews it with every few row groups.
+ */
+const LARGE_SORT_MARK = 4000;
 let largeSort: { until: number } | undefined;
 
 /** Row groups fetched together, and the most bytes that may wait their turn. */
 const GROUPS_AHEAD = 4;
+/** A search that sorts its matches reads two small columns of nearly every row group, so more are fetched at once. */
+const FOUND_GROUPS_AHEAD = 12;
+const FOUND_COLUMN_BYTES = 512 * 1024;
 const GROUPS_AHEAD_BYTES = 4 * 1024 * 1024;
 
 /** About how much is read of these columns to get a few rows of one row group. */
@@ -1761,10 +1776,10 @@ function groupReadBytes(rg: FileMetaData['row_groups'][number], columns: Readonl
 }
 
 /** How many of these row groups to fetch together. */
-function groupsTogether(sizes: readonly number[]): number {
+function groupsTogether(sizes: readonly number[], most = GROUPS_AHEAD): number {
   let bytes = 0;
   let count = 0;
-  while (count < Math.min(sizes.length, GROUPS_AHEAD) && (bytes += sizes[count]!) <= GROUPS_AHEAD_BYTES) count++;
+  while (count < Math.min(sizes.length, most) && (bytes += sizes[count]!) <= GROUPS_AHEAD_BYTES) count++;
   return Math.max(1, count);
 }
 /** Rows of one row group whose values are held at a time. */
@@ -2112,10 +2127,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         fail('remote_budget', `The values of ${column} are too large to sort the whole table by.`, 413);
     }
     if (ownSort || (sortRowsSeen <= LARGE_SORT_ROWS && sortFileBytes <= LARGE_SORT_BYTES)) return;
-    // A visitor who leaves can keep the end of a read from running, so the mark also runs out by itself.
     if (largeSort && Date.now() < largeSort.until)
       fail('sort_busy', 'Another large table is being sorted. Try again in a moment.', 503);
-    ownSort = largeSort = { until: options.deadline };
+    ownSort = largeSort = { until: Date.now() + LARGE_SORT_MARK };
+  };
+  const stillSorting = () => {
+    if (ownSort) ownSort.until = Date.now() + LARGE_SORT_MARK;
   };
 
   /** Sort some rows of one row group by their one key, a page of values at a time. A row that can't reach the answer is only counted. */
@@ -2210,6 +2227,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         return items.length ? [{ rg, first, items }] : [];
       });
       while (groups.length) {
+        stillSorting();
         const batch = groups.splice(0, groupsTogether(groups.map(({ rg }) => groupReadBytes(rg, needed, true))));
         if (physicalCols.length)
           await Promise.all(batch.map(({ rg }) =>
@@ -2322,10 +2340,50 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         const FILTER_RG_CONCURRENCY = options.pointLookup ? 6 : 4;
         let candIdx = 0;
         let batchIdx = 0;
+        // Where the columns of a sorted search are small, reading them whole takes far fewer requests than finding
+        // the right pages of each. Where they are not, only the lists of pages are fetched together.
+        const foundCols = new Set(physicalNeededCols);
+        const foundBytes = keysFirst ? candidates.map(({ rg }) => groupReadBytes(rg, foundCols, true)) : [];
+        const readWhole = foundBytes.reduce((sum, size) => sum + size, 0) <= maxBytes / 2;
+        let foundReady = 0;
+        // One plain filter column is checked a page of values at a time, without making an object of every row.
+        const filterNode = keysFirst && physicalFilterCols.length === 1 && filters.every((f) => colByName.has(f.column))
+          ? colByName.get(physicalFilterCols[0]!) : undefined;
+        const oneFilterNode =
+          filterNode?.children.length === 0 && filterNode.element.repetition_type !== 'REPEATED' ? filterNode : undefined;
+        /** The same few texts often repeat over many rows, so each is checked once. */
+        const textsChecked = new Map<string, boolean>();
+        const oneFilterMatches = (raw: unknown): boolean => {
+          let ok = typeof raw === 'string' ? textsChecked.get(raw) : undefined;
+          if (ok === undefined) {
+            const { comp } = toExactAndComparable(raw, oneFilterNode);
+            ok = filters.every((f) => scalarMatchesFilter(oneFilterNode, comp, f));
+            if (typeof raw === 'string' && textsChecked.size < 20_000) textsChecked.set(raw, ok);
+          }
+          return ok;
+        };
         while (candIdx < candidates.length && !stopAfterPage) {
           const batchSize =
             options.pointLookup || sortedMode || batchIdx > 0 ? FILTER_RG_CONCURRENCY : 1;
-          let batch = candidates.slice(candIdx, candIdx + batchSize);
+          if (keysFirst && candIdx >= foundReady) {
+            session.clearDataSpans(cachedFooter.footerStart);
+            const next = groupsTogether(
+              foundBytes.slice(candIdx).map((size) => (readWhole ? size : 0)),
+              readWhole ? FOUND_GROUPS_AHEAD : FILTER_RG_CONCURRENCY,
+            );
+            foundReady = candIdx + next;
+            await prefetchRowGroupSpans(
+              session,
+              candidates.slice(candIdx, foundReady).map(({ rg }) => rg),
+              physicalNeededCols,
+              maxBytes - telemetry.bytesFetched - session.bytesFetched,
+              session.fileSize,
+              readWhole ? FOUND_COLUMN_BYTES : 0,
+              undefined,
+              filterColSet,
+            );
+          }
+          let batch = candidates.slice(candIdx, Math.min(candIdx + batchSize, keysFirst ? foundReady : Infinity));
           candIdx += batch.length;
           batchIdx++;
 
@@ -2401,6 +2459,33 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               let rgPagesScanned = 0;
               const hits: Array<{ localIdx: number; physicalRowIdx: number; filterRow: Record<string, unknown> }> = [];
               for (const [rangeStart, rangeEnd] of ranges) {
+                if (oneFilterNode) {
+                  const column = physicalFilterCols[0]!;
+                  await parquetRead({
+                    file: asyncBuf,
+                    metadata: rawMetadata,
+                    compressors: parquetCompressors,
+                    utf8: false,
+                    parsers: EXACT_PARQUET_PARSERS,
+                    columns: physicalFilterCols,
+                    rowStart: cand.rgRowStart + rangeStart,
+                    rowEnd: cand.rgRowStart + rangeEnd,
+                    useOffsetIndex: rangeStart > 0 || rangeEnd < cand.rgRows,
+                    onPage: ({ columnData, rowStart: first }) => {
+                      rgPagesScanned++;
+                      // A page can reach past the rows that were asked for.
+                      const from = Math.max(0, cand.rgRowStart + rangeStart - first);
+                      const to = Math.min(columnData.length, cand.rgRowStart + rangeEnd - first);
+                      for (let at = from; at < to; at++) {
+                        const raw: unknown = columnData[at];
+                        if (!oneFilterMatches(raw)) continue;
+                        const physicalRowIdx = first + at;
+                        hits.push({ localIdx: physicalRowIdx - cand.rgRowStart, physicalRowIdx, filterRow: { [column]: raw } });
+                      }
+                    },
+                  });
+                  continue;
+                }
                 const filterRows = await parquetReadObjects({
                   file: asyncBuf,
                   metadata: rawMetadata,
@@ -2506,7 +2591,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             if (stopAfterPage) break;
           }
           // Release scanned filter-column spans between batches to keep Workers peak heap bounded.
-          session.clearDataSpans(cachedFooter.footerStart);
+          if (!keysFirst || !readWhole) session.clearDataSpans(cachedFooter.footerStart);
         }
 
         telemetry.rangeRequests += session.rangeRequests;
@@ -2562,8 +2647,9 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           const batch = next.slice(0, groupsTogether(next.map((group) => groupReadBytes(group, sortNeeds, true))));
           groupsReady = rgIdx + batch.length;
           const left = maxBytes - telemetry.bytesFetched - session.bytesFetched;
-          await Promise.all(batch.map((group) =>
-            prefetchRowGroupSpans(session, group, physicalNeededCols, left, session.fileSize)));
+          stillSorting();
+          await prefetchRowGroupSpans(session, batch, physicalNeededCols, left, session.fileSize);
+          stillSorting();
         }
         if (!sortNode && !unfilteredSliceMode && filters.length === 0 && physicalNeededCols.length > 0) {
           await prefetchRowGroupSpans(

@@ -356,6 +356,15 @@ export function fittingRows<T>(rows: readonly T[]): T[] {
   return rows.slice(0, end < 0 ? rows.length : end);
 }
 
+/**
+ * The first rows of a sorted page that fit in one answer. Sorting a large table again for a smaller page takes as long
+ * as the first time. Where hardly any fit, the page stays whole, so the reader is told which columns take the room.
+ */
+export function fittingSorted<T>(rows: T[]): T[] {
+  const fits = fittingRows(rows);
+  return fits.length < 5 ? rows : fits;
+}
+
 /** A page too large to send, with how many bytes a row takes in each column, so the next question can fit. */
 export function failWithSizes(columnBytes: Record<string, number>): never {
   throw new ViewerError(

@@ -152,19 +152,59 @@ test('a column too large to sort by says so and leaves the rows as they were', a
   await expect(first).toBeVisible();
 });
 
-test('a sort turned down because another is running says to try again', async ({ page }) => {
-  await table(page);
+/** Turns down sorts the way the site does while it sorts another large table. */
+const busy = {
+  status: 503,
+  json: { error: { code: 'sort_busy', message: 'Another large table is being sorted.' } },
+};
+
+test('two headings pressed quickly end in the second order, also when the first sort is still in the way', async ({
+  page,
+}) => {
+  const asked = await table(page);
+  let turnedDown = 0;
   await page.route('**/api/read', async (route) => {
-    if (!route.request().postDataJSON().sort) return route.fallback();
-    await route.fulfill({
-      status: 503,
-      json: { error: { code: 'sort_busy', message: 'Another large table is being sorted.' } },
-    });
+    const [sort] = route.request().postDataJSON().sort ?? [];
+    /* The first sort takes long, and the site goes on refusing the second for a while after the page gave it up. */
+    if (sort?.column === 'paid') return;
+    if (sort?.column === 'title' && turnedDown++ < 2) return route.fulfill(busy);
+    return route.fallback();
   });
   await page.goto(`/table?${observations}`);
   await heading(page, 'Paid').getByRole('button').click();
-  await expect(page.getByText('Someone else is sorting a large table right now.')).toBeVisible();
+  await expect(page.getByText('Sorting by paid, highest first')).toBeVisible();
+  await heading(page, 'Title').getByRole('button').click();
+  await expect.poll(() => turnedDown).toBeGreaterThan(0);
+  await expect(page.getByText('Sorting by title, A to Z')).toBeVisible();
+  await expect(page.getByText(/^Sorted by title, A to Z\./)).toBeVisible();
+  await expect(heading(page, 'Title')).toHaveAttribute('aria-sort', 'ascending');
+  await expect(page).toHaveURL(/sort=title/);
+  expect(asked.at(-1)!.sort[0].column).toBe('title');
+});
+
+test('a sort that stays turned down says so right above the table', async ({ page }) => {
+  await page.clock.install();
+  await table(page);
+  await page.route('**/api/read', async (route) => {
+    if (!route.request().postDataJSON().sort) return route.fallback();
+    await route.fulfill(busy);
+  });
+  await page.goto(`/table?${observations}`);
+  await heading(page, 'Paid').getByRole('button').click();
+  const says = page.getByText('The site is still busy sorting another large table.');
+  await expect(page.getByText('Sorting by paid, highest first')).toBeVisible();
+  for (let i = 0; i < 15 && !(await says.isVisible()); i++) {
+    await page.clock.runFor(1000);
+    await page.waitForTimeout(50);
+  }
+  await expect(says).toBeVisible();
   await expect(page.getByRole('button', { name: 'Record 0 about something' })).toBeVisible();
+  const [message, headings] = await Promise.all([
+    says.boundingBox(),
+    heading(page, 'Paid').boundingBox(),
+  ]);
+  expect(message!.y).toBeLessThan(headings!.y);
+  expect(headings!.y - message!.y).toBeLessThan(120);
 });
 
 test('headings sort by touch on a phone and stay accessible', async ({ browser, baseURL }) => {

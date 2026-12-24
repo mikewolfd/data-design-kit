@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
 import {
+  askInTurn,
   columnsIn,
   endOf,
   isRefused,
@@ -99,7 +100,7 @@ export function useRows(
         const opened =
           onto || order || inOrder === true
             ? await openRows(
-                ask,
+                (order ?? onto?.sorted) ? askInTurn(ask, signal) : ask,
                 { ...(order ? inOrderOf(wanted, order) : wanted), ...onto?.next },
                 table,
                 onto && {
@@ -195,7 +196,12 @@ export function useRows(
       setState({ busy: true, loaded: onto });
       try {
         const asked = [...(onto.asked ?? onto.columns.map((column) => column.name)), ...names];
-        const { rows, limit } = await reopenRows(ask, onto.request, asked, onto.rows.length);
+        const { rows, limit } = await reopenRows(
+          onto.sorted ? askInTurn(ask, signal) : ask,
+          onto.request,
+          asked,
+          onto.rows.length,
+        );
         if (signal.aborted) return true;
         kept.current = { asked, large: onto.large };
         const labels = new Map(table.known.map((column) => [column.name, column]));
