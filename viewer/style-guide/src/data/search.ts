@@ -14,6 +14,16 @@ export const words = (query: string) => {
   return useful.length ? useful : all;
 };
 
+/** The words a search looks for, each once and as its reader typed it: "Votes", where the search itself looks for "vote". */
+export const typedWords = (query: string): string[] => {
+  const typed = new Map<string, string>();
+  for (const part of query.split(/[^A-Za-z0-9.]+/)) {
+    const [word] = tokens(part);
+    if (word && !typed.has(word)) typed.set(word, part.replace(/^\.+/, '').replace(/([^.]{2})\.+$/, '$1'));
+  }
+  return [...new Set(words(query))].map((word) => typed.get(word) ?? word);
+};
+
 /** Endings one word takes in its different forms: vote, voter, voting. */
 const forms = new Set(['e', 'ed', 'er', 'or', 'ing']);
 /** Endings only a longer word can lose and still mean the same: legislator, legislation, legislative. */

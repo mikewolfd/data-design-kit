@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import * as duck from '@duckdb/duckdb-wasm/blocking';
 import { textNumber, textOrder } from '../../src/domain/order';
-import { rowsSql } from '../../src/lib/engine/sql';
+import { rowsSql, sheetSql } from '../../src/lib/engine/sql';
 import { cell, type Row } from '../../src/lib/screens/rows';
 import {
   kindOfOrder,
@@ -21,6 +21,7 @@ import {
   writeOrder,
   type Order,
 } from '../../src/lib/screens/sorting';
+import { fittingSorted, rowsBudget } from '../../src/server/shared';
 import { askInTurn, type Ask } from '../../src/lib/screens/read';
 import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
 
@@ -231,6 +232,14 @@ test('the page, the reader and the download put a column in the same order', asy
             page.map(key),
             `${name}, the download`,
           );
+          /* The file that is saved asks for every column again as text, and that keeps the order too. */
+          const columns = Object.keys(rows[0]!).map((name) => ({ name, type: 'VARCHAR' }));
+          const saved = engine.query(sheetSql(rowsSql('rows', [], sortKey(order)), columns, 1000));
+          assert.deepEqual(
+            saved.toArray().map((row) => key(row.toJSON() as Row)),
+            page.map(key),
+            `${name}, the saved file`,
+          );
           const keys = page.map(key);
           const blank = keys.indexOf(null);
           assert.ok(
@@ -241,6 +250,22 @@ test('the page, the reader and the download put a column in the same order', asy
     },
     JSON.stringify(rows),
   );
+  /* A download is far longer than a page, and arrives in many parts. */
+  engine.query(
+    'CREATE TABLE many AS SELECT i AS id, (i * 7919) % 300007 AS paid FROM range(300000) t(i)',
+  );
+  const down = { column: 'paid', direction: 'desc' as const };
+  const columns = ['id', 'paid'].map((name) => ({ name, type: 'BIGINT' }));
+  let rowsSeen = 0;
+  let last = Infinity;
+  const parts = await engine.send(sheetSql(rowsSql('many', [], down), columns, 1_000_000), true);
+  for await (const part of parts)
+    for (const row of part.toArray()) {
+      assert.ok(Number(row.paid) < last, `row ${rowsSeen} is out of order`);
+      last = Number(row.paid);
+      rowsSeen += 1;
+    }
+  assert.equal(rowsSeen, 300_000);
   engine.close();
 });
 
@@ -432,4 +457,18 @@ test('a page waits its turn to sort, and tries any other quick failure once more
   assert.deepEqual(await run(['request_failed', 'request_failed']), ['request_failed', 2]);
   assert.deepEqual(await run(['remote_budget']), ['remote_budget', 1]);
   assert.deepEqual(await run(['sort_busy'], AbortSignal.abort()), ['sort_busy', 1]);
+});
+
+test('a sorted page too large to send keeps the rows that fit, so nothing is sorted twice', () => {
+  const page = (size: number) =>
+    Array.from({ length: 100 }, (_, id) => ({ id, note: 'x'.repeat(size) }));
+  const some = fittingSorted(page(10_000));
+  assert.ok(some.length > 25 && some.length < 100, `${some.length} rows`);
+  assert.deepEqual(some, page(10_000).slice(0, some.length));
+  assert.equal(rowsBudget({ rows: some, columns: ['id', 'note'] }).rows, some);
+  assert.equal(fittingSorted(page(100)).length, 100);
+  /* Where hardly any row fits, the reader is told what takes the room and leaves that column out. */
+  assert.throws(() => rowsBudget({ rows: fittingSorted(page(200_000)), columns: ['id', 'note'] }), {
+    code: 'result_budget',
+  });
 });

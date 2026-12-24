@@ -8,7 +8,7 @@ import { compare, mentioned } from '../../style-guide/src/data/changes';
 import { branches, reach, trail } from '../../style-guide/src/data/graph';
 import { drawMap, mapOf, nameGroups } from '../../style-guide/src/data/map';
 import { palettes } from '../../style-guide/src/data/palettes';
-import { marked, named, sameFamily, search } from '../../style-guide/src/data/search';
+import { marked, named, sameFamily, search, typedWords } from '../../style-guide/src/data/search';
 import { heard, senators, voteId } from '../../style-guide/src/data/senate';
 import { contrast, planeTheme } from '../../style-guide/src/data/theme';
 import { columnWords, firstSentence, looksLikeName, lower, sharedThing, splitTitle } from '../../style-guide/src/data/words';
@@ -384,4 +384,17 @@ test('a wide table opens with names, dates and amounts, and leaves codes for las
   /* Years that don't all fit give way from the oldest. */
   const years = ['2017', '2018', '2019', '2020'].map((name) => column(name));
   assert.deepEqual(openWith([column('Account'), ...years], [['x', '1', '2', '3', '4']], 3), ['Account', '2019', '2020']);
+});
+
+test('a word to search for by itself is shown as its reader typed it, and only once', () => {
+  assert.deepEqual(typedWords('How do Votes in the United States compare to U.S. votes?'), [
+    'How',
+    'do',
+    'Votes',
+    'United',
+    'States',
+    'compare',
+    'U.S.',
+  ]);
+  assert.deepEqual(typedWords('drug-prices.'), ['drug', 'prices']);
 });

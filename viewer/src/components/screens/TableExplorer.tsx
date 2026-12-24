@@ -919,7 +919,7 @@ export function TableExplorer({
                 ? 'This catalog can’t sort a table that isn’t all on this page.'
                 : canSortFound
                   ? 'This table is too large to sort as a whole. Look up a value first, then sort the rows that match.'
-                  : 'This table is too large to sort here.'}
+                  : 'This table is too large to sort here. Look up a value first. If this page can hold every match, you can sort them.'}
             </p>
           )}
           {!by && !sorting && dated && (loaded.newest || unordered || !ended) && (

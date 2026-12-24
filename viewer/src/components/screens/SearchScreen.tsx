@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Looked, type Look } from '../../../style-guide/src/components/Looked';
 import { foldLinking } from '../../lib/linking';
-import { marked, named, search, words, type Match } from '../../../style-guide/src/data/search';
+import {
+  marked,
+  named,
+  search,
+  typedWords,
+  type Match,
+} from '../../../style-guide/src/data/search';
 import { opening } from '../../../style-guide/src/data/brand';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
@@ -263,8 +269,8 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
   const tried =
     matches.length || looking || missing.length || !query
       ? []
-      : words(query)
-          .filter((word) => !askingWords.has(word))
+      : typedWords(query)
+          .filter((word) => !askingWords.has(word.toLowerCase()))
           .map((word) => ({ word, n: search(entries, word).length }));
   const near = tried.filter((item) => item.n > 0);
   const nowhere = tried.filter((item) => item.n === 0).map((item) => `“${item.word}”`);

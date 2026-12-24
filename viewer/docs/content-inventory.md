@@ -396,7 +396,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | This is as far as sorted rows open here. | Keep |
 | This catalog can’t sort a table that isn’t all on this page. | Keep |
 | This table is too large to sort as a whole. Look up a value first, then sort the rows that match. | Keep |
-| This table is too large to sort here. | Keep |
+| This table is too large to sort here. Look up a value first. If this page can hold every match, you can sort them. | Keep |
 | Newest first, by …. | Keep |
 | We couldn’t put the newest first, so these are in the order the publisher’s file keeps them.… | Keep |
 | Press “…” to try again. | Keep |
