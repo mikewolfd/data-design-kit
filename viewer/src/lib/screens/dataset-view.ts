@@ -85,6 +85,10 @@ export type DatasetView = PlainTitle & {
   structured: boolean;
   /** Small enough to be sorted while someone waits. */
   sortable: boolean;
+  /** Small enough for the rows that match a search to be sorted while someone waits. */
+  sortsFound: boolean;
+  /** Small enough for someone to sort all of it by a column of their choice. */
+  sortsAll: boolean;
   /** What a table marked as a linking table joins, one line for each column that leads somewhere. */
   joins?: JoinEnd[];
   /** Links from one row to matching rows elsewhere can be followed. */
@@ -199,6 +203,13 @@ function rowTotal(
 
 /** More rows, files or bytes than this take too long to sort for a page that is opening. */
 const mostSorted = { rows: 100_000, files: 8, bytes: 20 * 1024 * 1024 };
+/** The same for the rows that match a search, where only the searched column and the date are read in full. */
+const mostSearched = { rows: 20_000_000, files: 8, bytes: 250 * 1024 * 1024 };
+/**
+ * The same for a whole table someone asks to sort. Only that column is read in full, and the catalog doesn't say how
+ * large one column is, so the reader turns down the ones over its own limit before it reads any of them.
+ */
+const mostAsked = { rows: 12_000_000, files: 64, bytes: Infinity };
 
 const bytesOf = (resource?: CatalogRepresentation): number =>
   resource?.byteSize ??
@@ -372,6 +383,13 @@ export function datasetView(
   const credited = facts.makers.map(({ title }) => title);
   const series = resolveCatalogSeries(snapshot).seriesFor(dataset);
 
+  const sorts = (most: { rows: number; files: number; bytes: number }) =>
+    snapshot.capabilities.structuredRead === true &&
+    rows !== undefined &&
+    Number(rows.replaceAll(',', '')) <= most.rows &&
+    (resource?.members?.length ?? 1) <= most.files &&
+    bytesOf(resource) <= most.bytes;
+
   return {
     ...names,
     place,
@@ -429,12 +447,9 @@ export function datasetView(
         }
       : {}),
     structured: snapshot.capabilities.structuredRead === true,
-    sortable:
-      snapshot.capabilities.structuredRead === true &&
-      rows !== undefined &&
-      Number(rows.replaceAll(',', '')) <= mostSorted.rows &&
-      (resource?.members?.length ?? 1) <= mostSorted.files &&
-      bytesOf(resource) <= mostSorted.bytes,
+    sortable: sorts(mostSorted),
+    sortsFound: sorts(mostSearched),
+    sortsAll: sorts(mostAsked),
     ...(isLinking(dataset) ? { joins: joinEnds(snapshot, dataset) } : {}),
     follows: snapshot.capabilities.rowAction ?? snapshot.capabilities.read === true,
     noRows: lost

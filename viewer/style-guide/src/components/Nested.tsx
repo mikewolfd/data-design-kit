@@ -22,7 +22,7 @@ function Plain({ value }: { value: unknown }) {
 function shared(list: unknown[]): string[] {
   if (!list.length || !list.every(isGroup)) return [];
   const names = [...new Set(list.flatMap((item) => Object.keys(item)))];
-  return names.length <= 6 &&
+  return names.length <= 4 &&
     list.every((item) => names.every((name) => isPlain(item[name] ?? null)))
     ? names
     : [];
@@ -35,28 +35,30 @@ function List({ list, depth }: { list: unknown[]; depth: number }) {
   return (
     <>
       {names.length > 0 ? (
-        <table className="nested-table">
-          <thead>
-            <tr>
-              {names.map((name) => (
-                <th key={name} scope="col">
-                  {columnWords(name)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((item, at) => (
-              <tr key={at}>
+        <div className="scroll" tabIndex={0} role="region" aria-label="A small table">
+          <table className="nested-table">
+            <thead>
+              <tr>
                 {names.map((name) => (
-                  <td key={name}>
-                    <Plain value={(item as Group)[name]} />
-                  </td>
+                  <th key={name} scope="col">
+                    {columnWords(name)}
+                  </th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {shown.map((item, at) => (
+                <tr key={at}>
+                  {names.map((name) => (
+                    <td key={name}>
+                      <Plain value={(item as Group)[name]} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
         <ol className="nested-list">
           {shown.map((item, at) => (

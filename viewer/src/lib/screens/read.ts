@@ -29,6 +29,8 @@ export type Table = {
   telling?: boolean;
   /** Set where the whole table is small enough to sort, so it can open with its newest rows. */
   sortable?: boolean;
+  /** Set where the rows that match a search can be sorted while someone waits. */
+  sortsFound?: boolean;
   /** The columns that lead to named things in other tables. */
   linked?: Linked;
   /** Set where the page asked for only the columns it shows, so none is dropped. */
@@ -59,6 +61,8 @@ const codeOf = (error: unknown) =>
 /** Asking again will not help, because it is the size of the values, or of the file, that stops them. */
 export const isTooLarge = (error: unknown): boolean =>
   pageTooLarge.test(codeOf(error)) || /^(file_budget|remote_budget)$/.test(codeOf(error));
+/** The site is already sorting a large table for someone else. */
+export const isBusy = (error: unknown): boolean => codeOf(error) === 'sort_busy';
 /** The reader turned the question down, so it looked at nothing and asking again will not help. */
 export const isRefused = (error: unknown): boolean =>
   /^(refused|native_scope_refused|disclosure_refused|disclosure_withheld|invalid_filter|invalid_parameters|unknown_column)$/.test(
@@ -100,8 +104,8 @@ export async function readRows(
         result.error?.message ?? result.reason ?? 'The rows were not returned.',
       );
     } catch (error) {
-      /* A search that read all it may would only read the same again for a smaller page. */
-      const spent = codeOf(error) === 'remote_budget' && request.filters !== undefined;
+      /* A search or a sort that read all it may would only read the same again for a smaller page. */
+      const spent = codeOf(error) === 'remote_budget' && Boolean(request.filters ?? request.sort);
       if (!isTooLarge(error) || spent || limit === least) throw error;
       /* The reader said how large a row is, so pages that can't fit are not asked for. */
       const row = total(bytesOf(error)?.values() ?? []);
@@ -122,7 +126,7 @@ export const beside = (names: string[], column: string) =>
  */
 async function tellingColumns(
   ask: Ask,
-  { filters: _, ...request }: ReadRequest,
+  { filters: _, sort: __, ...request }: ReadRequest,
   known: Label[],
 ): Promise<string[]> {
   const names = known.map((column) => column.name);
@@ -280,9 +284,16 @@ export async function openRows(
   }
 }
 
-export const newestFirst = (request: ReadRequest, column: string): ReadRequest => ({
+/** Dates kept as text are read as dates, because "September 9, 2025" comes after "December 20, 2026" in the alphabet. */
+export const newestFirst = (request: ReadRequest, { name, type }: RowColumn): ReadRequest => ({
   ...request,
-  sort: [{ column, direction: 'desc' }],
+  sort: [
+    {
+      column: name,
+      direction: 'desc',
+      ...(/^(date|timestamp)/i.test(type) ? {} : { as: 'date' as const }),
+    },
+  ],
 });
 
 /**
@@ -331,7 +342,7 @@ export async function openNewest(
   };
   if (!guess) return later(await plain);
 
-  const sorted = openRows(ask, newestFirst(request, guess.name), table, undefined, {
+  const sorted = openRows(ask, newestFirst(request, guess), table, undefined, {
     ...kept,
     also: guess.name,
   }).then(
@@ -353,6 +364,40 @@ export async function openNewest(
     setTimeout(() => done(undefined), wanted ? patience : usual),
   );
   return (await Promise.race([sorted, slow])) ?? later(await plain);
+}
+
+/** How long a search waits for its matches to be put in order. */
+const search = 6000;
+
+/**
+ * The rows that match a search, newest first where they have a date. The first ones found in the file can be years
+ * old, and nothing on the page would say so. When sorting fails or takes too long, the ones found first are shown.
+ */
+export async function openFound(
+  ask: Ask,
+  request: ReadRequest,
+  table: Table,
+  known: { before?: string[]; also?: string } = {},
+): Promise<Opened> {
+  const found = await openRows(ask, request, table, undefined, known);
+  const { result, asked, limit } = found;
+  if (!table.structured || !table.sortsFound || result.rows.length < 2) return found;
+  /* A reader that ran out of time once would only do so again. */
+  if (result.outcome === 'incomplete') return found;
+  const date = newestColumn(columnsIn(result, table.known), result.rows);
+  if (!date || (endOf(result) === 'whole' && !manyDays(result.rows, date.name))) return found;
+  const sorted = readRows(
+    ask,
+    { ...newestFirst(request, date), ...(asked ? { columns: asked } : {}) },
+    limit,
+  ).catch(() => undefined);
+  const slow = new Promise<undefined>((done) => setTimeout(() => done(undefined), search));
+  const newest = await Promise.race([sorted, slow]);
+  if (!newest) return { ...found, later: date };
+  const { rows } = newest.result;
+  return beginsNewest(rows, date.name) && manyDays([...rows, ...result.rows], date.name)
+    ? { ...found, ...newest, newest: date }
+    : found;
 }
 
 /**

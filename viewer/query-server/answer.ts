@@ -32,6 +32,7 @@ const exact = (value: unknown, type = ''): ExactValue =>
       : valueFrom(value, type);
 
 export async function answer({ tables, sql, limit }: Question): Promise<Answer> {
+  const asked = inner(sql);
   const instance = await DuckDBInstance.create(':memory:', {
     memory_limit: limits.engineMemory,
     threads: '2',
@@ -54,7 +55,7 @@ export async function answer({ tables, sql, limit }: Question): Promise<Answer> 
     );
   }
   for (const step of lockSql(tables)) await connection.run(step);
-  const columns = await columnsOf(connection, inner(sql));
+  const columns = await columnsOf(connection, asked);
   const rows = await rowsOf(connection, answerSql(sql, columns, limit));
   return {
     columns: columns.map(({ name }) => name),

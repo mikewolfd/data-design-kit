@@ -260,7 +260,8 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
         {late.length > 0 && (
           <p>
             Only some of the rows of {and(late.map(({ title }) => title))} were searched, because
-            part of the search did not answer. Other rows there may mention this.{' '}
+            part of the search did not answer. Other rows there may mention this.
+            <br />
             <button
               type="button"
               className="link strong"
@@ -273,7 +274,8 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
         {failed.length > 0 && (
           <p>
             We couldn’t look inside the rows of {and(failed.map(({ title }) => title))}, so a row
-            there may still mention this.{' '}
+            there may still mention this.
+            <br />
             <button
               type="button"
               className="link strong"

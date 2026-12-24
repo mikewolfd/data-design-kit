@@ -279,6 +279,15 @@ export function OpenRow({
         <div style={{ display: 'flex', gap: 8, flex: 'none' }}>
           <button
             type="button"
+            className="link"
+            style={{ marginRight: 8 }}
+            aria-label="Close, back to the table"
+            onClick={onClose}
+          >
+            Close
+          </button>
+          <button
+            type="button"
             className="step"
             onClick={() => onMove(-1)}
             disabled={at === 0}

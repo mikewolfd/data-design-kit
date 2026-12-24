@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from 'react';
 import { easyValues, rawText, type Easy } from '../../lib/screens/easy';
 import type { Named } from '../../lib/screens/named';
+import type { Order } from '../../lib/screens/sorting';
 import { blankWords, cell, holdsNumbers, type Row, type RowColumn } from '../../lib/screens/rows';
 
 type Props = {
@@ -13,6 +14,14 @@ type Props = {
   narrow?: string[];
   wide?: boolean;
   head?: (column: RowColumn) => ReactNode;
+  /** Makes each heading a button that sorts by its column, except for columns that have no order. */
+  sort?:
+    | {
+        by: Order | undefined;
+        can: (column: RowColumn) => boolean;
+        onSort: (column: RowColumn) => void;
+      }
+    | undefined;
   /** What an ID stands for, and the page that opens it. */
   named?: (row: Row, column: RowColumn) => Named | undefined;
   /** Values as they are kept. Without it they are rounded and shortened to be read at a glance. */
@@ -53,6 +62,7 @@ export function RowsTable({
   narrow,
   wide,
   head,
+  sort,
   named,
   raw,
   among = rows,
@@ -102,8 +112,26 @@ export function RowsTable({
       <thead>
         <tr>
           {columns.map((column) => (
-            <th key={column.name} scope="col" className={kind(column)}>
-              {column.label}
+            <th
+              key={column.name}
+              scope="col"
+              className={kind(column)}
+              {...(sort?.by?.column.name === column.name
+                ? { 'aria-sort': sort.by.down ? ('descending' as const) : ('ascending' as const) }
+                : {})}
+            >
+              {sort?.can(column) ? (
+                <button
+                  type="button"
+                  className="sorter"
+                  title={`Sort by ${column.label}`}
+                  onClick={() => sort.onSort(column)}
+                >
+                  {column.label}
+                </button>
+              ) : (
+                column.label
+              )}
               {head?.(column)}
             </th>
           ))}

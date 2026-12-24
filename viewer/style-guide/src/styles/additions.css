@@ -528,6 +528,8 @@
   border-collapse: collapse;
   margin-top: 6px;
   text-align: left;
+  /* A word or a number is never split to fit. A table too wide for its place scrolls instead. */
+  overflow-wrap: break-word;
 }
 .nested-table th {
   font-weight: 500;
@@ -546,6 +548,11 @@
 }
 .nested-list li {
   padding: 3px 0;
+}
+.nested-list li:has(> .nested-group) + li {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--edge);
 }
 .nested-group {
   display: block;
@@ -616,10 +623,14 @@
 }
 /* A long title keeps the bar to one line. The heading below has all of it. */
 .places-name {
-  max-width: min(46ch, 40vw);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+@media (min-width: 601px) {
+  .places-name {
+    max-width: min(46ch, 40vw);
+  }
 }
 
 .side-table td:nth-child(2),
@@ -744,7 +755,7 @@
   color: var(--ink);
 }
 .explore-ai::backdrop {
-  background: color-mix(in srgb, var(--ink) 55%, transparent);
+  background: rgb(0 0 0 / 0.6);
 }
 .explore-head {
   display: flex;

@@ -48,13 +48,19 @@ function stringFromBytes(bytes: Uint8Array) {
 
 export class ParquetWindowBudget {
   private retainedBytes = 0;
+  private letGo = 0;
 
   constructor(private readonly telemetry: { pagesScanned: number; uncompressedPageBytes?: number }) {}
 
   checkInflation(bytes: number) {
     const total = (this.telemetry.uncompressedPageBytes ?? 0) + bytes;
-    if (bytes > MAX_PAGE_BYTES || total > MAX_INFLATED_BYTES) budget('uncompressed page data');
+    if (bytes > MAX_PAGE_BYTES || total - this.letGo > MAX_INFLATED_BYTES) budget('uncompressed page data');
     return total;
+  }
+
+  /** The pages opened so far are no longer held, only the rows kept from them. */
+  releasePages() {
+    this.letGo = this.telemetry.uncompressedPageBytes ?? 0;
   }
 
   inflate(bytes: number) {

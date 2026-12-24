@@ -109,7 +109,7 @@ An assistant has no browser to work answers out in, so a small server does it: [
 - **The cost is capped by the number of machines, which is one.** It has half a processor and 4 GiB, and sleeps two minutes after the last question. If it never slept it would cost about $59 a month, $5 plan included, at the prices read on December 23, 2026. Raising `max_instances` or `instance_type` raises that.
 - **It has no public address.** The site's Worker checks the catalog, the versions and the columns, then sends it the files' addresses and the SQL. It holds no keys.
 - **Each question gets a process of its own**, one at a time, for 25 seconds and 2.5 GiB at most. Up to five may be in line, and later ones are told to try again. An answer is 100 rows and 480 KB at most.
-- **The same SQL rules apply** as in the browser: one prepared question, the named files, the columns the catalog shows. `explain` and `columnsByBinding` are refused.
+- **The same SQL rules apply** as in the browser: one prepared question, the named files, the columns the catalog shows, and nothing about the engine itself, such as its settings, secrets or lists of tables (`aboutData` in `src/lib/engine/sql.ts`). `explain` and `columnsByBinding` are refused.
 
 To run it, deploy the server first, from `query-server/`. This needs Docker, and a Cloudflare token that may edit Workers and Containers. Name the settings file, because Wrangler otherwise finds the viewer's build settings:
 
