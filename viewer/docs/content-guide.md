@@ -2,7 +2,7 @@
 
 How to write about data so that anyone can follow it and a reporter can rely on it. Use it for dataset descriptions, page text, buttons, warnings and anything that introduces DDK.
 
-The [style guide](style-guide.md) covers how pages look. The [data standard](../../docs/standards/data.md) covers what a catalog must record.
+The [style guide](style-guide.md) covers how pages look and behave. The [data standard](../../docs/standards/data.md) covers what a catalog must record.
 
 ## Write once, for two readers
 
@@ -89,7 +89,8 @@ If the dataset's `role` is `evidence`, add "This shows how other data was collec
 - **Say what a blank means.** Zero, none, not recorded and not applicable are four different answers. "Blank on 68 rows. A vote on a nomination has no bill."
 - **Name the unit.** Include the currency, the time zone and whether dollars are adjusted for inflation. If the publisher doesn't say, neither do we.
 - **Use percentage points for a change between percentages.** From 40% to 50% is up 10 points, or up 25%.
-- **Round in sentences, never in tables.** Write "about 31,000 votes" in a sentence and show 30,738 in the table.
+- **Round to be read, never to be used.** Write "about 31,000 votes" in a sentence. A dataset's own page and answers round decimals to two places. Rows, downloads and anything someone copies keep the exact value. The style guide says [which page shows what](style-guide.md#tables-and-values).
+- **Say what a count could be mistaken for.** "Comment records posted, not comments received." If the publisher doesn't explain a count, say that.
 - **Use figures and full dates.** "4 columns", "December 18, 2026".
 
 ## Choose the everyday word
@@ -106,6 +107,9 @@ If the dataset's `role` is `evidence`, add "This shows how other data was collec
 | description, column list | metadata, schema | It says what you will see |
 | this site | portal, viewer, platform | It is a website |
 | not stated | none, N/A, unknown | Silence is not a no |
+| linking table | junction table, bridge, crosswalk | Then say what it links: "Each row only says that one thing goes with another" |
+| long codes | hashes, digests, UUIDs | It says why they are out of the way |
+| your own AI assistant | our AI, the copilot | This site has no AI of its own. Name a brand only when a step works in that one alone |
 
 Keep a specialist term when readers will meet it elsewhere, and explain it where it first appears. "Cloture motion, a vote to end debate." "Docket, the folder an agency opens for a new rule or other action." Exact column names, ID numbers and file fingerprints stay on the page, one step below the plain words.
 
@@ -118,6 +122,18 @@ Keep a specialist term when readers will meet it elsewhere, and explain it where
 - **Say "we" for what this site did,** such as "We couldn't finish looking". Name the publisher for what they did.
 - **Don't say "nobody" or "never" unless you checked everybody.** Write "No publisher here lists a link", not "Nobody has linked this".
 - **Be calm.** No jokes, hype or blame, and no apology in place of an answer.
+
+### Words for things people do here
+
+| Where | Write | Because |
+| --- | --- | --- |
+| An ID that leads to a named thing | The name first, then the ID beneath | "S389" means nothing to most readers, but a reporter may need to quote it |
+| A shared thing on Connections | Its everyday name alone: "State", "Bill" | A line borrowed from one table is wrong for all the others |
+| Where a link leads | What the rows share, in words: "same bill" | Column names say how it is stored |
+| The order of the rows | "Newest first, by vote date" | People assume an order when none is stated |
+| Something too large to do | What to do instead: "Look up a value first, then sort the rows that match" | A limit alone is a dead end |
+| A search with a near miss | "None has every word you typed. These have some of them" | A close match must not pass for an exact one |
+| The AI button | "Explore with AI", then what it does: "Copies a prompt" | It opens nothing and sends nothing, so say what happens |
 
 When something goes wrong, say what happened, what it means for the reader's question, and what to do next.
 
@@ -142,6 +158,7 @@ An audit on December 23, 2026 found 90 lines to change on the nine pages, and 23
 | Dataset, date | Updated December 1, 2026 | Published December 1, 2026 | Three different dates shared one label |
 | Rows, count | The whole table has 30,738 rows. The rest are not counted here. | These counts cover only the rows opened here. The whole table has 30,738. | The reader had to work out what the counts covered |
 | Connections | 2 datasets carry a program code | 2 datasets include a program code | Datasets don't carry things |
+| Connections, shared things | State. Changes to Denali Commission awards | State | The second line came from one of the 26 tables that use the list |
 | Connections, none | Nobody has written down a link from this data to any other. That does not mean none exists. | No publisher here lists a link to this dataset. There may be links they haven't listed. | We can't speak for everybody |
 | Changes | Four columns left, two arrived | Four columns removed, two added | "Four columns left" can mean four remain |
 | Sources, inputs | Used to build this dataset | Listed as an input to the group of datasets this one belongs to. It may not have been used for this one. | The catalog often lists inputs for the whole group |
@@ -153,7 +170,8 @@ An audit on December 23, 2026 found 90 lines to change on the nine pages, and 23
 1. **The code mixed different facts before anyone wrote a sentence.** Two check results, or three dates, became one value, and no wording could tell them apart. Keep them apart in the code and write a sentence for each.
 2. **The site spoke about the data when it only knew about its own reading.** Say what this site checked, not what must be true.
 3. **Words from the code reached the page.** Layout, carry, join and row meaning are names for programmers.
-4. **The same line lived in the viewer and in the style guide.** Both copies had to be found. Change both.
+4. **A line about one thing was shown for a group.** The words were true of one table and wrong for the rest.
+5. **The same line lived in the viewer and in the style guide.** Both copies had to be found. Change both.
 
 ### Keep it fixed
 
@@ -162,6 +180,8 @@ The [content inventory](content-inventory.md) lists every line on the pages. Whe
 ## Introduce DDK
 
 The site is the **DDK Data Warehouse**, by TealWolf Consulting. Use the full name once, then "DDK" or "this site".
+
+The name, and leading with tables instead of how the site is built, were decided by the product's owner. The exact headline is a working choice.
 
 **First, say what the visitor can do:** open any table in the warehouse, make sense of it, and see which other tables it connects to, by yourself or with an AI assistant. The front page opens with this, then shows one real table doing it.
 
@@ -197,6 +217,8 @@ Fix the wording where the publisher keeps it, then regenerate the catalog. Never
 | --- | --- |
 | What it is | Dataset `title` and `description` |
 | What one row is | `rowMeaning` |
+| What a shared thing is called | The name of the `concept`, in everyday words |
+| That a table only links others | The tag `kind:linking` on the dataset. Its title still says what it links |
 | What a column holds | Column `businessName` and `description`, with units and codes |
 | What a count counts | The first sentence of the column's `description`. The site shows it beside the number, in answers and in the text for AI assistants. Say what is counted and what a reader could mistake it for: "Comment records posted on Regulations.gov, not comments received." |
 | What it covers and leaves out | `coverage` in the [publisher extension](publisher-extension.md) |
@@ -209,6 +231,7 @@ Fix the wording where the publisher keeps it, then regenerate the catalog. Never
 
 Five of these are the facts every table is judged by: where it came from, when it was updated, what it covers, what it leaves out and the terms of use. The site works them out once, in `src/lib/screens/facts.ts`. The dataset page, Sources, copied code and the text for AI assistants show that one answer, and the credit line uses its source and date. A blank one is shown as blank. The site never takes a fact out of a description, so a source named only in a sentence still counts as not named.
 
+- **Don't publish a stored name as a title.** "Dim state" is a table name. "U.S. states and territories" tells people what it holds. The same goes for the titles of questions.
 - **Don't guess a fact to finish a sentence.** `amount_cents` doesn't tell you the currency, or whether tax is included. `current` in a name doesn't mean a dataset is the one to use. Ask the publisher.
 - **Don't count people when you have appearances.** Ten rows for witnesses may be one witness ten times.
 - **Keep check results exact.** Passed and failed apply only to the check named. `not_run` means it wasn't run. `unknown` means the result isn't known. A matching fingerprint shows that two files are identical, not that the facts in them are true.

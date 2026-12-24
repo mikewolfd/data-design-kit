@@ -2,13 +2,13 @@
 
 How DDK organizes publishers, datasets, tables, columns and sources, and how it shows the ways they connect. It is for anyone who adds a page, a link or a new kind of thing to the viewer, or who decides how a catalog is divided.
 
-The [specification](../specification.md) defines the records. The [viewer design](../../viewer/docs/design.md) describes the viewer as built. The [style guide](../../viewer/docs/style-guide.md) owns how a page looks and lists its states. The [content guide](../../viewer/docs/content-guide.md) owns the words. The [data standard](data.md) says what a catalog must record.
+The [specification](../specification.md) defines the records. The [viewer design](../../viewer/docs/design.md) describes the viewer as built. The [style guide](../../viewer/docs/style-guide.md) owns how a page looks and behaves, and lists its states. The [content guide](../../viewer/docs/content-guide.md) owns the words. The [data standard](data.md) says what a catalog must record.
 
 **Must** is required. **Should** is the default; say why in the pull request when you do otherwise. Rules marked **new** start with this page.
 
 ## What DDK covers
 
-DDK answers questions about data: what exists, what a row means, where it came from, what it connects to and whether it can be trusted. It stops there. A page about one bill, one person or one agency belongs to spicydashboard, which also owns analytics, insights and ranked search across records. DDK search may look inside rows to show which data mentions something. It says which rows it did not search, and it never ranks or sums up what it finds. DDK may link to spicydashboard when the operator supplies an address.
+DDK is where people open any table in the warehouse and see how it connects to others. It answers questions about data: what exists, what a row means, where it came from, what it connects to and whether it can be trusted. It stops there. A page about one bill, one person or one agency belongs to spicydashboard, which also owns analytics, insights and ranked search across records. DDK search may look inside rows to show which data mentions something. It says which rows it did not search, and it never ranks or sums up what it finds. DDK may link to spicydashboard when the operator supplies an address.
 
 ## The things and where they sit
 
@@ -68,7 +68,7 @@ Each thing has one parent and one home. Everything else links to that home.
 
 | ID | Rule |
 | --- | --- |
-| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. A question (`q`, `with.…`, and `sql` with each added `table`), a value looked up in a table (`find`, `is`, and `as` where the rows hold another kind of value than the catalog says) and a followed row (`row`, `then`) are in it too. |
+| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. A question (`q`, `with.…`, and `sql` with each added `table`), a value looked up in a table (`find`, with `is` for the whole value or `has` for part of it, and `as` where the rows hold another kind of value than the catalog says), the order of its rows (`sort`, `order`), words to open a long text at (`mark`) and a followed row (`row`, `then`) are in it too. |
 | I15 | A link to a version that is gone must say so. Never show a different version silently. |
 | I16 | A published address must keep working. When a page moves, redirect the old address and keep its choices. |
 
