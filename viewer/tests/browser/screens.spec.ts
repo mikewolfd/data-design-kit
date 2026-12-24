@@ -1130,6 +1130,9 @@ test('a typed value is looked up in the whole table, and the address keeps it', 
   const find = page.getByRole('form', { name: 'Look up one value' });
   await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
   await expect(find.getByRole('textbox')).not.toHaveValue('');
+  const how = find.getByRole('combobox', { name: 'How to match' });
+  await expect(how).toHaveValue('contains');
+  await how.selectOption('is exactly');
   await find.getByRole('textbox').fill('');
   await find.getByRole('button', { name: 'Find these rows' }).click();
   await expect(find.getByRole('alert')).toHaveText('Type the value to look for.');
@@ -1143,6 +1146,38 @@ test('a typed value is looked up in the whole table, and the address keeps it', 
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
   await expect(page).not.toHaveURL(/find=/);
+});
+
+test('part of a value is looked up, said and linked as such, and offered when a whole one isn’t found', async ({
+  page,
+}) => {
+  const asked: Record<string, any>[] = [];
+  await answers(page, (body) => {
+    asked.push(body);
+    const [filter] = body.filters ?? [];
+    if (!filter) return { continuation: 'more', hasMore: true, nextCursor: 'next' };
+    return filter.op === 'eq' || filter.value === 'nowhere'
+      ? { rows: [], columns: [], returned: 0, total: 0, continuation: 'complete' }
+      : { continuation: 'complete' };
+  });
+  await page.goto(`/table?${observations}&find=state&is=pen`);
+  await expect(page.getByText('No row in the whole table matches')).toBeVisible();
+  expect(asked.at(-1)!.filters).toEqual([{ column: 'state', op: 'eq', value: 'pen' }]);
+  const find = page.getByRole('form', { name: 'Look up one value' });
+  await expect(find.getByRole('textbox')).toHaveValue('pen');
+  await page.getByRole('button', { name: 'Look for “pen” anywhere in State' }).click();
+  await expect(page.getByText('Where State contains “pen”')).toBeVisible();
+  expect(asked.at(-1)!.filters).toEqual([{ column: 'state', op: 'contains', value: 'pen' }]);
+  await expect(page).toHaveURL(/find=state&has=pen/);
+  await expect(page).toHaveTitle(/where State contains “pen”/);
+  await page.reload();
+  await expect(page.getByText('Where State contains “pen”')).toBeVisible();
+  expect(asked.at(-1)!.filters[0].op).toBe('contains');
+  await page.goto(`/table?${observations}&find=state&has=nowhere`);
+  await expect(page.getByText('Capital letters don’t count here')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Look for/ })).toHaveCount(0);
+  await page.goto(`/table?${observations}&find=state&has=p`);
+  await expect(page.getByText('Type at least two letters.')).toBeVisible();
 });
 
 test('no match, not finished and not possible are three different answers', async ({ page }) => {
@@ -1194,7 +1229,7 @@ test('the keyboard keeps its place while a value is looked up', async ({ page })
     await route.fallback();
   });
   for (const [next, says] of [
-    [{ continuation: 'complete' }, 'Where State is exactly'],
+    [{ continuation: 'complete' }, 'Where State contains'],
     [
       { status: 'refused', reason: 'No.', rows: [], returned: 0 },
       'This catalog can’t look that up',

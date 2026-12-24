@@ -9,7 +9,7 @@ import {
   validNumber,
 } from '../domain/exact';
 import { dateText, exactDateDays, parseIsoDateDays, timestampTick } from '../domain/temporal';
-import { textOrder, type SortAs } from '../domain/order';
+import { textContains, textOrder, type SortAs } from '../domain/order';
 import type { FieldPath } from '../domain/types';
 import {
   parquetMetadata,
@@ -53,7 +53,7 @@ function readUint32LE(buf: Uint8Array, offset: number): number {
 
 export interface RemoteFilterSpec {
   column: string;
-  op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in';
+  op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains';
   value: unknown;
 }
 
@@ -618,6 +618,11 @@ function compareValues(
   return sa < sb ? -1 : sa > sb ? 1 : 0;
 }
 
+/** Whether a column holds text, by what its file says. A partition label has no node and is always text. */
+export const isTextColumn = ({ children, element: el }: SchemaTree): boolean =>
+  children.length === 0 && el.type === 'BYTE_ARRAY' &&
+  (el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM');
+
 export function scalarMatchesFilter(
   node: SchemaTree | undefined,
   comp: ComparableValue,
@@ -630,6 +635,7 @@ export function scalarMatchesFilter(
       return comp === null ? target === null : target !== null && compareValues(comp, target) === 0;
     });
   }
+  if (filter.op === 'contains') return typeof comp === 'string' && textContains(comp, filter.value);
   const target = parseFilterComparable(node, filter.value);
   if (comp === null) {
     if (filter.op === 'eq') return target === null;
@@ -837,7 +843,8 @@ export function buildHyparquetFilter(
   const clauses: ParquetQueryFilter[] = [];
   for (const f of filters) {
     const node = colByName.get(f.column);
-    if (!node) continue;
+    // Bounds and Bloom filters say nothing about the middle of a text.
+    if (!node || f.op === 'contains') continue;
     if (f.op === 'in') {
       if (!Array.isArray(f.value) || f.value.length === 0) continue;
       const converted = f.value.map((item) => toHyparquetPushdownValue(node, item));
@@ -1668,14 +1675,19 @@ export function ambiguousRead(columns: string[], totalMatched: number, telemetry
   };
 }
 
+const looksInside = (filters?: readonly RemoteFilterSpec[]): boolean =>
+  Boolean(filters?.some(({ op }) => op === 'contains'));
+
 export function readBudget(options: RemoteReadOptions): { maxReq: number; maxBytes: number } {
   const wholeSort = Boolean(options.sort?.length) && !options.filters?.length;
   const plainSlice = !options.filters?.length && !options.sort?.length;
+  /* A search for part of a text reads all of its column, as a sort does. */
+  const inside = looksInside(options.filters);
   return {
     // Cloudflare allows a paid Worker 10,000 requests for each one it answers.
-    maxReq: options.maxRequests ?? (plainSlice || options.sort?.length || options.pointLookup ? 512 : 256),
+    maxReq: options.maxRequests ?? (plainSlice || inside || options.sort?.length || options.pointLookup ? 512 : 256),
     maxBytes: options.maxBytesFetched ??
-      (options.pointLookup ? 48 : wholeSort ? 96 : 32) * 1024 * 1024,
+      (options.pointLookup ? 48 : wholeSort || inside ? 96 : 32) * 1024 * 1024,
   };
 }
 
@@ -1743,6 +1755,8 @@ const KEYS_FIRST_FILES = 64;
 /** The most of one column that is read to sort a whole table, in all and for one row group. */
 const SORT_COLUMN_BYTES = 40 * 1024 * 1024;
 const SORT_GROUP_BYTES = 12 * 1024 * 1024;
+/** The most text of one row group that is unpacked to look inside it, and of all the groups looked at together. */
+const INSIDE_GROUP_TEXT = 32 * 1024 * 1024;
 /** What may be read to fill in the other columns of a sorted page. Past it, the page has fewer rows. */
 const FILL_BYTES = 40 * 1024 * 1024;
 /**
@@ -1994,6 +2008,11 @@ export function shardColumns(
   for (const s of sort) {
     if (!hasColumn(s.column)) fail('unknown_column', `Unknown sort column ${s.column}.`, 400);
   }
+  for (const { column, op } of filters) {
+    const node = colByName.get(column);
+    if (op === 'contains' && node && !isTextColumn(node))
+      fail('invalid_filter', `${column} does not hold text, so no part of a value can be looked up in it.`, 400);
+  }
   for (const { column } of [...filters, ...sort]) {
     const node = colByName.get(column);
     const kind = node ? parquetColumnKind(node) : 'scalar'; // Catalog partition values are strings.
@@ -2115,6 +2134,18 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   let sortBytes = 0;
   let sortRowsSeen = 0;
   let sortFileBytes = 0;
+  /** Turn down a column with too much text to look inside, before any more of it is read. */
+  let insideBytes = 0;
+  const admitInside = (metadata: FileMetaData, columns: ReadonlySet<string>) => {
+    for (const { columns: chunks } of metadata.row_groups)
+      for (const { meta_data: meta } of chunks) {
+        if (!meta || !columns.has(meta.path_in_schema[0]!)) continue;
+        const size = Number(meta.total_compressed_size);
+        insideBytes += size;
+        if (insideBytes > SORT_COLUMN_BYTES || size > SORT_GROUP_BYTES || Number(meta.total_uncompressed_size) > INSIDE_GROUP_TEXT)
+          fail('remote_budget', `${meta.path_in_schema[0]} holds too much text to look for part of a value in all of it.`, 413);
+      }
+  };
   let ownSort: typeof largeSort;
   const admitSort = (metadata: FileMetaData, column: string) => {
     for (const group of metadata.row_groups) {
@@ -2313,6 +2344,11 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const pushdownFilter = buildHyparquetFilter(filters, colByName);
       const asyncBuf = session.asAsyncBuffer();
 
+      const insideCols = new Set(filters.filter(({ op }) => op === 'contains').map(({ column }) => column));
+      if (insideCols.size) admitInside(metadata, insideCols);
+      const insideText = ({ columns }: FileMetaData['row_groups'][number]) => columns.reduce((sum, { meta_data: meta }) =>
+        sum + (meta && insideCols.has(meta.path_in_schema[0]!) ? Number(meta.total_uncompressed_size) : 0), 0);
+
       if (lateMaterialize) {
         type CandidateRg = {
           rg: FileMetaData['row_groups'][number];
@@ -2347,7 +2383,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         const readWhole = foundBytes.reduce((sum, size) => sum + size, 0) <= maxBytes / 2;
         let foundReady = 0;
         // One plain filter column is checked a page of values at a time, without making an object of every row.
-        const filterNode = keysFirst && physicalFilterCols.length === 1 && filters.every((f) => colByName.has(f.column))
+        const filterNode = (keysFirst || insideCols.size > 0) && physicalFilterCols.length === 1 && filters.every((f) => colByName.has(f.column))
           ? colByName.get(physicalFilterCols[0]!) : undefined;
         const oneFilterNode =
           filterNode?.children.length === 0 && filterNode.element.repetition_type !== 'REPEATED' ? filterNode : undefined;
@@ -2358,7 +2394,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           if (ok === undefined) {
             const { comp } = toExactAndComparable(raw, oneFilterNode);
             ok = filters.every((f) => scalarMatchesFilter(oneFilterNode, comp, f));
-            if (typeof raw === 'string' && textsChecked.size < 20_000) textsChecked.set(raw, ok);
+            if (typeof raw === 'string' && raw.length <= 200 && textsChecked.size < 20_000) textsChecked.set(raw, ok);
           }
           return ok;
         };
@@ -2384,6 +2420,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             );
           }
           let batch = candidates.slice(candIdx, Math.min(candIdx + batchSize, keysFirst ? foundReady : Infinity));
+          if (insideCols.size) {
+            // Text unpacks to many times its size, so groups full of it are not all unpacked at once.
+            let text = 0;
+            const most = batch.findIndex(({ rg }, at) => (text += insideText(rg)) > INSIDE_GROUP_TEXT && at > 0);
+            if (most > 0) batch = batch.slice(0, most);
+          }
           candIdx += batch.length;
           batchIdx++;
 
