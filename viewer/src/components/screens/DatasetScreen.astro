@@ -98,7 +98,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
 
   <section class="wrap section" id="columns">
     {columns.length > 0 && <div class="head"><h2>What each column holds</h2></div>}
-    {columns.length > 0 && <ColumnFinder client:visible columns={columns} partial={view.partial} />}
+    {columns.length > 0 && <ColumnFinder client:visible={{ rootMargin: '600px' }} columns={columns} partial={view.partial} />}
     {view.madeFrom && <p class="quiet" style="margin-top:24px">The publisher gave no title. This one comes from its name, <code>{view.madeFrom}</code>.</p>}
     {view.otherNames.length > 0 && <p class="quiet" style="margin-top:12px">{view.otherNames.join('. ')}.</p>}
   </section>
