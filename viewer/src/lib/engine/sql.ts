@@ -1,5 +1,6 @@
 /** What the engine in the reader's browser is told to run, and how its answer is read. No browser needed. */
 import { canonicalNumber, isExactNumber, nonFinite } from '../../domain/exact';
+import type { SortAs } from '../../domain/order';
 import type { ExactObject, ExactValue } from '../../domain/types';
 
 /** One table a question reads, and the files its rows are in. */
@@ -72,8 +73,34 @@ export function answerSql(sql: string, columns: Typed[], limit: number): string 
   return `SELECT ${shown.join(', ')} FROM (SELECT * FROM ${inner(sql)} LIMIT ${limit + 1})`;
 }
 
-/** The SQL behind a whole table, or the part of it that matches what the reader chose. */
-export function rowsSql(table: string, filters: { column: string; value: ExactValue }[]): string {
+const days = ['%d-%b-%Y', '%d %b %Y', '%d %B %Y', '%b %d, %Y', '%B %d, %Y', '%b %d %Y', '%B %d %Y'];
+const clocks = ['', ', %I:%M %p', ' %I:%M %p', ', %H:%M', ' %H:%M', ' %H:%M:%S'];
+/** What to sort a column by, whether the file keeps its values as text or not. Blanks come last, as on the page. */
+function orderSql({ column, direction, as }: SheetOrder): string {
+  const text = `trim(CAST(${named(column)} AS VARCHAR))`;
+  const formats = ['%Y-%m', ...days.flatMap((day) => clocks.map((clock) => `${day}${clock}`))];
+  const keys = {
+    words: [`nullif(lower(${text}), '')`],
+    /* Long record numbers that share their first digits are told apart by the value itself. */
+    number: [
+      `TRY_CAST(regexp_replace(regexp_replace(${text}, '^\\((.*)\\)$', '-\\1'), '[$€£,%\\s]', '', 'g') AS DOUBLE)`,
+      named(column),
+    ],
+    date: [
+      `coalesce(TRY_CAST(${text} AS TIMESTAMP), try_strptime(regexp_replace(${text}, '\\s+', ' ', 'g'), [${formats.map(quoted).join(', ')}]))`,
+    ],
+  };
+  const by = as ? keys[as] : [named(column)];
+  return by.map((key) => `${key} ${direction === 'desc' ? 'DESC' : 'ASC'} NULLS LAST`).join(', ');
+}
+export type SheetOrder = { column: string; direction: 'asc' | 'desc'; as?: SortAs };
+
+/** The SQL behind a whole table, or the part of it that matches what the reader chose, in the order they chose. */
+export function rowsSql(
+  table: string,
+  filters: { column: string; value: ExactValue }[],
+  order?: SheetOrder,
+): string {
   const said = (value: ExactValue) => {
     if (typeof value === 'boolean') return String(value);
     if (isExactNumber(value)) return canonicalNumber(value.$number);
@@ -82,7 +109,7 @@ export function rowsSql(table: string, filters: { column: string; value: ExactVa
     throw new Error('This filter can’t be asked of a whole table.');
   };
   const where = filters.map(({ column, value }) => `${named(column)} = ${said(value)}`);
-  return `SELECT * FROM ${named(table)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`;
+  return `SELECT * FROM ${named(table)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order ? ` ORDER BY ${orderSql(order)}` : ''}`;
 }
 
 const zoned = /^TIMESTAMP WITH TIME ZONE$/;

@@ -1,0 +1,307 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, open, rm, stat } from 'node:fs/promises';
+import http from 'node:http';
+import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import * as duck from '@duckdb/duckdb-wasm/blocking';
+import { textNumber, textOrder } from '../../src/domain/order';
+import { rowsSql } from '../../src/lib/engine/sql';
+import { cell, type Row } from '../../src/lib/screens/rows';
+import {
+  kindOfOrder,
+  nextOrder,
+  orderAsked,
+  orderWords,
+  sortedRows,
+  sortKey,
+  writeOrder,
+  type Order,
+} from '../../src/lib/screens/sorting';
+import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
+
+const column = (name: string, type = '') => ({ name, label: name, type });
+const n = (value: number) => ({ $number: String(value) });
+
+test('numbers kept as text are read the way people write them', () => {
+  for (const [text, value] of [
+    ['1,234.50', 1234.5],
+    [' $5 ', 5],
+    ['-$5', -5],
+    ['$-5', -5],
+    ['(200)', -200],
+    ['12.5%', 12.5],
+    ['.5', 0.5],
+    ['1e3', 1000],
+    ['00042', 42],
+    ['4032020201182345678', 4032020201182345678n],
+  ] as const)
+    assert.equal(textNumber(text), value, text);
+  for (const text of ['', '1,23', '12 Main St', '3/4/2026', '1-2', '--5', 'N/A', '$'])
+    assert.equal(textNumber(text), undefined, text);
+  assert.equal(textOrder('  Zebra ', 'words'), 'zebra');
+  assert.equal(textOrder('  ', 'words'), null);
+  assert.equal(textOrder('soon', 'date'), null);
+});
+
+test('a column is sorted by what its values are, whatever type the file gives them', () => {
+  const kind = (...values: unknown[]) =>
+    kindOfOrder(values.map((v) => ({ v })) as unknown as Row[], 'v');
+  assert.equal(kind('21-Dec-2026', 'September 30, 2026,  09:29 PM', null), 'date');
+  assert.equal(kind({ type: 'date', days: n(20000) }), 'date');
+  assert.equal(kind('1,200', '35', ''), 'number');
+  assert.equal(kind(n(3), null), 'number');
+  assert.equal(kind(true, false), 'answer');
+  assert.equal(kind('Ohio', '12'), 'words');
+  assert.equal(kind(null), 'words');
+  assert.equal(kind(['a']), undefined, 'a list has no order');
+  assert.equal(kind({ type: 'binary', encoding: 'base64', value: 'AA==' }), undefined);
+});
+
+test('a heading goes through both orders and back, starting with the more useful one', () => {
+  const steps = (kind: Order['kind']) => {
+    const one = nextOrder(column('v'), kind, undefined);
+    const two = nextOrder(column('v'), kind, one);
+    return [orderWords(one!), orderWords(two!), nextOrder(column('v'), kind, two)];
+  };
+  assert.deepEqual(steps('words'), ['v, A to Z', 'v, Z to A', undefined]);
+  assert.deepEqual(steps('number'), ['v, highest first', 'v, lowest first', undefined]);
+  assert.deepEqual(steps('date'), ['v, newest first', 'v, oldest first', undefined]);
+  const other = nextOrder(column('w'), 'words', {
+    column: column('v'),
+    kind: 'words',
+    down: false,
+  });
+  assert.equal(other?.column.name, 'w');
+});
+
+test('an address keeps the order, and one that makes no sense is left out', () => {
+  const order: Order = { column: column('amount'), kind: 'number', down: true };
+  const address = new URL('https://example.org/table?catalog=a');
+  writeOrder(address, order);
+  assert.equal(address.search, '?catalog=a&sort=amount&order=highest');
+  assert.deepEqual(orderAsked(address.search, column), order);
+  assert.equal(orderAsked('?sort=amount&order=sideways', column), undefined);
+  assert.equal(orderAsked('?order=highest', column), undefined);
+  writeOrder(address, undefined);
+  assert.equal(address.search, '?catalog=a');
+});
+
+function python(): string {
+  for (const bin of [
+    process.env.DDK_TEST_PYTHON,
+    resolve(process.cwd(), '../.venv/bin/python'),
+    'python3',
+  ]) {
+    if (!bin) continue;
+    try {
+      execFileSync(bin, ['-c', 'import pyarrow.parquet'], { stdio: 'ignore' });
+      return bin;
+    } catch {}
+  }
+  throw new Error(
+    'A Python interpreter with pyarrow installed (DDK_TEST_PYTHON or python3) is required.',
+  );
+}
+
+/** Makes a Parquet file with a script, and answers questions about it from a local server. */
+async function withFile(
+  script: string,
+  use: (
+    read: (
+      rest: { limit: number } & Partial<Parameters<typeof queryRemoteParquetShards>[0]>,
+    ) => ReturnType<typeof queryRemoteParquetShards>,
+  ) => Promise<void>,
+  input = '',
+) {
+  const root = await mkdtemp(join(tmpdir(), 'ddk-sorting-'));
+  const path = join(root, 'a.parquet');
+  execFileSync(python(), ['-c', script, path], { input, stdio: 'pipe' });
+  const { size } = await stat(path);
+  const file = await open(path);
+  const server = http.createServer(async (req, res) => {
+    if (req.method === 'HEAD') {
+      res.writeHead(200, { 'Content-Length': size, 'Accept-Ranges': 'bytes' }).end();
+      return;
+    }
+    const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range!)!.map(Number);
+    const part = Buffer.alloc(Math.min(to!, size - 1) - from! + 1);
+    await file.read(part, 0, part.length, from);
+    res
+      .writeHead(206, {
+        'Content-Range': `bytes ${from}-${from! + part.length - 1}/${size}`,
+        'Content-Length': part.length,
+      })
+      .end(part);
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  try {
+    await use((rest) =>
+      queryRemoteParquetShards({
+        shards: [{ url: `http://127.0.0.1:${port}/a.parquet`, byteSize: size }],
+        deadline: Date.now() + 20_000,
+        allowInsecureHttp: true,
+        ...rest,
+      }),
+    );
+  } finally {
+    server.closeAllConnections();
+    await new Promise((done) => server.close(done));
+    await file.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+test('the page, the reader and the download put a column in the same order', async () => {
+  const months = ['January', 'February', 'March', 'September', 'December'];
+  const rows = Array.from({ length: 300 }, (_, i) => {
+    const day = ((i * 13) % 28) + 1;
+    const month = months[(i * 7) % 5]!;
+    return {
+      id: String(i),
+      paid: [
+        null,
+        'unknown',
+        '',
+        `(${i})`,
+        `$${(i * 7919).toLocaleString('en-US')}.25`,
+        `${i}%`,
+        `40320202011823456${i}`,
+      ][i % 7]!,
+      who: ['alder', ' Birch', 'CEDAR', '', 'dogwood', null][(i * 5) % 6]!,
+      day: [
+        `${day}-${month.slice(0, 3)}-2026`,
+        `${month} ${day}, 2025,  0${(i % 9) + 1}:29 PM`,
+        `2024-02-${String(day).padStart(2, '0')}`,
+        'not yet',
+        null,
+      ][i % 5]!,
+    };
+  });
+  const require = createRequire(import.meta.url);
+  const db = await duck.createDuckDB(
+    {
+      base: {
+        mainWorker: require.resolve('@duckdb/duckdb-wasm/dist/duckdb-node-base.worker.cjs'),
+        mainModule: require.resolve('@duckdb/duckdb-wasm/dist/duckdb-base.wasm'),
+      },
+    },
+    new duck.VoidLogger(),
+    duck.NODE_RUNTIME,
+  );
+  await db.instantiate();
+  const engine = db.connect();
+  const text = (value: string | null) =>
+    value === null ? 'NULL' : `'${value.replaceAll("'", "''")}'`;
+  engine.query(
+    `CREATE TABLE rows AS SELECT * FROM (VALUES ${rows
+      .map((row) => `(${Object.values(row).map(text).join(', ')})`)
+      .join(', ')}) t(id, paid, who, day)`,
+  );
+  await withFile(
+    'import json, sys, pyarrow as pa, pyarrow.parquet as pq\npq.write_table(pa.Table.from_pylist(json.load(sys.stdin)), sys.argv[1], row_group_size=70)',
+    async (read) => {
+      for (const [name, kind] of [
+        ['paid', 'number'],
+        ['who', 'words'],
+        ['day', 'date'],
+      ] as const)
+        for (const down of [false, true]) {
+          const order: Order = { column: column(name), kind, down };
+          const key = (row: Row) => {
+            const value = cell(row, name) as string | null;
+            return value === null ? null : textOrder(value, kind);
+          };
+          const page = sortedRows(rows as unknown as Row[], order);
+          const out = await read({ limit: 100, offset: 0, sort: [sortKey(order)] });
+          assert.deepEqual(
+            out.rows.map((row) => row.id),
+            page.slice(0, 100).map((row) => row.id),
+            `${name}, the reader`,
+          );
+          const answer = engine.query(rowsSql('rows', [], sortKey(order))).toArray();
+          /* Equal values may come in any order in a download, so their values are compared and not their rows. */
+          assert.deepEqual(
+            answer.map((row) => key(row.toJSON() as Row)),
+            page.map(key),
+            `${name}, the download`,
+          );
+          const keys = page.map(key);
+          const blank = keys.indexOf(null);
+          assert.ok(
+            blank > 0 && keys.slice(blank).every((item) => item === null),
+            'blanks come last',
+          );
+        }
+    },
+    JSON.stringify(rows),
+  );
+  engine.close();
+});
+
+test('a row group larger than is held at once is sorted whole, and every row is counted once', async () => {
+  const rows = 600_000;
+  const value = (i: number) => (i * 7919) % 600_011;
+  await withFile(
+    `
+import sys, pyarrow as pa, pyarrow.parquet as pq
+pq.write_table(pa.table({"v": pa.array([(i * 7919) % 600011 for i in range(${rows})], pa.int64()), "id": pa.array(range(${rows}), pa.int64())}), sys.argv[1], row_group_size=${rows})
+`,
+    async (read) => {
+      const expected = Array.from({ length: rows }, (_, i) => i).sort(
+        (a, b) => value(b) - value(a),
+      );
+      const out = await read({ limit: 50, sort: [{ column: 'v', direction: 'desc' }] });
+      assert.deepEqual(
+        out.rows.map((row) => row.id),
+        expected.slice(0, 50).map(n),
+      );
+      assert.equal(out.totalMatched, rows);
+      /* One large sort at a time: the second is turned down at once, and the next one after it runs. */
+      const sort = [{ column: 'v', direction: 'desc' as const }];
+      const [first, second] = await Promise.allSettled([
+        read({ limit: 5, sort }),
+        read({ limit: 5, sort }),
+      ]);
+      const [ran, refused] = first.status === 'fulfilled' ? [first, second] : [second, first];
+      assert.equal(ran.status === 'fulfilled' && ran.value.rows.length, 5);
+      assert.equal(refused.status === 'rejected' && refused.reason.code, 'sort_busy');
+      assert.equal((await read({ limit: 5, sort })).rows.length, 5);
+    },
+  );
+});
+
+test('a page of large rows from all over a file stops early, and the next page goes on from there', async () => {
+  await withFile(
+    `
+import sys, os, pyarrow as pa, pyarrow.parquet as pq
+pq.write_table(pa.table({"v": [(i * 5) % 64 for i in range(64)], "note": [os.urandom(600000).hex() for _ in range(64)]}), sys.argv[1], row_group_size=8, compression="NONE", use_dictionary=False)
+`,
+    async (read) => {
+      const seen: unknown[] = [];
+      const first = await read({ limit: 16, sort: [{ column: 'v', direction: 'asc' }] });
+      assert.ok(first.rows.length > 0 && first.rows.length < 16, `${first.rows.length} rows`);
+      assert.equal(first.hasMore, true);
+      assert.equal(first.nextOffset, first.rows.length);
+      seen.push(...first.rows.map((row) => row.v));
+      const second = await read({
+        limit: 16,
+        offset: first.nextOffset!,
+        sort: [{ column: 'v', direction: 'asc' }],
+      });
+      seen.push(...second.rows.map((row) => row.v));
+      assert.deepEqual(
+        seen,
+        seen.map((_, at) => n(at)),
+      );
+      /* The column itself is too large to sort by, and that is known before any of it is read. */
+      const refused = await read({ limit: 16, sort: [{ column: 'note', direction: 'asc' }] });
+      assert.equal(refused.errorCode, 'remote_budget');
+      assert.ok(refused.telemetry.bytesFetched < 200_000);
+    },
+  );
+});
