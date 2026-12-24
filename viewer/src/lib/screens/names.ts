@@ -8,7 +8,13 @@ import {
 } from '../../../style-guide/src/data/words';
 import type { CatalogDataset, CatalogField, CatalogSnapshot } from '../../domain/types';
 
-export { columnWords, count, firstSentence, typeWords } from '../../../style-guide/src/data/words';
+export {
+  columnWords,
+  count,
+  firstSentence,
+  lower,
+  typeWords,
+} from '../../../style-guide/src/data/words';
 
 export type PlainTitle = {
   title: string;

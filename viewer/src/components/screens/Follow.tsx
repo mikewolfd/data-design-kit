@@ -13,7 +13,7 @@ import {
   type Stop,
 } from '../../lib/screens/follow';
 import { datasetHref, screenHref } from '../../lib/screens/links';
-import { columnWords, count } from '../../lib/screens/names';
+import { columnWords, count, lower } from '../../lib/screens/names';
 import { visit } from '../../lib/screens/place';
 import { followTitle } from '../../lib/screens/titles';
 import { columnsIn, openRows } from '../../lib/screens/read';
@@ -92,7 +92,7 @@ function Group({
 }) {
   const [shown, setShown] = useState(page);
   const [busy, setBusy] = useState<'busy' | 'failed'>();
-  const by = link.sourceFields.map((name) => columnWords(name).toLowerCase()).join(' and ');
+  const by = link.sourceFields.map((name) => lower(columnWords(name))).join(' and ');
   const found = search.state === 'found' ? search : undefined;
   const said = useMemo(() => {
     if (!found) return [];

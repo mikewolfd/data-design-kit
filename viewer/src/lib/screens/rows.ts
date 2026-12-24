@@ -23,6 +23,7 @@ import { codeWord, few } from '../../../style-guide/src/data/opening';
 import { columnWords } from '../../../style-guide/src/data/words';
 import { isHash } from './hashes';
 
+export { lower } from './names';
 export type RowColumn = { name: string; label: string; type: string };
 export type Row = ExactObject;
 /** After the rows in hand: more are known to follow, none do, or the reader did not say. */
@@ -238,10 +239,6 @@ export function drawnTime(value: unknown): number | undefined {
   );
   return Number.isNaN(time) ? undefined : time;
 }
-
-/** A label in the middle of a sentence. */
-export const lower = (text: string) =>
-  /^[A-Z][a-z]/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 
 /** Codes, positions and years are numbers nobody measures, so they are never drawn as amounts. */
 const notMeasured =

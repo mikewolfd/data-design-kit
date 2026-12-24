@@ -10,7 +10,6 @@ const find = (key: string) => atlas.entries.get(key)!;
 const here = find(id);
 const { near, nearMore, far, farMore, farMoreFrom } = mapOf(atlas.joins, id);
 const from = (key: string) => besideName(here, find(key));
-const inSentence = (title: string) => (/^[A-Z][a-z]/.test(title) ? title.charAt(0).toLowerCase() + title.slice(1) : title);
 /* Only a build record earns a solid line. A list that a whole group shares gets dots, because nobody said which ones this dataset used. */
 const loose = !atlas.builtFrom.has(id);
 const all = ((loose ? atlas.groupInputs : atlas.builtFrom).get(id) ?? []).filter((source) => atlas.entries.has(source));
@@ -21,7 +20,7 @@ const nearItems: MapEntry[] = [
   ...(nearMore ? [{ title: `${nearMore} more`, more: true, href: screenHref('connections', placeOf(id)) }] : []),
 ];
 const farItems: MapEntry[] = [
-  ...far.map((item) => ({ title: find(item.id).title, says: [from(item.id), `through ${inSentence(find(near[item.through]!.id).title)}`].filter(Boolean).join(', '), href: datasetHref(item.id), from: item.through })),
+  ...far.map((item) => ({ title: find(item.id).title, says: [from(item.id), `through ${find(near[item.through]!.id).title}`].filter(Boolean).join(', '), href: datasetHref(item.id), from: item.through })),
   ...(farMore ? [{ title: `${farMore} more`, more: true, from: farMoreFrom }] : []),
 ];
 const { columns, lines, rows } = drawMap([
