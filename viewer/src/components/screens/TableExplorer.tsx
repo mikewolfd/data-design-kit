@@ -528,7 +528,12 @@ export function TableExplorer({
   /* A phone folds the filters so the rows come first, except where a value has to be changed. */
   const mustChange =
     Boolean(misfit) || (whole !== undefined && (loaded ? !rows.length : failed !== undefined));
-  const unfolded = more || mustChange;
+  const findable =
+    looking !== undefined &&
+    askable.length > 0 &&
+    (whole !== undefined || Boolean(misfit) || rows.length > page);
+  /* With nothing to filter by there is no button to unfold with, so nothing is folded. */
+  const unfolded = more || mustChange || !(filters.length > 0 || findable);
   /* Its key keeps it the same form while the rows come and go, so the keyboard keeps its place. */
   const finder = looking && askable.length > 0 && (
     <div key="find" className={unfolded ? undefined : 'folded'}>
@@ -755,8 +760,6 @@ export function TableExplorer({
     setShown(page);
     again();
   };
-  const findable =
-    Boolean(finder) && (whole !== undefined || Boolean(misfit) || rows.length > page);
   /* A bar with a range counts only the rows opened here, so no whole table can be asked for it. */
   const ranged = picked.some(({ bin }) => bin.exact === undefined);
   const narrowed = [
