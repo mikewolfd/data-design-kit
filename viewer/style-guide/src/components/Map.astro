@@ -13,13 +13,12 @@ const { near, nearMore, far, farMore, farMoreFrom } = mapOf(joinsOf(id), id);
 /* Sources named for this dataset get a solid line. A list its whole group shares gets dots, because nobody said which ones this dataset used. */
 const loose = !Astro.props.from && from.length > 0;
 const also = (id: string) => { const says = madeShort(find(id)); return says ? `, ${says}` : ''; };
-const inSentence = (title: string) => (/^[A-Z][a-z]/.test(title) ? title.charAt(0).toLowerCase() + title.slice(1) : title);
 const nearItems: MapEntry[] = [
   ...near.map((item) => ({ title: find(item.id).title, says: `same ${sharedThing(item.hubColumns, find(item.hub).title)}${also(item.id)}`, href: links[item.id] })),
   ...(nearMore ? [{ title: `${nearMore} more`, more: true }] : []),
 ];
 const farItems: MapEntry[] = [
-  ...far.map((item) => ({ title: find(item.id).title, says: `through ${inSentence(find(near[item.through]!.id).title)}${also(item.id)}`, href: links[item.id], from: item.through })),
+  ...far.map((item) => ({ title: find(item.id).title, says: `through ${find(near[item.through]!.id).title}${also(item.id)}`, href: links[item.id], from: item.through })),
   ...(farMore ? [{ title: `${farMore} more`, more: true, from: farMoreFrom }] : []),
 ];
 const { columns, lines, rows } = drawMap([

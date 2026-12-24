@@ -333,6 +333,7 @@ const catalog = (
   entries: names.map((name) => entry(`${id}/${name}`)),
   joins: [],
   outside: [],
+  keys: [],
   builtFrom: [],
   groupInputs: [],
   ...more,
@@ -530,6 +531,48 @@ test('a main list that links on to other catalogs keeps its place and its datase
       ['member of Congress', 'one/members', 2],
     ],
   );
+});
+
+test('a link points at the main list whichever end the publisher stated it from', () => {
+  const link = (from: string, to: string, fromColumn: string, toColumn: string) => ({
+    from: `one/${from}`,
+    to: `one/${to}`,
+    fromColumns: [fromColumn],
+    toColumns: [toColumn],
+    thing: thingOf([fromColumn], [toColumn], to),
+  });
+  const { joins, entries } = atlasOf([
+    catalog('one', ['states', 'awards', 'leases', 'territories'], {
+      keys: ['one/states|state_abbr', 'one/territories|state'],
+      joins: [
+        /* Stated from the list, from both ends, and between two lists that each name one row. */
+        link('states', 'awards', 'state_abbr', 'recipient_state_code'),
+        link('awards', 'states', 'recipient_state_code', 'state_abbr'),
+        link('leases', 'states', 'state', 'state_abbr'),
+        link('states', 'territories', 'state_abbr', 'state'),
+      ],
+    }),
+  ]);
+  assert.deepEqual(
+    joins.map(({ from, to, thing }) => [from, to, thing]),
+    [
+      ['one/awards', 'one/states', 'state'],
+      ['one/leases', 'one/states', 'state'],
+      ['one/territories', 'one/states', 'state'],
+    ],
+  );
+  assert.equal(entries.get('one/states')!.joins, 3);
+});
+
+test('a link between two tables that are not lists stays as the publisher stated it', () => {
+  const join = {
+    from: 'one/a',
+    to: 'one/b',
+    fromColumns: ['bill_id'],
+    toColumns: ['bill_id'],
+    thing: 'bill',
+  };
+  assert.deepEqual(atlasOf([catalog('one', ['a', 'b'], { joins: [join] })]).joins, [join]);
 });
 
 test('the opening picture is chosen by the catalogs, and skipped when they changed', () => {

@@ -1,6 +1,6 @@
 import { viewerLinks } from '../../deployments/spicygov';
 import { matchesCatalogPin } from '../lib/catalog-pin';
-import { titleOf } from '../lib/display';
+import { plainTitle } from '../lib/screens/names';
 import { whenClauses } from '../domain/row-actions';
 import type {
   CatalogImport,
@@ -284,7 +284,7 @@ export async function discoverRecordLinks(
       targetCatalogId: target.id,
       targetCatalogSha256: target.identity.catalogSha256,
       catalogTitle: target.title,
-      datasetTitle: titleOf(destination),
+      datasetTitle: plainTitle(target, destination).title,
       binding,
       sourceFields,
       targetFields,

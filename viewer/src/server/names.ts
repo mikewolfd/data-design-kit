@@ -1,9 +1,9 @@
 /** Which of a table's columns lead to a named thing in another table, and how to read its name. */
 import { matchesCatalogPin } from '../lib/catalog-pin';
 import { isLinking } from '../lib/linking';
-import { titleOf } from '../lib/display';
 import { whenClauses } from '../domain/row-actions';
 import { nameFields, type Linked, type NameLink } from '../lib/screens/named';
+import { plainTitle } from '../lib/screens/names';
 import type { CatalogDataset, CatalogSnapshot, ExactBinding, FieldPath } from '../domain/types';
 import type { CatalogServicePort } from './ports';
 import { datasetKeyIndexes } from './key-index';
@@ -87,7 +87,7 @@ export async function namedColumns(
         catalogSha256: target.identity.catalogSha256,
         binding,
         dataset: destination.alias,
-        title: titleOf(destination),
+        title: plainTitle(target, destination).title,
         names: nameFields(columnsOf(target, destination), destination.alias),
         way:
           rows !== undefined && rows > mostRows && !indexed

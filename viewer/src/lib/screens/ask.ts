@@ -159,6 +159,11 @@ export function questionsOf(snapshot: CatalogSnapshot, alias?: string): Question
           }
         : { name, key: '', title: typeof input === 'string' ? input : input.dataset };
     });
+    /* A catalog lists what a question reads in any order. The table its answer comes from is the one it is about. */
+    if (about) {
+      const main = keyOf(snapshot.id, about);
+      inputs.sort((a, b) => Number(b.key === main) - Number(a.key === main));
+    }
     if (
       alias &&
       about !== alias &&

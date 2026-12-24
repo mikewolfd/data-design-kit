@@ -98,6 +98,7 @@ function makeSlicedFederation(options?: {
       versions: [{ id: 'urn:ver:' + name, dataset: alias, retention: 'present', scope: 'all', record: { uri: 'urn:rec:' + name }, sources: [] }],
       representations: [{ id: 'urn:rep:' + name, version: 'urn:ver:' + name, kind: 'file', availability: 'available', mediaType: 'application/vnd.apache.parquet', location: 'https://data.spicygov.ai/' + name + '.parquet', record: { uri: 'urn:rec:' + name } }],
       relationships: [],
+      products: [],
       identities: [],
       recipes: [],
       sources: [],

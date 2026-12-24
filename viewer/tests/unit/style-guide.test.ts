@@ -11,7 +11,7 @@ import { palettes } from '../../style-guide/src/data/palettes';
 import { marked, named, sameFamily, search } from '../../style-guide/src/data/search';
 import { heard, senators, voteId } from '../../style-guide/src/data/senate';
 import { contrast, planeTheme } from '../../style-guide/src/data/theme';
-import { columnWords, firstSentence, sharedThing, splitTitle } from '../../style-guide/src/data/words';
+import { columnWords, firstSentence, looksLikeName, lower, sharedThing, splitTitle } from '../../style-guide/src/data/words';
 import { votes } from '../../style-guide/src/data/votes';
 import { fields, lookUp } from '../../style-guide/src/data/lookup';
 import { codesOf } from '../../style-guide/src/data/codes';
@@ -47,6 +47,22 @@ test('several columns that point at one list stay on one line', () => {
 test('only known build wording is moved off a title', () => {
   assert.deepEqual(splitTitle('Public comments — native output definition'), { title: 'Public comments', titleNote: 'native output definition' });
   assert.deepEqual(splitTitle('Rates — by county'), { title: 'Rates — by county' });
+});
+
+test('a thing matched by several columns is not named by the last one alone', () => {
+  assert.equal(sharedThing(['generic_name', 'benefit_year']), 'drug and year');
+  assert.equal(sharedThing(['state', 'district']), 'congressional district');
+  assert.equal(sharedThing(['report_year']), 'report year');
+  assert.equal(sharedThing(['org_ein']), 'employer ID number (EIN)');
+  assert.equal(sharedThing(['resource_iri'], 'Federal agencies'), 'agency');
+});
+
+test('short names keep their capitals in a sentence, and a one-word table name is no title', () => {
+  assert.equal(columnWords('usps_code'), 'USPS code');
+  assert.equal(lower('Recipient UEI'), 'recipient UEI');
+  assert.equal(lower('UEI'), 'UEI');
+  assert.equal(looksLikeName('timeseries'), true);
+  assert.equal(looksLikeName('Agencies'), false);
 });
 
 test('names become words without inventing meaning', () => {

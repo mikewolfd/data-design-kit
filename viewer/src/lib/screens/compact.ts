@@ -66,6 +66,8 @@ export type CompactCatalog = {
   entries: Entry[];
   joins: StatedJoin[];
   outside: OutsideJoin[];
+  /** Each dataset's columns that name one row, as `key|columns`. Only such a list can be the main one. */
+  keys: string[];
   /** What a build record, or the publisher's own list of steps, says each dataset was made from. */
   builtFrom: [string, string[]][];
   /** What the groups a dataset belongs to list as inputs, for datasets that no build record names. */
@@ -90,6 +92,8 @@ function measuredShare(
     ? undefined
     : `The publisher expects at least ${floor}% of rows to match`;
 }
+
+const listKey = (id: string, columns: string[]) => `${id}|${columns.join()}`;
 
 type Federated = {
   id: string;
@@ -220,6 +224,13 @@ export function compactCatalog(
     }),
     joins,
     outside,
+    keys: catalog.identities.flatMap((identity) => {
+      const alias = identity.kind === 'key' && aliases.get(identity.dataset);
+      const paths = identity.fields.flatMap(({ path, virtual }) => (virtual ? [] : [path]));
+      return alias && paths.length === identity.fields.length
+        ? [listKey(keyOf(snapshot.id, alias), dotted(paths))]
+        : [];
+    }),
     askCount: asks.length + guidesOf(snapshot).length,
     asks: [...asks]
       .sort((a, b) => Number(Boolean(b.run)) - Number(Boolean(a.run)))
@@ -313,13 +324,47 @@ export function linkCounts(
   return new Map([...near].map(([id, others]) => [id, others.size]));
 }
 
+/**
+ * Points every link at the main list. A publisher can state a link from either end, such as from the list of states
+ * to one table of awards, and that never makes the awards the list of states. The end that names one row is the list.
+ * Where both do, it is the one more datasets use.
+ */
+function towardsLists(joins: StatedJoin[], keys: Set<string>, entries: Map<string, Entry>) {
+  const users = new Map<string, Set<string>>();
+  for (const { from, to, toColumns } of joins) {
+    const list = listKey(to, toColumns);
+    users.set(list, (users.get(list) ?? new Set()).add(from));
+  }
+  const usersOf = (list: string) => users.get(list)?.size ?? 0;
+  const once = new Map<string, StatedJoin>();
+  for (const join of joins) {
+    const [one, other] = [listKey(join.from, join.fromColumns), listKey(join.to, join.toColumns)];
+    const turn = keys.has(one) && (!keys.has(other) || usersOf(one) > usersOf(other));
+    const { from, to, fromColumns, toColumns } = join;
+    const facing = turn
+      ? {
+          ...join,
+          from: to,
+          to: from,
+          fromColumns: toColumns,
+          toColumns: fromColumns,
+          thing: thingOf(toColumns, fromColumns, entries.get(from)!.title),
+        }
+      : join;
+    /* A link stated from both ends is one link. */
+    const same = turn ? `${other} ${one}` : `${one} ${other}`;
+    if (!once.get(same)?.measured) once.set(same, facing);
+  }
+  return [...once.values()];
+}
+
 export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atlas {
   const entries = new Map<string, Entry>(
     catalogs.flatMap((catalog) =>
       catalog.entries.map((entry) => [entry.id, { ...entry }] as const),
     ),
   );
-  const joins = catalogs.flatMap((catalog) => catalog.joins);
+  const stated = catalogs.flatMap((catalog) => catalog.joins);
   for (const catalog of catalogs)
     for (const link of catalog.outside) {
       const to = landsOn(catalogs, (key) => entries.has(key), link);
@@ -330,12 +375,13 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
         dataset: _dataset,
         ...join
       } = link;
-      joins.push({
+      stated.push({
         ...join,
         to,
         thing: thingOf(link.fromColumns, link.toColumns, entries.get(to)!.title),
       });
     }
+  const joins = towardsLists(stated, new Set(catalogs.flatMap(({ keys }) => keys)), entries);
   const near = neighbours(joins.map(({ from, to }) => [from, to] as const));
   for (const entry of entries.values()) entry.joins = near.get(entry.id)?.size ?? 0;
   return {
@@ -369,10 +415,9 @@ const mostFirst = (a: Thing, b: Thing) =>
  */
 export function sharedThings(atlas: Atlas): Thing[] {
   type List = { name: string; list: string; ids: Set<string> };
-  const hubOf = (id: string, columns: string[]) => `${id}|${columns.join()}`;
   const lists = new Map<string, List>();
   for (const join of atlas.joins) {
-    const hub = hubOf(join.to, join.toColumns);
+    const hub = listKey(join.to, join.toColumns);
     const list = lists.get(hub) ?? { name: join.thing, list: join.to, ids: new Set([join.to]) };
     list.ids.add(join.from);
     lists.set(hub, list);
@@ -383,7 +428,7 @@ export function sharedThings(atlas: Atlas): Thing[] {
     return next ? top(next) : hub;
   };
   for (const join of atlas.joins) {
-    const [one, other] = [hubOf(join.from, join.fromColumns), hubOf(join.to, join.toColumns)];
+    const [one, other] = [listKey(join.from, join.fromColumns), listKey(join.to, join.toColumns)];
     /* A bill number listed among ID numbers of every kind is still a bill, so the names have to agree. */
     if (lists.get(one)?.name === join.thing && top(one) !== top(other))
       root.set(top(one), top(other));

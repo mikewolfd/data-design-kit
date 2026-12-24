@@ -298,3 +298,37 @@ test('values that tie are never told as one winner', () => {
     'a and 1 other have the most, with 2 rows each',
   );
 });
+
+test('a question belongs to the table its answer comes from, not the first by name', () => {
+  const table = (alias: string) => ({ id: `urn:${alias}`, alias, title: alias, definition: {} });
+  const snapshot = {
+    id: 'cat',
+    capabilities: { read: false, query: false },
+    definitions: {},
+    catalog: {
+      project: { id: 'urn:p', title: 'River office' },
+      datasets: [table('aliases'), table('people')],
+      products: [],
+      versions: [],
+      representations: [],
+      relationships: [],
+      releases: [],
+      selections: [],
+      recipes: [
+        {
+          id: 'urn:r',
+          title: 'Who is this',
+          sql: 'recipes/r.sql',
+          inputs: { aliases: 'aliases', people: 'people' },
+          resultDataset: 'people',
+          parameters: { type: 'object', properties: {} },
+          relationships: [],
+        },
+      ],
+    },
+  } as unknown as CatalogSnapshot;
+  assert.deepEqual(
+    questionsOf(snapshot)[0]!.inputs.map(({ key }) => key),
+    ['cat/people', 'cat/aliases'],
+  );
+});

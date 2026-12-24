@@ -4,7 +4,7 @@ import type { ExactBinding, RecordLink } from '../../domain/types';
 import { request } from '../../lib/client';
 import { available, lookup, type RecordPage } from '../../lib/record-navigation';
 import { screenHref } from '../../lib/screens/links';
-import { columnWords, count } from '../../lib/screens/names';
+import { columnWords, count, lower } from '../../lib/screens/names';
 import { cell, type Row } from '../../lib/screens/rows';
 import { Values } from './OpenRow';
 
@@ -106,7 +106,7 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
               {link.datasetTitle}
             </button>{' '}
             <span className="quiet small">
-              same {link.sourceFields.map((name) => columnWords(name).toLowerCase()).join(' and ')}
+              same {link.sourceFields.map((name) => lower(columnWords(name))).join(' and ')}
             </span>
           </li>
         ))}

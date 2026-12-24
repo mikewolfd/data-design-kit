@@ -3,13 +3,14 @@ import {
   findDataset,
   type Asked,
   type DatasetView,
+  type JoinEnd,
 } from '../lib/screens/dataset-view';
 import type { CatalogDataset } from '../domain/types';
 import { plainQuestions, questionsOf } from '../lib/screens/ask';
 import { guidesOf } from '../lib/screens/guides';
-import { screenHref } from '../lib/screens/links';
+import { placeOf, screenHref } from '../lib/screens/links';
 import { choicesOf } from './changes';
-import { openCatalog, type Opened, type Trouble } from './screens';
+import { compactById, openCatalog, type Opened, type Trouble } from './screens';
 
 export type DatasetPage = Opened & { dataset: CatalogDataset; view: DatasetView };
 
@@ -40,7 +41,26 @@ export async function datasetPage(locals: unknown, url: URL): Promise<DatasetPag
     const value = get(key);
     if (value) asked[key] = value;
   }
-  return { ...opened, dataset, view: datasetView(opened.snapshot, dataset, asked, url.origin) };
+  const view = datasetView(opened.snapshot, dataset, asked, url.origin);
+  if (view.joins) view.joins = await titledEnds(opened, view.joins);
+  return { ...opened, dataset, view };
+}
+
+/** A linking table's own catalog knows only the stored names of tables elsewhere, so their catalogs give the titles. */
+async function titledEnds({ container, snapshot }: Opened, ends: JoinEnd[], budgetMs = 1200) {
+  const late = new Promise<undefined>((resolve) => setTimeout(resolve, budgetMs));
+  return Promise.all(
+    ends.map(async (end) => {
+      const catalog = end.key && placeOf(end.key).catalog;
+      if (!catalog || catalog === snapshot.id) return end;
+      const other = await Promise.race([
+        compactById(container, catalog).catch(() => undefined),
+        late,
+      ]);
+      const title = other?.entries.find(({ id }) => id === end.key)?.title;
+      return title ? { ...end, title } : end;
+    }),
+  );
 }
 
 /** The places a dataset has. A page with nothing to show is left out of the bar, not greyed out. */
