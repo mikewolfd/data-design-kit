@@ -1647,10 +1647,12 @@ export function newReadTelemetry(): RemoteReadTelemetry {
   };
 }
 
+const isUnfinished = (err: unknown): err is ViewerError =>
+  err instanceof ViewerError && ['read_interrupted', 'remote_incomplete', 'remote_budget'].includes(err.code);
+
 /** Report a bounded or interrupted read. Anything else is a real error and is rethrown. */
 export function unfinishedRead(err: unknown, columns: string[], telemetry: RemoteReadTelemetry): RemoteReadOutput {
-  if (!(err instanceof ViewerError) || !['read_interrupted', 'remote_incomplete', 'remote_budget'].includes(err.code))
-    throw err;
+  if (!isUnfinished(err)) throw err;
   return {
     outcome: err.code === 'read_interrupted' ? 'interrupted' : 'incomplete',
     rows: [],
@@ -1686,7 +1688,7 @@ export function readBudget(options: RemoteReadOptions): { maxReq: number; maxByt
   return {
     // Cloudflare allows a paid Worker 10,000 requests for each one it answers.
     // The part of a column in each row group takes a request of its own, and large files have many hundreds of them.
-    maxReq: options.maxRequests ?? (inside ? 1536 : plainSlice || options.sort?.length || options.pointLookup ? 512 : 256),
+    maxReq: options.maxRequests ?? (inside ? 3072 : plainSlice || options.sort?.length || options.pointLookup ? 512 : 256),
     maxBytes: options.maxBytesFetched ??
       (options.pointLookup ? 48 : wholeSort || inside ? 96 : 32) * 1024 * 1024,
   };
@@ -2047,6 +2049,32 @@ function refuseLargePage({ row_groups, num_rows }: FileMetaData, columns: readon
 // the less likely files before it judges whether they fit.
 const FOUND_TIME = 4 / 5;
 const LOOK_ON_TIME = 1 / 3;
+/**
+ * Shares of the time that a search for part of a text has: how long it looks for rows once it has some, and when it
+ * must answer. A browser gives up at the same moment as the reader, so an answer at the very end would be lost.
+ */
+const INSIDE_LOOK_TIME = 3 / 5;
+const INSIDE_ANSWER_TIME = 4 / 5;
+/** Row groups whose rows are filled in together after such a search, and the most that is unpacked for them at once. */
+const FILL_GROUPS = 4;
+const FILL_UNPACKED_BYTES = 12 * 1024 * 1024;
+
+/** About how much is read and unpacked to get a few rows, by the average size of a page in each column. */
+function fewRowsBytes(rg: FileMetaData['row_groups'][number], columns: ReadonlySet<string>, rows: number) {
+  let packed = 0;
+  let unpacked = 0;
+  for (const { meta_data: meta, offset_index_length: indexed } of rg.columns) {
+    if (!meta || !columns.has(meta.path_in_schema[0]!)) continue;
+    const pages = meta.encoding_stats?.reduce((sum, { page_type: type, count }) =>
+      sum + (type === 'DATA_PAGE' || type === 'DATA_PAGE_V2' ? count : 0), 0) || 1;
+    // The dictionary, where there is one, is read as well.
+    const share = indexed ? Math.min(1, (rows + 1) / pages) : 1;
+    packed += Number(meta.total_compressed_size) * share;
+    // Without a list of its pages, a column is held whole, both as read and unpacked.
+    unpacked += Number(meta.total_uncompressed_size) * (indexed ? share : 2);
+  }
+  return { packed, unpacked };
+}
 
 /**
  * Whether a file's partition labels suggest that it holds matches. This only decides which file is
@@ -2107,7 +2135,16 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const unfilteredSliceMode = filters.length === 0 && sort.length === 0 && !options.pointLookup;
   const windowBudget = new ParquetWindowBudget(telemetry);
   const sortTopK = offset + options.limit + 1;
-  const keysFirst = sortedMode && !options.pointLookup && options.shards.length <= KEYS_FIRST_FILES;
+  /** Part of a text can be in nearly every row group, so its rows are found first and only those shown are filled in. */
+  const foundFirst = findFirst && looksInside(filters) && options.shards.length <= KEYS_FIRST_FILES;
+  const keysFirst = foundFirst || (sortedMode && !options.pointLookup && options.shards.length <= KEYS_FIRST_FILES);
+  const insideStarted = Date.now();
+  const insideLookUntil = insideStarted + lookTime * INSIDE_LOOK_TIME;
+  const insideAnswerBy = insideStarted + lookTime * INSIDE_ANSWER_TIME;
+  /** Why a search for part of a text stopped before the end of the table. */
+  let lookedShort: ViewerError | undefined;
+  /** How many of the rows found have their columns. */
+  let filledIn = 0;
   /** The same few texts often repeat over many rows, so each is read once. */
   const textsRead = new Map<string, string | number | bigint | null>();
   const sortComparable = (raw: unknown, node: SchemaTree | undefined, key: RemoteSortSpec): ComparableValue => {
@@ -2241,8 +2278,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     return stop < 0 ? page : page.slice(0, stop);
   };
 
-  /** Fill in every asked column for the rows that made the page, one row group at a time. */
-  const fillPage = async (page: MatchedShardRow[]) => {
+  /**
+   * Fill in every asked column for the rows that made the page, and count them. A sorted page
+   * is filled one row group at a time. The rows of a search for part of a text come from many row groups, so several
+   * are read at once, and the page ends where the time or the budget does.
+   */
+  const fillPage = async (page: MatchedShardRow[]): Promise<void> => {
     for (const [shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart }] of openFiles) {
       const wanted = page.filter((item) => item.shardIdx === shardIdx).sort((a, b) => a.rowIdx - b.rowIdx);
       if (!wanted.length) continue;
@@ -2263,11 +2304,24 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       });
       while (groups.length) {
         stillSorting();
-        const batch = groups.splice(0, groupsTogether(groups.map(({ rg }) => groupReadBytes(rg, needed, true))));
+        let together = 1;
+        if (foundFirst) {
+          const sizes = groups.slice(0, FILL_GROUPS).map(({ rg, items }) => fewRowsBytes(rg, needed, items.length));
+          let { packed, unpacked } = sizes[0]!;
+          while (together < sizes.length && (unpacked += sizes[together]!.unpacked) <= FILL_UNPACKED_BYTES)
+            packed += sizes[together++]!.packed;
+          const requestsLeft = maxReq - telemetry.rangeRequests - session.rangeRequests;
+          const spent = Date.now() >= insideAnswerBy || packed > bytesLeft() ||
+            requestsLeft < together * physicalCols.length * 3;
+          if (filledIn && spent) break;
+        } else {
+          together = groupsTogether(groups.map(({ rg }) => groupReadBytes(rg, needed, true)));
+        }
+        const batch = groups.splice(0, together);
         if (physicalCols.length)
           await Promise.all(batch.map(({ rg }) =>
             prefetchRowGroupSpans(session, rg, physicalCols, bytesLeft(), session.fileSize, 256 * 1024, 8 * 1024 * 1024)));
-        for (const { rg, first, items } of batch) {
+        const fillGroup = async ({ rg, first, items }: (typeof batch)[number]) => {
           const start = items[0]!.rowIdx - first;
           const end = items.at(-1)!.rowIdx - first + 1;
           const found = physicalCols.length
@@ -2283,20 +2337,34 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               item.projected[col] = toExactAndComparable(node ? found[at]![col] : partitionMap.get(col), node).exact;
             }
           });
-          windowBudget.releasePages();
-        }
+        };
+        if (foundFirst) await Promise.all(batch.map(fillGroup));
+        else
+          for (const group of batch) {
+            await fillGroup(group);
+            windowBudget.releasePages();
+          }
+        filledIn += batch.reduce((sum, { items }) => sum + items.length, 0);
+        windowBudget.releasePages();
         session.clearDataSpans(footerStart);
       }
       telemetry.rangeRequests += session.rangeRequests;
       telemetry.bytesFetched += session.bytesFetched;
       activeSession = undefined;
+      // Rows are in the order of the files, so the ones filled in are the first ones.
+      if (groups.length) break;
     }
   };
 
-  try {
+  /** Look through the files for rows. A page in the order of the files stops as soon as it is full. */
+  const look = async () => {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
       if (findFirst && shardIdx === likelyFiles) lookingOnSince = Date.now();
       if (findFirst && matched.length) {
+        if (foundFirst && Date.now() >= insideLookUntil) {
+          lookedShort = new ViewerError('read_interrupted', `Looked in ${shardIdx} of ${options.shards.length} files.`, 408);
+          break;
+        }
         const now = Date.now();
         const lookedOn = now - lookingOnSince;
         // At the pace so far, the files left would not be done in time.
@@ -2321,6 +2389,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const { footer: cachedFooter, tailBuf } = opened;
       const { metadata, rawMetadata, rawSchemaTree } = cachedFooter;
       const { colByName, partitionMap, projCols } = shardColumns(cachedFooter, shard, options);
+      if (keysFirst)
+        openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart: cachedFooter.footerStart });
       if (!outputColumns) outputColumns = projCols;
       if (options.refuseLarge && (unfilteredSliceMode || (keysFirst && !filters.length)))
         refuseLargePage(metadata, projCols, options.limit);
@@ -2403,6 +2473,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           return ok;
         };
         while (candIdx < candidates.length && !stopAfterPage) {
+          if (foundFirst && Date.now() >= (matched.length ? insideLookUntil : insideAnswerBy)) {
+            lookedShort = new ViewerError(
+              'read_interrupted', `Looked in ${candIdx} of ${candidates.length} parts of the file.`, 408);
+            stopAfterPage = true;
+            break;
+          }
           const batchSize =
             options.pointLookup || sortedMode || batchIdx > 0 ? FILTER_RG_CONCURRENCY : 1;
           if (keysFirst && candIdx >= foundReady) {
@@ -2643,8 +2719,6 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         telemetry.rangeRequests += session.rangeRequests;
         telemetry.bytesFetched += session.bytesFetched;
         activeSession = undefined;
-        if (keysFirst)
-          openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart: cachedFooter.footerStart });
         if (stopAfterPage) break;
         continue;
       }
@@ -2855,14 +2929,38 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       activeSession = undefined;
       if (keysFirst) {
         session.clearDataSpans(cachedFooter.footerStart);
-        openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart: cachedFooter.footerStart });
       }
       if (stopAfterPage) break;
     }
+  };
+
+  try {
+    try {
+      await look();
+    } catch (err) {
+      // Rows found before a search for part of a text failed are still filled in and shown, and then the failure is told.
+      if (!foundFirst || !matched.length || options.signal?.aborted || !isUnfinished(err)) throw err;
+      if (activeSession) {
+        telemetry.rangeRequests += activeSession.rangeRequests;
+        telemetry.bytesFetched += activeSession.bytesFetched;
+        activeSession = undefined;
+      }
+      lookedShort = err;
+    }
     if (keysFirst) {
       matched.sort((a, b) => compareMatchedRows(sort, a, b));
-      sortedPage = affordable(matched.slice(offset, offset + options.limit));
-      await fillPage(sortedPage);
+      if (foundFirst) {
+        // The matches before `offset` were only counted.
+        await fillPage(matched);
+        if (filledIn < matched.length) {
+          // The next page starts with the rows found here that are not filled in.
+          matched.length = filledIn;
+          earlyExit = true;
+        } else if (lookedShort) throw lookedShort;
+      } else {
+        sortedPage = affordable(matched.slice(offset, offset + options.limit));
+        await fillPage(sortedPage);
+      }
     }
     if (options.signal?.aborted)
       fail('read_interrupted', 'Remote read aborted by caller.', 408);
@@ -2873,6 +2971,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       activeSession = undefined;
     }
     const unfinished = unfinishedRead(err, outputColumns ?? [...(options.columns ?? [])], telemetry);
+    if (foundFirst) matched.length = filledIn;
     if (!findFirst || !matched.length) return unfinished;
     return {
       ...unfinished,

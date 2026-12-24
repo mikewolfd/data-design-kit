@@ -1010,7 +1010,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       limit,
       offset,
       pointLookup: isPointLookup,
-      timeoutMs: edgeReadDeadlineMs(),
+      timeoutMs: Math.min(edgeReadDeadlineMs(), options?.withinMs ?? Infinity),
       signal: options?.signal,
       liveFile: options?.liveFile,
       trace,
@@ -1049,7 +1049,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       : !disclosedCols && withheldSet.size > 0
         ? out.rows.map((r) => omitExactColumns(r, withheldSet))
         : out.rows;
-    const finalRows = options?.link ? fittingRows(readRows) : reqSort?.length ? fittingSorted(readRows) : readRows;
+    // Looking for part of a text a second time, for a smaller page, takes as long as the first time.
+    const inside = reqFilters.some(({ op }) => op === 'contains');
+    const finalRows = options?.link ? fittingRows(readRows) : reqSort?.length || inside ? fittingSorted(readRows) : readRows;
     const cut = finalRows.length < readRows.length;
     const hasMore = out.hasMore || cut;
     const finalColumns =
@@ -1081,7 +1083,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const nextOffset = offset + finalRows.length;
     const canContinue = hasMore && (!reqSort?.length || nextOffset + limit <= LIMITS.rows);
     // Rows were found, but not every file was read. Never state a total or an end.
-    const continuation = unfinished ? 'unknown' as const : hasMore ? 'more' as const : 'complete' as const;
+    const continuation = unfinished && !cut ? 'unknown' as const : hasMore ? 'more' as const : 'complete' as const;
     const nextCursor = canContinue
       ? this.encodeCursor(scopeDigest ?? await cursorScope(out.fileVersion), nextOffset)
       : undefined;

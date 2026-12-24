@@ -64,17 +64,24 @@ const plain = (text: string) =>
     },
   });
 
+/** Ends the wait for rows, and says when it will, so a reader can answer with what it has before then. */
+type Late = AbortSignal & { by: number };
+
 async function rowsOf(
   service: CatalogServicePort,
   view: DatasetView,
   request: ReadRequest,
-  late: AbortSignal,
+  late: Late,
   also?: string,
 ): Promise<{ read: RowsRead; rows: Row[] }> {
   const known = view.columns.map(({ name, label, type }) => ({ name, label, type }));
   try {
     const { result } = await openRows(
-      async (wanted) => (await until(service.read(wanted, { signal: late }), late)) as ReadResult,
+      async (wanted) =>
+        (await until(
+          service.read(wanted, { signal: late, withinMs: Math.max(1, late.by - Date.now()) }),
+          late,
+        )) as ReadResult,
       request,
       { known, structured: view.structured },
       undefined,
@@ -112,7 +119,7 @@ async function lookUp(
   service: CatalogServicePort,
   view: DatasetView & { read: ReadRequest },
   asked: Asked,
-  late: AbortSignal,
+  late: Late,
 ): Promise<{ read: RowsRead; looser?: boolean }> {
   const problem = (says: string) => ({ read: { problem: says } });
   if (!view.structured)
@@ -219,7 +226,9 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         boundedText(asked.value, 'value');
       }
       const service = container.catalogService;
-      const late = AbortSignal.timeout(patienceMs);
+      const late: Late = Object.assign(AbortSignal.timeout(patienceMs), {
+        by: Date.now() + patienceMs,
+      });
       const first = view.read && !asked ? await rowsOf(service, view, view.read, late) : undefined;
       const { read, looser } =
         view.read && asked
