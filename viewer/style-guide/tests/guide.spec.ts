@@ -97,12 +97,26 @@ test('a dataset without rows leads with the best picture its metadata allows', a
 
 test('filters count only the rows that were read', async ({ page }) => {
   await page.goto('/table.html');
-  await page.getByRole('button', { name: /^80 to 89 yes votes/ }).click();
+  await page.getByRole('button', { name: /^80 to 100 yes votes/ }).click();
+  await expect(page.locator('.status')).toContainText('Only where yes votes are 80 to 100');
   await expect(page.locator('.status')).toContainText('in the newest 132 from the Senate');
   await expect(page.locator('.status')).toContainText('30,606 other rows are not counted here');
   await page.locator('tbody .open').first().click();
   await expect(page.locator('.opened')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(page.locator('.status')).toContainText('Showing the newest 132');
+});
+
+test('each heading holds its own chart, and a phone reaches them all', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/table.html');
+  await expect(page.locator('thead .shapes td')).toHaveCount(6);
+  await expect(page.locator('tbody tr').first()).toBeInViewport();
+  const result = page.getByRole('group', { name: 'Filter by result' }).getByRole('button').first();
+  await result.click();
+  await expect(result).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.status')).toContainText('Only where the result is');
+  await result.click();
   await expect(page.locator('.status')).toContainText('Showing the newest 132');
 });
 
@@ -352,6 +366,7 @@ test('a search opens the code list that has the word', async ({ page }) => {
 
 test('a lookup finds an exact value, offers a near one, and admits what it did not read', async ({ page }) => {
   await page.goto('/table.html');
+  await page.getByRole('button', { name: 'Look up a value' }).click();
   const form = page.getByRole('form', { name: 'Look up one value' });
   await form.getByLabel('Value').fill('H.R. 11270');
   await form.getByRole('button').click();

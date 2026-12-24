@@ -25,7 +25,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 | Themes: every color, in light and dark | `src/data/palettes.ts` |
 | Type, space, line and motion tokens | `src/styles/tokens.css` |
 | Layout and component styles | `src/styles/base.css` |
-| Styles for the parts added on December 23, 2026 | `src/styles/additions.css`, which the viewer does not import yet |
+| Styles for the parts added on December 23, 2026 | `src/styles/additions.css` |
 | Components | `src/components/` |
 | Rules for turning metadata into words | `src/data/words.ts` |
 | Joins, trails and shared things | `src/data/graph.ts` |
@@ -87,7 +87,7 @@ The two joins between Spicy Regs and Congressional Tech follow the `bill-id` and
 
 ## Not proven yet
 
-- The guide's table page still draws its filters above the rows. The viewer's Rows page has them in the headings, an idea from the first round's “Live table” direction. Change the guide once that is agreed.
+- On Rows, the viewer sorts by a heading and lets people choose columns. The guide's table page draws the charts in the headings but does neither. `table-amounts.html` and `table-wide.html` show choosing columns, without charts.
 - No newcomer has been timed on the two-minute test.
 - No blind comparison with Hugging Face Datasets, Our World in Data or Kaggle has been run.
 - Accessibility was checked by axe and by browser tests. No screen reader was used.

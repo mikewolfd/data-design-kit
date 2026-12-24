@@ -212,14 +212,6 @@ details.more[open]>summary{margin-bottom:8px}
 .column p{color:var(--quiet);font-size:var(--size-small);line-height:1.4}
 
 /* Filters drawn as charts */
-.filters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--s5) 40px;border-top:var(--line-begin);padding-top:var(--s4)}
-.filter h3{font-size:var(--size-body)}
-.filter .bars{height:72px;gap:2px;margin-top:10px}
-.filter .bars button{border:0;padding:0;background:none;height:100%;display:flex;align-items:flex-end;border-radius:0}
-.filter .bars button i{display:block;width:100%;height:var(--h);min-height:2px;background:var(--mark);transition:height var(--move) var(--ease)}
-.filter .bars button[aria-pressed=false].off i{background:var(--mark-off)}
-.filter .bars button:hover:not(:disabled){background:var(--soft)}
-.filter .bars button:disabled i{background:var(--divide)}
 .choices{margin-top:8px}
 .choices button{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;width:100%;min-height:var(--touch);align-content:center;background:none;border:0;padding:6px 0;text-align:left;font-size:var(--size-note);line-height:1.25}
 .choices button:hover span:first-child{text-decoration:underline;text-underline-offset:3px}
@@ -276,13 +268,12 @@ mark{background:var(--picked);color:inherit;padding:0 .1em}
   .web-list{columns:1}
   .thing{grid-template-columns:minmax(0,1fr) auto}.thing i{grid-column:1/-1;grid-row:2;height:8px}
   .table td{height:auto;padding-block:10px}.table th,.table td{padding-right:10px}
-  .filters{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--s5)}
   .answer{grid-template-columns:minmax(0,1fr)}
   .looked{flex-direction:column}.looked li{border-top:0;border-left:var(--line-connect);padding:6px 0 10px 16px}.looked li.stop{border-top:0;border-left:var(--line-stop)}
 }
-@media(max-width:820px){.folded{display:none!important}.status{padding:0 0 var(--s4);margin-top:0}}
+@media(max-width:820px){.status{padding:0 0 var(--s4);margin-top:0}}
 @media(max-width:560px){.top{flex-wrap:wrap;gap:0 var(--s5);padding-block:var(--s2)}.named{flex-basis:100%;padding-block:0 var(--s1)}.named:has(img) p{padding-left:0;margin-top:0}}
-@media(max-width:480px){.brand{font-size:1.25rem}.filters{grid-template-columns:minmax(0,1fr)}.top nav{gap:var(--s4)}}
+@media(max-width:480px){.brand{font-size:1.25rem}.top nav{gap:var(--s4)}}
 @media(max-width:360px){.top nav{gap:12px}.top nav a{font-size:.9375rem}.table{font-size:.9375rem}.table th,.table td{padding-right:6px}.table th:first-child,.table td:first-child{padding-left:4px}}
 
 /* Wide tables: a few columns to start, more on request */
