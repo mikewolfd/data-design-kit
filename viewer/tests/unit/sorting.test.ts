@@ -578,6 +578,78 @@ pq.write_table(pa.table({"id": list(range(n)), "who": [f"Judge {i}" for i in ran
   );
 });
 
+test('a name in nearly every row group fills one page in time, and the next page goes on from it', async () => {
+  const groups = 300;
+  await withFile(
+    `
+import sys, pyarrow as pa, pyarrow.parquet as pq
+n = ${groups} * 10
+pq.write_table(pa.table({"id": list(range(n)), "who": ["Posner" if i % 10 == 3 else "Judge" for i in range(n)], "gap": [str(i) * 3000 for i in range(n)], **{f"c{k}": [f"{k}-{i}" for i in range(n)] for k in range(12)}}), sys.argv[1], row_group_size=10, compression="NONE", use_dictionary=False)
+`,
+    async (read) => {
+      const page = (offset: number, ms = 20_000) =>
+        read({
+          limit: 100,
+          offset,
+          findFirst: true,
+          deadline: Date.now() + ms,
+          filters: [{ column: 'who', op: 'contains', value: 'posner' }],
+        });
+      const check = (rows: Awaited<ReturnType<typeof page>>['rows'], from: number) =>
+        rows.forEach((row, i) => {
+          const id = (from + i) * 10 + 3;
+          assert.deepEqual(
+            [row.id, row.who, row.c0, row.c11],
+            [n(id), 'Posner', `0-${id}`, `11-${id}`],
+          );
+        });
+      const first = await page(0);
+      assert.deepEqual([first.outcome, first.rows.length, first.nextOffset], ['more', 100, 100]);
+      assert.ok(first.telemetry.rowGroupsScanned < 120, 'looking stops once the page is full');
+      check(first.rows, 0);
+      const last = await page(200);
+      assert.deepEqual([last.outcome, last.rows.length], ['complete', 100]);
+      check(last.rows, 200);
+
+      /* With slow answers, the page ends before the time does. Every row it has is whole, and it says there are more. */
+      const real = globalThis.fetch;
+      globalThis.fetch = async (...args) => {
+        await new Promise((done) => setTimeout(done, 40));
+        return real(...args);
+      };
+      try {
+        const started = Date.now();
+        const slow = await page(0, 1500);
+        assert.ok(Date.now() - started < 1500);
+        assert.ok(slow.rows.length > 0 && slow.rows.length < 100, `${slow.rows.length} rows`);
+        assert.deepEqual([slow.outcome, slow.nextOffset], ['more', slow.rows.length]);
+        check(slow.rows, 0);
+        /* Rows found before the time ran out are kept, and the search is not shown as finished. */
+        const short = await read({
+          limit: 100,
+          findFirst: true,
+          deadline: Date.now() + 1200,
+          filters: [{ column: 'c0', op: 'contains', value: '0-13' }],
+          columns: ['id', 'c0'],
+        });
+        assert.equal(short.outcome, 'interrupted');
+        assert.ok(
+          short.rows.length > 0 && short.rows.every(({ c0 }) => String(c0).startsWith('0-13')),
+        );
+        const none = await read({
+          limit: 100,
+          findFirst: true,
+          deadline: Date.now() + 800,
+          filters: [{ column: 'who', op: 'contains', value: 'nobody' }],
+        });
+        assert.deepEqual([none.outcome, none.rows.length], ['interrupted', 0]);
+      } finally {
+        globalThis.fetch = real;
+      }
+    },
+  );
+});
+
 test('a column of names starts with part of a value, and one of numbers and codes with all of it', () => {
   const start = (name: string, ...values: (string | null)[]) =>
     startsInside(

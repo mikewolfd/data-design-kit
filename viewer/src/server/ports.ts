@@ -132,6 +132,8 @@ export interface SearchEnginePort {
 export interface CatalogReadOptions {
   trace?: import('./read-trace').ReadTrace;
   signal?: AbortSignal;
+  /** How long the caller waits, where that is shorter than the reader's own limit. The reader then answers with what it has. */
+  withinMs?: number;
   /** Observe one live HTTP file, optionally requiring a previously observed version. */
   liveFile?: { expectedVersion?: string };
   /**
