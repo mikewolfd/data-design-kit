@@ -1,4 +1,5 @@
 /** Which catalogs a search across several of them covers. */
+import { isBinaryField } from '../domain/exact';
 import type { CatalogSnapshot } from '../domain/types';
 import type { RowHit, RowsFound } from '../lib/screens/assistant';
 import type { CatalogServicePort, SearchEnginePort } from './ports';
@@ -131,6 +132,34 @@ function inTurn(lists: RowHit[][]): RowHit[] {
   ).flat();
 }
 
+/** Says which rows have bytes in their key. The search writes such a key as plain text, so only the catalog can tell. */
+function withByteKeys(hits: RowHit[], { catalog, definitions }: CatalogSnapshot): RowHit[] {
+  const isBytes = (dataset: string, name: string) =>
+    (definitions?.[dataset]?.properties ?? []).some(
+      (field) => field.name === name && isBinaryField(field),
+    ) ||
+    (catalog?.identities ?? []).some(
+      (identity) =>
+        identity.dataset === dataset &&
+        (identity.fields ?? []).some(({ path, physicalType }) => {
+          const [first] = path;
+          return (
+            path.length === 1 &&
+            !!first &&
+            'field' in first &&
+            first.field === name &&
+            isBinaryField({ physicalType })
+          );
+        }),
+    );
+  return hits.map((hit) => {
+    const { dataset, primaryKey } = hit.locator ?? {};
+    return dataset && Object.keys(primaryKey ?? {}).some((name) => isBytes(dataset, name))
+      ? { ...hit, byteKey: true }
+      : hit;
+  });
+}
+
 /**
  * Rows that mention the words, in every catalog or in one. Each catalog is asked by itself, so a slow one is named
  * as not searched and the others still answer. A search that failed is never told as an empty one.
@@ -162,7 +191,7 @@ export async function rowsMentioning(
           signal,
         )) as { results?: RowHit[]; hasMore?: boolean; skippedCatalogs?: { catalogId?: string }[] };
         if (!Array.isArray(found.results)) throw new Error('The search gave no list of rows.');
-        return { ...found, results: found.results };
+        return { ...found, results: withByteKeys(found.results, snapshot) };
       }),
     );
     asker?.throwIfAborted();
