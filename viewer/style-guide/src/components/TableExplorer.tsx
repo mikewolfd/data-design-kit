@@ -12,10 +12,13 @@ type Picks = { yes?: number; no?: number; month?: string; kind?: string; result?
 const steps = [0, 20, 40, 60, 80];
 const step = (votes: number) => Math.min(steps.length - 1, Math.floor(votes / 20));
 const range = (at: number) => `${steps[at]} to ${at === steps.length - 1 ? 100 : steps[at]! + 19}`;
+/* Pairs of months, for the same reason. */
+const stretches = ['Jul to Aug', 'Sep to Oct', 'Nov to Dec'];
+const stretch = (vote: Vote) => stretches.find((name) => name.includes(vote.month));
 const passes = (vote: Vote, picks: Picks, skip?: keyof Picks) =>
   (skip === 'yes' || picks.yes === undefined || step(vote.yes) === picks.yes) &&
   (skip === 'no' || picks.no === undefined || step(vote.no) === picks.no) &&
-  (skip === 'month' || !picks.month || vote.month === picks.month) &&
+  (skip === 'month' || !picks.month || stretch(vote) === picks.month) &&
   (skip === 'kind' || !picks.kind || vote.kind === picks.kind) &&
   (skip === 'result' || !picks.result || vote.result === picks.result);
 const pages = { narrow: 20, wide: 100 };
@@ -75,17 +78,18 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
       ? answer.votes
       : []
     : votes.filter((vote) => passes(vote, picks));
-  const tally = (key: 'month' | 'kind' | 'result') => {
+  const tally = (key: 'kind' | 'result') => {
     const totals = new Map<string, number>(votes.map((vote) => [vote[key], 0]));
     for (const vote of votes)
       if (passes(vote, picks, key)) totals.set(vote[key], (totals.get(vote[key]) ?? 0) + 1);
     return [...totals].map(([label, n]) => ({ key: label, label, n }));
   };
   const byCount = (key: 'kind' | 'result') => tally(key).sort((a, b) => b.n - a.n);
-  const months = ['Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map(
-    (month) =>
-      tally('month').find((item) => item.key === month) ?? { key: month, label: month, n: 0 },
-  );
+  const dates = stretches.map((name) => ({
+    key: name,
+    label: name,
+    n: votes.filter((vote) => passes(vote, picks, 'month') && stretch(vote) === name).length,
+  }));
   const amounts = (key: 'yes' | 'no') =>
     steps.map((_, at) => ({
       key: String(at),
@@ -117,7 +121,7 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
     date: (
       <HeadingChart
         name="date"
-        values={months}
+        values={dates}
         range={{ low: 'Jul 2026', high: 'Dec 2026' }}
         picked={picks.month}
         onPick={(month) => pick('month', month)}
@@ -132,7 +136,7 @@ export function TableExplorer({ votes, total }: { votes: Vote[]; total: number }
   const chosen = [
     picks.yes !== undefined && `yes votes are ${range(picks.yes)}`,
     picks.no !== undefined && `no votes are ${range(picks.no)}`,
-    picks.month && `the month is ${picks.month}`,
+    picks.month && `the date is ${picks.month}`,
     picks.kind && `the kind of vote is ${picks.kind}`,
     picks.result && `the result is ${picks.result}`,
   ].filter(Boolean);

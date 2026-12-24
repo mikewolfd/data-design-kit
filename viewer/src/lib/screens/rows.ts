@@ -846,7 +846,6 @@ const monthName = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: '
 
 /** Few enough bars that each one can be pressed with a finger inside its column's own heading. */
 const steps = 5;
-const mostMonths = 6;
 
 function amountBins(rows: Row[], column: RowColumn): Filter | undefined {
   const numbers = rows.flatMap((row) => drawnNumber(cell(row, column.name)) ?? []);
@@ -901,7 +900,12 @@ function dateBins(rows: Row[], column: RowColumn): Filter | undefined {
   const to = new Date(usual.at(-1)!);
   const months =
     (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + to.getUTCMonth() - from.getUTCMonth() + 1;
-  const step = Math.ceil(months / mostMonths);
+  /* Dates outside the usual stretch take a bar of their own on either side, out of the same few. */
+  const outside = [
+    times.some((time) => time < usual[0]!),
+    times.some((time) => time > usual.at(-1)!),
+  ].filter(Boolean).length;
+  const step = Math.ceil(months / (steps - outside));
   const last = Math.ceil(months / step) - 1;
   /* Minus one is earlier than the usual dates, and one past the last is later. */
   const at = (time: number) => {
