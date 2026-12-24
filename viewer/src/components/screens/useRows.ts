@@ -8,17 +8,21 @@ import {
   isPageTooLarge,
   isTooLarge,
   newestFirst,
+  openFound,
   openNewest,
   openRows,
   reopenRows,
   type Table,
 } from '../../lib/screens/read';
 import { type End, type Row, type RowColumn } from '../../lib/screens/rows';
+import { inOrderOf, type Order } from '../../lib/screens/sorting';
 
 export type Loaded = {
   /** The question these rows answer. More of them come only from asking the same one. */
   request: ReadRequest;
-  /** The date they are sorted by, newest first. */
+  /** The order someone chose. Every row that answers the question was put in it, not only these. */
+  sorted?: Order;
+  /** The date they are sorted by, newest first, where nobody chose an order. */
   newest?: RowColumn;
   /** A date they could be sorted by, if the reader asks. */
   later?: RowColumn;
@@ -41,7 +45,24 @@ export type Loaded = {
 };
 /** `refused` means the reader turned the question down, so it looked at nothing. */
 type Failure = 'large' | 'refused' | 'other';
-export type RowsState = { loaded?: Loaded; busy: boolean; failed?: Failure };
+export type RowsState = {
+  loaded?: Loaded;
+  busy: boolean;
+  failed?: Failure;
+  /** The order that was asked for and couldn't be made, so the rows are in another. */
+  unsorted?: { order: Order; why: 'large' | 'other' };
+};
+type Wanted = {
+  /** The rows already here, to put the next ones after. */
+  onto?: Loaded;
+  /** A column that must be among the ones that open. */
+  also?: string;
+  /** Whether to keep the source's own order, or the date to sort by. */
+  inOrder?: boolean | RowColumn;
+  order?: Order | undefined;
+  /** Rows that stay on the page until the new ones arrive, and after if they don't. */
+  keep?: Loaded | undefined;
+};
 
 /** Rows from one table, a page at a time. Only the answer to the newest question is ever shown. */
 export function useRows(
@@ -49,6 +70,8 @@ export function useRows(
   table: Table,
   /** Whether the page should open in the source's own order, even where the newest rows could come first, or the date it must be sorted by. */
   filed: () => boolean | RowColumn,
+  /** The order a link asks for. */
+  linked: () => Order | undefined,
 ) {
   const [state, setState] = useState<RowsState>({ busy: true });
   const turn = useRef<AbortController | null>(null);
@@ -66,18 +89,17 @@ export function useRows(
   const load = useCallback(
     async (
       wanted: ReadRequest,
-      onto?: Loaded,
-      also?: string,
-      inOrder: boolean | RowColumn = false,
-    ) => {
+      { onto, also, inOrder = false, order, keep }: Wanted = {},
+    ): Promise<void> => {
       const { signal, ask } = begin();
-      setState({ busy: true, ...(onto ? { loaded: onto } : {}) });
+      const here = onto ?? keep;
+      setState({ busy: true, ...(here ? { loaded: here } : {}) });
       try {
         const opened =
-          onto || inOrder === true || wanted.filters
+          onto || order || inOrder === true
             ? await openRows(
                 ask,
-                { ...wanted, ...onto?.next },
+                { ...(order ? inOrderOf(wanted, order) : wanted), ...onto?.next },
                 table,
                 onto && {
                   ...(onto.asked ? { asked: onto.asked } : {}),
@@ -90,10 +112,15 @@ export function useRows(
                   ...(also ? { also } : {}),
                 },
               )
-            : await openNewest(ask, wanted, table, {
-                ...(kept.current ? { before: kept.current.asked } : {}),
-                ...(inOrder ? { wanted: inOrder } : {}),
-              });
+            : wanted.filters
+              ? await openFound(ask, wanted, table, {
+                  ...(kept.current ? { before: kept.current.asked } : {}),
+                  ...(also ? { also } : {}),
+                })
+              : await openNewest(ask, wanted, table, {
+                  ...(kept.current ? { before: kept.current.asked } : {}),
+                  ...(inOrder ? { wanted: inOrder } : {}),
+                });
         const { result, limit, asked, large } = opened;
         const newest = onto?.newest ?? opened.newest;
         if (signal.aborted) return;
@@ -111,7 +138,12 @@ export function useRows(
         setState({
           busy: false,
           loaded: {
-            request: newest && !onto ? newestFirst(wanted, newest.name) : wanted,
+            request: order
+              ? inOrderOf(wanted, order)
+              : newest && !onto
+                ? newestFirst(wanted, newest)
+                : wanted,
+            ...((onto?.sorted ?? order) ? { sorted: (onto?.sorted ?? order)! } : {}),
             ...(newest ? { newest } : {}),
             ...((onto ?? opened).later ? { later: (onto ?? opened).later! } : {}),
             rows: [...(onto?.rows ?? []), ...result.rows],
@@ -127,7 +159,20 @@ export function useRows(
           },
         });
       } catch (error) {
-        if (!signal.aborted)
+        if (signal.aborted) return;
+        if (order) {
+          const unsorted = {
+            order,
+            why: isTooLarge(error) ? ('large' as const) : ('other' as const),
+          };
+          if (!keep) {
+            /* A link asked for an order that can't be had. The rows still open, and the page says why. */
+            await load(wanted, { ...(also ? { also } : {}), inOrder });
+            setState((now) =>
+              now.busy || now.failed || turn.current?.signal.aborted ? now : { ...now, unsorted },
+            );
+          } else setState({ busy: false, loaded: keep, unsorted });
+        } else
           setState({
             busy: false,
             failed: isTooLarge(error) ? 'large' : isRefused(error) ? 'refused' : 'other',
@@ -173,7 +218,7 @@ export function useRows(
   );
 
   useEffect(() => {
-    void load(read, undefined, undefined, filed());
+    void load(read, { inOrder: filed(), order: linked() });
     return () => turn.current?.abort();
     // The table a page is about never changes while the page is open.
     // eslint-disable-next-line react-hooks/exhaustive-deps

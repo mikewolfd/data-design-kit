@@ -152,7 +152,10 @@ async function largeTable(page: Page, asked: Record<string, any>[] = []) {
     const whole = body.filters?.length;
     const rows = Array.from({ length: whole ? 3 : body.limit }, (_, at) => ({
       title: `Record ${start + at} about something`,
-      day: `2026-0${(at % 9) + 1}-04`,
+      /* Asked for newest first, each row is a day older than the one before it. */
+      day: body.sort
+        ? new Date(Date.UTC(2026, 8, 4) - (start + at) * 86_400_000).toISOString().slice(0, 10)
+        : `2026-0${(at % 9) + 1}-04`,
       state: whole ? body.filters[0].value : ['Open', 'Closed', 'Closed'][at % 3],
       amount: { $number: `${start + at}.10` },
       ...Object.fromEntries(Array.from({ length: 500 }, (_, extra) => [`extra_${extra}`, 'x'])),
@@ -217,7 +220,9 @@ test('a table opens newest first, says so, and can go back to the order of its f
   await largeTable(page, asked);
   await page.goto(`/table?${observations}`);
   await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
-  expect(asked.map(({ sort }) => sort)).toContainEqual([{ column: 'day', direction: 'desc' }]);
+  expect(asked.map(({ sort }) => sort)).toContainEqual([
+    { column: 'day', direction: 'desc', as: 'date' },
+  ]);
   /* More rows come from the same question. */
   await page.getByRole('button', { name: 'Show 20 more' }).click();
   await page.getByRole('button', { name: 'Show the file’s own order' }).click();
@@ -239,6 +244,18 @@ test('a table opens newest first, says so, and can go back to the order of its f
   await expect(page.getByRole('heading', { name: 'Record 2 about something' })).toHaveCount(0);
 });
 
+test('a search opens its newest matches first and says so', async ({ page }) => {
+  const asked: Record<string, any>[] = [];
+  await largeTable(page, asked);
+  await page.goto(`/table?${observations}&find=state&is=Open`);
+  await expect(page.getByText('Where State is exactly “Open”')).toBeVisible();
+  await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
+  expect(asked.at(-1)).toMatchObject({
+    filters: [{ column: 'state', op: 'eq', value: 'Open' }],
+    sort: [{ column: 'day', direction: 'desc', as: 'date' }],
+  });
+});
+
 test('a date that only the rows reveal is offered, and sorted by when someone asks', async ({
   page,
 }) => {
@@ -249,7 +266,7 @@ test('a date that only the rows reveal is offered, and sorted by when someone as
   expect(asked.some(({ sort }) => sort)).toBe(false);
   await page.getByRole('button', { name: 'Show the newest first' }).click();
   await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
-  expect(asked.at(-1)!.sort).toEqual([{ column: 'day', direction: 'desc' }]);
+  expect(asked.at(-1)!.sort).toEqual([{ column: 'day', direction: 'desc', as: 'date' }]);
 });
 
 test('a row opens with every exact value, and 500 columns stay out of the way until asked for', async ({
@@ -1447,7 +1464,7 @@ const manyRows = () => ({
   columns: ['title', 'day'],
   rows: Array.from({ length: 30 }, (_, at) => ({
     title: `Record ${at}`,
-    day: { type: 'date', days: { $number: String(14792 + at) } },
+    day: { type: 'date', days: { $number: String(14792 - at) } },
   })),
   returned: 30,
   hasMore: true,

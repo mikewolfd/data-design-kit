@@ -22,6 +22,71 @@ export function parseIsoDateDays(raw: string): number | undefined {
   return Math.trunc(dt.getTime() / 86_400_000);
 }
 
+const MONTHS = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+];
+const CLOCK = String.raw`(?:,?\s+(\d{1,2}):(\d\d)(?::(\d\d))?\s*([AP]M)?)?`;
+const DAY_FIRST = new RegExp(
+  String.raw`^(\d{1,2})[-\s]([A-Z]{3,9})\.?[-,\s]\s*(\d{4})${CLOCK}$`,
+  'i',
+);
+const MONTH_FIRST = new RegExp(String.raw`^([A-Z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})${CLOCK}$`, 'i');
+
+/**
+ * Milliseconds since 1970 for a date kept as text, with its time of day where it has one: `2026-12-21`,
+ * `21-Dec-2026` or `September 30, 2026,  09:29 PM`. A date of numbers alone, such as 3/4/2026, can be read
+ * two ways, so it is not read at all. A time without a zone counts as UTC.
+ */
+export function textTime(text: string): number | undefined {
+  if (/^\d{4}-\d{2}(-\d{2})?([T ]\d{2}:\d{2}.*)?$/.test(text)) {
+    /* February 30 is not a day, and a browser would quietly read it as March 2. */
+    if (/^\d{4}-\d{2}-\d{2}/.test(text) && parseIsoDateDays(text.slice(0, 10)) === undefined)
+      return undefined;
+    const time = Date.parse(
+      /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(text)
+        ? `${text.replace(' ', 'T')}Z`
+        : text.replace(' ', 'T'),
+    );
+    return Number.isNaN(time) ? undefined : time;
+  }
+  const dayFirst = DAY_FIRST.exec(text);
+  const parts = dayFirst ?? MONTH_FIRST.exec(text);
+  if (!parts) return undefined;
+  const [day, name] = dayFirst ? [parts[1]!, parts[2]!] : [parts[2]!, parts[1]!];
+  const word = name.toLowerCase();
+  const month = MONTHS.findIndex(
+    (full) =>
+      word === full || word === full.slice(0, 3) || (word === 'sept' && full === 'september'),
+  );
+  const days =
+    month < 0
+      ? undefined
+      : parseIsoDateDays(
+          `${parts[3]}-${String(month + 1).padStart(2, '0')}-${day.padStart(2, '0')}`,
+        );
+  if (days === undefined) return undefined;
+  const [hour, minute, second] = [
+    Number(parts[4] ?? 0),
+    Number(parts[5] ?? 0),
+    Number(parts[6] ?? 0),
+  ];
+  const half = parts[7]?.toUpperCase();
+  if (minute > 59 || second > 59 || (half ? hour < 1 || hour > 12 : hour > 23)) return undefined;
+  const hours = half ? (hour % 12) + (half === 'PM' ? 12 : 0) : hour;
+  return days * 86_400_000 + ((hours * 60 + minute) * 60 + second) * 1000;
+}
+
 /** Whole days since 1970 in a reader's own date value, such as `{ type: 'date', days }`. */
 export function exactDateDays(value: unknown): bigint | undefined {
   return isObject(value) && value.type === 'date' ? exactToIntegralBigInt(value.days) : undefined;

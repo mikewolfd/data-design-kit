@@ -4,6 +4,7 @@ import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import type { ExactValue, ReadRequest, ReadResult } from '../../domain/types';
 import {
   firstPart,
+  mostSheetRows,
   saveFile,
   sheetFile,
   sheetOf,
@@ -40,6 +41,16 @@ import {
   type Row,
   type RowColumn,
 } from '../../lib/screens/rows';
+import {
+  kindOfOrder,
+  nextOrder,
+  orderAsked,
+  orderWords,
+  sortedRows,
+  sortKey,
+  writeOrder,
+  type Order,
+} from '../../lib/screens/sorting';
 import { rowsTitle } from '../../lib/screens/titles';
 import { CountNotes } from './CountNotes';
 import { ColumnPicker, Remove, toggled } from './ColumnPicker';
@@ -64,6 +75,9 @@ type Props = {
   structured: boolean;
   /** Small enough to open with its newest rows. */
   sortable: boolean;
+  sortsFound: boolean;
+  /** Small enough to sort all of it by any column. */
+  sortsAll: boolean;
   /** The columns that name one row, and the page they are part of. */
   keys: string[];
   place: Place & { dataset: string };
@@ -178,6 +192,8 @@ export function TableExplorer({
   opens,
   structured,
   sortable,
+  sortsFound,
+  sortsAll,
   keys,
   place,
   follows,
@@ -189,8 +205,8 @@ export function TableExplorer({
     return where && trailHref([{ place, where }]);
   };
   const table = useMemo(
-    () => ({ known, structured, sortable, telling: true }),
-    [known, structured, sortable],
+    () => ({ known, structured, sortable, sortsFound, telling: true }),
+    [known, structured, sortable, sortsFound],
   );
   /** Whether the reader wants the source's own order. Until they say so, only a link can. */
   const filed = useRef<boolean | RowColumn | undefined>(undefined);
@@ -203,8 +219,36 @@ export function TableExplorer({
     }
     return filed.current;
   };
-  const { loaded, busy, failed, load, add } = useRows(read, table, inOrder);
-  const again = () => void load(read, undefined, undefined, inOrder());
+  const labelOf = (column: string): Label =>
+    known.find((item) => item.name === column) ?? {
+      name: column,
+      label: columnWords(column),
+      type: '',
+    };
+  /** The order the reader chose last, or the one in the link they followed. */
+  const chosenOrder = useRef<Order | undefined>(undefined);
+  const linkedOrder = () => {
+    const linked = orderAsked(location.search, labelOf);
+    /* Asking for an order a large table can't be put in would only keep the rows waiting. */
+    chosenOrder.current = structured && sortsAll ? linked : undefined;
+    return chosenOrder.current;
+  };
+  const { loaded, busy, failed, unsorted, load, add } = useRows(read, table, inOrder, linkedOrder);
+  /** The order for rows that are all on the page, which are sorted here. */
+  const [local, setLocal] = useState<Order>();
+  const keepOrder = (order: Order | undefined) => {
+    chosenOrder.current = order;
+    const address = new URL(location.href);
+    writeOrder(address, order);
+    history.replaceState(null, '', address);
+  };
+  const again = () => {
+    if (!sortsAll && chosenOrder.current) {
+      keepOrder(undefined);
+      setLocal(undefined);
+    }
+    void load(read, { inOrder: inOrder(), order: chosenOrder.current });
+  };
   const [picks, setPicks] = useState<Picks>(new Map());
   /** Set once the whole table was asked for the chosen values, not just the rows on this page. */
   const [whole, setWhole] = useState<{
@@ -293,15 +337,30 @@ export function TableExplorer({
       setProblem('We couldn’t put the newest rows first, so these are in the file’s own order.');
   }, [loaded]);
   useEffect(() => {
+    if (!unsorted || !loaded) return;
+    /* All of the rows arrived anyway, so they can be sorted here. */
+    if (loaded.end === 'whole') return setLocal(unsorted.order);
+    keepOrder(loaded.sorted);
+    const { label } = unsorted.order.column;
+    setProblem(
+      unsorted.why === 'large'
+        ? `${label} holds too much to sort ${whole ? 'these rows' : 'the whole table'} by.${!whole && canSortFound ? ' Look up a value first, then sort the rows that match.' : ''}`
+        : `We couldn’t sort by ${lower(label)}, so the rows are in the order they were. You can try again.`,
+    );
+  }, [unsorted]);
+  /** How each column can be sorted, or nothing where it can't. */
+  const kinds = useMemo(
+    () => new Map(columns.map(({ name }) => [name, kindOfOrder(rows, name)])),
+    [loaded?.rows, loaded?.columns],
+  );
+  useEffect(() => {
     if (loaded && !whole && !front.length) setFront(loaded.rows);
   }, [loaded, whole]);
 
-  const labelOf = (column: string): Label =>
-    known.find((item) => item.name === column) ?? {
-      name: column,
-      label: columnWords(column),
-      type: '',
-    };
+  const canSortFound = structured && (sortsFound || sortsAll);
+  /** The order for the rows that match a search. A link can hold one that only those can be put in. */
+  const orderFound = () =>
+    canSortFound ? (chosenOrder.current ?? orderAsked(location.search, labelOf)) : undefined;
   const lookup = (wanted: Look, value: ExactValue) => {
     const next = {
       ...read,
@@ -325,7 +384,7 @@ export function TableExplorer({
     setPicks(new Map());
     setOpen(undefined);
     setShown(page);
-    void load(next, undefined, wanted.column);
+    void load(next, { also: wanted.column, order: orderFound() });
   };
   /** The address holds what was looked up, so a copied link opens the same rows. */
   const write = (wanted?: Look) => {
@@ -365,7 +424,7 @@ export function TableExplorer({
       mark: markAsked(new URLSearchParams(location.search).get('mark')),
       column: names[0]!,
     });
-    void load(next, undefined, names[0]);
+    void load(next, { also: names[0]! });
   };
   useEffect(() => {
     const asked = new URLSearchParams(location.search);
@@ -494,7 +553,7 @@ export function TableExplorer({
             <button
               type="button"
               className="main"
-              onClick={() => (whole ? void load(whole.read) : again())}
+              onClick={() => (whole ? void load(whole.read, { order: orderFound() }) : again())}
             >
               Try again
             </button>
@@ -541,7 +600,10 @@ export function TableExplorer({
         filter.bins.find((bin) => bin.key === key)?.test(cell(row, filter.column.name))
       );
     });
-  const found = rows.filter((row) => passes(row));
+  /** The order the reader chose, once the rows are in it. */
+  const by = (ended ? local : undefined) ?? loaded.sorted;
+  const matching = rows.filter((row) => passes(row));
+  const found = ended && local ? sortedRows(matching, local) : matching;
   const countsFor = (filter: Filter) => {
     const left = rows.filter((row) => passes(row, filter.column.name));
     return filter.bins.map(
@@ -586,7 +648,31 @@ export function TableExplorer({
     write();
     setPicks(new Map());
     setOpen(undefined);
-    void load(next);
+    void load(next, { order: orderFound() });
+  };
+  const canSort = ended || (whole || canAskWhole ? canSortFound : structured && sortsAll);
+  const resort = (order: Order | undefined) => {
+    setProblem('');
+    setOpen(undefined);
+    setShown(page);
+    keepOrder(order);
+    setLocal(order);
+    if (ended && (order || !loaded.sorted)) return;
+    /* A sort covers every row that matches, so chosen bars are asked of the whole table first. */
+    if (canAskWhole) return askWhole();
+    if (filtered) {
+      setPicks(new Map());
+      setProblem(
+        'The bar you chose was cleared, because a sort covers the whole table and a range can’t be looked up in it.',
+      );
+    }
+    void load(whole?.read ?? read, { order, inOrder: whole ? false : inOrder(), keep: loaded });
+  };
+  const sorting = busy && chosenOrder.current !== loaded.sorted ? chosenOrder.current : undefined;
+  const onSort = (column: RowColumn) => {
+    const newest = loaded.newest && { column: loaded.newest, kind: 'date' as const, down: true };
+    const now = busy ? chosenOrder.current : (by ?? newest);
+    resort(nextOrder(column, kinds.get(column.name) ?? 'words', now));
   };
   const choose = (names: string[]) => {
     setProblem('');
@@ -626,10 +712,10 @@ export function TableExplorer({
         ? count(rows.length, 'match', 'matches')
         : `${count(rows.length, 'row')}, which is the whole table`;
   /* Rows of a whole small table say all there is to say without an order. */
-  const dated = whole ? undefined : (loaded.newest ?? newestColumn(columns, rows));
+  const dated = loaded.newest ?? (whole ? loaded.later : newestColumn(columns, rows));
   /* Newest first is offered to someone who left it, or where sorting would have kept the rows waiting. */
   const could = loaded.newest ?? loaded.later ?? (filed.current === true ? dated : undefined);
-  const canReorder = sortable && !whole && !filtered && Boolean(could);
+  const canReorder = sortable && !by && !whole && !filtered && Boolean(could);
   const reorder = () => {
     filed.current = loaded.newest ? true : (could ?? false);
     asking.current = !loaded.newest;
@@ -646,10 +732,11 @@ export function TableExplorer({
     ...(whole?.words ?? []),
     ...picked.map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`),
   ];
+  const ordered = by ? [`by ${orderWords(by)}`] : [];
   const download = () =>
     saveFile(
       sheetFile(place.dataset, {
-        filter: narrowed,
+        filter: [...narrowed, ...ordered],
         ...(ended && !some && !leftOut
           ? {}
           : {
@@ -671,13 +758,16 @@ export function TableExplorer({
     })),
     ...picked.map(({ filter, bin }) => ({ column: filter.column.name, value: bin.exact! })),
   ];
+  /* Sorting more rows than this takes more memory than a browser may use. */
+  const sheetSorts = asks.length > 0 || Number(total?.replaceAll(',', '')) <= mostSheetRows;
+  const sheetOrder = by && sheetSorts ? sortKey(by) : undefined;
   const sheet = opens && found.length > 0 && !(ended && !some && !leftOut) && !ranged && (
     <SheetDownload
-      key={JSON.stringify(asks)}
-      source={tableSource(read, asks)}
+      key={JSON.stringify([asks, sheetOrder])}
+      source={tableSource(read, asks, sheetOrder)}
       says={asks.length ? 'every matching row in the table' : every}
       name={place.dataset}
-      filter={narrowed}
+      filter={sheetOrder ? [...narrowed, ...ordered] : narrowed}
       {...(!asks.length && onlyFirst ? { first: true } : {})}
       file={file}
     />
@@ -762,7 +852,23 @@ export function TableExplorer({
               {codeWords(unseen.map((column) => column.label))}
             </p>
           )}
-          {dated && (loaded.newest || !ended) && (
+          {(sorting ?? by) && (
+            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
+              {sorting
+                ? `Sorting by ${orderWords(sorting)}`
+                : `Sorted by ${orderWords(by!)}.${ended ? '' : whole ? ' That covers every match, not only the ones opened.' : ' That covers the whole table, not only these rows.'}${!ended && !loaded.next ? ' This is as far as sorted rows open here.' : ''}`}
+            </p>
+          )}
+          {!canSort && (
+            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
+              {!structured
+                ? 'This catalog can’t sort a table that isn’t all on this page.'
+                : canSortFound
+                  ? 'This table is too large to sort as a whole. Look up a value first, then sort the rows that match.'
+                  : 'This table is too large to sort here.'}
+            </p>
+          )}
+          {!by && !sorting && dated && (loaded.newest || !ended) && (
             <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
               {loaded.newest
                 ? `Newest first, by ${lower(dated.label)}.`
@@ -785,7 +891,7 @@ export function TableExplorer({
             </p>
           )}
         </div>
-        {(canAskWhole || filtered || whole || canReorder || unseen.length > 0) && (
+        {(canAskWhole || filtered || whole || canReorder || by || unseen.length > 0) && (
           <div className="actions">
             {unseen.length > 0 && (
               <button
@@ -794,6 +900,11 @@ export function TableExplorer({
                 onClick={() => choose([...showing, ...unseen.map((column) => column.name)])}
               >
                 Show the long codes
+              </button>
+            )}
+            {by && (
+              <button type="button" className="link strong" onClick={() => resort(undefined)}>
+                Stop sorting
               </button>
             )}
             {canReorder && (
@@ -871,6 +982,17 @@ export function TableExplorer({
                     ),
                   }
                 : {})}
+              {...(canSort && !choosing
+                ? {
+                    sort: {
+                      by:
+                        by ??
+                        (loaded.newest && { column: loaded.newest, kind: 'date', down: true }),
+                      can: (column: RowColumn) => kinds.get(column.name) !== undefined,
+                      onSort,
+                    },
+                  }
+                : {})}
               rows={found.slice(0, shown)}
               columns={shownColumns}
               {...(at >= 0 ? { open: at } : {})}
@@ -927,7 +1049,7 @@ export function TableExplorer({
             onClick={() => {
               if (busy) return;
               setShown(shown + page);
-              void load(loaded.request, loaded);
+              void load(loaded.request, { onto: loaded });
             }}
           >
             {busy ? 'Opening more rows' : `Open ${loaded.limit} more rows`}
@@ -941,6 +1063,12 @@ export function TableExplorer({
         )}
       </div>
       {sheet}
+      {sheet && by && !sheetSorts && (
+        <p className="quiet">
+          The download of the whole table keeps the file’s own order, because it has too many rows
+          to sort in a browser.
+        </p>
+      )}
       {opens && ranged && !ended && (
         <p className="quiet">
           This download has only rows opened here, because a bar with a range can’t be used on the

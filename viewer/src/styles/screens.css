@@ -75,6 +75,40 @@ h1.name {
 .chosen.rows td {
   max-width: 340px;
 }
+/* A heading that sorts still reads as a heading. Its arrow stays with the last word. */
+.rows .sorter {
+  display: inline-block;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+/* The arrow is for the eye. A screen reader hears the order from the heading itself. */
+.rows .sorter::after {
+  content: '↕' / '';
+  display: inline-block;
+  margin-left: 0.4em;
+  color: var(--quiet);
+}
+.rows [aria-sort='ascending'] .sorter::after {
+  content: '↑' / '';
+}
+.rows [aria-sort='descending'] .sorter::after {
+  content: '↓' / '';
+}
+.rows .sorter:hover,
+.rows [aria-sort] .sorter {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.rows [aria-sort] .sorter::after {
+  color: inherit;
+}
 /* While columns are being chosen, each heading has its own way out below its name. */
 .chosen.rows thead th .link {
   display: block;

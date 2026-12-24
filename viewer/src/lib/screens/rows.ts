@@ -13,7 +13,7 @@ import {
 import {
   dateText,
   exactDateDays,
-  parseIsoDateDays,
+  textTime,
   timestampText,
   timestampTick,
 } from '../../domain/temporal';
@@ -233,17 +233,7 @@ export function drawnTime(value: unknown): number | undefined {
       days === undefined ? Number(timestampTick(value, 'ms')?.tick) : Number(days) * 86_400_000;
     return Math.abs(own) <= 8.64e15 ? own : undefined;
   }
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}(-\d{2})?([T ]\d{2}:\d{2}.*)?$/.test(value))
-    return undefined;
-  /* February 30 is not a day, and a browser would quietly read it as March 2. */
-  if (/^\d{4}-\d{2}-\d{2}/.test(value) && parseIsoDateDays(value.slice(0, 10)) === undefined)
-    return undefined;
-  const time = Date.parse(
-    /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value)
-      ? `${value.replace(' ', 'T')}Z`
-      : value.replace(' ', 'T'),
-  );
-  return Number.isNaN(time) ? undefined : time;
+  return typeof value === 'string' ? textTime(value) : undefined;
 }
 
 /** Codes, positions and years are numbers nobody measures, so they are never drawn as amounts. */
@@ -304,13 +294,15 @@ export function newestColumn(columns: RowColumn[], rows?: Row[]): RowColumn | un
 }
 
 const yearMs = 31_557_600_000;
-/** Whether rows that were asked for newest first begin with a real date, not a blank or a stand-in such as 9999-12-31. */
+/** Whether rows that were asked for newest first are, and begin with a real date, not a blank or a stand-in such as 9999-12-31. */
 export function beginsNewest(rows: Row[], column: string): boolean {
-  const first = rows[0] && drawnTime(cell(rows[0], column));
+  const times = rows.map((row) => drawnTime(cell(row, column)));
+  const dated = times.filter((time) => time !== undefined);
   return (
-    first !== undefined &&
-    first <= Date.now() + yearMs &&
-    share(rows, (row) => drawnTime(cell(row, column)) !== undefined) >= 0.8
+    times[0] !== undefined &&
+    times[0] <= Date.now() + yearMs &&
+    dated.every((time, at) => at === 0 || time <= dated[at - 1]!) &&
+    dated.length >= rows.length * 0.8
   );
 }
 

@@ -1,6 +1,6 @@
 /** Files a spreadsheet can open: what they are called and how they are saved. */
 import type { ExactBinding, ExactValue, ReadRequest } from '../../domain/types';
-import { rowsSql } from '../engine/sql';
+import { rowsSql, type SheetOrder } from '../engine/sql';
 import { count } from './names';
 import { cell, csvLine, sheetMark, type Row, type RowColumn } from './rows';
 
@@ -11,12 +11,13 @@ export const mostSheetRows = 1_000_000;
 export function tableSource(
   read: ReadRequest,
   filters: { column: string; value: ExactValue }[] = [],
+  order?: SheetOrder,
 ) {
   const { catalogId, catalogSha256, datasetId, versionId, representationId } = read;
   const rows: ExactBinding = { datasetId, versionId, representationId };
   return {
     body: { catalogId, catalogSha256, bindings: { rows } },
-    sql: async () => rowsSql('rows', filters),
+    sql: async () => rowsSql('rows', filters, order),
   };
 }
 /** What to call every row of a table. The publisher's own count says when they can't fit one sheet. */
