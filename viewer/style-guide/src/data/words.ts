@@ -57,6 +57,7 @@ const shared: Record<string, string> = {
   publication_id: 'publication', nomination_id: 'nomination', record_id: 'record', video_key: 'video', list_row: 'document',
   plant_id_eia: 'power plant', generator_id: 'generator', boiler_id: 'boiler', utility_id_eia: 'utility', plant_id_pudl: 'power plant', utility_id_pudl: 'utility', plant_name_ferc1: 'power plant',
   link_key: 'document link', witness_key: 'witness', agenda_item_id: 'agenda item', handle: 'video channel', publisher_id: 'scorecard publisher',
+  source_identifier: 'ID number of a person or organization',
 };
 /** Columns often name a code. A reader knows the thing, not its code or the year of its list. */
 const plainly: [string, RegExp][] = [
