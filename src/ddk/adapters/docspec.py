@@ -52,6 +52,23 @@ class BindingRefusal(ValueError):
         super().__init__(message)
         self.code = code
 
+
+def nan_columns(path: Path) -> list[str]:
+    """The columns of a Parquet file that hold NaN.
+
+    A file's lowest and highest values leave NaN out. DocSpec trusts them, so it can read NaN as another number.
+    """
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+    import pyarrow.types as types
+
+    with pq.ParquetFile(path) as file:
+        names = [field.name for field in file.schema_arrow if types.is_float32(field.type) or types.is_float64(field.type)]
+        found = {name for batch in (file.iter_batches(columns=names) if names else ())
+                 for name in names if pc.any(pc.is_nan(batch.column(name))).as_py()}
+    return sorted(found)
+
+
 class DocSpecAdapter:
     """Prepare and execute through an explicitly selected DocSpec executable.
 

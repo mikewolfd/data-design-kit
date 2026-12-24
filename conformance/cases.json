@@ -5201,6 +5201,21 @@
       }
     },
     {
+      "id": "CASE-CATALOG-016-NAN",
+      "requirements": [
+        "DDK-CATALOG-016"
+      ],
+      "profile": "catalog.jobs",
+      "runtimeStatus": "planned",
+      "scenario": "A reader's file or a finished table has NaN in a column of floats, which hides from the rules. The run fails.",
+      "expected": {
+        "decision": "error",
+        "checkStatus": "not_run",
+        "exitCode": 3,
+        "diagnostic": "CATALOG-RUN-NAN"
+      }
+    },
+    {
       "id": "CASE-CATALOG-016-CYCLE",
       "requirements": [
         "DDK-CATALOG-016"

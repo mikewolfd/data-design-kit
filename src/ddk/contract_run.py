@@ -16,7 +16,7 @@ from typing import Any, TYPE_CHECKING
 
 from .core import load_project
 from .documents import CodedError, json_dumps, parse_json, resolve_path
-from .odcs_sql_counters import compile_odcs_quality_counters, row_rule
+from .odcs_sql_counters import compile_odcs_quality_counters, tables_read
 from .policies import ddk_annotations
 from .results import ReportBuilder, decision, diagnostic
 
@@ -95,7 +95,7 @@ def plan_tables(inventory: ProjectInventory, selected: Iterable[str] = ()) -> li
         if len(set(aliases)) < len(aliases):
             raise CodedError("CATALOG-RUN-SETTING", f"Two joins of {name} use the same name for their rows: {sorted(aliases)}.")
         needs = (*build.get("from", ()), *(joins[join]["table"] for join in build.get("join", {})),
-                 *(other for rule in artifact.effective.get("quality", ()) for other in (row_rule(rule) or {}).get("from", ())))
+                 *tables_read(artifact.effective))
         tables[name] = Table(alias, name, artifact, build, needs)
     wanted = list(selected) or sorted(tables)
     ordered: dict[str, Table] = {}
@@ -167,11 +167,16 @@ def _rows(table: Table, settings: Mapping[str, Any], raw: list[str], unmatched: 
     return lines
 
 
+def _query_name(table: Table, purpose: str, name: object) -> str:
+    """A name that no other query of the job has, because a table's name has no dot."""
+    return f"{table.name}.{purpose}.{name}"
+
+
 def _count_queries(table: Table, settings: Mapping[str, Any], raw: list[str]) -> list[dict[str, str]]:
     """Queries that count the rows each file held and the rows each join found nothing for."""
     return [
-        *({"name": f"read_{name}", "sql": f"SELECT count(*) AS n FROM {name}"} for name in raw),
-        *({"name": f"unmatched_{table.name}_{join}",
+        *({"name": _query_name(table, "read", index), "sql": f"SELECT count(*) AS n FROM {name}"} for index, name in enumerate(raw)),
+        *({"name": _query_name(table, "unmatched", join),
            "sql": "\n".join(["SELECT count(*) AS n", *_rows(table, settings, raw, unmatched=join)])}
           for join in table.build.get("join", {})),
     ]
@@ -233,11 +238,12 @@ def write_job(
         if rules["unmapped"]:
             raise CodedError("CATALOG-RUN-RULE", f"{table.name} has rules that SQL can't check: {rules['unmapped']}.")
         for query in rules["queries"]:
-            queries.append(query)
-            bindings[query["name"]] = {"dataset": table.alias, "rules": [
+            name = _query_name(table, "rule", query["name"])
+            queries.append({"name": name, "sql": query["sql"]})
+            bindings[name] = {"dataset": table.alias, "rules": [
                 rule["id"] for rule in rules["rules"] if rule["query"] == query["name"]]}
         # A separate query shows the rows, because a rule's own query returns one count.
-        queries += [{"name": f"rows_{rule['query']}", "sql": f"SELECT * FROM ({rule['rowsSql']}\n) AS _rows LIMIT {SHOWN_ROWS}"}
+        queries += [{"name": _query_name(table, "rows", rule["query"]), "sql": f"SELECT * FROM ({rule['rowsSql']}\n) AS _rows LIMIT {SHOWN_ROWS}"}
                     for rule in rules["rules"] if rule["kind"] == "rows"]
     spec = {
         "id": job_id, "scratch": str(output / "scratch"), "inputs": inputs, "steps": steps,
@@ -251,6 +257,30 @@ def write_job(
         "outputs": {table.name: table.alias for table in tables}, "qualityQueries": bindings,
     }
     return spec, declaration
+
+
+def _refuse_nan(path: Path, what: str) -> None:
+    from .adapters.docspec import nan_columns
+
+    if columns := nan_columns(path):
+        raise CodedError("CATALOG-RUN-NAN", f"{what} has NaN in {columns}, which DocSpec can read as another number, so its "
+                         "rules can't be trusted. Use NULL for a missing value.")
+
+
+def _check_output(table: Table, path: Path) -> None:
+    """Refuse a table whose numbers can't be compared as its rules were written."""
+    import pyarrow.parquet as pq
+    import pyarrow.types as types
+
+    from .odcs_sql_counters import declared_type
+
+    _refuse_nan(path, table.name)
+    written = pq.read_schema(path)
+    for column in table.columns:
+        declared, found = declared_type(column), written.field(column["name"]).type
+        if declared not in (None, found) and any(types.is_decimal(kind) or types.is_float32(kind) for kind in (declared, found)):
+            raise CodedError("CATALOG-RUN-TYPE", f"{table.name}.{column['name']} is written as {found}, and its contract says "
+                             f"{declared}. Cast it in the SQL file.")
 
 
 def read_files(
@@ -287,6 +317,7 @@ def read_files(
         path = (folder / row["path"]).resolve()
         if not path.is_file():
             raise CodedError("CATALOG-RUN-READER", f"The reader named a file for {asked['table']} that does not exist.")
+        _refuse_nan(path, f"The file {asked['server'].get('server')} of {asked['table']}")
         paths.setdefault(asked["table"], []).append(path)
         records.setdefault(asked["table"], []).append(row["record"])
     for name, found in records.items():
@@ -373,9 +404,10 @@ def _show_rows(report: dict[str, Any], declaration: Mapping[str, Any], done: Map
     """Add one check for each rule that listed rows, with a line for each row."""
     builder = ReportBuilder(report["scope"]["projects"][0], required_groups=(GROUP,))
     for query in done["result"]["queries"]:
-        binding = declaration["qualityQueries"].get(query["name"].removeprefix("rows_"))
-        if not query["name"].startswith("rows_") or binding is None or not query["data"]:
+        table, purpose, name = query["name"].split(".", 2)
+        if purpose != "rows" or not query["data"]:
             continue
+        binding = declaration["qualityQueries"][f"{table}.rule.{name}"]
         # DocSpec versions return a row's columns in different orders.
         lines = sorted(", ".join(f"{name} {value}" for name, value in sorted(row.items()) if value is not None)
                        for row in query["data"])
@@ -446,10 +478,14 @@ def run_project(
         required_groups=("catalog.qualification",), permitted_roots=(*inventory.permitted_roots, output), exports=exports,
     )
     _show_rows(report, declaration, done)
-    counts = {item["name"]: item["data"][0]["n"] for item in done["result"]["queries"] if item["name"].startswith(("read_", "unmatched_"))}
+    answers = {item["name"]: item["data"] for item in done["result"]["queries"]}
+
+    def rows_in(table: Table, purpose: str, name: object) -> int:
+        return answers[_query_name(table, purpose, name)][0]["n"]
+
     summary = {table.name: {
-        "read": {server["server"]: counts[f"read_{table.name}_raw_{index}"] for index, server in enumerate(table.servers)},
-        "unmatched": {join: counts[f"unmatched_{table.name}_{join}"] for join in table.build.get("join", {})},
+        "read": {server["server"]: rows_in(table, "read", index) for index, server in enumerate(table.servers)},
+        "unmatched": {join: rows_in(table, "unmatched", join) for join in table.build.get("join", {})},
         "rows": rows[table.name],
         "rules": sum(len(item["rules"]) for item in declaration["qualityQueries"].values() if item["dataset"] == table.alias),
     } for table in planned}
@@ -458,6 +494,8 @@ def run_project(
     shutil.rmtree(output / "scratch", ignore_errors=True)
     kept, compared = data, {}
     try:
+        for table in planned:
+            _check_output(table, data / f"{table.name}.parquet")
         if released and not empty:
             compared = _compare_with_previous(report, planned, released, data, accepted)
     except Exception:

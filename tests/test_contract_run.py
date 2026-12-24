@@ -300,6 +300,70 @@ def test_a_rule_that_lists_rows_must_be_whole(project: Path, tmp_path: Path, cha
     assert refused.value.code == "CATALOG-RUN-RULE"
 
 
+def _property(contract: dict, name: str) -> dict:
+    return next(item for item in contract["schema"][0]["properties"] if item["name"] == name)
+
+
+def test_a_column_rule_that_lists_rows_is_read_like_a_table_rule(project: Path, tmp_path: Path) -> None:
+    """The table it names is built first, its rows are shown, and another shape is refused."""
+    rule = {"id": "known", **_lists_rows('SELECT {property} FROM {object} WHERE {property} NOT IN (SELECT 10 FROM places)', "places")}
+    _edit(project.with_name("totals.odcs.json"), lambda value: _property(value, "votes").update(quality=[rule]))
+    report = _run(project, tmp_path / "out", "totals")
+    found = [item["message"] for check in report["checks"] for item in check["diagnostics"] if item["code"] == "CATALOG-RUN-ROWS"]
+    assert found == ["votes 30", "votes 7"]
+    _edit(project.with_name("totals.odcs.json"), lambda value: _property(value, "votes")["quality"][0].update(query="SELECT 0"))
+    with pytest.raises(CodedError, match="lists the wrong rows") as refused:
+        _run(project, tmp_path / "out", "totals")
+    assert refused.value.code == "CATALOG-RUN-RULE"
+
+
+@pytest.mark.parametrize("ids", [("same", "same"), (None, None), ("read_all", "read_places_raw_0"), ("unmatched_votes_place", "rows_same")])
+@pytest.mark.parametrize("votes", [4, 3])
+def test_a_rule_may_have_any_name_in_any_table(project: Path, tmp_path: Path, ids: tuple, votes: int) -> None:
+    """Each table's own rule is the one that counts: two places, and three votes."""
+    for table, name, rows in zip(("places", "votes"), ids, (2, votes)):
+        rule = {"metric": "rowCount", "mustBe": rows, **({"id": name} if name else {})}
+        _edit(project.with_name(f"{table}.odcs.json"), lambda value: value["schema"][0].update(quality=[rule]))
+    report = _run(project, tmp_path / "out")
+    failed = [item["message"].split(":")[0] for check in report["checks"] for item in check["diagnostics"]]
+    assert (report["decision"], failed) == (("passed", []) if votes == 3 else ("failed", ["votes"]))
+    assert report["metadata"]["run"]["tables"]["votes"]["read"] == {"y2020": 3, "y2022": 1}
+
+
+@pytest.mark.parametrize("where", ["reader", "sql"])
+def test_nan_stops_the_run(project: Path, tmp_path: Path, where: str) -> None:
+    """CASE-CATALOG-016-NAN: beside a single other number, NaN is read as that number and would pass every rule."""
+    if where == "reader":
+        script = project.with_name("read.py")
+        script.write_text(script.read_text().replace(
+            "    path = f", '    rows = rows.append_column("share", pa.array([float("nan")] + [0.5] * (rows.num_rows - 1)))\n    path = f'))
+    column = {"name": "share", "logicalType": "number", "logicalTypeOptions": {"maximum": 1}}
+    if where == "sql":
+        column["transformLogic"] = "CASE WHEN raw.votes = '7' THEN CAST('NaN' AS DOUBLE) ELSE 0.5 END"
+    _edit(project.with_name("votes.odcs.json"), lambda value: value["schema"][0]["properties"].append(column))
+    with pytest.raises(CodedError, match="share") as caught:
+        _run(project, tmp_path / "out")
+    assert caught.value.code == "CATALOG-RUN-NAN"
+    assert not (tmp_path / "out/catalog").exists() and not list((tmp_path / "out/data").glob("*.parquet"))
+
+
+@pytest.mark.parametrize(("physical", "code"), [("DECIMAL(12,2)", None), ("DOUBLE", "CATALOG-RUN-TYPE")])
+def test_a_sql_file_must_write_the_decimals_that_the_contract_declares(
+        project: Path, tmp_path: Path, physical: str, code: str | None) -> None:
+    """As a float, 8.62 is not the decimal 8.62, so the wrong declaration would break a rule that holds."""
+    project.with_name("totals.sql").write_text(
+        "SELECT year, SUM(votes) AS votes, CAST('8.62' AS DECIMAL(12,2)) AS cost FROM votes GROUP BY year")
+    _edit(project.with_name("totals.odcs.json"), lambda value: value["schema"][0]["properties"].append(
+        {"name": "cost", "logicalType": "number", "physicalType": physical, "logicalTypeOptions": {"maximum": 8.62},
+         "quality": [{"id": "known", "metric": "invalidValues", "mustBe": 0, "arguments": {"validValues": [8.62]}}]}))
+    if code is None:
+        assert _run(project, tmp_path / "out")["decision"] == "passed"
+        return
+    with pytest.raises(CodedError, match="totals.cost") as caught:
+        _run(project, tmp_path / "out")
+    assert caught.value.code == code
+
+
 def test_a_row_that_a_join_misses_is_counted(project: Path, tmp_path: Path) -> None:
     project.with_name("votes-2022.csv").write_text("votes,place\n7,ADAMZ\n")
     report = _run(project, tmp_path / "out")

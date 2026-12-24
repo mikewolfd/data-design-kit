@@ -35,6 +35,7 @@ from .documents import CodedError, read_json
 from .odcs_sql_counters import (
     compile_odcs_quality_counters,
     compile_relationship_join_metrics_queries,
+    counted,
     quote_sql_ident,
 )
 from .quality import QualityOperationalError, QualityResources
@@ -169,6 +170,7 @@ def compile_contract_quality_counters(
     table_schema: str | None = None,
     query_name: str | None = None,
     dialect: str = "duckdb",
+    column_types: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compile ODCS quality rules using ``ddk.odcs_sql_counters.compile_odcs_quality_counters``."""
     schema_obj, resolved_table = _extract_schema_object(contract, table_name=table_name)
@@ -178,6 +180,7 @@ def compile_contract_quality_counters(
         query_name=query_name,
         table_schema=table_schema,
         dialect=dialect,  # type: ignore[arg-type]
+        column_types=column_types,
     )
 
 
@@ -249,10 +252,27 @@ def _normalize_parquet_paths(parquet_path: Path | str | Sequence[Path | str]) ->
 
 
 def _read_parquet_sql_expr(paths: Sequence[Path]) -> str:
+    # A Parquet file's lowest and highest values leave NaN out, so DuckDB must not trust them.
+    options = "hive_partitioning=false, can_have_nan=true"
     if len(paths) == 1:
-        return f"read_parquet({_quote_sql_string(str(paths[0]))}, hive_partitioning=false)"
+        return f"read_parquet({_quote_sql_string(str(paths[0]))}, {options})"
     items = ", ".join(_quote_sql_string(str(p)) for p in paths)
-    return f"read_parquet([{items}], union_by_name=false, hive_partitioning=false)"
+    return f"read_parquet([{items}], union_by_name=false, {options})"
+
+
+def _column_types(paths: Sequence[Path], engine_name: str) -> dict[str, Any]:
+    """The type of each column in the files."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    try:
+        schema = pq.read_schema(paths[0])
+    except pa.ArrowInvalid as exc:
+        raise QualityOperationalError("QUALITY-ENGINE-ERROR", f"{paths[0].name} is not a Parquet file: {exc}") from exc
+    if engine_name != "docspec" and len({name.lower() for name in schema.names}) < len(set(schema.names)):
+        raise CodedError("QUALITY-FILES-INVALID", f"{paths[0].name} has column names that differ only in case, and DuckDB "
+                         "takes them for one. Rename a column, or use the docspec engine.")
+    return {field.name: field.type for field in schema}
 
 
 def _bounded_single_row_sql(sql: str) -> str:
@@ -688,6 +708,9 @@ def _execute_queries_on_views(
                     f"DocSpec engine requires a single Parquet file per input view ({vname!r} "
                     f"has {len(paths)} files).",
                 )
+            if columns := docspec_mod.nan_columns(paths[0]):
+                raise CodedError("QUALITY-FILES-INVALID", f"{paths[0].name} has NaN in {columns}, which DocSpec can read as "
+                                 "another number. Use null for a missing value, or a DuckDB engine.")
             inputs.append({"kind": "parquet", "name": vname, "path": str(paths[0])})
         with tempfile.TemporaryDirectory(prefix="ddk-quality-docspec-") as tmp:
             tmp_path = Path(tmp).resolve()
@@ -730,11 +753,12 @@ def _classify_counter_value(
     standalone: bool = False,
 ) -> tuple[str, str]:
     label = "Standalone counter" if standalone else "Counter"
-    if not _is_strict_int(observed):
-        return "failed", f"{label} {rule_id!r} returned non-integer value {observed!r}."
-    if observed == must_be:
-        return "passed", f"Observed {observed} (expected {must_be})."
-    return "failed", f"Observed {observed} violation(s) (expected {must_be})."
+    count = counted(observed)
+    if count is None:
+        return "failed", f"{label} {rule_id!r} returned {observed!r}, which is not a number."
+    if count == must_be:
+        return "passed", f"Observed {count} (expected {must_be})."
+    return "failed", f"Observed {count} violation(s) (expected {must_be})."
 
 
 def _evaluate_compiled_dataset(
@@ -893,6 +917,7 @@ def evaluate_parquet_quality(
         table_name=table_name,
         table_schema=table_schema,
         dialect=dialect,
+        column_types=_column_types(paths, engine_name),
     )
     resolved_table = str(compiled["table"])
     ds_report, violations = _evaluate_compiled_dataset(
@@ -1532,6 +1557,7 @@ def evaluate_catalog_quality(
                 table_name,
                 table_schema=None,
                 dialect=dialect,
+                column_types=_column_types(abs_files, engine_name),
             )
             ds_report, ds_violations = _evaluate_compiled_dataset(
                 table_name=table_name,

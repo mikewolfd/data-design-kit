@@ -20,18 +20,18 @@ dependencies = [
 [project.optional-dependencies]
 mcp = ["mcp>=1.2"]
 rdf = ["rdflib>=7.1"]
-federation = ["duckdb>=1.1"]
+federation = ["duckdb>=1.3"]
 s3 = ["boto3>=1.36"]
 all = [
     "mcp>=1.2",
     "rdflib>=7.1",
-    "duckdb>=1.1",
+    "duckdb>=1.3",
     "boto3>=1.36",
 ]
 quality-cli = [
     "datacontract-cli>=1.2.9",
     "open-data-contract-standard>=3.2.0",
-    "duckdb>=1.1",
+    "duckdb>=1.3",
     "sqlglot>=25.0",
     "ibis-framework>=9.0",
     "pandas>=2.2",
@@ -43,7 +43,7 @@ dev = [
 ]
 conformance = [
     "pytest>=8.0",
-    "duckdb>=1.1",
+    "duckdb>=1.3",
     "sqlglot>=25.0",
     "mcp>=1.2",
     "rdflib>=7.1",
