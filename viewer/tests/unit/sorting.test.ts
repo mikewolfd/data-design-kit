@@ -261,6 +261,16 @@ pq.write_table(pa.table({"v": pa.array([(i * 7919) % 600011 for i in range(${row
         expected.slice(0, 50).map(n),
       );
       assert.equal(out.totalMatched, rows);
+      /* One large sort at a time: the second is turned down at once, and the next one after it runs. */
+      const sort = [{ column: 'v', direction: 'desc' as const }];
+      const [first, second] = await Promise.allSettled([
+        read({ limit: 5, sort }),
+        read({ limit: 5, sort }),
+      ]);
+      const [ran, refused] = first.status === 'fulfilled' ? [first, second] : [second, first];
+      assert.equal(ran.status === 'fulfilled' && ran.value.rows.length, 5);
+      assert.equal(refused.status === 'rejected' && refused.reason.code, 'sort_busy');
+      assert.equal((await read({ limit: 5, sort })).rows.length, 5);
     },
   );
 });

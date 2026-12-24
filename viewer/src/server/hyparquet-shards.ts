@@ -1735,12 +1735,21 @@ function cachedShardFooter(shard: RemoteParquetShardInput): CachedParquetFooter 
 const KEYS_FIRST_FILES = 64;
 /** The most of one column that is read to sort a whole table, in all and for one row group. */
 const SORT_COLUMN_BYTES = 40 * 1024 * 1024;
-const SORT_GROUP_BYTES = 24 * 1024 * 1024;
+const SORT_GROUP_BYTES = 12 * 1024 * 1024;
 /** What may be read to fill in the other columns of a sorted page. Past it, the page has fewer rows. */
 const FILL_BYTES = 40 * 1024 * 1024;
+/**
+ * One instance has one memory for every visitor it serves, so it sorts one large table at a time. A second is turned
+ * down at once and never waits, because a request can't safely wait for another one's work. Tables that open sorted
+ * by themselves are under these sizes and are never turned down.
+ */
+const LARGE_SORT_ROWS = 100_000;
+const LARGE_SORT_BYTES = 20 * 1024 * 1024;
+let largeSort: { until: number } | undefined;
+
 /** Row groups fetched together, and the most bytes that may wait their turn. */
-const GROUPS_AHEAD = 6;
-const GROUPS_AHEAD_BYTES = 8 * 1024 * 1024;
+const GROUPS_AHEAD = 4;
+const GROUPS_AHEAD_BYTES = 4 * 1024 * 1024;
 
 /** About how much is read of these columns to get a few rows of one row group. */
 function groupReadBytes(rg: FileMetaData['row_groups'][number], columns: ReadonlySet<string>, whole = false): number {
@@ -1759,7 +1768,7 @@ function groupsTogether(sizes: readonly number[]): number {
   return Math.max(1, count);
 }
 /** Rows of one row group whose values are held at a time. */
-const SORT_ROWS_HELD = 262_144;
+const SORT_ROWS_HELD = 65_536;
 
 // With the file being read, this makes the six connections a Worker may have open. More would queue.
 const FILES_AHEAD = 5;
@@ -2087,16 +2096,26 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     }
   };
 
-  /** Turn down a column too large to sort before any of it is read. */
+  /** Turn down a column too large to sort, or a second large sort, before any of the column is read. */
   let sortBytes = 0;
-  const refuseLargeSort = (metadata: FileMetaData, column: string) => {
+  let sortRowsSeen = 0;
+  let sortFileBytes = 0;
+  let ownSort: typeof largeSort;
+  const admitSort = (metadata: FileMetaData, column: string) => {
     for (const group of metadata.row_groups) {
       const size = Number(group.columns.find(({ meta_data }) => meta_data?.path_in_schema[0] === column)
         ?.meta_data?.total_compressed_size ?? 0);
       sortBytes += size;
+      sortRowsSeen += Number(group.num_rows);
+      sortFileBytes += group.columns.reduce((sum, { meta_data }) => sum + Number(meta_data?.total_compressed_size ?? 0), 0);
       if (sortBytes > SORT_COLUMN_BYTES || size > SORT_GROUP_BYTES)
         fail('remote_budget', `The values of ${column} are too large to sort the whole table by.`, 413);
     }
+    if (ownSort || (sortRowsSeen <= LARGE_SORT_ROWS && sortFileBytes <= LARGE_SORT_BYTES)) return;
+    // A visitor who leaves can keep the end of a read from running, so the mark also runs out by itself.
+    if (largeSort && Date.now() < largeSort.until)
+      fail('sort_busy', 'Another large table is being sorted. Try again in a moment.', 503);
+    ownSort = largeSort = { until: options.deadline };
   };
 
   /** Sort some rows of one row group by their one key, a page of values at a time. A row that can't reach the answer is only counted. */
@@ -2250,7 +2269,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const { metadata, rawMetadata, rawSchemaTree } = cachedFooter;
       const { colByName, partitionMap, projCols } = shardColumns(cachedFooter, shard, options);
       if (!outputColumns) outputColumns = projCols;
-      if (options.refuseLarge && (unfilteredSliceMode || keysFirst))
+      if (options.refuseLarge && (unfilteredSliceMode || (keysFirst && !filters.length)))
         refuseLargePage(metadata, projCols, options.limit);
 
       // Partition labels are usable only when the footer confirms there is no physical column.
@@ -2502,7 +2521,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const sortColumn = keysFirst && filters.length === 0 && sort.length === 1 ? colByName.get(sort[0]!.column) : undefined;
       const sortNode =
         sortColumn?.children.length === 0 && sortColumn.element.repetition_type !== 'REPEATED' ? sortColumn : undefined;
-      if (sortNode) refuseLargeSort(metadata, sort[0]!.column);
+      if (sortNode) admitSort(metadata, sort[0]!.column);
       const sortNeeds = new Set(physicalNeededCols);
       let groupsReady = 0;
       let rgRowStart = 0;
@@ -2730,6 +2749,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       ...(reordered ? { reordered } : {}),
     };
   } finally {
+    if (ownSort && largeSort === ownSort) largeSort = undefined;
     ahead.stop(telemetry);
   }
 

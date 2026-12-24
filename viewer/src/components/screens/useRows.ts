@@ -5,6 +5,7 @@ import {
   columnsIn,
   endOf,
   isRefused,
+  isBusy,
   isPageTooLarge,
   isTooLarge,
   newestFirst,
@@ -50,7 +51,7 @@ export type RowsState = {
   busy: boolean;
   failed?: Failure;
   /** The order that was asked for and couldn't be made, so the rows are in another. */
-  unsorted?: { order: Order; why: 'large' | 'other' };
+  unsorted?: { order: Order; why: 'large' | 'busy' | 'other' };
 };
 type Wanted = {
   /** The rows already here, to put the next ones after. */
@@ -163,7 +164,11 @@ export function useRows(
         if (order) {
           const unsorted = {
             order,
-            why: isTooLarge(error) ? ('large' as const) : ('other' as const),
+            why: isTooLarge(error)
+              ? ('large' as const)
+              : isBusy(error)
+                ? ('busy' as const)
+                : ('other' as const),
           };
           if (!keep) {
             /* A link asked for an order that can't be had. The rows still open, and the page says why. */

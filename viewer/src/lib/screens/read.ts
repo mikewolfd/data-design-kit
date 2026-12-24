@@ -61,6 +61,8 @@ const codeOf = (error: unknown) =>
 /** Asking again will not help, because it is the size of the values, or of the file, that stops them. */
 export const isTooLarge = (error: unknown): boolean =>
   pageTooLarge.test(codeOf(error)) || /^(file_budget|remote_budget)$/.test(codeOf(error));
+/** The site is already sorting a large table for someone else. */
+export const isBusy = (error: unknown): boolean => codeOf(error) === 'sort_busy';
 /** The reader turned the question down, so it looked at nothing and asking again will not help. */
 export const isRefused = (error: unknown): boolean =>
   /^(refused|native_scope_refused|disclosure_refused|disclosure_withheld|invalid_filter|invalid_parameters|unknown_column)$/.test(
@@ -365,7 +367,7 @@ export async function openNewest(
 }
 
 /** How long a search waits for its matches to be put in order. */
-const search = 10_000;
+const search = 6000;
 
 /**
  * The rows that match a search, newest first where they have a date. The first ones found in the file can be years
@@ -380,6 +382,8 @@ export async function openFound(
   const found = await openRows(ask, request, table, undefined, known);
   const { result, asked, limit } = found;
   if (!table.structured || !table.sortsFound || result.rows.length < 2) return found;
+  /* A reader that ran out of time once would only do so again. */
+  if (result.outcome === 'incomplete') return found;
   const date = newestColumn(columnsIn(result, table.known), result.rows);
   if (!date || (endOf(result) === 'whole' && !manyDays(result.rows, date.name))) return found;
   const sorted = readRows(

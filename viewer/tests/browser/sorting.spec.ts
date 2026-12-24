@@ -152,6 +152,21 @@ test('a column too large to sort by says so and leaves the rows as they were', a
   await expect(first).toBeVisible();
 });
 
+test('a sort turned down because another is running says to try again', async ({ page }) => {
+  await table(page);
+  await page.route('**/api/read', async (route) => {
+    if (!route.request().postDataJSON().sort) return route.fallback();
+    await route.fulfill({
+      status: 503,
+      json: { error: { code: 'sort_busy', message: 'Another large table is being sorted.' } },
+    });
+  });
+  await page.goto(`/table?${observations}`);
+  await heading(page, 'Paid').getByRole('button').click();
+  await expect(page.getByText('Someone else is sorting a large table right now.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Record 0 about something' })).toBeVisible();
+});
+
 test('headings sort by touch on a phone and stay accessible', async ({ browser, baseURL }) => {
   const context = await browser.newContext({
     baseURL: baseURL!,

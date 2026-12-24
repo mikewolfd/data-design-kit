@@ -345,7 +345,9 @@ export function TableExplorer({
     setProblem(
       unsorted.why === 'large'
         ? `${label} holds too much to sort ${whole ? 'these rows' : 'the whole table'} by.${!whole && canSortFound ? ' Look up a value first, then sort the rows that match.' : ''}`
-        : `We couldn’t sort by ${lower(label)}, so the rows are in the order they were. You can try again.`,
+        : unsorted.why === 'busy'
+          ? 'Someone else is sorting a large table right now. Try again in a moment.'
+          : `We couldn’t sort by ${lower(label)}, so the rows are in the order they were. You can try again.`,
     );
   }, [unsorted]);
   /** How each column can be sorted, or nothing where it can't. */
