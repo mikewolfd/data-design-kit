@@ -446,36 +446,89 @@ test('a code is called by the thing it stands for', () => {
   assert.equal(named('state_of_the_art'), 'state of the art');
 });
 
-test('the home page lists everyday things, once each', () => {
-  const thing = (name: string, hub: string, ...datasets: string[]) => ({
-    name,
-    whose: hub,
-    hub,
-    datasets,
+test('things newcomers know are listed once, and one question asks about two of them', () => {
+  const link = (from: string, to: string, column: string) => ({
+    from: `one/${from}`,
+    to: `one/${to}`,
+    fromColumns: [column],
+    toColumns: [column],
+    thing: thingOf([column], [column], to),
   });
-  /* The names and their order are the live site's on December 23, 2026. */
-  const live = [
-    thing('state', 'recipients', 'a', 'b', 'c'),
-    thing('source identifier', 'sources', 'a', 'b', 'c'),
-    thing('county', 'one', 'a', 'b'),
-    thing('bill', 'bills', 'd', 'e'),
-    thing('county', 'two', 'b', 'c'),
-    thing('committee', 'committees', 'e'),
-    thing('resource iri', 'resources', 'a'),
-  ];
-  assert.deepEqual(
-    everydayThings(live).map(({ name, datasets }) => [name, datasets.length]),
-    [
-      ['county', 3],
-      ['state', 3],
-      ['bill', 2],
-      ['committee', 1],
-    ],
+  const names = ['counties', 'old-counties', 'bills', 'committees', 'files', 'a', 'b', 'c'];
+  const things = sharedThings(
+    atlasOf([
+      catalog('one', names, {
+        joins: [
+          link('a', 'counties', 'county_fips_2022'),
+          link('b', 'counties', 'county_fips_2022'),
+          link('c', 'old-counties', 'county_fips_2020'),
+          link('a', 'bills', 'bill_id'),
+          link('a', 'committees', 'system_code'),
+          link('c', 'files', 'source_file'),
+        ],
+      }),
+    ]),
   );
-  /* Two lists of counties are one thing to a reader, and a bill and a committee ask more than a state and a county. */
+  const listed = (list: typeof things) =>
+    list.map(({ name, whose, hub, datasets }) => [name, whose, hub, datasets.length]);
+  const everyday = [
+    ['county', '', 'one/counties', 5],
+    ['bill', '', 'one/bills', 2],
+    ['committee', '', 'one/committees', 2],
+  ];
+  /* Only a name from inside a catalog needs its main list to explain it. */
+  assert.deepEqual(listed(things), [
+    ...everyday,
+    ['source file', 'Main list: one/files', 'one/files', 2],
+  ]);
+  assert.deepEqual(listed(everydayThings(things)), everyday);
   assert.deepEqual(
-    plainPair(live)?.map(({ name }) => name),
+    plainPair(things)?.map(({ name }) => name),
     ['bill', 'committee'],
+  );
+});
+
+test('a main list that links on to other catalogs keeps its place and its datasets', () => {
+  const out = (from: string, column: string, dataset: string, to: string) => ({
+    from,
+    fromColumns: [column],
+    toColumns: [to],
+    catalogId: 'urn:two',
+    dataset,
+  });
+  const uses = (from: string, to: string, column: string) => ({
+    from: `one/${from}`,
+    to: `one/${to}`,
+    fromColumns: [column],
+    toColumns: [column],
+    thing: thingOf([column], [column], to),
+  });
+  const things = sharedThings(
+    atlasOf([
+      catalog('one', ['states', 'turnout', 'laws', 'members', 'votes'], {
+        joins: [
+          uses('turnout', 'states', 'state_abbr'),
+          uses('laws', 'states', 'state_abbr'),
+          uses('votes', 'members', 'bioguide_id'),
+        ],
+        outside: [
+          out('one/states', 'state_abbr', 'leases', 'state'),
+          out('one/states', 'state_abbr', 'awards', 'recipient_state_code'),
+          out('one/members', 'bioguide_id', 'id-numbers', 'source_identifier'),
+        ],
+      }),
+      catalog('two', ['leases', 'awards', 'id-numbers']),
+    ]),
+  );
+  assert.deepEqual(
+    things.map(({ name, hub, datasets }) => [name, hub, datasets.length]),
+    [
+      /* Not named after awards, the last place its links lead, and leases is not lost. */
+      ['state', 'one/states', 5],
+      /* Members stay members, though a list of every kind of ID number holds theirs too. */
+      ['ID number of a person or organization', 'two/id-numbers', 2],
+      ['member of Congress', 'one/members', 2],
+    ],
   );
 });
 

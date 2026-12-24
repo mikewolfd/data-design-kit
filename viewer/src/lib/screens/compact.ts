@@ -348,64 +348,71 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
   };
 }
 
-export type Thing = { name: string; whose: string; hub: string; datasets: string[] };
+export type Thing = {
+  name: string;
+  /** Names its main list, only when the name alone would not tell a newcomer what it is. */
+  whose: string;
+  hub: string;
+  datasets: string[];
+};
 
-/** Shared things and the datasets that carry each, most carried first. Lists two publishers link count as one thing. */
-export function sharedThings(atlas: Atlas): Thing[] {
-  const hubOf = (id: string, columns: string[]) => `${id}|${columns.join()}`;
-  const catalogOf = (id: string) => id.slice(0, id.indexOf('/'));
-  const root = new Map<string, string>();
-  const top = (item: string, seen = new Set<string>()): string => {
-    const next = root.get(item);
-    return next && next !== item && !seen.has(next) ? top(next, seen.add(item)) : item;
-  };
-  const groups = new Map<string, { name: string; list: string; ids: Set<string> }>();
-  for (const join of atlas.joins) {
-    const hub = hubOf(join.to, join.toColumns);
-    const group = groups.get(hub) ?? { name: join.thing, list: join.to, ids: new Set([join.to]) };
-    group.ids.add(join.from);
-    groups.set(hub, group);
-    if (catalogOf(join.from) !== catalogOf(join.to))
-      root.set(hubOf(join.from, join.fromColumns), hub);
-  }
-  const merged = new Map<string, { name: string; list: string; ids: Set<string> }>();
-  for (const [hub, group] of groups) {
-    const at = top(hub);
-    const into = merged.get(at) ?? { ...(groups.get(at) ?? group), ids: new Set<string>() };
-    group.ids.forEach((id) => into.ids.add(id));
-    merged.set(at, into);
-  }
-  return [...merged.values()]
-    .map(({ name, list, ids }) => ({
-      name,
-      whose: atlas.entries.get(list)?.title ?? '',
-      hub: list,
-      datasets: [...ids].filter((id) => atlas.entries.has(id)),
-    }))
-    .sort((a, b) => b.datasets.length - a.datasets.length || a.name.localeCompare(b.name));
-}
-
-/** Names that mean something only inside a catalog, such as “source identifier” or “resource iri”. */
+/** Names that mean something only inside a catalog, such as “source file” or “resource iri”. */
 const inside =
   /\b(codes?|identifiers?|ids?|keys?|numbers?|names?|values?|uuid|sources?|records?|geoid|fips|iri|uri|url|sha256|hash|abbr|ein|uei|cik|npi|tin|nid|rows?|entity|reports?|packages?|snapshots?|publications?)\b/i;
 
-/** Things a newcomer knows, once each however many lists they come from, with every dataset that mentions them. */
-export function everydayThings(things: Thing[]): Thing[] {
-  const byName = new Map<string, Thing>();
-  for (const thing of things) {
-    if (inside.test(thing.name)) continue;
-    const same = byName.get(thing.name);
-    byName.set(
-      thing.name,
-      same
-        ? { ...same, whose: '', datasets: [...new Set([...same.datasets, ...thing.datasets])] }
-        : thing,
-    );
+const mostFirst = (a: Thing, b: Thing) =>
+  b.datasets.length - a.datasets.length || a.name.localeCompare(b.name);
+
+/**
+ * Shared things and the datasets that carry each, most carried first. A thing newcomers know, such as a county, is
+ * listed once however many lists it has. Any other name counts as one thing only where publishers linked the lists.
+ */
+export function sharedThings(atlas: Atlas): Thing[] {
+  type List = { name: string; list: string; ids: Set<string> };
+  const hubOf = (id: string, columns: string[]) => `${id}|${columns.join()}`;
+  const lists = new Map<string, List>();
+  for (const join of atlas.joins) {
+    const hub = hubOf(join.to, join.toColumns);
+    const list = lists.get(hub) ?? { name: join.thing, list: join.to, ids: new Set([join.to]) };
+    list.ids.add(join.from);
+    lists.set(hub, list);
   }
-  return [...byName.values()].sort(
-    (a, b) => b.datasets.length - a.datasets.length || a.name.localeCompare(b.name),
-  );
+  const root = new Map<string, string>();
+  const top = (hub: string): string => {
+    const next = root.get(hub);
+    return next ? top(next) : hub;
+  };
+  for (const join of atlas.joins) {
+    const [one, other] = [hubOf(join.from, join.fromColumns), hubOf(join.to, join.toColumns)];
+    /* A bill number listed among ID numbers of every kind is still a bill, so the names have to agree. */
+    if (lists.get(one)?.name === join.thing && top(one) !== top(other))
+      root.set(top(one), top(other));
+  }
+  const groups = new Map<string, List[]>();
+  for (const [hub, list] of lists) {
+    const at = inside.test(list.name) ? top(hub) : list.name;
+    groups.set(at, [...(groups.get(at) ?? []), list]);
+  }
+  return [...groups.values()]
+    .map((group) => {
+      /* The main list is the one most datasets point to, never just the last one a link led to. */
+      const main = group.reduce((best, list) => (list.ids.size > best.ids.size ? list : best));
+      const title = atlas.entries.get(main.list)?.title;
+      return {
+        name: main.name,
+        whose: title && inside.test(main.name) ? `Main list: ${title}` : '',
+        hub: main.list,
+        datasets: [...new Set(group.flatMap(({ ids }) => [...ids]))].filter((id) =>
+          atlas.entries.has(id),
+        ),
+      };
+    })
+    .sort(mostFirst);
 }
+
+/** The shared things a newcomer knows by name. */
+export const everydayThings = (things: Thing[]): Thing[] =>
+  things.filter(({ name }) => !inside.test(name));
 
 /** Pairs worth asking about first, because the answer is not nearly every dataset. */
 const goodPairs = [
@@ -417,7 +424,7 @@ const goodPairs = [
 
 /** Two everyday things that some dataset mentions together, for a question a newcomer can read. */
 export function plainPair(things: Thing[]): [Thing, Thing] | undefined {
-  const plain = things.filter(({ name }) => !inside.test(name));
+  const plain = everydayThings(things);
   const pairs = plain.flatMap((one, at) =>
     plain
       .slice(at + 1)

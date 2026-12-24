@@ -13,7 +13,7 @@ type Props = {
   start: string[];
 };
 const key = (thing: Shared) => `${thing.name}|${thing.hub}`;
-const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
+const a = (name: string) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
 const and = (list: string[]) =>
   list.length < 3 ? list.join(' and ') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`;
 
