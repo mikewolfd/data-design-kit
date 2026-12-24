@@ -331,10 +331,13 @@ export type RowsRead =
       total?: number;
     }
   | { problem: string };
-export type Asked = { column: string; value: string };
+/** `part` looks for the value anywhere in the column's text. */
+export type Asked = { column: string; value: string; part?: boolean };
+const askedWords = ({ column, value, part }: Asked) =>
+  `${column} ${part ? 'contains' : 'is exactly'} "${value}"`;
 
 function readText(read: RowsRead, asked?: Asked): string {
-  const where = asked ? ` where ${asked.column} is exactly "${asked.value}"` : '';
+  const where = asked ? ` where ${askedWords(asked)}` : '';
   if ('problem' in read) return `Rows${where}: ${read.problem}`;
   const { rows, columns, left, all, stopped, total } = read;
   if (!rows.length)
@@ -370,13 +373,13 @@ export function rowPages(
 }
 
 /** The page that shows a person what was looked up. One match opens in full. */
-function askedPage(origin: string, view: DatasetView, { column, value }: Asked, rows: Row[]) {
+function askedPage(origin: string, view: DatasetView, { column, value, part }: Asked, rows: Row[]) {
   /* The value as the rows hold it says whether it is text or a number, which its letters can't. */
-  const held = rows[0] && ({ [column]: cell(rows[0], column) } as Row);
+  const held = !part && rows[0] && ({ [column]: cell(rows[0], column) } as Row);
   const where = held && whereOf(held, [column]);
   const page = where
     ? rowHref(view.place, where)
-    : screenHref('table', view.place, { find: column, is: value });
+    : screenHref('table', view.place, { find: column, [part ? 'has' : 'is']: value });
   const shows =
     rows.length === 1 ? 'the row found' : rows.length ? 'the rows found' : 'the same look-up';
   return `Page for people, showing ${shows}: ${origin}${page}`;
@@ -453,12 +456,15 @@ export function datasetText(
     read,
     asked,
     sample,
+    looser,
     sql,
     own,
   }: {
     read?: RowsRead;
     asked?: Asked;
     sample?: Asked;
+    /** The whole value wasn't found, and the column is one where part of it can be looked for. */
+    looser?: boolean;
     /** This site can run SQL for an assistant. */
     sql?: boolean;
     own: Pick<CompactCatalog, 'joins' | 'entries'>;
@@ -492,12 +498,17 @@ export function datasetText(
     ...(asked && read
       ? [readText(read, asked), ...(readsOne(read) ? [] : pagesText(origin, view, read))]
       : []),
+    ...(looser && asked
+      ? [
+          `Only a value that is exactly the same matches. To find it anywhere in the column’s text, whatever its capital letters:\n${textHref(origin, view.place, { column: asked.column, contains: asked.value })}`,
+        ]
+      : []),
     ...described(view),
     ...(!asked && read ? [readText(read), ...pagesText(origin, view, read)] : []),
     ...(view.read ? [] : [view.noRows]),
     ...(sample
       ? [
-          `To look up a value in the whole dataset, name a column and the exact value, such as\n${textHref(origin, view.place, sample)}\n${handOver}`,
+          `To look up a value in the whole dataset, name a column and the exact value, such as\n${textHref(origin, view.place, { column: sample.column, value: sample.value })}${view.sortsAll ? '\nFor part of a text value, such as a surname, write contains= in place of value=. Capital letters don’t count then.' : ''}\n${handOver}`,
         ]
       : []),
     ...(sql && view.read ? [sqlWords(origin, view.place)] : []),

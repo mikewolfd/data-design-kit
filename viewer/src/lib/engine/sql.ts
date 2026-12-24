@@ -170,7 +170,7 @@ export type SheetOrder = { column: string; direction: 'asc' | 'desc'; as?: SortA
 /** The SQL behind a whole table, or the part of it that matches what the reader chose, in the order they chose. */
 export function rowsSql(
   table: string,
-  filters: { column: string; value: ExactValue }[],
+  filters: { column: string; value: ExactValue; part?: boolean }[],
   order?: SheetOrder,
 ): string {
   const said = (value: ExactValue) => {
@@ -180,7 +180,11 @@ export function rowsSql(
     if (typeof value === 'string') return quoted(value);
     throw new Error('This filter can’t be asked of a whole table.');
   };
-  const where = filters.map(({ column, value }) => `${named(column)} = ${said(value)}`);
+  const where = filters.map(({ column, value, part }) =>
+    part
+      ? `contains(lower(${named(column)}), lower(${said(value)}))`
+      : `${named(column)} = ${said(value)}`,
+  );
   return `SELECT * FROM ${named(table)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order ? ` ORDER BY ${orderSql(order)}` : ''}`;
 }
 

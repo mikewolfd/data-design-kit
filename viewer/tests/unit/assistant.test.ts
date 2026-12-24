@@ -97,6 +97,24 @@ async function withReader(
   t.mock.method(AbortSignal, 'timeout', () => late);
 }
 
+test('part of a value is looked up too, and offered where a whole value isn’t found', async () => {
+  const part = await open(`${observations}&column=station_code&contains=lde`);
+  assert.match(
+    part.text,
+    /station_code contains "lde" \(7 rows, as CSV\)\. Every match is shown\./,
+  );
+  assert.match(part.text, /showing the rows found: \S+find=station_code&has=lde/);
+  const whole = await open(`${observations}&column=station_code&value=lde`);
+  assert.match(whole.text, /exactly "lde": none/);
+  assert.match(whole.text, /capital letters:\n\S+column=station_code&contains=lde/);
+  const none = await open(`${observations}&column=station_code&contains=nope`);
+  assert.match(none.text, /contains "nope": none\. The whole dataset was checked\./);
+  assert.doesNotMatch(none.text, /exactly the same matches/);
+  const number = await open(`${observations}&column=id&contains=99`);
+  assert.match(number.text, /doesn’t hold text/);
+  assert.equal((await open(`${observations}&column=station_code&contains=a&value=b`)).status, 400);
+});
+
 test('a reader that never answers is given up on, and the page still says what is known', async (t) => {
   const stop = new AbortController();
   await withReader(t, stop.signal, () => {
