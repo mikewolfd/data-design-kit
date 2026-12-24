@@ -247,6 +247,32 @@ test('a phone keeps the charts in the headings, and names the ones in use', asyn
   await expect(find).toBeVisible();
 });
 
+test('a chart fits beside the first column on a phone, with bars made for a finger', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await largeTable(page);
+  await page.goto(`/table?${observations}`);
+  const chart = page.getByRole('group', { name: 'Filter by Day' });
+  const sheet = (await page.getByRole('region', { name: 'Rows, scrolls sideways' }).boundingBox())!;
+  const bars = chart.getByRole('button');
+  const last = (await bars.last().boundingBox())!;
+  expect(last.x + last.width).toBeLessThanOrEqual(sheet.x + sheet.width);
+  expect(last.width).toBeGreaterThanOrEqual(26);
+  expect(last.height).toBeGreaterThanOrEqual(44);
+  /* A range can't be asked of the whole table, and the page says how far it reaches. */
+  await bars.last().click();
+  await expect(page.getByText('That covers only the rows opened here')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Look through the whole table' })).toBeHidden();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await page
+    .getByRole('group', { name: 'Filter by State' })
+    .getByRole('button', { name: /Open/ })
+    .click();
+  await expect(page.getByRole('button', { name: 'Look through the whole table' })).toBeVisible();
+  await expect(page.getByText('That covers only the rows opened here')).toBeHidden();
+});
+
 test('a table of three rows has no charts, and its long codes are one press away', async ({
   page,
 }) => {

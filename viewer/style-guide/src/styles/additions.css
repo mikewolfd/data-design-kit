@@ -1066,11 +1066,22 @@
   .columns-line > div:first-child {
     flex-basis: 100%;
   }
+  /* The first column stays, so a chart fits in the room beside it. Its bars and lines are made for a finger. */
+  .shapes td:not(:first-child) .column-shape {
+    width: max(132px, calc(55vw - 66px));
+    max-width: 220px;
+  }
+  .column-shape p {
+    white-space: normal;
+  }
   .column-shape .bars {
-    height: 48px;
+    height: 72px;
   }
   .column-shape:has(> a) .bars {
-    height: 24px;
+    height: 47px;
+  }
+  .column-shape .choices button {
+    min-height: 40px;
   }
 }
 @media (min-width: 821px) {

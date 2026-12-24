@@ -338,15 +338,20 @@ test('a stand-in date does not squeeze the other dates into one bar', () => {
     return [filter.bins.length, filter.low, filter.high, filter.bins.at(-1)!.count];
   };
   const months = ['01', '02', '03', '04', '05', '06'].map((month) => `2024-${month}-10`);
-  assert.deepEqual(bars(months), [6, 'Jan 2024', 'Jun 2024', 1]);
-  assert.deepEqual(bars([...months, '9999-12-31']), [7, 'Jan 2024', 'After Jun 2024', 1]);
+  assert.deepEqual(bars(months), [3, 'Jan 2024', 'Jun 2024', 2]);
+  assert.deepEqual(bars([...months, '9999-12-31']), [4, 'Jan 2024', 'After Jun 2024', 1]);
   assert.deepEqual(
     bars([...months, ...Array.from({ length: 20 }, () => '9999-12-31')]),
-    [7, 'Jan 2024', 'After Jun 2024', 20],
+    [4, 'Jan 2024', 'After Jun 2024', 20],
     'also when most rows hold it',
   );
-  assert.deepEqual(bars(['0001-01-01', ...months]), [7, 'Before Jan 2024', 'Jun 2024', 1]);
-  assert.deepEqual(bars([...months, '2099-01-01']), [7, 'Jan 2024', 'After Jun 2024', 1]);
+  assert.deepEqual(bars(['0001-01-01', ...months]), [4, 'Before Jan 2024', 'Jun 2024', 2]);
+  assert.deepEqual(
+    bars(['0001-01-01', ...months, '9999-12-31']),
+    [5, 'Before Jan 2024', 'After Jun 2024', 1],
+    'never more than five',
+  );
+  assert.deepEqual(bars([...months, '2099-01-01']), [4, 'Jan 2024', 'After Jun 2024', 1]);
   assert.deepEqual(
     bars([...months, '2025-01-10']),
     [5, 'Jan 2024', 'Jan 2025', 1],

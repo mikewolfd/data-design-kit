@@ -868,6 +868,9 @@ export function TableExplorer({
               {picked
                 .map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`)
                 .join(' and ')}
+              {!ended &&
+                !canAskWhole &&
+                '. That covers only the rows opened here, not the whole table'}
             </p>
           )}
           <div className="notes">
