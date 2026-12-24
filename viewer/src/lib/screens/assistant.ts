@@ -189,6 +189,8 @@ export type RowHit = {
   source_url?: string;
   snippet?: { text?: string; redacted?: boolean };
   locator?: { catalogId: string; dataset: string; primaryKey?: Row };
+  /** The key holds bytes, which the search may write as plain text. */
+  byteKey?: boolean;
 };
 export type RowsFound =
   | {
@@ -218,9 +220,11 @@ function hitText(hit: RowHit, origin: string, titles: Map<string, string>): stri
   );
   const [only] = key;
   /* Bytes, lists and groups have no text to look up, so an address with one is a dead end. */
-  const byAddress = Object.values(locator?.primaryKey ?? {}).every(
-    (value) => bytesIn(value) === undefined && !isGroup(value),
-  );
+  const byAddress =
+    !hit.byteKey &&
+    Object.values(locator?.primaryKey ?? {}).every(
+      (value) => bytesIn(value) === undefined && !isGroup(value),
+    );
   const where = locator?.primaryKey && whereOf(locator.primaryKey, Object.keys(locator.primaryKey));
   const source = safeLink(hit.source_url ?? '');
   return [
