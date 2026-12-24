@@ -10,7 +10,7 @@ export const mostSheetRows = 1_000_000;
 /** The whole of one table, or the rows of it that match. */
 export function tableSource(
   read: ReadRequest,
-  filters: { column: string; value: ExactValue }[] = [],
+  filters: { column: string; value: ExactValue; part?: boolean }[] = [],
   order?: SheetOrder,
 ) {
   const { catalogId, catalogSha256, datasetId, versionId, representationId } = read;

@@ -518,7 +518,8 @@ export type ReadRequest = ExactBinding & {
   /** Answer at once, with the size of each column, when the file says the page would be far too large to send. */
   refuseLarge?: boolean;
   columns?: string[];
-  filters?: { column: string; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in'; value: unknown }[];
+  /** `contains` finds text anywhere in a text column, whatever its capital letters. It has to read the whole column. */
+  filters?: { column: string; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains'; value: unknown }[];
   /** `as` puts text in the order of the dates, numbers or words it holds, however they are written. */
   sort?: { column: string; direction: 'asc' | 'desc'; as?: SortAs }[];
   filter?: { path: FieldPath; equals: ExactValue };

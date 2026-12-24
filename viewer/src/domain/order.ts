@@ -29,3 +29,7 @@ export function textOrder(text: string, as: SortAs): string | number | bigint | 
   if (as === 'number') return textNumber(text) ?? null;
   return text.trim().toLowerCase() || null;
 }
+
+/** Whether some text is anywhere in a value. Capital letters don't count, and spaces inside the text do. */
+export const textContains = (value: string, wanted: unknown): boolean =>
+  value.toLowerCase().includes(String(wanted).toLowerCase());

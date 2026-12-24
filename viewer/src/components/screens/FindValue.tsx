@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ExactValue } from '../../domain/types';
-import { kindOf, sampleOf, typedValue, type Look } from '../../lib/screens/find';
+import { kindOf, sampleOf, typedPart, typedValue, type Look } from '../../lib/screens/find';
 import type { Label } from '../../lib/screens/read';
 import type { Row } from '../../lib/screens/rows';
 
@@ -10,6 +10,7 @@ export function FindValue({
   rows,
   look,
   busy,
+  part,
   onLook,
   onFind,
 }: {
@@ -18,6 +19,8 @@ export function FindValue({
   rows: Row[];
   look: Look;
   busy: boolean;
+  /** Whether part of a value can be looked for in a column, and whether that is what it starts with. */
+  part: (column: Label) => { can: boolean; first: boolean; why?: string };
   onLook: (look: Look) => void;
   onFind: (look: Look, value: ExactValue) => void;
 }) {
@@ -25,6 +28,8 @@ export function FindValue({
   const column = columns.find((item) => item.name === look.column) ?? columns[0]!;
   const known = look.column === column.name ? look.kind : undefined;
   const kind = kindOf(column, rows, known) ?? 'string';
+  const { can, first, why } = part(column);
+  const inside = can && (look.part ?? first);
   const change = (next: Look) => {
     setWrong('');
     onLook(next);
@@ -36,9 +41,9 @@ export function FindValue({
       onSubmit={(event) => {
         event.preventDefault();
         if (busy) return;
-        const typed = typedValue(kind, look.text);
+        const typed = inside ? typedPart(look.text) : typedValue(kind, look.text);
         if ('wrong' in typed) setWrong(typed.wrong);
-        else onFind({ ...look, kind }, typed.value);
+        else onFind({ column: column.name, text: look.text, kind, part: inside }, typed.value);
       }}
     >
       <label>
@@ -57,8 +62,21 @@ export function FindValue({
           ))}
         </select>
       </label>
+      {can && (
+        <label>
+          <span>How to match</span>
+          <select
+            className="pick"
+            value={inside ? 'contains' : 'exact'}
+            onChange={(event) => change({ ...look, part: event.target.value === 'contains' })}
+          >
+            <option value="contains">contains</option>
+            <option value="exact">is exactly</option>
+          </select>
+        </label>
+      )}
       <label>
-        <span>is exactly</span>
+        <span>{can ? 'Value' : 'is exactly'}</span>
         {kind === 'boolean' ? (
           <select
             className="pick"
@@ -89,6 +107,7 @@ export function FindValue({
       <p id="find-value-wrong" role="alert">
         {wrong}
       </p>
+      {why && <p className="quiet">{why}</p>}
     </form>
   );
 }

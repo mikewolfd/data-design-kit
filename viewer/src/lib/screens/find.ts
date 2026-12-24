@@ -8,7 +8,8 @@ import { blankWords, bytesIn, cell, isGroup, valueText, type Row } from './rows'
 
 export type Kind = 'string' | 'integer' | 'number' | 'boolean' | 'date' | 'timestamp';
 /** `kind` is what the rows said the column holds, for when there are no rows to ask. */
-export type Look = { column: string; text: string; kind?: Kind };
+/** `part` looks for the text anywhere in a value, and without it the whole value has to be the same. */
+export type Look = { column: string; text: string; kind?: Kind; part?: boolean };
 /** What was typed, as a value to ask for, or why it can't be one. */
 export type Typed = { value: ExactValue } | { wrong: string };
 
@@ -52,6 +53,28 @@ export function sampleOf(column: string, rows: Row[]): string {
     typeof value === 'boolean' ? String(value) : valueText(value),
   );
   return said.find((text) => text.length <= 40) ?? said.find((text) => text.length <= 400) ?? '';
+}
+
+/** Text to find anywhere in a value. One letter is in nearly every value. */
+export const typedPart = (text: string): Typed =>
+  text.trim().length < 2 ? { wrong: 'Type at least two letters.' } : { value: text.trim() };
+
+/** Whether a column holds words, so that part of a value can be looked for. Dates are sent as text but aren't. */
+export const holdsText = (column: Label, rows: Row[], known?: Kind): boolean =>
+  !/^(date|timestamp)/i.test(column.type) && kindOf(column, rows, known) === 'string';
+
+/**
+ * Whether people look for part of this column's values, such as a name, and not for a whole one, such as a record
+ * number. A whole value is found much faster, so a column of numbers and codes starts with that.
+ */
+export function startsInside(column: Label, rows: Row[]): boolean {
+  if (/(^|[_ ])(id|key|code)$/i.test(column.name)) return false;
+  const texts = rows.flatMap((row) => {
+    const value = cell(row, column.name);
+    return typeof value === 'string' && value ? [value] : [];
+  });
+  const codes = texts.filter((text) => /\d/.test(text) && !/\s/.test(text));
+  return texts.length > 0 && codes.length < texts.length / 2;
 }
 
 export function typedValue(kind: Kind, text: string): Typed {

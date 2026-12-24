@@ -15,7 +15,10 @@ import { FullFile } from './FullFile';
 import {
   sampleOf,
   typedColumns,
+  typedPart,
   typedValue,
+  holdsText,
+  startsInside,
   kindNamed,
   kindOf,
   type Look,
@@ -194,6 +197,8 @@ export function TableExplorer({
     /** The same, for the name of a download. */
     words: string[];
     typed?: boolean;
+    /** The typed text can be anywhere in the value. */
+    part?: boolean;
     /** The column a typed value was looked up in. */
     column?: string;
     /** A link named one row, so it opens when nothing else matches. */
@@ -307,18 +312,26 @@ export function TableExplorer({
   /** The order for the rows that match a search. A link can hold one that only those can be put in. */
   const orderFound = () =>
     canSortFound ? (chosenOrder.current ?? orderAsked(location.search, labelOf)) : undefined;
+  /* Looking for part of a value reads the whole column, as sorting by it does. */
+  const tooLargeInside =
+    'This table is too large to look for part of a value, so type the whole value.';
   const lookup = (wanted: Look, value: ExactValue) => {
     const next = {
       ...read,
-      filters: [{ column: wanted.column, op: 'eq' as const, value }],
+      filters: [
+        { column: wanted.column, op: wanted.part ? ('contains' as const) : ('eq' as const), value },
+      ],
     };
     const { label } = labelOf(wanted.column);
     setMisfit('');
-    const said = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : `“${wanted.text}”`;
+    const text = wanted.part ? wanted.text.trim() : wanted.text;
+    const said = typeof value === 'boolean' ? (value ? 'Yes' : 'No') : `“${text}”`;
+    const how = wanted.part ? 'contains' : 'is';
     setWhole({
       read: next,
-      says: `${label} is exactly ${said}`,
-      words: [`${label} is ${typeof value === 'boolean' ? said : wanted.text}`],
+      says: `${label} ${wanted.part ? how : 'is exactly'} ${said}`,
+      words: [`${label} ${how} ${typeof value === 'boolean' ? said : text}`],
+      ...(wanted.part ? { part: true } : {}),
       typed: true,
       column: wanted.column,
     });
@@ -335,13 +348,17 @@ export function TableExplorer({
   /** The address holds what was looked up, so a copied link opens the same rows. */
   const write = (wanted?: Look) => {
     const address = new URL(location.href);
-    for (const key of ['find', 'is', 'as', 'row', 'mark', 'newest'])
+    for (const key of ['find', 'is', 'has', 'as', 'row', 'mark', 'newest'])
       address.searchParams.delete(key);
     if (wanted) {
       address.searchParams.set('find', wanted.column);
-      address.searchParams.set('is', wanted.text);
+      /* Links made before part of a value could be looked for say `is`, and still mean the whole value. */
+      address.searchParams.set(
+        wanted.part ? 'has' : 'is',
+        wanted.part ? wanted.text.trim() : wanted.text,
+      );
       /* A link opens before any rows arrive, so it carries what they said where the catalog says otherwise. */
-      if (wanted.kind && wanted.kind !== kindOf(labelOf(wanted.column), []))
+      if (!wanted.part && wanted.kind && wanted.kind !== kindOf(labelOf(wanted.column), []))
         address.searchParams.set('as', wanted.kind);
     }
     history.replaceState(null, '', address);
@@ -380,7 +397,8 @@ export function TableExplorer({
       else setMisfit('This catalog can’t look up one row across a whole table.');
       return;
     }
-    const [column, text] = [asked.get('find'), asked.get('is')];
+    const part = !asked.has('is') && asked.has('has');
+    const [column, text] = [asked.get('find'), asked.get(part ? 'has' : 'is')];
     if (!column || text === null) return;
     if (!structured) {
       setMisfit('This catalog can’t look up one value across a whole table.');
@@ -389,6 +407,14 @@ export function TableExplorer({
     /* A catalog may list no columns at all, so a name it doesn't know is still asked for. */
     const label = labelOf(column);
     /* No rows have arrived yet, so only the catalog can say what kind of value this is. */
+    if (part) {
+      const typed = typedPart(text);
+      const wanted = { column: label.name, text, part };
+      setLook(wanted);
+      if ('value' in typed && sortsAll) lookup(wanted, typed.value);
+      else setMisfit('wrong' in typed ? typed.wrong : tooLargeInside);
+      return;
+    }
     const kind = kindNamed(asked.get('as')) ?? kindOf(label, []) ?? 'string';
     const typed = typedValue(kind, text);
     const wanted = { column: label.name, text, kind };
@@ -441,7 +467,8 @@ export function TableExplorer({
   };
 
   const samples = front.length ? front : rows;
-  const askable = structured ? typedColumns(all, samples) : [];
+  /* A search that found nothing can come back without columns, and its value still has to be changed. */
+  const askable = structured ? typedColumns(all.length ? all : known, samples) : [];
   /* A key is what people most often have in hand, then the column that names a row. */
   const usual =
     [...keys, name?.name].find(
@@ -466,6 +493,14 @@ export function TableExplorer({
         rows={samples}
         look={looking}
         busy={busy}
+        part={(column) => {
+          const text = holdsText(column, samples, looking.kind);
+          return {
+            can: text && sortsAll,
+            first: !keys.includes(column.name) && startsInside(column, samples),
+            ...(text && !sortsAll ? { why: tooLargeInside } : {}),
+          };
+        }}
         onLook={setLook}
         onFind={(wanted, value) => {
           setLook(wanted);
@@ -492,7 +527,9 @@ export function TableExplorer({
           {whole
             ? failed === 'refused'
               ? `This site can’t search this table that way, so no rows were checked. Rows where ${whole.says} may still be there.`
-              : `Rows where ${whole.says} may still be there. This site could not get a clear answer.`
+              : whole.part && failed === 'large'
+                ? `${labelOf(whole.column!).label} holds too much text to look through in one go, so not every row was checked. Rows where ${whole.says} may still be there. Try the whole value.`
+                : `Rows where ${whole.says} may still be there. This site could not get a clear answer.`
             : failed === 'large'
               ? 'Even a few of these rows are more than this page can open.'
               : 'The data may still be fine. This site could not read it just now.'}
@@ -714,8 +751,9 @@ export function TableExplorer({
     );
   const { says: every, first: onlyFirst } = wholeWords(whole ? undefined : total);
   const asks = [
-    ...(whole?.read.filters ?? []).map(({ column, value }) => ({
+    ...(whole?.read.filters ?? []).map(({ column, op, value }) => ({
       column,
+      ...(op === 'contains' ? { part: true } : {}),
       value: value as ExactValue,
     })),
     ...picked.map(({ filter, bin }) => ({ column: filter.column.name, value: bin.exact! })),
@@ -734,6 +772,24 @@ export function TableExplorer({
       file={file}
     />
   );
+
+  /** After a whole value wasn't found, the same text can be looked for inside the values. */
+  const canLoosen =
+    whole?.typed === true &&
+    !whole.one &&
+    !whole.part &&
+    !filtered &&
+    ended &&
+    sortsAll &&
+    look !== undefined &&
+    'value' in typedPart(look.text) &&
+    holdsText(labelOf(look.column), samples, look.kind);
+  const loosen = () => {
+    const wanted = { column: look!.column, text: look!.text.trim(), part: true };
+    setLook(wanted);
+    write(wanted);
+    lookup(wanted, wanted.text);
+  };
 
   /* Left unsaid where the source didn't say whether it has more, because the line below gives both sides. */
   const of = !ended && !whole && total && loaded.end === 'more' ? ` of ${total}` : '';
@@ -983,11 +1039,18 @@ export function TableExplorer({
             <p>
               {whole.one
                 ? 'The row may have changed or been removed since the link was made.'
-                : 'Capital letters and spaces count, so “Smith” and “smith” are different values.'}
+                : whole.part
+                  ? 'Capital letters don’t count here, but spelling, spaces and the order of words do.'
+                  : 'Capital letters and spaces count, so “Smith” and “smith” are different values.'}
             </p>
           )}
           <div className="actions">
-            <button type="button" className="main" onClick={clear}>
+            {canLoosen && (
+              <button type="button" className="main" onClick={loosen}>
+                Look for “{look!.text.trim()}” anywhere in {labelOf(look!.column).label}
+              </button>
+            )}
+            <button type="button" className={canLoosen ? 'link strong' : 'main'} onClick={clear}>
               Clear filters
             </button>
           </div>

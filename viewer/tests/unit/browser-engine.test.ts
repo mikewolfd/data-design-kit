@@ -132,6 +132,12 @@ test('a filter on a whole table is asked for exactly, whatever it holds', () => 
   assert.throws(() => at('n', { $number: '1 OR true' }));
   assert.throws(() => at('n', ['a']));
   assert.equal(ask(at('n', { $number: '12' })).rows, 1);
+  /* Part of a value is found whatever its capital letters, and its signs stand for themselves. */
+  const part = (value: string) =>
+    ask(
+      `SELECT * FROM (${rowsSql('t', [{ column: 'who', value, part: true }]).replace('"t"', "(VALUES ('Moreno (R-OH)'), ('O''Hare'), (NULL)) t(who)")})`,
+    ).rows;
+  assert.deepEqual(["o'h", 'MORENO', '(r-', '%', 'x'].map(part), [1, 1, 1, 0, 0]);
 });
 
 test('two columns of one name are both kept', () => {
