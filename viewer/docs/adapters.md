@@ -104,7 +104,7 @@ Tables split into many files are slow, because each file takes several requests.
 
 ## The query server for AI assistants
 
-An assistant has no browser to work answers out in, so a small server does it: [`query-server/`](../query-server), a Cloudflare Container with DuckDB. A site has it when its Worker has a `QUERY_SERVER` service binding. The snapshot then says `capabilities.assistantSql`, and these answer: MCP `catalog_query`, `/api/sql`, `/api/query`, and `GET /api/ai?catalog=…&sql=…` for assistants that can only open links. Pages for people still use the reader's browser.
+An assistant has no browser to work answers out in, so a small server does it: [`query-server/`](../query-server), a Cloudflare Container with DuckDB. A site has it when its Worker has a `QUERY_SERVER` service binding. The snapshot then says `capabilities.assistantSql`, and these answer: MCP `catalog_query`, `/api/sql`, `/api/query`, and `GET /api/ai?catalog=…&sql=…` for assistants that can only open links. Pages for people use the reader's browser, with one exception: `/ask` sends SQL that came in its address to `/api/sql` once, when it opens, so a link from an assistant shows its answer.
 
 - **The cost is capped by the number of machines, which is one.** It has half a processor and 4 GiB, and sleeps two minutes after the last question. If it never slept it would cost about $59 a month, $5 plan included, at the prices read on December 23, 2026. Raising `max_instances` or `instance_type` raises that.
 - **It has no public address.** The site's Worker checks the catalog, the versions and the columns, then sends it the files' addresses and the SQL. It holds no keys.

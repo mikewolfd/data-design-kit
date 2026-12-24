@@ -20,6 +20,7 @@ import {
   kindOf,
   type Look,
 } from '../../lib/screens/find';
+import { markAsked } from '../../lib/screens/mark';
 import { rowAsked, trailHref, whereOf } from '../../lib/screens/follow';
 import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
@@ -214,6 +215,8 @@ export function TableExplorer({
     column?: string;
     /** A link named one row, so it opens when nothing else matches. */
     one?: boolean;
+    /** The words in that row the link points at. */
+    mark?: string | undefined;
   }>();
   useTitle(rowsTitle(title, whole?.says));
   /** The value in the look-up line, once the reader has touched it or a link has filled it in. */
@@ -325,7 +328,8 @@ export function TableExplorer({
   /** The address holds what was looked up, so a copied link opens the same rows. */
   const write = (wanted?: Look) => {
     const address = new URL(location.href);
-    for (const key of ['find', 'is', 'as', 'row', 'newest']) address.searchParams.delete(key);
+    for (const key of ['find', 'is', 'as', 'row', 'mark', 'newest'])
+      address.searchParams.delete(key);
     if (wanted) {
       address.searchParams.set('find', wanted.column);
       address.searchParams.set('is', wanted.text);
@@ -356,6 +360,7 @@ export function TableExplorer({
       words: says,
       typed: true,
       one: true,
+      mark: markAsked(new URLSearchParams(location.search).get('mark')),
       column: names[0]!,
     });
     void load(next, undefined, names[0]);
@@ -821,6 +826,7 @@ export function TableExplorer({
           fill={fill}
           note={leftOut}
           title={nameOf(openRow)}
+          mark={whole?.mark}
           at={at}
           of={found.length}
           onMove={(by) => setOpen(rows.indexOf(found[at + by]!))}

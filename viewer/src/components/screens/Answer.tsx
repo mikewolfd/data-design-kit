@@ -86,9 +86,12 @@ export function Answer({
       sheetOf(rows, columns, sheet?.types),
     );
   const leading = columns[0];
+  /* One row has the page to itself, so each value is shown in full. A table would cut long text short. */
+  const alone = rows.length === 1 && !bars;
   return (
     <>
-      <p className="ask-says" role="status">
+      {/* One row speaks for itself, so only a screen reader is told that it arrived. */}
+      <p className={alone && !end && more === false ? 'sr' : 'ask-says'} role="status">
         {bars && leading
           ? mostWords(rows, leading.name, bars, more)
           : end
@@ -119,53 +122,57 @@ export function Answer({
           </button>
         </section>
       )}
-      <SideScroll label="Rows of the answer">
-        {bars && leading ? (
-          <table className="table ask-table">
-            <thead>
-              <tr>
-                <th scope="col">{leading.label}</th>
-                <th scope="col">Rows</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.slice(0, shown).map((row, at) => (
-                <tr key={at}>
-                  <td>
-                    <span className="cut">{shownText(cell(row, leading.name))}</span>
-                  </td>
-                  <td>
-                    <span className="ask-bar">
-                      <i
-                        aria-hidden="true"
-                        style={{ width: `${((drawnNumber(cell(row, bars)) ?? 0) / top) * 80}%` }}
-                      />
-                      {shownText(cell(row, bars))}
-                    </span>
-                  </td>
+      {alone ? (
+        <Values row={rows[0]!} columns={columns} />
+      ) : (
+        <SideScroll label="Rows of the answer">
+          {bars && leading ? (
+            <table className="table ask-table">
+              <thead>
+                <tr>
+                  <th scope="col">{leading.label}</th>
+                  <th scope="col">Rows</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : (
-          <RowsTable
-            wide
-            rows={rows.slice(0, shown)}
-            among={rows}
-            columns={showing}
-            {...(open === undefined ? {} : { open })}
-            onOpen={(at) => setOpen(at === open ? undefined : at)}
-            caption="Rows of the answer"
-          />
-        )}
-      </SideScroll>
+              </thead>
+              <tbody>
+                {rows.slice(0, shown).map((row, at) => (
+                  <tr key={at}>
+                    <td>
+                      <span className="cut">{shownText(cell(row, leading.name))}</span>
+                    </td>
+                    <td>
+                      <span className="ask-bar">
+                        <i
+                          aria-hidden="true"
+                          style={{ width: `${((drawnNumber(cell(row, bars)) ?? 0) / top) * 80}%` }}
+                        />
+                        {shownText(cell(row, bars))}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <RowsTable
+              wide
+              rows={rows.slice(0, shown)}
+              among={rows}
+              columns={showing}
+              {...(open === undefined ? {} : { open })}
+              onOpen={(at) => setOpen(at === open ? undefined : at)}
+              caption="Rows of the answer"
+            />
+          )}
+        </SideScroll>
+      )}
       <div className="actions" style={{ marginTop: 16 }}>
         {rows.length > shown && (
           <button type="button" className="link strong" onClick={() => setShown(shown + page)}>
             Show {Math.min(page, rows.length - shown)} more
           </button>
         )}
-        {wide && (
+        {wide && !alone && (
           <button
             type="button"
             className="link strong"

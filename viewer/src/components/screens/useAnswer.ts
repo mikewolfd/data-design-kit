@@ -8,7 +8,7 @@ import type { SheetSource } from './SheetDownload';
 
 export type Asking =
   | { url: '/api/query'; body: QueryRequest }
-  | { url: '/api/sql'; body: SqlRequest }
+  | { url: '/api/sql'; body: SqlRequest; patience?: number }
   /** Worked out in this browser. The SQL of a publisher's question still has to be fetched. */
   | { url: 'here'; body: Omit<SqlRequest, 'sql'>; sql: () => Promise<string>; most?: number };
 
@@ -37,14 +37,15 @@ async function fitting(
   url: string,
   body: QueryRequest | SqlRequest,
   signal: AbortSignal,
+  patience?: number,
 ): Promise<QueryResult> {
   try {
-    return await request<QueryResult>(url, signal, body);
+    return await request<QueryResult>(url, signal, body, undefined, patience);
   } catch (error) {
     const limit = Math.floor((body.limit ?? 0) / 5);
     if (!(error instanceof RequestError) || error.code !== 'result_budget' || limit < 1)
       throw error;
-    return fitting(url, { ...body, limit }, signal);
+    return fitting(url, { ...body, limit }, signal, patience);
   }
 }
 
@@ -115,7 +116,12 @@ export function useAnswer() {
     if (asking.url === 'here') return askHere(asking, abort.signal);
     const { url, body } = asking;
     try {
-      const result = await fitting(url, body, abort.signal);
+      const result = await fitting(
+        url,
+        body,
+        abort.signal,
+        'patience' in asking ? asking.patience : undefined,
+      );
       if (abort.signal.aborted) return;
       if (result.status !== 'ok')
         setAnswer({
