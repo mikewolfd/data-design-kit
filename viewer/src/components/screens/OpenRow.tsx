@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode, type Ref } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react';
 import {
   blankWords,
   bytesIn,
@@ -11,6 +11,7 @@ import {
   type RowColumn,
 } from '../../lib/screens/rows';
 import { decodeExactBinary } from '../../domain/exact';
+import { findMark, markedText } from '../../lib/screens/mark';
 import { isHash } from '../../lib/screens/hashes';
 import { count } from '../../lib/screens/names';
 import { Nested } from './Nested';
@@ -44,10 +45,29 @@ function Bytes({ value, size, name }: { value: unknown; size: number; name: stri
   );
 }
 
+/** Text with the words a link pointed at set apart, and brought into view once. */
+function AtMark({ text, at, whole }: { text: string; at: [number, number]; whole: boolean }) {
+  const box = useRef<HTMLElement>(null);
+  useEffect(() => {
+    /* The opened row takes the focus at the same moment, which would scroll back to its top. */
+    const next = requestAnimationFrame(() => box.current?.scrollIntoView({ block: 'center' }));
+    return () => cancelAnimationFrame(next);
+  }, []);
+  const { before, words, after } = markedText(text, at, whole);
+  return (
+    <>
+      {before}
+      <mark ref={box}>{words}</mark>
+      {after}
+    </>
+  );
+}
+
 /** Text in full, with a very long one folded so the values after it can still be reached. */
-function Long({ parts, code }: { parts: string[]; code?: boolean }) {
+function Long({ parts, code, mark }: { parts: string[]; code?: boolean; mark?: string }) {
   const [all, setAll] = useState(false);
   const text = parts.join('\n');
+  const at = mark ? findMark(text, mark) : undefined;
   const fold = parts.length > lines + 5 ? 'lines' : text.length > letters * 1.5 ? 'letters' : '';
   const shown =
     all || !fold
@@ -57,7 +77,7 @@ function Long({ parts, code }: { parts: string[]; code?: boolean }) {
         : `${text.slice(0, letters)}…`;
   return (
     <>
-      {code ? <pre>{shown}</pre> : shown}
+      {at ? <AtMark text={text} at={at} whole={all || !fold} /> : code ? <pre>{shown}</pre> : shown}
       {fold && (
         <button
           type="button"
@@ -78,7 +98,7 @@ function Long({ parts, code }: { parts: string[]; code?: boolean }) {
 }
 
 /** One value in full: lists and groups as words and small tables, with the exact JSON one press away. */
-function Value({ value, name }: { value: unknown; name: string }) {
+function Value({ value, name, mark }: { value: unknown; name: string; mark?: string }) {
   const [json, setJson] = useState(false);
   const group = useMemo(() => groupIn(value), [value]);
   if (typeof value === 'string' && value.length <= letters && /^https?:\/\/\S+$/.test(value))
@@ -114,10 +134,19 @@ function Value({ value, name }: { value: unknown; name: string }) {
         <span className="quiet small">{exact}</span>
       </>
     );
-  return <Long parts={exact.split('\n')} />;
+  return <Long parts={exact.split('\n')} {...(mark ? { mark } : {})} />;
 }
 
-export function Values({ row, columns: given }: { row: Row; columns: RowColumn[] }) {
+export function Values({
+  row,
+  columns: given,
+  mark,
+}: {
+  row: Row;
+  columns: RowColumn[];
+  /** Words a link pointed at. The first value with them opens there. */
+  mark?: string | undefined;
+}) {
   const [all, setAll] = useState(false);
   const [coded, setCoded] = useState(false);
   /* Long made codes wait below the values a person reads, unless the row holds nothing else. */
@@ -125,7 +154,16 @@ export function Values({ row, columns: given }: { row: Row; columns: RowColumn[]
   const folded = codes.length > 0 && codes.length < given.length ? codes : [];
   const read = given.filter((column) => !folded.includes(column));
   const columns = coded ? [...read, ...folded] : read;
-  const shown = all || columns.length <= values + 10 ? columns : columns.slice(0, values);
+  const marked = mark
+    ? columns.find((column) => {
+        const value = cell(row, column.name);
+        return typeof value === 'string' && findMark(value, mark);
+      })
+    : undefined;
+  const shown =
+    all || columns.length <= values + 10
+      ? columns
+      : columns.filter((column, at) => at < values || column === marked);
   return (
     <>
       <dl className="values">
@@ -135,7 +173,11 @@ export function Values({ row, columns: given }: { row: Row; columns: RowColumn[]
             <div key={column.name}>
               <dt className="note">{column.label}</dt>
               <dd className={blankWords(value) ? 'blank-cell' : undefined}>
-                <Value value={value} name={column.name} />
+                <Value
+                  value={value}
+                  name={column.name}
+                  {...(mark && column === marked ? { mark } : {})}
+                />
               </dd>
             </div>
           );
@@ -177,6 +219,8 @@ type Props = {
   /** What to say about columns that cannot be shown. */
   note?: string | undefined;
   title: string;
+  /** Words a link pointed at in this row. */
+  mark?: string | undefined;
   at: number;
   of: number;
   onMove: (by: number) => void;
@@ -193,6 +237,7 @@ export function OpenRow({
   fill,
   note,
   title,
+  mark,
   at,
   of,
   onMove,
@@ -246,7 +291,15 @@ export function OpenRow({
           </button>
         </div>
       </div>
+      {mark &&
+        whole &&
+        !columns.some(({ name }) => findMark(valueText(cell(whole, name)), mark)) && (
+          <p role="status">
+            Your link points to the words “{mark}”, but they aren’t in this row now.
+          </p>
+        )}
       <Values
+        mark={mark}
         row={whole ?? row}
         columns={whole ? columns : columns.filter((column) => !absent.has(column.name))}
       />
