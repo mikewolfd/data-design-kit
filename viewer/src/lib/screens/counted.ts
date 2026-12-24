@@ -15,11 +15,15 @@ export const countedOf = ({
 });
 
 /** The same for other tables of the catalog, by their keys. */
-export const countedBy = (snapshot: CatalogSnapshot, keys: string[]): [string, Counted][] =>
+export const countedBy = (
+  snapshot: CatalogSnapshot,
+  keys: string[],
+  origin: string,
+): [string, Counted][] =>
   keys.flatMap((key) => {
     const place = placeOf(key);
     const dataset = findDataset(snapshot, place.dataset);
     return dataset
-      ? [[key, countedOf(datasetView(snapshot, dataset, place, ''))] as [string, Counted]]
+      ? [[key, countedOf(datasetView(snapshot, dataset, place, origin))] as [string, Counted]]
       : [];
   });

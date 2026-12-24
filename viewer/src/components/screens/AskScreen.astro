@@ -30,7 +30,7 @@ const form = { place: view.place, label: `Your question about ${view.title}, in 
 const guides = guidesOf(snapshot, dataset.alias);
 const near = nearOf(await compactById(container, snapshot.id), view.key);
 const labels = Object.fromEntries(view.columns.map(({ name, label }) => [name, label]));
-const counted = Object.fromEntries([[view.key, countedOf(view)] as const, ...countedBy(snapshot, [...new Set(questions.flatMap((question) => question.inputs.map((input) => input.key)))].filter((key) => key && key !== view.key))]);
+const counted = Object.fromEntries([[view.key, countedOf(view)] as const, ...countedBy(snapshot, [...new Set(questions.flatMap((question) => question.inputs.map((input) => input.key)))].filter((key) => key && key !== view.key), Astro.url.origin)]);
 const more = snapshot.catalog.recipes.length - questions.length;
 const all = more > 0 ? { href: `/ask?${new URLSearchParams({ catalog: snapshot.id })}`, says: `Questions about other data from ${snapshot.title}` } : undefined;
 ---
