@@ -364,6 +364,23 @@ def test_a_sql_file_must_write_the_decimals_that_the_contract_declares(
     assert caught.value.code == code
 
 
+@pytest.mark.parametrize(("physical", "code"), [("DECIMAL(12,2)", None), ("DOUBLE", "CATALOG-RUN-TYPE")])
+def test_a_field_of_an_object_must_have_its_declared_decimals(
+        project: Path, tmp_path: Path, physical: str, code: str | None) -> None:
+    """A field's rules are written in its declared type too, so 8.62 would break a limit of 8.62."""
+    project.with_name("totals.sql").write_text(
+        "SELECT year, SUM(votes) AS votes, named_struct('paid', CAST('8.62' AS DECIMAL(12,2))) AS cost FROM votes GROUP BY year")
+    _edit(project.with_name("totals.odcs.json"), lambda value: value["schema"][0]["properties"].append(
+        {"name": "cost", "logicalType": "object", "properties": [
+            {"name": "paid", "logicalType": "number", "physicalType": physical, "logicalTypeOptions": {"maximum": 8.62}}]}))
+    if code is None:
+        assert _run(project, tmp_path / "out")["decision"] == "passed"
+        return
+    with pytest.raises(CodedError, match="totals.cost.paid") as caught:
+        _run(project, tmp_path / "out")
+    assert caught.value.code == code
+
+
 def test_a_row_that_a_join_misses_is_counted(project: Path, tmp_path: Path) -> None:
     project.with_name("votes-2022.csv").write_text("votes,place\n7,ADAMZ\n")
     report = _run(project, tmp_path / "out")

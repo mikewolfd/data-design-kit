@@ -7,7 +7,7 @@ connects them.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -21,6 +21,8 @@ from .policies import ddk_annotations
 from .results import ReportBuilder, decision, diagnostic
 
 if TYPE_CHECKING:
+    import pyarrow as pa
+
     from .inventory import Artifact, ProjectInventory
 
 REQUIREMENT, GROUP = "DDK-CATALOG-016", "catalog.run"
@@ -267,6 +269,18 @@ def _refuse_nan(path: Path, what: str) -> None:
                          "rules can't be trusted. Use NULL for a missing value.")
 
 
+def _leaves(declared: pa.DataType | None, found: pa.DataType, name: str) -> Iterator[tuple[str, pa.DataType | None, pa.DataType]]:
+    """The declared and the written type of a column, or of each field inside an object column."""
+    import pyarrow.types as types
+
+    if declared is None or not (types.is_struct(declared) and types.is_struct(found)):
+        yield name, declared, found
+        return
+    for field in declared:
+        if (index := found.get_field_index(field.name)) >= 0:
+            yield from _leaves(field.type, found.field(index).type, f"{name}.{field.name}")
+
+
 def _check_output(table: Table, path: Path) -> None:
     """Refuse a table whose numbers can't be compared as its rules were written."""
     import pyarrow.parquet as pq
@@ -277,10 +291,10 @@ def _check_output(table: Table, path: Path) -> None:
     _refuse_nan(path, table.name)
     written = pq.read_schema(path)
     for column in table.columns:
-        declared, found = declared_type(column), written.field(column["name"]).type
-        if declared not in (None, found) and any(types.is_decimal(kind) or types.is_float32(kind) for kind in (declared, found)):
-            raise CodedError("CATALOG-RUN-TYPE", f"{table.name}.{column['name']} is written as {found}, and its contract says "
-                             f"{declared}. Cast it in the SQL file.")
+        for name, declared, found in _leaves(declared_type(column), written.field(column["name"]).type, column["name"]):
+            if declared not in (None, found) and any(types.is_decimal(kind) or types.is_float32(kind) for kind in (declared, found)):
+                raise CodedError("CATALOG-RUN-TYPE", f"{table.name}.{name} is written as {found}, and its contract says "
+                                 f"{declared}. Cast it in the SQL file.")
 
 
 def read_files(

@@ -120,7 +120,7 @@ def _number_literal(value: Any, dtype: pa.DataType) -> str | None:
         fits = value == 0 or 1.2e-38 < abs(value) < 3.4e38
         return f"CAST({text} AS REAL)" if _is_type(dtype, "float32") and fits else text
     number = Decimal(str(value))
-    if number % 1 == 0 and -(2**63) <= number < 2**63:
+    if _is_whole(number) and -(2**63) <= number < 2**63:
         return str(int(number))
     _, digits, exponent = number.as_tuple()
     scale = max(-exponent, 0)
@@ -218,6 +218,11 @@ def _is_number(value):
     return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
 
 
+def _is_whole(value: int | float | Decimal) -> bool:
+    # `%` stops at decimals of more than 28 digits.
+    return value == value.to_integral_value() if isinstance(value, Decimal) else value % 1 == 0
+
+
 _LISTED = re.compile(r"\s*SELECT\s+COUNT\(\*\)\s+FROM\s*\((.*)\)\s*AS\s+wrong_rows\s*", re.IGNORECASE | re.DOTALL)
 
 
@@ -273,7 +278,7 @@ def _expected_answer(quality: Mapping[str, Any], value: str, dialect: str) -> st
     if len(used) == 1 and isinstance(quality.get("mustBe"), bool):
         return f"CAST({value} AS VARCHAR) = '{str(quality['mustBe']).lower()}'"
     numbers = [number for given in used for number in (given if isinstance(given, list) else [given])]
-    if dialect == "datafusion" and any(_is_number(number) and number % 1 for number in numbers):
+    if dialect == "datafusion" and any(_is_number(number) and not _is_whole(number) for number in numbers):
         # DataFusion turns the decimal 8.62 into 8.620000000000001. Its text gives the nearest number.
         value = f"CAST(CAST({value} AS VARCHAR) AS DOUBLE)"
     # NaN counts as more than every number, so it could pass without being an answer.
@@ -293,7 +298,7 @@ def counted(value: Any) -> int | float | Decimal | None:
         value = Decimal(value["$number"])
     if not _is_number(value) or not math.isfinite(value):
         return None
-    return int(value) if value % 1 == 0 else value
+    return int(value) if _is_whole(value) else value
 
 
 def _is_text(value: Any) -> bool:
@@ -613,7 +618,7 @@ def compile_odcs_quality_counters(
         if "multipleOf" in options:
             step = options["multipleOf"]
             # Binary fractions such as 0.1 have no exact multiples.
-            exact = _is_type(dtype, *_EXACT_TYPES) or _is_number(step) and step % 1 == 0 and _is_type(dtype, "floating")
+            exact = _is_type(dtype, *_EXACT_TYPES) or _is_number(step) and _is_whole(step) and _is_type(dtype, "floating")
             if exact and _is_number(step) and step > 0 and (divisor := literal(step)):
                 add_limit("multipleOf", "multiple", f"{col} % {divisor} <> 0", f"be a multiple of {step}")
             else:

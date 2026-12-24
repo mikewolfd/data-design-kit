@@ -742,6 +742,10 @@ ORDERS = pa.array([{"id": 4, "code": "a"}, {"id": None, "code": "b"}, None])
     (CENTS, "number", {"type": "sql", "query": "SELECT MIN({property}) FROM {object}", "mustBe": 8}, "failed"),
     (CENTS, "number", {"type": "sql", "query": "SELECT CAST('NaN' AS DOUBLE)", "mustBeGreaterThan": 8}, "failed"),
     (CENTS, "number", {"type": "sql", "mustBe": 0}, "unmapped"),
+    # Python's own decimals stop at 28 digits, and a column's do not.
+    (CENTS, "number", {"mustBeLessThan": 1e30}, "passed"),
+    (pa.array([Decimal("9" * 30)], pa.decimal128(38, 0)), "number",
+     {"type": "sql", "query": "SELECT MAX({property}) FROM {object}", "mustBe": 0}, "failed"),
 ])
 def test_a_rule_compares_what_it_says(tmp_path: Path, rows: pa.Array, logical: str | None, rule: dict, status: str):
     column = {"name": "n", **({"logicalType": logical} if logical else {}), "quality": [{"id": "rule", **rule}]}
