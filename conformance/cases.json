@@ -882,6 +882,21 @@
       }
     },
     {
+      "id": "CASE-IMPACT-005-ONE-VALUE",
+      "requirements": [
+        "DDK-IMPACT-005"
+      ],
+      "profile": "impact",
+      "runtimeStatus": "planned",
+      "scenario": "One value of one row differs, and the columns that identify a row are named as the key.",
+      "expected": {
+        "decision": "failed",
+        "checkStatus": "failed",
+        "exitCode": 1,
+        "diagnostic": "IMPACT-DATA-CHANGED"
+      }
+    },
+    {
       "id": "CASE-IMPACT-005-ACCEPTED",
       "requirements": [
         "DDK-IMPACT-005"

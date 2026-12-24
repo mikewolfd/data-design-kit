@@ -102,6 +102,8 @@ def _parser():
     compare.add_argument("candidate", help="The Parquet file that would replace it")
     compare.add_argument("--group", action="append", default=[], metavar="COLUMN",
                          help="A column whose every value must survive, such as a state or a year (repeatable)")
+    compare.add_argument("--key", action="append", default=[], metavar="COLUMN",
+                         help="A column that identifies a row (repeatable). Every changed value is then a finding")
     compare.add_argument("--accept", metavar="FILE", help="JSON list of expected differences, each with a reason")
     compare.add_argument("--row-tolerance", type=float, default=0.05,
                          help="Share of a group's rows that may come or go (default: 0.05)")
@@ -306,7 +308,7 @@ def _compare(args: argparse.Namespace) -> dict[str, Any]:
     from .table_compare import Tolerance, add_comparison, compare_tables, comparison_record
 
     found = compare_tables(
-        args.base, args.candidate, groups=args.group,
+        args.base, args.candidate, groups=args.group, keys=args.key,
         limits=Tolerance(args.row_tolerance, args.filled_tolerance, args.value_tolerance),
         acceptances=read_json(args.accept).value if args.accept else None,
     )

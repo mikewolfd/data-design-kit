@@ -458,7 +458,9 @@ When non-weakening is requested for a shared definition or override, the analyze
 - a column is gone (`IMPACT-DATA-COLUMN-LOST`) or holds another kind of value (`IMPACT-DATA-TYPE`);
 - within a group, a column lost values (`IMPACT-DATA-BLANK`), gained zeros (`IMPACT-DATA-ZERO`), gained values where it had none (`IMPACT-DATA-FILLED`), or moved its average (`IMPACT-DATA-SHIFT`).
 
-Each column in a group reports its first finding in that order. Empty text and NaN count as blank. New groups and new columns are reported and do not fail.
+Each column in a group reports every one of these, so that accepting one never hides another. A column that lost all its values reports only that. Empty text and NaN count as blank. New groups and new columns are reported and do not fail.
+
+`--key` names the columns that identify a row. Every key MUST be filled and unique in both files (`IMPACT-DATA-KEY`). The comparison then also MUST fail, with no tolerance, for each group with rows that are gone (`IMPACT-DATA-KEY-LOST`) or new (`IMPACT-DATA-KEY-NEW`), and for each column in a group with a changed value (`IMPACT-DATA-CHANGED`). Two fractions are the same value when they differ by no more than a billionth of the larger, because adding the same values in another order can move the last digits.
 
 A person MAY accept expected differences in a JSON file: `base` is the SHA-256 of the older file, and each entry in `accept` has a `rule`, a `reason`, and optionally the `column` and `group` it covers. An acceptance MUST NOT apply to another base file, so it ends with the release it was written for. An acceptance that matches nothing MUST be a warning. The report MUST list what was accepted and why, and MUST say when it leaves findings out.
 
