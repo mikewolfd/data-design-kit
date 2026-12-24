@@ -236,6 +236,25 @@ test('a phone folds the filters, and still names the ones in use', async ({ page
   await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
 });
 
+test('a small table on a phone folds nothing, because nothing could unfold it', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await answers(page, () => ({
+    columns: ['title', 'note', 'checksum'],
+    rows: [1, 2, 3].map((at) => ({
+      title: `Record ${at}`,
+      note: `Seen on site ${at}`,
+      checksum: `${at}b`.repeat(32),
+    })),
+    returned: 3,
+    end: 'whole',
+  }));
+  await page.goto(`/table?${observations}`);
+  await expect(page.getByRole('button', { name: 'Filter the rows' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Show the long codes' })).toBeVisible();
+});
+
 test('a table opens newest first, says so, and can go back to the order of its file', async ({
   page,
 }) => {
