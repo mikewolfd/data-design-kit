@@ -87,6 +87,7 @@ The two joins between Spicy Regs and Congressional Tech follow the `bill-id` and
 
 ## Not proven yet
 
+- The guide's table page still draws its filters above the rows. The viewer's Rows page has them in the headings, an idea from the first round's “Live table” direction. Change the guide once that is agreed.
 - No newcomer has been timed on the two-minute test.
 - No blind comparison with Hugging Face Datasets, Our World in Data or Kaggle has been run.
 - Accessibility was checked by axe and by browser tests. No screen reader was used.
