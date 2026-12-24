@@ -564,6 +564,30 @@ test('a link points at the main list whichever end the publisher stated it from'
   assert.equal(entries.get('one/states')!.joins, 3);
 });
 
+test('two lists that link to each other share one link, and a turned link says whose rows were counted', () => {
+  const link = (from: string, to: string, measured?: string) => ({
+    from: `one/${from}`,
+    to: `one/${to}`,
+    fromColumns: ['bill_id'],
+    toColumns: ['bill_id'],
+    thing: 'bill',
+    ...(measured ? { measured } : {}),
+  });
+  const { joins } = atlasOf([
+    catalog('one', ['bills', 'laws', 'votes'], {
+      keys: ['one/bills|bill_id', 'one/laws|bill_id'],
+      joins: [link('bills', 'laws'), link('laws', 'bills'), link('bills', 'votes', '5 of 9 rows')],
+    }),
+  ]);
+  assert.deepEqual(
+    joins.map(({ from, to, measured }) => [from, to, measured]),
+    [
+      ['one/bills', 'one/laws', undefined],
+      ['one/votes', 'one/bills', '5 of 9 rows, counting rows in one/bills'],
+    ],
+  );
+});
+
 test('a link between two tables that are not lists stays as the publisher stated it', () => {
   const join = {
     from: 'one/a',
