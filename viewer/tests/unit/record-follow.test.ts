@@ -474,6 +474,21 @@ test('read filters take every form of a date, timestamp or decimal', async (t) =
   }
 });
 
+test('part of a text is found by every reader, and only in text', async (t) => {
+  const name = 'a key of text and a date needs both';
+  for (const reader of ['edge', 'node', 'node with local files'] as const) {
+    await t.test(reader, async (t) => {
+      serve(t);
+      const { read } = await mount(t, Object.keys(LINKS).indexOf(name), LINKS[name]!, reader);
+      const inside = (column: string, value: string) => read(1, { filters: [{ column, op: 'contains', value }] });
+      for (const [value, expected] of [['e9-', ['0', '4']], ['0451', ['1', '2', '3']], ['%', []], ['_', []], ["'", []]] as const)
+        assert.deepEqual((await inside('number', value)).rows.map((r: any) => r.row), expected, value);
+      await assert.rejects(inside('day', '2026'), { code: 'invalid_filter' });
+      await assert.rejects(inside('number', ' '), { code: 'invalid_filter' });
+    });
+  }
+});
+
 test('an MCP client can look up and follow a row with the values it was given', async (t) => {
   serve(t);
   for (const [name, row, matches] of [
