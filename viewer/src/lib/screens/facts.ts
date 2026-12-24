@@ -10,12 +10,25 @@ import { isWithheldDataset } from '../dataset-products';
 import { safeLink } from '../display';
 import { builtFromOf } from './built';
 import { columnsOf, dayWords, plainTitle } from './names';
+import { sortWords } from './plainly';
 
-export type FactLine = { title: string; url?: string; says?: string };
+export type FactLine = {
+  title: string;
+  url?: string;
+  says?: string;
+  /** Written for computers, so a page folds it away. */
+  technical?: boolean;
+  /** Named as publishing the data, with no other role given. Text for assistants says so; a page needs no label. */
+  named?: boolean;
+  /** Only says that something isn't stated. */
+  blank?: boolean;
+};
 export type Fact = {
   name: string;
   /** The publisher filled this in. When it is false, a line says that it is blank. */
   stated: boolean;
+  /** What is blank, in words that finish "SpicyGov doesn’t say…". Pages put every blank fact in one such sentence. */
+  blank: string;
   lines: FactLine[];
 };
 export type TableFacts = {
@@ -52,6 +65,7 @@ const line = (title: string, url?: string, says?: string): FactLine => {
   const href = url && safeLink(url);
   return { title, ...(href ? { url: href } : {}), ...(says ? { says } : {}) };
 };
+const unsaid = (title: string): FactLine => ({ title, blank: true });
 const once = (lines: FactLine[]) =>
   lines.filter(
     (item, at) =>
@@ -103,19 +117,20 @@ function updatedOf(
   const next = given('nextExpectedUpdate');
   return {
     name: 'Last updated',
+    blank: 'when the data was last updated',
     stated: dated.length > 0,
     short:
       dated[0] ??
       (published
-        ? `Last update not stated. These files were published on ${dayWords(published)}`
+        ? `Files published ${dayWords(published)}`
         : listed
-          ? `Last update not stated. The catalog listed it on ${dayWords(listed)}`
+          ? `Listed in the catalog ${dayWords(listed)}`
           : 'Last update not stated'),
     lines: [
       ...(dated.length
         ? dated.map((says) => line(says))
         : [
-            line(`${snapshot.title} doesn’t say when this data was last updated`),
+            unsaid(`${snapshot.title} doesn’t say when this data was last updated`),
             ...(published
               ? [
                   line(
@@ -161,6 +176,7 @@ function sourceOf(
   const blank = `${snapshot.title} doesn’t name the original source`;
   return {
     name: 'Where it came from',
+    blank: 'what the original source is',
     stated: named || built.length > 0,
     short: makers.length
       ? `Published by ${joined(makers.map(({ title }) => title))}`
@@ -172,14 +188,14 @@ function sourceOf(
             ? `The original is at ${new URL(original).hostname}`
             : 'Original source not named',
     lines: [
-      ...makers.map((item) => ({ ...item, says: item.says ?? 'named as a publisher' })),
+      ...makers.map((item) => ({ ...item, ...(item.says ? {} : { named: true }) })),
       ...taken.slice(0, 3).map((item) => line(`Taken from: ${item}`)),
       ...(taken.length > 3
         ? [line(`And ${taken.length - 3} more sources, on the Sources page`)]
         : []),
       ...(built.length ? [line(`Built from other data in this catalog: ${joined(built, 5)}`)] : []),
       ...(original ? [line(`The original is at ${new URL(original).hostname}`, original)] : []),
-      ...(named ? [] : [line(blank)]),
+      ...(named ? [] : [unsaid(blank)]),
     ],
   };
 }
@@ -259,33 +275,44 @@ export function factsOf(
       (item.terms ?? []).map(({ label, scope, url }) => line(label, url, terms[scope])),
     ),
   );
-  const said = (lines: string[]) => [...new Set(lines.map(unticked))].map((item) => line(item));
+  /* Sentences for people and for computers part ways here, so that a page can fold the second kind. */
+  const said = (lines: string[], warning = false) =>
+    [...new Set(lines.map(unticked))].flatMap((text) => {
+      const { people, computers } = sortWords(text, { warning });
+      return [
+        ...(people ? [line(computers ? people : text)] : []),
+        ...(computers ? [{ ...line(people ? computers : text), technical: true }] : []),
+      ];
+    });
   return {
     source: sourceOf(snapshot, dataset, version, makers),
     updated: updatedOf(snapshot, version, metadata, about.live),
     covers: {
       name: 'What it covers',
+      blank: 'which dates or places it covers',
       stated: covers.length > 0,
       lines: [
         ...(size ? [line(size)] : []),
         ...(covers.length
           ? said(covers)
-          : [line(`${publisher} doesn’t say which dates or places it covers`)]),
+          : [unsaid(`${publisher} doesn’t say which dates or places it covers`)]),
       ],
     },
     leavesOut: {
       name: 'What it leaves out',
+      blank: 'what it leaves out',
       stated: leavesOut.length > 0,
       lines: leavesOut.length
-        ? said(leavesOut)
-        : [line(`${publisher} doesn’t say. Something may still be missing`)],
+        ? said(leavesOut, true)
+        : [unsaid(`${publisher} doesn’t say. Something may still be missing`)],
     },
     terms: {
       name: 'Terms of use',
+      blank: 'the terms of use',
       stated: termLines.length > 0,
       lines: termLines.length
         ? termLines
-        : [line(`${publisher} states none. Check with it before you republish the data`)],
+        : [unsaid(`${publisher} states none. Check with it before you republish the data`)],
     },
     note: [...new Set(about.note.flatMap((item) => (item?.trim() ? [unticked(item.trim())] : [])))],
     makers,
@@ -294,7 +321,9 @@ export function factsOf(
 
 const ended = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 /** One line of a fact as a sentence, with its address when it has one. */
-export const lineText = ({ title, url, says }: FactLine) =>
+export const lineText = ({ title, url, says = '', named }: FactLine) =>
+  lineWords(title, url, says || (named ? 'named as a publisher' : ''));
+const lineWords = (title: string, url: string | undefined, says: string) =>
   `${ended(says ? `${title.replace(/\.$/, '')} (${says.replace(/\.$/, '')})` : title)}${url ? ` ${url}` : ''}`;
 
 /** The facts as plain text, one block for each, for an assistant to read. */

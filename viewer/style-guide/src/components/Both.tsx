@@ -12,6 +12,8 @@ type Props = {
   links: Record<string, string>;
   start: string[];
 };
+/** Results shown before a button offers the rest. */
+const first = 12;
 const key = (thing: Shared) => `${thing.name}|${thing.hub}`;
 const a = (name: string) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`;
 const and = (list: string[]) =>
@@ -25,6 +27,7 @@ export function Both({ things, names, joins, links, start }: Props) {
       .filter((thing) => thing !== undefined)
       .map(key),
   );
+  const [all, setAll] = useState(false);
   useEffect(() => {
     const asked = new URLSearchParams(location.search).getAll('mentions');
     const known = asked.filter((item) => things.some((thing) => key(thing) === item));
@@ -39,6 +42,7 @@ export function Both({ things, names, joins, links, start }: Props) {
     address.hash = 'both';
     history.replaceState(null, '', address);
     setPicked(next);
+    setAll(false);
   };
   const chosen = things.filter((thing) => picked.includes(key(thing)));
   const has = (list: Shared[]) =>
@@ -46,6 +50,7 @@ export function Both({ things, names, joins, links, start }: Props) {
       (item) => list.length > 0 && list.every((thing) => thing.datasets.includes(item.id)),
     );
   const found = has(chosen);
+  const list = all ? found : found.slice(0, first);
   const said = and(chosen.map((thing) => a(thing.name)));
   const way =
     !found.length && chosen.length === 2
@@ -94,7 +99,7 @@ export function Both({ things, names, joins, links, start }: Props) {
         </p>
         {found.length > 0 && (
           <ul className="web-list">
-            {found.map((item) => (
+            {list.map((item) => (
               <li key={item.id}>
                 {links[item.id] ? <a href={links[item.id]}>{item.title}</a> : <b>{item.title}</b>}
                 <br />
@@ -102,6 +107,11 @@ export function Both({ things, names, joins, links, start }: Props) {
               </li>
             ))}
           </ul>
+        )}
+        {list.length < found.length && (
+          <button type="button" className="link strong" onClick={() => setAll(true)}>
+            Show the other {found.length - list.length}
+          </button>
         )}
         {chosen.length > 1 && !found.length && (
           <p className="read">

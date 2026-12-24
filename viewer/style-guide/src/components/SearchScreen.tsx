@@ -43,7 +43,7 @@ function Answer({ match, query, href, others }: { match: Match; query: string; h
         {made.warn && <p className="made-warn"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.4"><path d="M12 3 2.5 20.5h19zM12 9.5v5M12 17v1.6" /></svg><b>{made.says}</b></p>}
       </div>
       <div className="why quiet">
-        {made.stated && !made.warn && <p>{made.says}</p>}
+        {made.stated && !made.warn && match.entry.origin !== 'publisher' && <p>{made.says}</p>}
         {made.also && <p>{made.also}</p>}
         <p>From {entry.publisher}</p>
         <p>{entry.columns.length ? count(entry.columns.length, 'column') : 'Columns not listed'}{entry.joins > 0 && `, connects to ${count(entry.joins, 'dataset')}`}</p>

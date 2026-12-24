@@ -82,7 +82,8 @@ for (const press of ['click', 'Enter'] as const)
     await expect(part).toHaveAttribute('ssr');
     await expect(columns).toHaveCount(8);
     arrive();
-    await expect(columns).toHaveCount(21);
+    /* The other two only trace a file, so they wait behind a button of their own. */
+    await expect(columns).toHaveCount(19);
     await expect(more).toHaveCount(0);
   });
 

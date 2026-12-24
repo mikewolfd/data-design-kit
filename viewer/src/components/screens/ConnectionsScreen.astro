@@ -29,6 +29,8 @@ const plainly = (key: string) => { const entry = atlas.entries.get(key); return 
 const best = [...tied].sort((a, b) => plainly(a) - plainly(b) || (atlas.entries.get(b)?.joins ?? 0) - (atlas.entries.get(a)?.joins ?? 0));
 const from = here ? id : best[0] ?? '';
 const far = [...reach(atlas.joins, from)].filter(([, steps]) => steps <= 3).sort((a, b) => plainly(a[0]) - plainly(b[0]) || b[1] - a[1] || (atlas.entries.get(b[0])?.joins ?? 0) - (atlas.entries.get(a[0])?.joins ?? 0))[0]?.[0] ?? best.find((other) => other !== from) ?? '';
+/* The few results shown first are the ones whose titles say what they hold. */
+const plainFirst = [...names].sort((a, b) => plainly(a.id) - plainly(b.id));
 const silent = atlas.silent.map(({ title }) => title);
 const total = atlas.entries.size;
 /* The checklist opens on two things that some dataset carries together. On a dataset's own page they are things it carries, and one of them where no other dataset carries both. */
@@ -62,7 +64,7 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
   )}
   {things.length > 1 && own.length > 0 && <section class="wrap section" id="both">
     <div class="head"><h2>Find data that has both</h2><p class="quiet">The numbers show how many datasets would be left</p></div>
-    <Both client:visible things={things} names={names} joins={joins} links={links} start={start} />
+    <Both client:visible things={things} names={plainFirst} joins={joins} links={links} start={start} />
   </section>}
   <section class="wrap section last">
     {tied.size > 0 && total > tied.size && <p class="read" style="margin-top:16px">{total - tied.size} of the {total} datasets have no listed links. There may be links the publishers haven’t listed.</p>}

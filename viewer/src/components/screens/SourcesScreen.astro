@@ -28,7 +28,7 @@ const listed = own.groupInputs.find(([to]) => to === view.key)?.[1] ?? [];
 
 const beside = (id: string) => { const says = madeShort(entries.get(id)!); return says ? `, ${says}` : ''; };
 
-/* Who made it, who lists it here, and this site. A stop is only drawn when the catalog names it. */
+/* Who made it and who lists it here. A stop is only drawn when the catalog names it, and one stop alone is no picture. */
 const makers = said.publishers.slice(0, 2).map((item) => item.title);
 const others = said.publishers.length - makers.length;
 const inputs = made.length ? { kind: 'Built from', title: made.length === 1 ? entries.get(made[0]!)!.title : count(made.length, 'dataset'), says: made.length > 1 ? 'Listed below' : 'Also in this catalog' }
@@ -37,7 +37,6 @@ const nodes: Node[] = [
   ...(inputs ? [inputs] : []),
   ...(makers.length ? [{ kind: 'Who publishes', title: `${makers.join(' and ')}${others > 0 ? ` and ${others} more` : ''}`, ...(inputs ? { tie: 'used by' } : {}) }] : []),
   { kind: makers.length ? 'Who lists it' : 'Who publishes the catalog', title: view.publisher, here: true, ...(inputs || makers.length ? { tie: makers.length ? 'listed by' : 'used by' } : {}) },
-  { kind: 'Where you are', title: 'This site', says: view.read ? 'Shows the rows and changes nothing' : 'Shows the description only', tie: 'shown by' },
 ];
 
 /* Plain reading of each check's own scope text. An unfamiliar check keeps the publisher's words. */
@@ -49,6 +48,7 @@ const plain: [string, string][] = [
   ['whole-candidate', 'The file matches the one the publisher approved'],
   ['Authored row obligation', 'Counts the publisher promised match the file'],
 ];
+const quiet = !said.checks.length && !said.built && !said.gaps.own.length && !said.gaps.others.length && !said.fills;
 const say = (scope: string) => plain.find(([start]) => scope.includes(start))?.[1] ?? scope;
 const words: Record<CheckLine['status'], string> = { passed: 'Passed', failed: 'Failed', unknown: 'Result not known', not_run: 'Not run' };
 const verdict = verdictOf(said.checks);
@@ -60,23 +60,24 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
   <Notices view={view} screen="sources" />
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 style="margin:4px 0 16px;max-width:18ch">Where this data came from</h1>
-    <p class="lead" style="max-width:48ch">{`${view.facts.source.short}. ${view.facts.updated.short}. `}{said.checks.length ? `${verdict.says}.` : 'No check reports have been released for it.'}</p>
+    <p class="lead" style="max-width:48ch">{`${view.facts.source.short}. ${view.facts.updated.short}. `}{said.checks.length ? `${verdict.says}.` : ''}</p>
     <div class="read" style="margin-top:12px"><Made data={view.made} /></div>
     {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
-    <div style="margin-top:clamp(28px,4vw,56px)"><Strand label="How the data got here" nodes={nodes} /></div>
+    {nodes.length > 1 && <div style="margin-top:clamp(28px,4vw,56px)"><Strand label="How the data got here" nodes={nodes} /></div>}
   </section>
 
   <section class="wrap section" id="facts">
     <div class="head"><h2>What the catalog says about it</h2></div>
-    <Facts facts={view.facts} />
+    <Facts facts={view.facts} publisher={view.publisher} />
   </section>
 
-  {(made.length > 0 || said.sources.length > 0 || said.publishers.length > 0) && <section class="wrap section">
+  {/* The facts above already name the publishers, so the list appears only when it has more to say. */}
+  {(made.length > 0 || said.sources.length > 0 || said.publishers.some((item) => item.says)) && <section class="wrap section">
     <div class="head"><h2>Every source named</h2></div>
     <ul class="rules begin">
       {made.map((id) => <li><b><a href={datasetHref(id)}>{entries.get(id)!.title}</a></b><br /><span class="quiet">Used to build this dataset{beside(id)}</span></li>)}
       {said.sources.map((item) => <li><b>{item.title}</b>{item.says && <><br /><span class="quiet">{item.says}</span></>}</li>)}
-      {said.publishers.map((item) => <li><b>{item.url ? <a href={item.url}>{item.title}</a> : item.title}</b><br /><span class="quiet">{item.says ?? 'Named as a publisher'}</span></li>)}
+      {said.publishers.map((item) => <li><b>{item.url ? <a href={item.url}>{item.title}</a> : item.title}</b>{item.says && <><br /><span class="quiet">{item.says}</span></>}</li>)}
     </ul>
   </section>}
 
@@ -89,7 +90,11 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
     })}
   </section>}
 
-  <section class="wrap section" id="checks">
+  {/* With no reports and no list of gaps, one short section says both. */}
+  {quiet ? <section class="wrap section" id="checks">
+    <div class="head"><h2>Checks and known gaps</h2></div>
+    <p class="read" id="missing">{view.publisher} has released no check reports for this data and keeps no list of gaps. That is not a sign of a problem, or proof that nothing is missing. To confirm a value, compare it with the original source.</p>
+  </section> : <><section class="wrap section" id="checks">
     <div class="head"><h2>Has anyone checked it?</h2></div>
     {said.built && <p class="read" style="margin-bottom:12px">It was last built on {said.built.on}, and the build {said.built.ended ? 'finished' : 'did not finish'}.{said.built.inputs === 'partial' ? ' It read only some of its inputs, so rows that are normally here may be missing.' : said.built.inputs !== 'complete' && ' The record doesn’t say everything it read.'}{said.built.functions.length > 0 && ` The build used ${count(said.built.functions.length, 'shared function')}: ${said.built.functions.join(', ')}.`}</p>}
     {said.checks.length ? <>
@@ -105,7 +110,7 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
     </> : <p class="read">The publisher has not released any check reports for this data. That is not a sign of a problem. To confirm a value, compare it with the original source.</p>}
   </section>
 
-  <KnownGaps gaps={said.gaps} fills={said.fills} says={view.facts.leavesOut.stated} />
+  <KnownGaps gaps={said.gaps} fills={said.fills} says={view.facts.leavesOut.stated} /></>}
 
   <section class="wrap section">
     <div class="head"><h2>How to credit it</h2></div>
@@ -118,6 +123,7 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
     <details class="more"><summary>Exact names and fingerprints</summary>
       <p class="quiet read" style="margin-bottom:16px">A fingerprint (SHA-256) changes if even one character of a file does. Use it to prove two copies are the same.</p>
       <Exact items={said.exact} />
+      {view.partial && <p class="quiet read" style="margin-top:12px">The public catalog lists the columns the publisher chose to show, so its own files may hold more.</p>}
     </details>
   </section>
 </Screen>

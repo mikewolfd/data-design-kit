@@ -21,7 +21,7 @@ import type { ExactObject } from '../../domain/types';
 import type { Linked } from './named';
 import { codeWord, few } from '../../../style-guide/src/data/opening';
 import { columnWords } from '../../../style-guide/src/data/words';
-import { isHash } from './hashes';
+import { isHash, traceName } from './hashes';
 
 export { lower } from './names';
 export type RowColumn = {
@@ -250,7 +250,7 @@ const share = (rows: Row[], test: (row: Row) => boolean) =>
 
 /** The date something happened says more than the date a file was handled. */
 const handled =
-  /(updated|modified|created|retrieved|fetched|loaded|ingest|scraped|extracted|captured|checked|synced|dump|snapshot|harvest|crawled|imported|exported|generated|processed|accessed|(observed|recorded|collected)[_\s]?at)/i;
+  /(updated|modified|modify|created|retrieved|fetched|loaded|ingest|scraped|extracted|captured|checked|synced|dump|snapshot|harvest|crawled|imported|exported|generated|processed|accessed|(observed|recorded|collected)[_\s]?at)/i;
 /** Dates that lie ahead, or that belong to a person, don't say which rows are new. */
 const notRecent =
   /(^|[_\s.-])(expir\w*|ends?|ended|due|deadline|until|through|thru|birth|born|dob|death|died)([_\s.-]|$)/i;
@@ -337,9 +337,6 @@ export function holdsNumbers(rows: Row[], column: string): boolean {
 /** Names of columns that hold what was decided or found, such as how someone voted. */
 const outcomeName =
   /(^|[_\s.-])(vote|votes?[_\s]cast|position|result|outcome|status|decision|disposition|verdict|answer|finding)$/i;
-/** Names that lead a computer back to a file and tell a reader nothing. */
-const traceName =
-  /(^|[_\s.-])(sha\d*|hash|digest|fingerprint|checksum|etag|uuid|guid|locator|locator[_\s]json)$/i;
 /** Numbers that say where a row stood in someone's list, such as "Display order". */
 const placeName =
   /(^|[_\s.-])(order|ordinal|seq|sequence|(display|sort|list|row|item)[_\s.-](index|position|number|no))$/i;
@@ -420,8 +417,21 @@ export function openingColumns(rows: Row[], given: RowColumn[], limit = few): st
   const name = nameColumn(rows, filled) ?? filled[0];
   const names = new Set(columns.map((column) => plainName(column.name).toLowerCase()));
   const weights = new Map(filled.map((column) => [column, weightOf(rows, column, names)]));
+  /* A date that shows what an earlier one already shows can wait. */
+  const seen = new Set<string>();
+  const repeats = new Set(
+    filled.filter((column) => {
+      if (weights.get(column) !== 'when') return false;
+      const shows = rows.map((row) => shownText(cell(row, column.name))).join('\u0000');
+      const again = rows.length > 2 && seen.has(shows) && tally(rows, column.name).length > 1;
+      seen.add(shows);
+      return again;
+    }),
+  );
   const of = (weight: Weight) =>
-    filled.filter((column) => column !== name && weights.get(column) === weight);
+    filled.filter(
+      (column) => column !== name && !repeats.has(column) && weights.get(column) === weight,
+    );
   const amounts = of('amount');
   const words = of('words');
   const placed =
@@ -443,6 +453,7 @@ export function openingColumns(rows: Row[], given: RowColumn[], limit = few): st
     ...of('order'),
     ...of('long'),
     ...of('code'),
+    ...filled.filter((column) => column !== name && repeats.has(column)),
     ...of('trace'),
     ...columns.filter((column) => !filled.includes(column)),
   ]

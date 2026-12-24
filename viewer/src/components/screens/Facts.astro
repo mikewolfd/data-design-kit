@@ -1,16 +1,31 @@
 ---
-/* The same facts, in the same words, on every page about a dataset. A blank one says that it is blank. */
-import { listOf, type TableFacts } from '../../lib/screens/facts';
-interface Props { facts: TableFacts }
-const { facts } = Astro.props;
+/* The same facts, in the same words, on every page about a dataset. What the publisher left blank is said once, in one sentence. */
+import { listOf, type FactLine, type TableFacts } from '../../lib/screens/facts';
+import { sortWords, withoutSaid } from '../../lib/screens/plainly';
+import { count } from '../../lib/screens/names';
+interface Props { facts: TableFacts; /** The catalog, which is where a blank fact is blank. */ publisher: string; /** What the page has already said about the data. */ said?: string }
+const { facts, publisher, said = '' } = Astro.props;
 const first = 4;
+const all = listOf(facts);
+/* A fact with nothing but its own blank goes into the sentence below. One with something to add keeps its place. */
+const every = all.map((fact) => ({ ...fact, lines: fact.lines.filter((line) => !line.technical && !line.blank).flatMap((line) => { const title = withoutSaid(line.title, said); return title ? [{ ...line, title }] : []; }) }));
+/* What is left out keeps its heading even when the page says all of it elsewhere, folded or not. */
+const shown = every.filter(({ name, stated, lines }) => lines.length > 0 ? stated || name === facts.updated.name : stated && name === facts.leavesOut.name);
+const blank = all.filter((fact) => !fact.stated && !shown.some(({ name }) => name === fact.name)).map((fact) => fact.blank);
+const list = blank.length < 2 ? blank.join('') : `${blank.slice(0, -1).join(', ')} or ${blank.at(-1)}`;
+const notes = facts.note.map((item) => sortWords(item));
+const note = notes.map(({ people }) => withoutSaid(people, said)).filter(Boolean);
+const technical = [...new Set([...notes.map(({ computers }) => withoutSaid(computers, said)), ...all.flatMap(({ lines }) => lines.filter((line: FactLine) => line.technical).map(({ title }) => withoutSaid(title, said)))])].filter(Boolean);
 ---
 <dl class="facts table-facts">
-  {listOf(facts).map(({ name, stated, lines }) => <><dt>{name}</dt><dd class={stated ? undefined : 'quiet'}>
+  {shown.map(({ name, lines }) => <><dt>{name}</dt><dd>
+    {lines.length === 0 && <p class="read">See the publisher’s notes on this page.</p>}
     {[lines.slice(0, first), lines.slice(first)].filter((part) => part.length).map((part, at) => {
       const items = <Fragment>{part.map((item) => <p class="read">{item.url ? <a href={item.url}>{item.title}</a> : item.title}{item.says && ` (${item.says})`}</p>)}</Fragment>;
       return at ? <details class="more"><summary>{part.length} more</summary>{items}</details> : items;
     })}
   </dd></>)}
-  {facts.note.length > 0 && <><dt>The publisher’s own note</dt><dd>{facts.note.map((item) => <p class="read" style="white-space:pre-line">{item}</p>)}</dd></>}
+  {note.length > 0 && <><dt>{said ? 'Also from the publisher' : 'The publisher’s own note'}</dt><dd>{note.map((item) => <p class="read">{item}</p>)}</dd></>}
+  {blank.length > 0 && <><dt>Not stated</dt><dd class="quiet"><p class="read">{publisher} doesn’t say {list}. Check with it before you rely on this data or republish it.</p></dd></>}
 </dl>
+{technical.length > 0 && <details class="more" style="margin-top:12px"><summary>{count(technical.length, 'technical note')} from the publisher</summary>{technical.map((item) => <p class="read quiet" style="margin-bottom:8px">{item}</p>)}</details>}

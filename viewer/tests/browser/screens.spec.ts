@@ -1894,7 +1894,7 @@ test('the About page rounds and says JSON in words, and the Rows page keeps valu
   const row = page.getByRole('region', { name: 'Record 0' });
   await expect(row.getByText('Office 0')).toBeVisible();
   await expect(row.getByText(code(0))).toHaveCount(0);
-  await row.getByRole('button', { name: 'Show 1 long code' }).click();
+  await row.getByRole('button', { name: 'Show 1 value made for computers' }).click();
   await expect(row.getByText(code(0))).toBeVisible();
   /* The server's own first rows are taken out, so the page asks for these. */
   await page.route('**/dataset?**', async (route) => {

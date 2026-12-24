@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useEarly } from '../../../style-guide/src/components/useEarly';
 import { ColumnCodes } from '../../../style-guide/src/components/ColumnCodes';
 import { count, typeWords, type Column } from '../../lib/screens/names';
+import { traceColumn } from '../../lib/screens/plainly';
 
 const first = 8;
 const page = 24;
@@ -25,6 +26,13 @@ function groupsOf(columns: Column[]) {
   ];
 }
 
+/** The publisher's order, with ID numbers and keys after the columns that say something about the data. */
+const isKey = ({ name }: Column) => /(^|[_\s.-])(id|key|ids|keys)$|[a-z]I[Dd]$/.test(name);
+const byUse = (columns: Column[]) => [
+  ...columns.filter((column) => !isKey(column)),
+  ...columns.filter(isKey),
+];
+
 const codesIn = (column: Column) =>
   (column.codes ?? [])
     .flatMap((list) =>
@@ -33,21 +41,26 @@ const codesIn = (column: Column) =>
     .join(' ');
 
 /** Finds one column among hundreds. Search first, then groups; never five hundred rows at once. */
-export function ColumnFinder({ columns, partial }: { columns: Column[]; partial: boolean }) {
+export function ColumnFinder({ columns }: { columns: Column[] }) {
   const groups = useMemo(() => groupsOf(columns), [columns]);
   const [text, setText] = useState('');
   const field = useEarly<HTMLInputElement>('', setText);
   const [group, setGroup] = useState<string | null>(null);
   const [shown, setShown] = useState(first);
+  const [traced, setTraced] = useState(false);
   const wanted = text.toLowerCase().split(/\s+/).filter(Boolean);
   const inGroup = groups.find((item) => item.name === group);
-  const found = columns.filter((column) => {
+  const matching = byUse(columns).filter((column) => {
     const hay =
       `${column.name} ${column.label} ${column.says ?? ''} ${column.inside?.join(' ') ?? ''} ${codesIn(column)}`.toLowerCase();
     return (
       (!inGroup || inGroup.names.has(column.name)) && wanted.every((word) => hay.includes(word))
     );
   });
+  /* Fingerprints and file positions wait behind a button, unless someone looks for one by name. */
+  const traces = wanted.length ? [] : matching.filter((column) => traceColumn(column.name));
+  const folds = traces.length > 0 && traces.length < matching.length;
+  const found = folds && !traced ? matching.filter((column) => !traces.includes(column)) : matching;
   /* A word in the column's own name says nothing about its codes, so it does not open them. */
   const unmatched = (column: Column) => {
     const own = `${column.name} ${column.label}`.toLowerCase();
@@ -77,11 +90,6 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
             style={{ fontSize: 'var(--size-lead)' }}
           />
         </label>
-        {partial && (
-          <p className="note" style={{ marginTop: 12 }}>
-            The publisher may have columns it doesn’t list here.
-          </p>
-        )}
         {groups.length > 1 && (
           <div
             className="choices"
@@ -111,11 +119,11 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
       <div>
         <p role="status" style={{ fontSize: 'var(--size-lead)' }}>
           <b>
-            {found.length === columns.length
+            {matching.length === columns.length
               ? columns.length === 1
                 ? 'The only column'
                 : `All ${count(columns.length, 'column')}`
-              : `${found.length} of ${count(columns.length, 'column')}`}
+              : `${matching.length} of ${count(columns.length, 'column')}`}
           </b>
         </p>
         {!described && (
@@ -146,11 +154,7 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
             {found.slice(0, shown).map((column) => (
               <li key={column.name}>
                 <b>{column.label}</b> <span className="quiet small">{typeWords(column.type)}</span>
-                {described && (
-                  <p className="small">
-                    {column.says ?? <span className="quiet">Not described.</span>}
-                  </p>
-                )}
+                {column.says && <p className="small">{column.says}</p>}
                 {within(column).length > 0 && (
                   <p className="small">
                     Holds {within(column).slice(0, 8).join(', ').toLowerCase()}
@@ -173,6 +177,21 @@ export function ColumnFinder({ columns, partial }: { columns: Column[]; partial:
               ? `Show ${page} more of ${found.length}`
               : `Show the other ${found.length - shown}`}
           </button>
+        )}
+        {folds && found.length <= shown && (
+          <p>
+            <button
+              type="button"
+              className="link small"
+              aria-expanded={traced}
+              onClick={() => {
+                setTraced(!traced);
+                if (!traced) setShown(matching.length);
+              }}
+            >
+              {traced ? 'Hide' : 'Show'} {count(traces.length, 'column')} made for computers
+            </button>
+          </p>
         )}
       </div>
     </div>

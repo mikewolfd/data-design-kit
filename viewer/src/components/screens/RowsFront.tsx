@@ -169,7 +169,6 @@ export function RowsFront({
   });
   const notes = [
     !from && rounded && 'Numbers are rounded here. The Rows page has the exact ones.',
-    !from && codeWords(front.codes ?? []),
     note,
   ].filter(Boolean);
   const top = picture.kind === 'kinds' ? Math.max(...picture.tallies.map((item) => item.count)) : 1;

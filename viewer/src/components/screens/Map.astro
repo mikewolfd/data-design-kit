@@ -8,7 +8,7 @@ interface Props { atlas: Atlas; id: string }
 const { atlas, id } = Astro.props;
 const find = (key: string) => atlas.entries.get(key)!;
 const here = find(id);
-const { near, nearMore, far, farMore, farMoreFrom } = mapOf(atlas.joins, id);
+const { near, nearMore, far, farMore, farMoreFrom } = mapOf(atlas.joins, id, 4, 4, (key) => find(key).linking === true);
 const from = (key: string) => besideName(here, find(key));
 /* Only a build record earns a solid line. A list that a whole group shares gets dots, because nobody said which ones this dataset used. */
 const loose = !atlas.builtFrom.has(id);
