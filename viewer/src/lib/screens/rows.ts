@@ -844,6 +844,10 @@ export const short = (value: number) => {
 };
 const monthName = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
 
+/** Few enough bars that each one can be pressed with a finger inside its column's own heading. */
+const steps = 5;
+const mostMonths = 6;
+
 function amountBins(rows: Row[], column: RowColumn): Filter | undefined {
   const numbers = rows.flatMap((row) => drawnNumber(cell(row, column.name)) ?? []);
   const low = Math.min(...numbers);
@@ -851,15 +855,16 @@ function amountBins(rows: Row[], column: RowColumn): Filter | undefined {
   if (!(high > low)) return undefined;
   /* The distance between two of the largest numbers is itself too large to hold, so both are made smaller first. */
   const scale = Number.isFinite(high - low) ? 1 : 4;
-  const wide = (high / scale - low / scale) / 10;
+  const wide = (high / scale - low / scale) / steps;
   if (!wide) return undefined;
-  const at = (number: number) => Math.min(9, Math.floor((number / scale - low / scale) / wide));
+  const at = (number: number) =>
+    Math.min(steps - 1, Math.floor((number / scale - low / scale) / wide));
   const edge = (index: number) => (low / scale + wide * index) * scale;
   /* Next to the rest of the range, an end such as 2.1e-17 is zero with a rounding error. */
   const says = (value: number) => short(Math.abs(value / scale) < wide / 1e6 ? 0 : value);
-  const bins = Array.from({ length: 10 }, (_, index): Bin => ({
+  const bins = Array.from({ length: steps }, (_, index): Bin => ({
     key: String(index),
-    label: `${says(edge(index))} to ${says(index === 9 ? high : edge(index + 1))}`,
+    label: `${says(edge(index))} to ${says(index === steps - 1 ? high : edge(index + 1))}`,
     count: numbers.filter((number) => at(number) === index).length,
     test: (value) => {
       const number = drawnNumber(value);
@@ -896,7 +901,7 @@ function dateBins(rows: Row[], column: RowColumn): Filter | undefined {
   const to = new Date(usual.at(-1)!);
   const months =
     (to.getUTCFullYear() - from.getUTCFullYear()) * 12 + to.getUTCMonth() - from.getUTCMonth() + 1;
-  const step = Math.ceil(months / 12);
+  const step = Math.ceil(months / mostMonths);
   const last = Math.ceil(months / step) - 1;
   /* Minus one is earlier than the usual dates, and one past the last is later. */
   const at = (time: number) => {
@@ -973,37 +978,49 @@ export const csvOf = (rows: Row[], columns: RowColumn[]): string =>
     ...rows.map((row) => csvLine(columns.map((column) => cell(row, column.name)))),
   ].join('\r\n');
 
-/** Up to four columns that split the loaded rows usefully. Every filter is also a small chart. */
-export function filtersOf(rows: Row[], columns: RowColumn[], room = 4): Filter[] {
+/** Each column that splits the loaded rows usefully. Every filter is also a small chart. */
+export function filtersOf(rows: Row[], columns: RowColumn[]): Filter[] {
   if (rows.length < 5) return [];
-  const amount = amountColumn(rows, columns);
-  const date = dateColumn(rows, columns);
-  const kinds = withoutHashes(rows, columns).shown.filter(
-    (column) => column !== amount && column !== date && kindColumn(rows, [column]),
-  );
-  return [
-    amount && amountBins(rows, amount),
-    date && dateBins(rows, date),
-    ...kinds.map((column): Filter => ({
-      column,
-      shape: 'list',
-      low: '',
-      high: '',
-      bins: tally(rows, column.name).map(({ value, count }) => {
-        const exact = rows
-          .map((row) => cell(row, column.name))
-          .find((item) => cellText(item) === value);
-        const plain = (typeof exact === 'string' && exact !== '') || typeof exact === 'boolean';
-        return {
-          key: value,
-          label: value,
-          count,
-          test: (item) => cellText(item) === value,
-          ...(plain ? { exact } : {}),
-        };
-      }),
-    })),
-  ]
-    .filter((filter): filter is Filter => Boolean(filter))
-    .slice(0, room);
+  return withoutHashes(rows, columns).shown.flatMap((column) => {
+    if (amountColumn(rows, [column])) return amountBins(rows, column) ?? [];
+    if (dateColumn(rows, [column])) return dateBins(rows, column) ?? [];
+    return kindColumn(rows, [column]) ? kindBins(rows, column) : [];
+  });
+}
+
+function kindBins(rows: Row[], column: RowColumn): Filter {
+  const bins = tally(rows, column.name).map(({ value, count }): Bin => {
+    const exact = rows
+      .map((row) => cell(row, column.name))
+      .find((item) => cellText(item) === value);
+    const plain = (typeof exact === 'string' && exact !== '') || typeof exact === 'boolean';
+    return {
+      key: value,
+      label: value,
+      count,
+      test: (item) => cellText(item) === value,
+      ...(plain ? { exact } : {}),
+    };
+  });
+  return { column, shape: 'list', low: '', high: '', bins };
+}
+
+/** What the loaded rows hold in one column, where no chart can say it. */
+export function columnSays(rows: Row[], column: string): string {
+  const values = rows.flatMap((row) => {
+    const value = cell(row, column);
+    return blankWords(value) === undefined ? [cellText(value)] : [];
+  });
+  const blank = rows.length - values.length;
+  if (!values.length) return 'All blank';
+  const kinds = new Set(values).size;
+  const says =
+    kinds === 1
+      ? blank
+        ? 'One value'
+        : 'All the same'
+      : kinds === values.length
+        ? 'All different'
+        : `${kinds} different`;
+  return blank ? `${says}, ${blank} blank` : says;
 }
