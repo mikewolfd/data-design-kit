@@ -349,11 +349,16 @@ function towardsLists(joins: StatedJoin[], keys: Set<string>, entries: Map<strin
           fromColumns: toColumns,
           toColumns: fromColumns,
           thing: thingOf(toColumns, fromColumns, entries.get(from)!.title),
+          /* The share counts rows of the end the publisher stated it from, which a turned link no longer starts at. */
+          ...(join.measured
+            ? { measured: `${join.measured}, counting rows in ${entries.get(from)!.title}` }
+            : {}),
         }
       : join;
     /* A link stated from both ends is one link. */
-    const same = turn ? `${other} ${one}` : `${one} ${other}`;
-    if (!once.get(same)?.measured) once.set(same, facing);
+    const same = [one, other].sort().join(' ');
+    const kept = once.get(same);
+    if (!kept || (!kept.measured && facing.measured)) once.set(same, facing);
   }
   return [...once.values()];
 }
