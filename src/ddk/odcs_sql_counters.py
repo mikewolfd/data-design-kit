@@ -128,21 +128,94 @@ def _is_number(value):
     return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
 
 
+_LISTED = re.compile(r"\s*SELECT\s+COUNT\(\*\)\s+FROM\s*\((.*)\)\s*AS\s+wrong_rows\s*", re.IGNORECASE | re.DOTALL)
+
+
 def row_rule(quality: Any) -> dict[str, Any] | None:
-    """The settings of a rule whose SQL lists the wrong rows: `type: custom`, `engine: ddk`, `implementation: {rows, from}`."""
-    if not isinstance(quality, Mapping) or (quality.get("type"), quality.get("engine")) != ("custom", "ddk"):
+    """The query inside a standard SQL check that counts wrong rows, and the other tables it reads.
+
+    The check is ``SELECT COUNT(*) FROM (query) AS wrong_rows`` with ``mustBe: 0`` and a ``wrongRows`` custom property.
+    None for any other rule, and an empty dictionary for a check that has the property but not this shape.
+    """
+    if not isinstance(quality, Mapping):
         return None
-    found = quality.get("implementation")
-    if not isinstance(found, Mapping) or set(found) - {"rows", "from"} or not _is_text(found.get("rows")):
+    found = [item.get("value") for item in quality.get("customProperties") or ()
+             if isinstance(item, Mapping) and (item.get("vendor"), item.get("property")) == ("ddk", "wrongRows")]
+    if not found:
+        return None
+    query = quality.get("query")
+    listed = _LISTED.fullmatch(query) if isinstance(query, str) else None
+    if len(found) != 1 or not isinstance(found[0], Mapping) or set(found[0]) - {"from"} or not listed or not _is_text(listed[1]):
         return {}
-    tables = found.get("from", [])
+    if quality.get("type") != "sql" or quality.get("mustBe") != 0 or len(set(quality) & {*COMPARE, *BETWEEN}) != 1:
+        return {}
+    tables = found[0].get("from", [])
     if not isinstance(tables, list) or not all(_is_text(name) for name in tables):
         return {}
-    return {"rows": found["rows"], "from": tables}
+    return {"rows": listed[1], "from": tables}
+
+
+COMPARE = {"mustBe": "=", "mustNotBe": "<>", "mustBeGreaterThan": ">", "mustBeGreaterOrEqualTo": ">=",
+           "mustBeLessThan": "<", "mustBeLessOrEqualTo": "<="}
+BETWEEN = {"mustBeBetween": "BETWEEN", "mustNotBeBetween": "NOT BETWEEN"}
+
+
+def _expected(quality: Mapping[str, Any], value: str) -> str | None:
+    """The rule's comparisons of `value`, as SQL. None when one of them is not a number or a pair of numbers."""
+    parts = []
+    for key, operator in COMPARE.items():
+        if quality.get(key) is not None:
+            if not _is_number(quality[key]):
+                return None
+            parts.append(f"{value} {operator} {format_sql_literal(quality[key])}")
+    for key, operator in BETWEEN.items():
+        if quality.get(key) is not None:
+            pair = quality[key]
+            if not isinstance(pair, list) or len(pair) != 2 or not all(_is_number(number) for number in pair):
+                return None
+            parts.append(f"{value} {operator} {format_sql_literal(pair[0])} AND {format_sql_literal(pair[1])}")
+    return " AND ".join(parts) or f"{value} = 0"
+
+
+def _exact_count(quality: Mapping[str, Any]) -> bool:
+    """Whether the rule only asks for a whole number of rows, which a plain counter can check."""
+    used = [key for key in (*COMPARE, *BETWEEN) if quality.get(key) is not None]
+    return quality.get("unit") in (None, "rows") and (not used or used == ["mustBe"] and _is_int(quality["mustBe"]))
 
 
 def _is_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _duplicates(names: list[str], table: str) -> str:
+    """Counts the values, or combinations of values, that more than one row has."""
+    columns = ", ".join(quote_sql_ident(name) for name in names)
+    present = " AND ".join(f"{quote_sql_ident(name)} IS NOT NULL" for name in names)
+    return (f"SELECT COUNT(*) FROM (SELECT {columns} FROM {table} "
+            f"WHERE {present} GROUP BY {columns} HAVING COUNT(*) > 1) AS _dup")
+
+
+def _property_count(metric, args, quality, col, logical_type, name, table, regex_fn, dialect) -> tuple[str, str] | None:
+    """The kind of a library metric on one column, and the SQL that counts it. None for a metric DDK doesn't know."""
+    def listed(values):
+        return ", ".join(format_sql_literal(value, logical_type, dialect=dialect) for value in values)
+
+    kind = wrong = None
+    if metric in {"nullValues", "notNull"}:
+        kind, wrong = "not_null", f"{col} IS NULL"
+    elif metric in {"duplicateValues", "unique"}:
+        return "uniqueness", _duplicates([name], table)
+    elif metric == "missingValues" and isinstance(args.get("missingValues"), list) and args["missingValues"]:
+        values = [value for value in args["missingValues"] if value is not None]
+        tests = [f"{col} IS NULL"] * (None in args["missingValues"]) + [f"{col} IN ({listed(values)})"] * bool(values)
+        kind, wrong = "missing", " OR ".join(tests)
+    elif metric == "invalidValues":
+        valid, pattern = (args.get(key, quality.get(key)) for key in ("validValues", "pattern"))
+        tests = [f"{col} NOT IN ({listed(valid)})"] if isinstance(valid, list) and valid else []
+        tests += [f"NOT {regex_fn}({col}, {format_sql_literal(pattern)})"] if isinstance(pattern, str) else []
+        if tests:
+            kind, wrong = "enum" if isinstance(valid, list) and valid else "pattern", f"{col} IS NOT NULL AND ({' OR '.join(tests)})"
+    return (kind, f"SELECT COUNT(*) FROM {table} WHERE {wrong}") if kind else None
 
 
 def compile_odcs_quality_counters(
@@ -233,12 +306,7 @@ def compile_odcs_quality_counters(
     def add_uniqueness_query(rule_id, preferred_q_name, prop_names, description, must_be=0):
         rid = unique_id(rule_id)
         q_name = unique_query_name(preferred_q_name)
-        cols_sql = ", ".join(quote_sql_ident(p) for p in prop_names)
-        nn_sql = " AND ".join(f"{quote_sql_ident(p)} IS NOT NULL" for p in prop_names)
-        dup_sql = (
-            f"SELECT COUNT(*) FROM (SELECT {cols_sql} FROM {quoted_table} "
-            f"WHERE {nn_sql} GROUP BY {cols_sql} HAVING COUNT(*) > 1) AS _dup"
-        )
+        dup_sql = _duplicates(prop_names, quoted_table)
         explicit_queries.append({"name": q_name, "sql": dup_sql})
         rules.append({
             "id": rid,
@@ -249,6 +317,25 @@ def compile_odcs_quality_counters(
             "mustBe": must_be,
             "description": description,
         })
+
+    def add_measured(quality, raw_id, preferred, kind, measure_sql, description, whole=None):
+        """Compare a number that SQL measures. The query gives 1 when the comparison fails, and 0 when it holds."""
+        unit = quality.get("unit")
+        expected = _expected(quality, "_measured.n")
+        # A SQL rule's query returns the number itself, so its unit is only a label.
+        if expected is None or kind != "sql" and (unit not in (None, "rows", "percent") or unit == "percent" and whole is None):
+            unmapped.append({"id": str(raw_id), "reason": f"The rule's comparison or unit is not one that DDK can check: {unit or 'rows'}."})
+            return
+        if kind != "sql" and unit == "percent":
+            measure_sql = f"SELECT COALESCE(100.0 * ({measure_sql}) / NULLIF(({whole}), 0), 0)"
+        rid = unique_id(raw_id)
+        q_name = unique_query_name(preferred)
+        # The line break keeps a comment on the last line from hiding the bracket.
+        sql = (f"SELECT CASE WHEN {expected} THEN 0 ELSE 1 END AS {quote_sql_ident(rid)} "
+               f"FROM (SELECT ({measure_sql}\n) AS n) AS _measured")
+        explicit_queries.append({"name": q_name, "sql": sql})
+        rules.append({"id": rid, "kind": kind, "query": q_name, "column": None, "sql": sql, "mustBe": 0,
+                      "description": description})
 
     for prop in schema_obj.get("properties", ()) or ():
         if not isinstance(prop, dict) or not isinstance(prop.get("name"), str) or not prop["name"]:
@@ -454,15 +541,17 @@ def compile_odcs_quality_counters(
             metric = (q.get("metric") or q.get("rule") or "").strip()
             args = q.get("arguments") if isinstance(q.get("arguments"), dict) else {}
 
-            if q_type == "sql" and isinstance(q.get("query"), str) and q["query"].strip():
+            if q_type == "sql" and _is_text(q.get("query")) and not _exact_count({**q, "unit": None}):
+                add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_sql_{_safe_query_suffix(raw_id)}", "sql",
+                             _substitute_template(q["query"], quoted_table, prop_name).strip().rstrip(";"), desc)
+                continue
+
+            if q_type == "sql" and _is_text(q.get("query")):
                 rid = unique_id(raw_id)
                 preferred_q_name = q.get("id") or q.get("name") or f"odcs_sql_{_safe_query_suffix(rid)}"
                 q_name = unique_query_name(preferred_q_name)
                 rendered_sql = _substitute_template(q["query"], quoted_table, prop_name)
-                must_be = q.get("mustBe", 0)
-                if not _is_int(must_be):
-                    unmapped.append({"id": rid, "reason": "SQL quality rule mustBe must be an integer counter target."})
-                    continue
+                must_be = 0 if q.get("mustBe") is None else q["mustBe"]
                 explicit_queries.append({"name": q_name, "sql": rendered_sql})
                 rules.append({
                     "id": rid,
@@ -473,6 +562,13 @@ def compile_odcs_quality_counters(
                     "mustBe": must_be,
                     "description": desc,
                 })
+                continue
+
+            measured = _property_count(metric, args, q, col, lt, prop_name, quoted_table, regex_fn, dialect)
+            if measured and not (_exact_count(q) and (metric in {"duplicateValues", "unique"} or q.get("mustBe") in (None, 0))
+                                 and metric != "missingValues"):
+                add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_measured_{table_slug}_{_safe_query_suffix(raw_id)}",
+                             measured[0], measured[1], desc, whole=f"SELECT COUNT(*) FROM {quoted_table}")
                 continue
 
             if metric in {"nullValues", "notNull"} and q.get("mustBe") in (None, 0):
@@ -511,9 +607,9 @@ def compile_odcs_quality_counters(
                 )
                 continue
 
-            # Range rules inside property quality entries
+            # Without a metric, a comparison is about each value of the column.
             range_clauses = []
-            for key, op in (
+            for key, op in () if metric else (
                 ("minimum", "<"),
                 ("mustBeGreaterOrEqualTo", "<"),
                 ("exclusiveMinimum", "<="),
@@ -525,7 +621,7 @@ def compile_odcs_quality_counters(
             ):
                 if key in q and _is_number(q[key]):
                     range_clauses.append(f"{col} {op} {format_sql_literal(q[key], lt, dialect=dialect)}")
-            if isinstance(q.get("mustBeBetween"), list) and len(q["mustBeBetween"]) == 2:
+            if not metric and isinstance(q.get("mustBeBetween"), list) and len(q["mustBeBetween"]) == 2:
                 low_v, high_v = q["mustBeBetween"]
                 range_clauses.append(
                     f"({col} < {format_sql_literal(low_v, lt, dialect=dialect)} OR {col} > {format_sql_literal(high_v, lt, dialect=dialect)})"
@@ -553,31 +649,10 @@ def compile_odcs_quality_counters(
         metric = (q.get("metric") or q.get("rule") or "").strip()
         args = q.get("arguments") if isinstance(q.get("arguments"), dict) else {}
 
-        if q_type == "sql" and isinstance(q.get("query"), str) and q["query"].strip():
-            rid = unique_id(raw_id)
-            preferred_q_name = q.get("id") or q.get("name") or f"odcs_sql_{_safe_query_suffix(rid)}"
-            q_name = unique_query_name(preferred_q_name)
-            rendered_sql = _substitute_template(q["query"], quoted_table)
-            must_be = q.get("mustBe", 0)
-            if not _is_int(must_be):
-                unmapped.append({"id": rid, "reason": "SQL quality rule mustBe must be an integer counter target."})
-                continue
-            explicit_queries.append({"name": q_name, "sql": rendered_sql})
-            rules.append({
-                "id": rid,
-                "kind": "sql",
-                "query": q_name,
-                "column": None,
-                "sql": rendered_sql,
-                "mustBe": must_be,
-                "description": desc,
-            })
-            continue
-
         if (listed := row_rule(q)) is not None:
             if not listed:
-                unmapped.append({"id": str(raw_id), "reason": "A ddk rule needs `rows`, a query that lists the wrong rows, "
-                                 "and may name the other tables it reads in `from`."})
+                unmapped.append({"id": str(raw_id), "reason": "A rule that lists the wrong rows needs the query SELECT COUNT(*) FROM (...) AS "
+                                 "wrong_rows and mustBe 0, and may name the other tables it reads in `from`."})
                 continue
             rid = unique_id(raw_id)
             # Two tables of one job can each have a rule with this name.
@@ -592,8 +667,35 @@ def compile_odcs_quality_counters(
             })
             continue
 
+        if q_type == "sql" and _is_text(q.get("query")) and not _exact_count({**q, "unit": None}):
+            add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_sql_{_safe_query_suffix(raw_id)}", "sql",
+                         _substitute_template(q["query"], quoted_table).strip().rstrip(";"), desc)
+            continue
+
+        if q_type == "sql" and _is_text(q.get("query")):
+            rid = unique_id(raw_id)
+            preferred_q_name = q.get("id") or q.get("name") or f"odcs_sql_{_safe_query_suffix(rid)}"
+            q_name = unique_query_name(preferred_q_name)
+            rendered_sql = _substitute_template(q["query"], quoted_table)
+            must_be = 0 if q.get("mustBe") is None else q["mustBe"]
+            explicit_queries.append({"name": q_name, "sql": rendered_sql})
+            rules.append({
+                "id": rid,
+                "kind": "sql",
+                "query": q_name,
+                "column": None,
+                "sql": rendered_sql,
+                "mustBe": must_be,
+                "description": desc,
+            })
+            continue
+
         if metric == "duplicateValues" and isinstance(args.get("properties"), list) and args["properties"]:
             dup_props = [str(p) for p in args["properties"]]
+            if not _exact_count(q):
+                add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_dup_{_safe_query_suffix(raw_id)}", "uniqueness",
+                             _duplicates(dup_props, quoted_table), desc, whole=f"SELECT COUNT(*) FROM {quoted_table}")
+                continue
             must_be = 0 if q.get("mustBe") is None else q.get("mustBe")
             if not _is_int(must_be):
                 unmapped.append({"id": str(raw_id), "reason": "duplicateValues mustBe must be an integer counter target."})
@@ -602,41 +704,10 @@ def compile_odcs_quality_counters(
             add_uniqueness_query(raw_id, preferred, dup_props, desc, must_be=must_be)
             continue
 
-        if metric == "rowCount":
-            rc_conds = []
-            for key, op in (
-                ("mustBe", "="),
-                ("mustNotBe", "<>"),
-                ("mustBeGreaterThan", ">"),
-                ("mustBeGreaterOrEqualTo", ">="),
-                ("mustBeLessThan", "<"),
-                ("mustBeLessOrEqualTo", "<="),
-            ):
-                if key in q and _is_int(q[key]):
-                    rc_conds.append(f"COUNT(*) {op} {q[key]}")
-            if (
-                isinstance(q.get("mustBeBetween"), list)
-                and len(q["mustBeBetween"]) == 2
-                and all(_is_int(v) for v in q["mustBeBetween"])
-            ):
-                low_v, high_v = q["mustBeBetween"]
-                rc_conds.append(f"(COUNT(*) >= {low_v} AND COUNT(*) <= {high_v})")
-            if rc_conds:
-                rid = unique_id(raw_id)
-                preferred = q.get("id") or q.get("name") or f"odcs_rowcount_{_safe_query_suffix(rid)}"
-                q_name = unique_query_name(preferred)
-                rc_sql = f"SELECT CASE WHEN {' AND '.join(rc_conds)} THEN 0 ELSE 1 END AS {quote_sql_ident(rid)} FROM {quoted_table}"
-                explicit_queries.append({"name": q_name, "sql": rc_sql})
-                rules.append({
-                    "id": rid,
-                    "kind": "row_count",
-                    "query": q_name,
-                    "column": None,
-                    "sql": rc_sql,
-                    "mustBe": 0,
-                    "description": desc,
-                })
-                continue
+        if metric == "rowCount" and any(q.get(key) is not None for key in (*COMPARE, *BETWEEN)):
+            add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_rowcount_{_safe_query_suffix(raw_id)}", "row_count",
+                         f"SELECT COUNT(*) FROM {quoted_table}", desc)
+            continue
 
         unmapped.append({"id": str(raw_id), "reason": f"Unsupported object quality rule {q_type}:{metric or 'unknown'}."})
 

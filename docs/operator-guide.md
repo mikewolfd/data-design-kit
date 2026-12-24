@@ -87,10 +87,12 @@ When a difference is right, say so in the file passed to `--accept`. The report 
 To catch rows that no single value gives away, give the table a rule that lists them. The run stops and shows each one until the query leaves it out:
 
 ```json
-{"id": "steady_votes", "type": "custom", "engine": "ddk", "implementation": {
-  "rows": "SELECT place, year, votes FROM ${object} WHERE votes < votes_before * 0.5 AND place NOT IN (SELECT place FROM answers)",
-  "from": ["answers"]}}
+{"id": "steady_votes", "type": "sql", "mustBe": 0,
+ "query": "SELECT COUNT(*) FROM (SELECT place, year, votes FROM {object} WHERE votes < votes_before * 0.5 AND place NOT IN (SELECT place FROM answers)) AS wrong_rows",
+ "customProperties": [{"vendor": "ddk", "property": "wrongRows", "value": {"from": ["answers"]}}]}
 ```
+
+This is a standard ODCS check that counts the wrong rows, so other tools can run it too. The `wrongRows` entry tells DDK to show the rows, and which other tables the query reads.
 
 `answers` is a table with its own contract, so each exception has a reason that a reader can see.
 

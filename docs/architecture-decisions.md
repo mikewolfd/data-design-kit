@@ -288,6 +288,8 @@
 
 **Added December 23, 2026: rules that list rows.** A rule that compares rows, such as "this count does not fit the years around it", is useful only when the report names the rows and a person can answer each one. ODCS leaves `type: custom` to the engine that runs it, so DDK takes `engine: ddk` with a query that lists the wrong rows. Answers are an ordinary table with its own contract, read by the same query. The alternatives were a checking script in each project, or an exceptions list in DDK. The script is a second system beside the contracts, and the list would be a second format for data that a contract already describes.
 
+**Changed December 24, 2026: these rules are standard SQL checks.** The first version used `type: custom` with `engine: ddk`, which only DDK could run. A rule that lists rows is now a `type: sql` check that counts them, and the DDK part is a `customProperties` entry that other tools ignore. The custom form is removed, because only dad_data used it. DDK also follows every ODCS comparison and `percent` in SQL and library rules. Before this, some were read as "must be 0" without a warning.
+
 **Evidence so far.** dad_data builds three real sources this way (a CSV, an Excel file and a data service) with 116 contract rules checked in DocSpec. The CDC table matches its Python version on every value, and the two Pennsylvania tables match except for an intended change to county names.
 
 **Requirement links:** [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-CATALOG-016](specification.md#DDK-CATALOG-016), [DDK-CONF-005](specification.md#DDK-CONF-005).

@@ -230,6 +230,22 @@ def test_a_broken_rule_leaves_no_catalog_and_names_the_table(project: Path, tmp_
     assert (output / "failed/votes.parquet").exists()
 
 
+@pytest.mark.parametrize("change", [{}, {"mustBeLessThan": 20}])
+def test_a_run_follows_a_standard_comparison(project: Path, tmp_path: Path, change: dict) -> None:
+    """CASE-CATALOG-012-QUALITY-COUNTERS: DocSpec works out the same comparisons and shares. One vote in three is 20."""
+    rules = [{"id": "few_big", "type": "library", "metric": "invalidValues", "arguments": {"validValues": [7, 10]},
+              "unit": "percent", "mustBeLessThan": 40, **change},
+             {"id": "mean", "type": "sql", "query": "SELECT AVG(votes) FROM {object} -- all", "mustBeBetween": [12, 13]}]
+    _edit(project.with_name("votes.odcs.json"), lambda value: next(
+        item for item in value["schema"][0]["properties"] if item["name"] == "votes").setdefault("quality", []).extend(rules))
+    assert _run(project, tmp_path / "out")["decision"] == ("failed" if change else "passed")
+
+
+def _lists_rows(query: str, *tables: str) -> dict:
+    return {"type": "sql", "query": f"SELECT COUNT(*) FROM ({query}) AS wrong_rows", "mustBe": 0,
+            "customProperties": [{"vendor": "ddk", "property": "wrongRows", "value": {"from": list(tables)}}]}
+
+
 def _expect_steady_votes(project: Path) -> None:
     """A rule in the votes contract: a place may not lose more than a tenth of its votes, unless someone answered."""
     folder = project.parent
@@ -244,12 +260,13 @@ def _expect_steady_votes(project: Path) -> None:
         "catalogId": "urn:example:dataset:answers", "role": "derived"}))
     # Another table may use the same name for a rule of its own.
     _edit(folder / "places.odcs.json", lambda value: value["schema"][0].update(quality=[{
-        "id": "steady_votes", "type": "custom", "engine": "ddk", "implementation": {"rows": "SELECT 1 AS n WHERE false"}}]))
+        "id": "steady_votes", **_lists_rows("SELECT 1 AS n WHERE false")}]))
     _edit(folder / "votes.odcs.json", lambda value: value["schema"][0].update(quality=[{
-        "id": "steady_votes", "type": "custom", "engine": "ddk", "implementation": {"from": ["answers"], "rows": """
+        "id": "steady_votes", **_lists_rows("""
             SELECT later."Code", later.year, later.votes, earlier.votes AS votes_before
             FROM ${object} later JOIN ${object} earlier ON earlier."Code" = later."Code" AND earlier.year = later.year - 2
-            WHERE later.votes < earlier.votes * 0.9 AND later."Code" NOT IN (SELECT "Code" FROM answers) -- answered"""}}]))
+            WHERE later.votes < earlier.votes * 0.9 AND later."Code" NOT IN (SELECT "Code" FROM answers) -- answered
+            """, "answers")}]))
 
 
 def test_a_rule_can_list_the_wrong_rows_until_each_has_an_answer(project: Path, tmp_path: Path) -> None:
@@ -268,13 +285,15 @@ def test_a_rule_can_list_the_wrong_rows_until_each_has_an_answer(project: Path, 
     assert _run(project, output)["decision"] == "passed"
 
 
-@pytest.mark.parametrize("rule", [
-    {"implementation": "SELECT 1"}, {"implementation": {"from": ["places"]}},
-    {"implementation": {"rows": "SELECT 1", "limit": 5}},
+@pytest.mark.parametrize("change", [
+    {"query": "SELECT COUNT(*) FROM places"}, {"query": "SELECT COUNT(*) FROM () AS wrong_rows"}, {"mustBe": 5},
+    {"mustBeLessThan": 5},
+    {"customProperties": [{"vendor": "ddk", "property": "wrongRows", "value": {"from": "places"}}]},
+    {"customProperties": [{"vendor": "ddk", "property": "wrongRows", "value": {"limit": 5}}]},
 ])
-def test_a_rule_that_lists_rows_must_be_whole(project: Path, tmp_path: Path, rule: dict) -> None:
+def test_a_rule_that_lists_rows_must_be_whole(project: Path, tmp_path: Path, change: dict) -> None:
     _edit(project.with_name("votes.odcs.json"),
-          lambda value: value["schema"][0].update(quality=[{"type": "custom", "engine": "ddk", **rule}]))
+          lambda value: value["schema"][0].update(quality=[{**_lists_rows("SELECT 1"), **change}]))
     inventory = load_project(project)
     with pytest.raises(CodedError, match="lists the wrong rows") as refused:
         write_job(inventory, plan_tables(inventory), dict.fromkeys(("places", "votes"), [tmp_path / "raw.parquet"]), tmp_path)

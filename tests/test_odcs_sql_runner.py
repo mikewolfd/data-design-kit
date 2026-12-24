@@ -626,6 +626,60 @@ def test_hive_partitioning_false_isolates_directory_segments(tmp_path: Path):
         assert rep["decision"] == "passed", (eng, rep)
 
 
+@pytest.mark.parametrize(("rule", "passes"), [
+    # Five rows: 1, 2, 2, 9 and an empty one.
+    ({"metric": "nullValues", "mustBeLessThan": 2}, True),
+    ({"metric": "nullValues", "mustBeLessThan": 1}, False),
+    ({"metric": "nullValues", "mustBe": 1}, True),
+    ({"metric": "nullValues", "mustBeLessOrEqualTo": 20, "unit": "percent"}, True),
+    ({"metric": "nullValues", "mustBeLessThan": 20, "unit": "percent"}, False),
+    ({"metric": "missingValues", "mustBe": 2, "arguments": {"missingValues": [None, 9]}}, True),
+    ({"metric": "missingValues", "mustBe": 0, "arguments": {"missingValues": [None, 9]}}, False),
+    ({"metric": "missingValues", "mustBe": 0, "arguments": {"missingValues": [-1]}}, True),
+    ({"metric": "invalidValues", "mustBeBetween": [1, 3], "arguments": {"validValues": [1, 2]}}, True),
+    ({"metric": "invalidValues", "mustNotBeBetween": [1, 3], "arguments": {"validValues": [1, 2]}}, False),
+    ({"metric": "duplicateValues", "mustBeLessThan": 2}, True),
+    ({"metric": "duplicateValues", "mustBe": 1, "unit": "percent"}, False),
+    ({"metric": "duplicateValues", "mustBe": 20, "unit": "percent"}, True),
+    ({"type": "sql", "query": "SELECT COUNT(*) FROM {object} WHERE {property} = 2; ", "mustBeGreaterThan": 1}, True),
+    ({"type": "sql", "query": "SELECT COUNT(*) FROM {object} -- all", "mustBeGreaterThan": 5}, False),
+    ({"type": "sql", "query": "SELECT AVG({property}) FROM {object}", "mustBe": 3.5}, True),
+    ({"type": "sql", "query": "SELECT NULL FROM {object} LIMIT 1", "mustBeLessThan": 5}, False),
+    ({"mustBeLessThan": 10}, True),
+    ({"mustBeLessThan": 9}, False),
+])
+def test_a_standard_rule_follows_its_comparison_and_unit(tmp_path: Path, rule: dict, passes: bool):
+    """CASE-CATALOG-012-QUALITY-COUNTERS: a comparison or unit is never read as "must be 0"."""
+    _require_duckdb_python()
+    pq.write_table(pa.table({"n": pa.array([1, 2, 2, 9, None], pa.int64())}), tmp_path / "t.parquet")
+    contract = {"name": "t", "logicalType": "object", "properties": [
+        {"name": "n", "logicalType": "integer", "quality": [{"id": "rule", **rule}]}]}
+    report = evaluate_parquet_quality(tmp_path / "t.parquet", contract)
+    assert (report["rules_checked"], report["unmapped_count"]) == (1, 0), report
+    assert (report["decision"] == "passed") is passes, report
+
+
+@pytest.mark.parametrize(("rule", "passes"), [
+    ({"metric": "rowCount", "mustNotBeBetween": [1, 3]}, True),
+    ({"metric": "rowCount", "mustNotBe": 5}, False),
+    ({"metric": "duplicateValues", "mustBeLessThan": 2, "arguments": {"properties": ["n"]}}, True),
+    ({"metric": "duplicateValues", "mustBeLessThan": 10, "unit": "percent", "arguments": {"properties": ["n"]}}, False),
+    ({"metric": "rowCount"}, None),
+    ({"metric": "rowCount", "mustBeLessThan": "5"}, None),
+    ({"metric": "rowCount", "mustBe": 5, "unit": "percent"}, None),
+    ({"metric": "duplicateValues", "mustBe": 0, "unit": "thousands", "arguments": {"properties": ["n"]}}, None),
+])
+def test_a_standard_table_rule_is_followed_or_reported(tmp_path: Path, rule: dict, passes: bool | None):
+    """CASE-CATALOG-012-QUALITY-COUNTERS: a rule DDK can't follow is reported, and never counted as passed."""
+    _require_duckdb_python()
+    pq.write_table(pa.table({"n": pa.array([1, 2, 2, 9, None], pa.int64())}), tmp_path / "t.parquet")
+    contract = {"name": "t", "logicalType": "object", "properties": [{"name": "n", "logicalType": "integer"}],
+                "quality": [{"id": "rule", **rule}]}
+    report = evaluate_parquet_quality(tmp_path / "t.parquet", contract)
+    assert report["unmapped_count"] == (passes is None), report
+    assert (report["decision"] == "passed") is bool(passes), report
+
+
 def test_a_rule_that_lists_rows_reads_the_other_tables_of_the_catalog(tmp_path: Path):
     """CASE-CATALOG-016-ROWS: the counter runs beside the table it names, and is never passed without it."""
     _require_duckdb_python()
@@ -633,8 +687,9 @@ def test_a_rule_that_lists_rows_reads_the_other_tables_of_the_catalog(tmp_path: 
     pq.write_table(pa.table({"code": ["01"]}), tmp_path / "answers.parquet")
     code = [{"name": "code", "logicalType": "string"}]
     votes = {"name": "votes", "logicalType": "object", "properties": code, "quality": [{
-        "id": "answered", "type": "custom", "engine": "ddk", "implementation": {
-            "from": ["answers"], "rows": "SELECT code FROM ${object} WHERE code NOT IN (SELECT code FROM answers)"}}]}
+        "id": "answered", "type": "sql", "mustBe": 0,
+        "query": "SELECT COUNT(*) FROM (SELECT code FROM {object} WHERE code NOT IN (SELECT code FROM answers)) AS wrong_rows",
+        "customProperties": [{"vendor": "ddk", "property": "wrongRows", "value": {"from": ["answers"]}}]}]}
     catalog = {"datasets": [
         {**votes, "alias": "votes"}, {"name": "answers", "alias": "answers", "logicalType": "object", "properties": code}]}
     report = evaluate_catalog_quality(catalog, parquet_map={name: tmp_path / f"{name}.parquet" for name in ("votes", "answers")})
