@@ -7,6 +7,7 @@ import {
   exactStringify,
   isObject,
 } from '../domain/exact';
+import { sortAs, type SortAs } from '../domain/order';
 import type {
   CatalogSnapshot,
   ExactBinding,
@@ -36,6 +37,8 @@ export interface StructuredFilterSpec {
 export interface StructuredSortSpec {
   column: string;
   direction: 'asc' | 'desc';
+  /** Text is put in the order of what it holds. Text that holds no such thing comes last. */
+  as?: SortAs;
 }
 
 export const LIMITS = Object.freeze({
@@ -267,7 +270,10 @@ export function checkedSort(value: unknown): StructuredSortSpec[] | undefined {
     const dir = item.direction === undefined ? 'asc' : item.direction;
     if (dir !== 'asc' && dir !== 'desc')
       fail('invalid_sort', 'Sort direction must be "asc" or "desc".');
-    return { column: item.column, direction: dir };
+    const as = sortAs.find((kind) => kind === item.as);
+    if (item.as !== undefined && !as)
+      fail('invalid_sort', 'A sort key can only be read as "date", "number" or "words".');
+    return { column: item.column, direction: dir, ...(as ? { as } : {}) };
   });
 }
 

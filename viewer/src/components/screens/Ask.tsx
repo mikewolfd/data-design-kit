@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Copy } from '../../../style-guide/src/components/Copy';
-import type { ExactValue } from '../../domain/types';
+import type { ExactBinding, ExactValue } from '../../domain/types';
 import { readText } from '../../lib/client';
 import { sizeWords } from '../../lib/screens/names';
 import {
@@ -19,15 +19,17 @@ import { guidesFor, type Guide } from '../../lib/screens/guides';
 import { datasetHref } from '../../lib/screens/links';
 import type { Column } from '../../lib/screens/names';
 import { visit } from '../../lib/screens/place';
-import { askTitle, ownSql } from '../../lib/screens/titles';
+import { askTitle, linkedSql, ownSql } from '../../lib/screens/titles';
 import { mostTables, tableName, type Near, type SqlTable } from '../../lib/screens/tables';
 import { Answer } from './Answer';
+import { countedIn, shownCounts, type Counted } from '../../lib/screens/counts';
 import { GuideNote } from './GuideNote';
 import { sourceOf } from './rowSources';
 import { SqlTables } from './SqlTables';
 import { firstMost, lastMost, useAnswer, type Asking } from './useAnswer';
 import { useTitle } from './useTitle';
 
+type Bindings = Record<string, ExactBinding>;
 type Props = {
   catalog: string;
   sha256: string;
@@ -37,7 +39,13 @@ type Props = {
   sql: boolean;
   /** Whether the reader's own browser can, where the server can't. */
   inBrowser: boolean;
+  /** Whether this site has a server that runs SQL for assistants. It also answers SQL that came with a link. */
+  assistant: boolean;
+  /** The SQL in the address the page was opened with. */
+  linked?: string;
   labels: Record<string, string>;
+  /** What a row is and what the counts count, for each table a question reads. */
+  counted: Record<string, Counted>;
   /** What the publisher wrote about answering questions with this data. */
   guides: Guide[];
   /** Tables the publisher says join to the one this page is about. */
@@ -70,6 +78,8 @@ export function openingQuestion(
 const listFor = (plain: Plain, id: PlainId) =>
   id === 'count' ? plain.counts : id === 'most' ? plain.amounts : plain.texts;
 const limit = 100;
+/** Longer than the query server may take, waking included. */
+const serverPatience = 45_000;
 /** The engine and the part of it that reads these files. */
 const engineBytes = 13_000_000;
 
@@ -107,7 +117,10 @@ export function Ask({
   plain,
   sql: onServer,
   inBrowser,
+  assistant,
+  linked,
   labels,
+  counted,
   guides,
   near,
   about,
@@ -123,7 +136,9 @@ export function Ask({
   const [pick, setPick] = useState<Choices>({});
   const [typed, setTyped] = useState<Choices>({});
   const [text, setText] = useState<string>();
-  const [draft, setDraft] = useState<string>();
+  const [draft, setDraft] = useState(linked);
+  /** The page opened on SQL in its address, and no other question has been chosen since. */
+  const [fromLink, setFromLink] = useState(linked !== undefined);
   const [ran, setRan] = useState(false);
   /** The reader's own SQL behind the answer on screen. */
   const [ranSql, setRanSql] = useState('');
@@ -143,8 +158,11 @@ export function Ask({
   const started = useRef(false);
   const question = questions.find((item) => item.id === at);
   const plainId = own.find((item) => item === at);
-  const words =
-    draft !== undefined ? ownSql : (question?.title ?? (plainId && plainNames[plainId]));
+  const words = fromLink
+    ? linkedSql
+    : draft !== undefined
+      ? ownSql
+      : (question?.title ?? (plainId && plainNames[plainId]));
   useTitle(askTitle(dataset, words));
   const defaults = (id: string): Choices => {
     const found = questions.find((item) => item.id === id);
@@ -234,6 +252,7 @@ export function Ask({
     setPick(choice);
     setTyped(choice);
     setDraft(undefined);
+    setFromLink(false);
     noTables();
     setRan(false);
     setLost(false);
@@ -241,24 +260,28 @@ export function Ask({
     run(id, choice);
   };
 
-  /** Brings in tables by their short names, in order, so each keeps the name the SQL uses for it. */
-  const bring = async (aliases: string[], id: string) => {
+  const baseOf = (id: string): Bindings =>
+    questions.find((item) => item.id === id)?.run?.bindings ??
+    (plain ? { [plain.table]: plain.binding } : {});
+  /**
+   * Brings in tables by their short names, in order, so each keeps the name the SQL uses for it. Gives back the
+   * tables it opened, or nothing when one is missing or the reader has moved on.
+   */
+  const bring = async (aliases: string[], id: string): Promise<SqlTable[] | undefined> => {
     const wanted = aliases.slice(0, mostTables - 1);
-    if (!wanted.length) return;
+    if (!wanted.length) return [];
     const turn = tablesFor.current;
     setTrouble('');
     setAdding(wanted[0]);
     const opened = await Promise.all(
       wanted.map((dataset) => sourceOf({ catalog, dataset }).catch(() => undefined)),
     );
-    if (turn !== tablesFor.current) return;
-    const own = questions.find((item) => item.id === id);
-    const base = own ? Object.keys(own.run?.bindings ?? {}) : plain ? [plain.table] : [];
+    if (turn !== tablesFor.current) return undefined;
+    const base = Object.keys(baseOf(id));
     const missing = wanted.flatMap((alias, index) =>
       opened[index]?.read ? [] : [opened[index]?.title ?? alias],
     );
-    /* Added to the tables there now, because one may have been taken out while this one was opening. */
-    setAdded((now) => {
+    const joined = (now: SqlTable[]) => {
       const tables = [...now];
       for (const [index, alias] of wanted.entries()) {
         const source = opened[index];
@@ -269,15 +292,51 @@ export function Ask({
           alias,
           title: source.title,
           binding: { datasetId, versionId, representationId, ...(releaseId ? { releaseId } : {}) },
+          counted: {
+            title: source.title,
+            ...(source.row ? { row: source.row } : {}),
+            counts: shownCounts(source.known)[0]!.counts,
+          },
         });
       }
       return tables;
-    });
+    };
+    /* Added to the tables there now, because one may have been taken out while this one was opening. */
+    setAdded(joined);
     setAdding(undefined);
     if (missing.length)
       setTrouble(
         `${missing.join(' and ')} didn’t open, so the SQL can’t use ${missing.length === 1 ? 'it' : 'them'} yet.`,
       );
+    return missing.length ? undefined : joined([]);
+  };
+  /**
+   * Answers the SQL in a link as soon as the page opens, where a server can. That server runs the same SQL for
+   * anyone who opens its /api/ai address, under the same limits. A browser would first have to download the engine,
+   * so there the reader is asked.
+   */
+  const answerLink = async (changed: string, aliases: string[], id: string) => {
+    const opened = bring(aliases, id);
+    if (!onServer && !assistant) return;
+    const turn = tablesFor.current;
+    const tables = await opened;
+    if (!tables || turn !== tablesFor.current) return;
+    setRan(true);
+    setRanSql(changed);
+    void ask({
+      url: '/api/sql',
+      body: {
+        catalogId: catalog,
+        catalogSha256: sha256,
+        sql: changed,
+        bindings: {
+          ...baseOf(id),
+          ...Object.fromEntries(tables.map((table) => [table.name, table.binding])),
+        },
+        limit,
+      },
+      patience: serverPatience,
+    });
   };
 
   useEffect(() => {
@@ -297,13 +356,14 @@ export function Ask({
       setLost(Boolean(wanted) && !known(wanted));
       setHere(location.href);
       setRan(false);
-      /* SQL that came with a link waits until the reader has seen it and runs it. */
-      const changed = canChange ? (asked.get('sql') ?? undefined) : undefined;
+      const changed = canChange ? asked.get('sql')?.trim() || undefined : undefined;
       setDraft(changed);
+      setFromLink(changed !== undefined);
       noTables();
-      if (changed) void bring(asked.getAll('table'), id);
-      if (changed) stop();
-      else run(id, choice);
+      if (changed) {
+        stop();
+        void answerLink(changed, asked.getAll('table'), id);
+      } else run(id, choice);
     };
     open();
     addEventListener('popstate', open);
@@ -333,13 +393,23 @@ export function Ask({
   /** This question is ready, and only waits for the reader to say its download is fine. */
   const ready =
     draft === undefined && answer.state === 'waiting' && asking(at, pick)?.url === 'here';
-  const inThisBrowser = question ? question.here : plain?.here;
+  /** The server is still to answer the SQL in the link. */
+  const due = fromLink && (onServer || assistant) && !started.current;
+  /** No server answered the SQL in the link, so the reader's own browser can. */
+  const offer =
+    fromLink &&
+    inBrowser &&
+    !onServer &&
+    !started.current &&
+    ((answer.state === 'waiting' && (!assistant || trouble !== '')) ||
+      (answer.state === 'failed' && !answer.known));
+  const inThisBrowser = !due && (question ? question.here : plain?.here);
   const start = (most?: number) => {
     started.current = true;
     if (draft !== undefined) runDraft(most);
     else run(at, pick, most);
   };
-  const base = question?.run?.bindings ?? (plain ? { [plain.table]: plain.binding } : {});
+  const base = baseOf(at);
   const bindings = {
     ...base,
     ...Object.fromEntries(added.map((table) => [table.name, table.binding])),
@@ -349,6 +419,11 @@ export function Ask({
     : plain
       ? [{ name: plain.table, key: about, title: plain.title }]
       : [];
+  /** Every table the SQL on screen may read, under the name it has there. */
+  const readable = [
+    ...baseTables.flatMap(({ key, name }) => (counted[key] ? [{ ...counted[key], as: name }] : [])),
+    ...added.map((table) => ({ ...table.counted, as: table.name })),
+  ];
   /** The SQL has moved on since the answer above it was worked out. */
   const behind =
     draft !== undefined && answer.state !== 'waiting' && draft !== (ran ? ranSql : sql);
@@ -385,8 +460,12 @@ export function Ask({
     if (ran || answer.state === 'waiting') go(at, pick);
   };
   const others = [
-    ...questions.filter((item) => item.id !== at).map(({ id, title }) => ({ id, title })),
-    ...own.filter((item) => item !== at).map((id) => ({ id: id as string, title: plainNames[id] })),
+    ...questions
+      .filter((item) => fromLink || item.id !== at)
+      .map(({ id, title }) => ({ id, title })),
+    ...own
+      .filter((item) => fromLink || item !== at)
+      .map((id) => ({ id: id as string, title: plainNames[id] })),
   ];
   const [more, setMore] = useState(false);
 
@@ -448,12 +527,20 @@ export function Ask({
 
   return (
     <>
-      {lost && (
+      {lost && !fromLink && (
         <p className="note" role="status" style={{ marginBottom: 16 }}>
           <b>The question in your link is no longer here.</b> This is another one.
         </p>
       )}
-      {question ? (
+      {fromLink ? (
+        <>
+          <h1 className="ask-line">{linkedSql}</h1>
+          <p className="lead" style={{ marginTop: 12, maxWidth: '58ch' }}>
+            Anyone can make a link like this, and the publisher of {dataset} didn’t write it. Check
+            the SQL below before you rely on the answer.
+          </p>
+        </>
+      ) : question ? (
         <>
           <h1 className="ask-line">{question.title}</h1>
           {(question.says || question.row) && (
@@ -552,7 +639,7 @@ export function Ask({
               <b>You have changed the SQL since this answer.</b> Run it to see the new one.
             </p>
           )}
-          {ready && (
+          {(ready || offer) && (
             <>
               <p className="ask-says" role="status">
                 Your browser can work this out
@@ -563,7 +650,7 @@ export function Ask({
                 a phone.
               </p>
               {/* A question with something to type has this button beside it already. */}
-              {!(question && free) && (
+              {(offer || !(question && free)) && (
                 <div className="actions" style={{ marginTop: 12 }}>
                   <button type="button" className="main" onClick={() => start()}>
                     Show the answer
@@ -572,17 +659,19 @@ export function Ask({
               )}
             </>
           )}
-          {answer.state === 'waiting' && !ready && (
+          {answer.state === 'waiting' && !ready && !offer && (
             <p className="ask-says" role="status">
-              {question && !question.run
-                ? question.why
-                : draft !== undefined
-                  ? 'This link came with its own SQL. Read it below, then run it'
-                  : question
-                    ? misfits.length
-                      ? misfits.map(misfitWords).join('. ')
-                      : 'Fill in what is missing to see the answer'
-                    : 'Type a word to see the answer'}
+              {due && !trouble
+                ? 'Working it out'
+                : question && !question.run
+                  ? question.why
+                  : draft !== undefined
+                    ? 'Run the SQL below to see its answer'
+                    : question
+                      ? misfits.length
+                        ? misfits.map(misfitWords).join('. ')
+                        : 'Fill in what is missing to see the answer'
+                      : 'Type a word to see the answer'}
             </p>
           )}
           {answer.state === 'looking' && (
@@ -615,7 +704,7 @@ export function Ask({
               )}
             </div>
           )}
-          {answer.state === 'failed' && (
+          {answer.state === 'failed' && !offer && (
             <div role="alert">
               <p className="ask-says">
                 {answer.known
@@ -665,6 +754,10 @@ export function Ask({
               file={question?.title ?? `${plain?.table} ${at}`}
               filter={ran ? ['my own SQL'] : Object.values(pick).filter(Boolean)}
               sheet={answer.sheet}
+              counted={countedIn(readable, {
+                sql: ran ? ranSql : sql,
+                columns: answer.columns.map(({ name }) => name),
+              })}
             />
           )}
           <div className="actions" style={{ marginTop: 16 }}>
@@ -750,6 +843,12 @@ export function Ask({
                 ))
               : plain?.title}
           </dd>
+          {due && answer.state === 'found' && (
+            <>
+              <dt>Worked out</dt>
+              <dd>On this site’s server, from the publisher’s files</dd>
+            </>
+          )}
           {inThisBrowser && (
             <>
               <dt>Worked out</dt>
@@ -758,12 +857,14 @@ export function Ask({
           )}
           <dt>Asked by</dt>
           <dd>
-            {question
-              ? 'The publisher, who wrote this question'
-              : 'This site. It works for any table'}
+            {fromLink
+              ? 'Whoever made this link'
+              : question
+                ? 'The publisher, who wrote this question'
+                : 'This site. It works for any table'}
           </dd>
         </dl>
-        {question && question.notes.length > 0 && (
+        {question && !fromLink && question.notes.length > 0 && (
           <div className="read" style={{ marginBottom: 20 }}>
             <b>The publisher’s notes</b>
             {question.notes.map((note) => (
@@ -826,9 +927,11 @@ export function Ask({
                 >
                   Run it
                 </button>
-                <button type="button" className="link strong" onClick={back}>
-                  Undo my changes
-                </button>
+                {!fromLink && (
+                  <button type="button" className="link strong" onClick={back}>
+                    Undo my changes
+                  </button>
+                )}
               </>
             ) : (
               canChange &&
@@ -848,6 +951,10 @@ export function Ask({
             )}
             <Copy text={draft ?? sql} label="Copy the SQL" />
           </div>
+        )}
+        {/* The answer is announced above. This repeats its error where the SQL is being fixed. */}
+        {draft !== undefined && answer.state === 'failed' && answer.known && answer.says && (
+          <p style={{ marginTop: 12 }}>It did not run: {answer.says}</p>
         )}
       </section>
     </>

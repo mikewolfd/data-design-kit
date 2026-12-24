@@ -1,4 +1,5 @@
 /** Direct DDK facts, plus the viewer's bounded read requests and exact-value transport. */
+import type { SortAs } from './order';
 import type { SourceGapRecord, AvailabilitySummary } from './source-gaps';
 export type ExactNumber = { $number: string };
 export type EscapedObject = { $object: [string, ExactValue][] };
@@ -518,7 +519,8 @@ export type ReadRequest = ExactBinding & {
   refuseLarge?: boolean;
   columns?: string[];
   filters?: { column: string; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in'; value: unknown }[];
-  sort?: { column: string; direction: 'asc' | 'desc' }[];
+  /** `as` puts text in the order of the dates, numbers or words it holds, however they are written. */
+  sort?: { column: string; direction: 'asc' | 'desc'; as?: SortAs }[];
   filter?: { path: FieldPath; equals: ExactValue };
 };
 export type QueryRequest = {

@@ -1,6 +1,7 @@
 /** The tables a reader's own SQL can use: what each is called there, and how it joins to the others. */
 import type { ExactBinding } from '../../domain/types';
 import type { CompactCatalog } from './compact';
+import type { Counted } from './counts';
 
 /** A table the publisher says goes with the one the page is about. */
 export type Near = { key: string; here: string[]; there: string[] };
@@ -10,6 +11,8 @@ export type SqlTable = {
   alias: string;
   title: string;
   binding: ExactBinding;
+  /** What one of its rows is, and what its counts count. */
+  counted: Counted;
 };
 
 const plainName = /^[A-Za-z_][A-Za-z0-9_-]{0,127}$/;

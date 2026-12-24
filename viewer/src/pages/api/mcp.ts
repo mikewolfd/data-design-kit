@@ -10,14 +10,15 @@ import { publisherMetadata } from '../../features/publisher-metadata';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { search } from '../../../style-guide/src/data/search';
-import { rowPages } from '../../lib/screens/assistant';
+import { markWords, rowPages } from '../../lib/screens/assistant';
+import { countedIn, countedText, countNotes, countWords } from '../../lib/screens/counts';
 import { datasetView } from '../../lib/screens/dataset-view';
 import { rowHref, whereOf } from '../../lib/screens/follow';
 import { screenHref } from '../../lib/screens/links';
 import { plainTitle } from '../../lib/screens/names';
 import { factsText } from '../../lib/screens/facts';
 import type { Row } from '../../lib/screens/rows';
-import { answerPages } from '../../server/answer-page';
+import { answerPages, tablesOf } from '../../server/answer-page';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
@@ -79,7 +80,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_read',
     description:
-      'Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row.',
+      `Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row. ${markWords} whatCountsCount says what each count column counts: say it with the number.`,
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -105,7 +106,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_query',
     description:
-      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. After SQL, pagesForPeople leads to where a person can run and check it.',
+      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. After SQL, pagesForPeople leads to where a person can see the answer and check the SQL, and whatCountsCount says what its numbers count: say it with the number.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -887,7 +888,33 @@ function withRowPages(
     origin,
   );
   const pages = rowPages(origin, view, (read.rows as Row[]).slice(0, rowPagesGiven));
-  return pages.some(Boolean) ? { ...read, rowPages: pages } : result;
+  const shown = new Set(Array.isArray(read.columns) ? read.columns : []);
+  const counts = countNotes(view.columns.filter(({ name }) => shown.has(name)));
+  return pages.some(Boolean) || counts.length
+    ? {
+        ...read,
+        ...(pages.some(Boolean) ? { rowPages: pages } : {}),
+        ...(counts.length
+          ? { whatCountsCount: Object.fromEntries(counts.map((note) => [note.name, countWords(note)])) }
+          : {}),
+      }
+    : result;
+}
+
+/** What the numbers of an SQL answer count, in the publisher's words. */
+function saidCounts(
+  origin: string,
+  snapshot: CatalogSnapshot,
+  { sql, bindings }: { sql: string; bindings: Record<string, ExactBinding> },
+  columns: unknown,
+): { whatCountsCount?: string[] } {
+  const said = countedText(
+    countedIn(tablesOf(origin, snapshot, bindings), {
+      sql,
+      columns: Array.isArray(columns) ? columns.map(String) : [],
+    }),
+  );
+  return said.length ? { whatCountsCount: said } : {};
 }
 
 /** Adds to each search hit the page that shows its row to a person. */
@@ -1150,7 +1177,11 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           const { snapshot } = origin ? await resolveCatalogSnapshot(deps, resolved.req.catalogId) : {};
           toolOutput =
             origin && snapshot
-              ? { ...plainJson(answer), pagesForPeople: answerPages(origin, snapshot, resolved.req.sql, resolved.req.bindings).pages }
+              ? {
+                  ...plainJson(answer),
+                  pagesForPeople: answerPages(origin, snapshot, resolved.req.sql, resolved.req.bindings).pages,
+                  ...saidCounts(origin, snapshot, resolved.req, plainJson(answer)?.columns),
+                }
               : answer;
         } else {
           toolOutput = await deps.access.query(resolved.req);

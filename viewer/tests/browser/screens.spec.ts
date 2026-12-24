@@ -152,7 +152,10 @@ async function largeTable(page: Page, asked: Record<string, any>[] = []) {
     const whole = body.filters?.length;
     const rows = Array.from({ length: whole ? 3 : body.limit }, (_, at) => ({
       title: `Record ${start + at} about something`,
-      day: `2026-0${(at % 9) + 1}-04`,
+      /* Asked for newest first, each row is a day older than the one before it. */
+      day: body.sort
+        ? new Date(Date.UTC(2026, 8, 4) - (start + at) * 86_400_000).toISOString().slice(0, 10)
+        : `2026-0${(at % 9) + 1}-04`,
       state: whole ? body.filters[0].value : ['Open', 'Closed', 'Closed'][at % 3],
       amount: { $number: `${start + at}.10` },
       ...Object.fromEntries(Array.from({ length: 500 }, (_, extra) => [`extra_${extra}`, 'x'])),
@@ -217,7 +220,9 @@ test('a table opens newest first, says so, and can go back to the order of its f
   await largeTable(page, asked);
   await page.goto(`/table?${observations}`);
   await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
-  expect(asked.map(({ sort }) => sort)).toContainEqual([{ column: 'day', direction: 'desc' }]);
+  expect(asked.map(({ sort }) => sort)).toContainEqual([
+    { column: 'day', direction: 'desc', as: 'date' },
+  ]);
   /* More rows come from the same question. */
   await page.getByRole('button', { name: 'Show 20 more' }).click();
   await page.getByRole('button', { name: 'Show the file’s own order' }).click();
@@ -239,6 +244,18 @@ test('a table opens newest first, says so, and can go back to the order of its f
   await expect(page.getByRole('heading', { name: 'Record 2 about something' })).toHaveCount(0);
 });
 
+test('a search opens its newest matches first and says so', async ({ page }) => {
+  const asked: Record<string, any>[] = [];
+  await largeTable(page, asked);
+  await page.goto(`/table?${observations}&find=state&is=Open`);
+  await expect(page.getByText('Where State is exactly “Open”')).toBeVisible();
+  await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
+  expect(asked.at(-1)).toMatchObject({
+    filters: [{ column: 'state', op: 'eq', value: 'Open' }],
+    sort: [{ column: 'day', direction: 'desc', as: 'date' }],
+  });
+});
+
 test('a date that only the rows reveal is offered, and sorted by when someone asks', async ({
   page,
 }) => {
@@ -249,7 +266,7 @@ test('a date that only the rows reveal is offered, and sorted by when someone as
   expect(asked.some(({ sort }) => sort)).toBe(false);
   await page.getByRole('button', { name: 'Show the newest first' }).click();
   await expect(page.getByText(/^Newest first, by day\.$/i)).toBeVisible();
-  expect(asked.at(-1)!.sort).toEqual([{ column: 'day', direction: 'desc' }]);
+  expect(asked.at(-1)!.sort).toEqual([{ column: 'day', direction: 'desc', as: 'date' }]);
 });
 
 test('a row opens with every exact value, and 500 columns stay out of the way until asked for', async ({
@@ -1255,11 +1272,15 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   expect(Object.keys(asked[0]!.bindings)).toEqual(['records', 'stations']);
   await expect(page).toHaveURL(/table=stations/);
   await page.reload();
-  await expect(answer).toContainText('This link came with its own SQL');
+  /* The link opens on its answer, with the same tables, under a heading that is about the SQL. */
+  await expect(answer).toContainText('Alder Creek');
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'The answer to the SQL in this link' }),
+  ).toBeVisible();
   await expect(page.getByRole('button', { name: /^Remove/ })).toBeVisible();
-  /* The tab names the SQL that is open, not the question it started from. */
-  await expect(page).toHaveTitle(/^Your own SQL · /);
-  expect(asked).toHaveLength(1);
+  await expect(page).toHaveTitle(/^The answer to the SQL in this link · /);
+  expect(asked).toHaveLength(2);
+  expect(asked[1]).toEqual(asked[0]);
 });
 
 test('a value in a link that can’t fit is named, not called missing', async ({ page }) => {
@@ -1325,6 +1346,94 @@ test('a question the server can’t run waits for the reader, then runs in their
   expect(violations.map((item) => item.id)).toEqual([]);
 });
 
+test('SQL in a link shows its answer on opening, and a browser is only asked when the server can’t', async ({
+  page,
+}) => {
+  const long = `${'Words before. '.repeat(20)}about 220,000 comments`;
+  let busy = false;
+  const asked: Record<string, any>[] = [];
+  const sent: string[] = [];
+  page.on('request', (request) => sent.push(new URL(request.url()).pathname));
+  await allowHere(
+    page,
+    'return { rows: [{ id: "from the browser" }], columns: ["id"], types: ["VARCHAR"], more: false };',
+  );
+  await page.route('**/ask?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text())
+      .replace('&quot;inBrowser&quot;:[0,false]', '&quot;inBrowser&quot;:[0,true]')
+      .replace('&quot;assistant&quot;:[0,false]', '&quot;assistant&quot;:[0,true]');
+    await route.fulfill({ response, body });
+  });
+  await page.route('**/api/sql', async (route) => {
+    asked.push(route.request().postDataJSON());
+    if (busy)
+      return route.fulfill({
+        status: 503,
+        json: { error: { code: 'server_busy', message: 'Try again shortly.' } },
+      });
+    return route.fulfill({
+      json: {
+        status: 'ok',
+        transport: 'ddk-exact-json-v1',
+        columns: ['says'],
+        rows: [{ says: long }],
+        returned: 1,
+        hasMore: false,
+      },
+    });
+  });
+  const sql = 'SELECT note AS says FROM records LIMIT 1';
+  await page.goto(`/ask?${observations}&${new URLSearchParams({ sql })}`);
+  const answer = page.getByRole('region', { name: 'Answer', exact: true });
+  /* The end of a long text is on the page, not cut off as it would be in a table. */
+  await expect(answer.getByText('about 220,000 comments')).toBeVisible();
+  await expect(answer.getByRole('table')).toHaveCount(0);
+  await expect(page.getByText('On this site’s server, from the publisher’s files')).toBeVisible();
+  expect(asked).toHaveLength(1);
+  expect(asked[0]!.sql).toBe(sql);
+  expect(sent.filter((path) => /engine|api\/files/.test(path))).toEqual([]);
+  const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze();
+  expect(violations.map((item) => item.id)).toEqual([]);
+
+  /* A download never starts by itself. */
+  busy = true;
+  await page.reload();
+  await expect(answer).toContainText('Your browser can work this out');
+  expect(sent.filter((path) => /engine|api\/files/.test(path))).toEqual([]);
+  await answer.getByRole('button', { name: 'Show the answer' }).click();
+  await expect(answer).toContainText('from the browser');
+  expect(asked).toHaveLength(2);
+});
+
+test('a link to a row opens at the words it points to in a long text', async ({ page }) => {
+  await page.route('**/api/read', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const row of body.rows)
+      row.note = `${'A line of the notice.\n'.repeat(400)}We got about\n220,000 comments.${'\nMore.'.repeat(400)}`;
+    await route.fulfill({ response, json: body });
+  });
+  const row = `/table?${new URLSearchParams({ catalog: 'watershed', dataset: 'observations', row: '{"id":9007199254740999}' })}`;
+  await page.goto(`${row}&mark=About+220,000+comments`);
+  await expect(page.locator('mark')).toHaveText(/about\s220,000 comments/);
+  await expect(page.locator('mark')).toBeInViewport();
+  for (const colorScheme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme });
+    await page.evaluate((mode) => (document.documentElement.dataset.mode = mode), colorScheme);
+    const [words, row] = await page
+      .locator('mark')
+      .evaluate((mark) =>
+        [mark, mark.closest('.opened-row')!].map((e) => getComputedStyle(e).backgroundColor),
+      );
+    expect(words).not.toBe(row);
+  }
+  await page.getByRole('button', { name: /^Show all \d+ lines/ }).click();
+  await expect(page.locator('mark')).toHaveCount(1);
+  await page.goto(`${row}&mark=zebra`);
+  await expect(page.getByText('they aren’t in this row now')).toBeVisible();
+});
+
 test('a question that reads a lot asks before it goes on, and says when to give up', async ({
   page,
 }) => {
@@ -1365,7 +1474,7 @@ const manyRows = () => ({
   columns: ['title', 'day'],
   rows: Array.from({ length: 30 }, (_, at) => ({
     title: `Record ${at}`,
-    day: { type: 'date', days: { $number: String(14792 + at) } },
+    day: { type: 'date', days: { $number: String(14792 - at) } },
   })),
   returned: 30,
   hasMore: true,

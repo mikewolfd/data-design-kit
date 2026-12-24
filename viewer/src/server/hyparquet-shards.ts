@@ -9,9 +9,11 @@ import {
   validNumber,
 } from '../domain/exact';
 import { dateText, exactDateDays, parseIsoDateDays, timestampTick } from '../domain/temporal';
+import { textOrder, type SortAs } from '../domain/order';
 import type { FieldPath } from '../domain/types';
 import {
   parquetMetadata,
+  parquetRead,
   parquetReadObjects,
   parquetSchema,
   type AsyncBuffer,
@@ -58,6 +60,7 @@ export interface RemoteFilterSpec {
 export interface RemoteSortSpec {
   column: string;
   direction: 'asc' | 'desc';
+  as?: SortAs;
 }
 
 export interface RemoteParquetShardInput {
@@ -1660,10 +1663,12 @@ export function ambiguousRead(columns: string[], totalMatched: number, telemetry
 }
 
 export function readBudget(options: RemoteReadOptions): { maxReq: number; maxBytes: number } {
+  const wholeSort = Boolean(options.sort?.length) && !options.filters?.length;
   const plainSlice = !options.filters?.length && !options.sort?.length;
   return {
-    maxReq: options.maxRequests ?? (plainSlice || options.pointLookup ? 512 : 256),
-    maxBytes: options.maxBytesFetched ?? (options.pointLookup ? 48 * 1024 * 1024 : 32 * 1024 * 1024),
+    maxReq: options.maxRequests ?? (plainSlice || wholeSort || options.pointLookup ? 512 : 256),
+    maxBytes: options.maxBytesFetched ??
+      (options.pointLookup ? 48 : wholeSort ? 96 : 32) * 1024 * 1024,
   };
 }
 
@@ -1727,7 +1732,43 @@ function cachedShardFooter(shard: RemoteParquetShardInput): CachedParquetFooter 
 
 // A sorted read of up to this many files finds its page from the sort columns alone, then reads the
 // other columns of that page only. Each file stays open for the second step, so there is a limit.
-const KEYS_FIRST_FILES = 8;
+const KEYS_FIRST_FILES = 64;
+/** The most of one column that is read to sort a whole table, in all and for one row group. */
+const SORT_COLUMN_BYTES = 40 * 1024 * 1024;
+const SORT_GROUP_BYTES = 12 * 1024 * 1024;
+/** What may be read to fill in the other columns of a sorted page. Past it, the page has fewer rows. */
+const FILL_BYTES = 40 * 1024 * 1024;
+/**
+ * One instance has one memory for every visitor it serves, so it sorts one large table at a time. A second is turned
+ * down at once and never waits, because a request can't safely wait for another one's work. Tables that open sorted
+ * by themselves are under these sizes and are never turned down.
+ */
+const LARGE_SORT_ROWS = 100_000;
+const LARGE_SORT_BYTES = 20 * 1024 * 1024;
+let largeSort: { until: number } | undefined;
+
+/** Row groups fetched together, and the most bytes that may wait their turn. */
+const GROUPS_AHEAD = 4;
+const GROUPS_AHEAD_BYTES = 4 * 1024 * 1024;
+
+/** About how much is read of these columns to get a few rows of one row group. */
+function groupReadBytes(rg: FileMetaData['row_groups'][number], columns: ReadonlySet<string>, whole = false): number {
+  return rg.columns.reduce((sum, { meta_data: meta, offset_index_length: indexed }) => {
+    if (!meta || !columns.has(meta.path_in_schema[0]!)) return sum;
+    const size = Number(meta.total_compressed_size);
+    return sum + (indexed && !whole ? Math.min(size, 512 * 1024) : size);
+  }, 0);
+}
+
+/** How many of these row groups to fetch together. */
+function groupsTogether(sizes: readonly number[]): number {
+  let bytes = 0;
+  let count = 0;
+  while (count < Math.min(sizes.length, GROUPS_AHEAD) && (bytes += sizes[count]!) <= GROUPS_AHEAD_BYTES) count++;
+  return Math.max(1, count);
+}
+/** Rows of one row group whose values are held at a time. */
+const SORT_ROWS_HELD = 65_536;
 
 // With the file being read, this makes the six connections a Worker may have open. More would queue.
 const FILES_AHEAD = 5;
@@ -2021,6 +2062,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   }
 
   const matched: MatchedShardRow[] = [];
+  let sortedPage: MatchedShardRow[] | undefined;
   let outputColumns: string[] | undefined;
   let earlyExit = false;
   let stopAfterPage = false;
@@ -2030,9 +2072,21 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const unfilteredSliceMode = filters.length === 0 && sort.length === 0 && !options.pointLookup;
   const windowBudget = new ParquetWindowBudget(telemetry);
   const sortTopK = offset + options.limit + 1;
-  const keysFirst = sortedMode && !filters.length && !options.pointLookup && options.shards.length <= KEYS_FIRST_FILES;
+  const keysFirst = sortedMode && !options.pointLookup && options.shards.length <= KEYS_FIRST_FILES;
+  /** The same few texts often repeat over many rows, so each is read once. */
+  const textsRead = new Map<string, string | number | bigint | null>();
+  const sortComparable = (raw: unknown, node: SchemaTree | undefined, key: RemoteSortSpec): ComparableValue => {
+    const comp = typeof raw === 'string' && !isDecimalElement(node?.element) ? raw : toExactAndComparable(raw, node).comp;
+    if (!key.as || typeof comp !== 'string') return comp;
+    let read = textsRead.get(comp);
+    if (read === undefined) {
+      read = textOrder(comp, key.as);
+      if (textsRead.size < 20_000) textsRead.set(comp, read);
+    }
+    return read;
+  };
   type OpenFile = Pick<CachedParquetFooter, 'metadata' | 'rawSchemaTree'> & ReturnType<typeof shardColumns> &
-    { session: RangeReaderSession; tailBuf: Uint8Array | undefined };
+    { session: RangeReaderSession; tailBuf: Uint8Array | undefined; footerStart: number };
   const openFiles = new Map<number, OpenFile>();
 
   const trimSortedCandidates = () => {
@@ -2042,13 +2096,102 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     }
   };
 
+  /** Turn down a column too large to sort, or a second large sort, before any of the column is read. */
+  let sortBytes = 0;
+  let sortRowsSeen = 0;
+  let sortFileBytes = 0;
+  let ownSort: typeof largeSort;
+  const admitSort = (metadata: FileMetaData, column: string) => {
+    for (const group of metadata.row_groups) {
+      const size = Number(group.columns.find(({ meta_data }) => meta_data?.path_in_schema[0] === column)
+        ?.meta_data?.total_compressed_size ?? 0);
+      sortBytes += size;
+      sortRowsSeen += Number(group.num_rows);
+      sortFileBytes += group.columns.reduce((sum, { meta_data }) => sum + Number(meta_data?.total_compressed_size ?? 0), 0);
+      if (sortBytes > SORT_COLUMN_BYTES || size > SORT_GROUP_BYTES)
+        fail('remote_budget', `The values of ${column} are too large to sort the whole table by.`, 413);
+    }
+    if (ownSort || (sortRowsSeen <= LARGE_SORT_ROWS && sortFileBytes <= LARGE_SORT_BYTES)) return;
+    // A visitor who leaves can keep the end of a read from running, so the mark also runs out by itself.
+    if (largeSort && Date.now() < largeSort.until)
+      fail('sort_busy', 'Another large table is being sorted. Try again in a moment.', 503);
+    ownSort = largeSort = { until: options.deadline };
+  };
+
+  /** Sort some rows of one row group by their one key, a page of values at a time. A row that can't reach the answer is only counted. */
+  const sortRows = async (
+    file: AsyncBuffer, metadata: FileMetaData, node: SchemaTree, shardIdx: number, rowStart: number, rowEnd: number,
+  ) => {
+    const key = sort[0]!;
+    const up = key.direction === 'desc' ? -1 : 1;
+    let pages = 0;
+    await parquetRead({
+      file,
+      metadata,
+      compressors: parquetCompressors,
+      utf8: false,
+      parsers: EXACT_PARQUET_PARSERS,
+      columns: [key.column],
+      rowStart,
+      rowEnd,
+      useOffsetIndex: true,
+      onPage: ({ columnData, rowStart: first }) => {
+        pages++;
+        let last: unknown;
+        let comp: ComparableValue = null;
+        // A page can reach past the rows that were asked for.
+        const from = Math.max(0, rowStart - first);
+        const to = Math.min(columnData.length, rowEnd - first);
+        for (let at = from; at < to; at++) {
+          const raw: unknown = columnData[at];
+          if (at === from || raw !== last) comp = sortComparable(raw, node, key);
+          last = raw;
+          // Rows come in file order, so one that only equals the last row kept comes after it.
+          if (matched.length >= sortTopK && lastKept !== undefined &&
+              (comp === null || (lastKept !== null && compareValues(comp, lastKept) * up >= 0))) continue;
+          matched.push({ shardIdx, rowIdx: first + at, projected: {}, sortComps: [comp] });
+          if (matched.length >= Math.max(sortTopK * 2, 256)) {
+            trimSortedCandidates();
+            lastKept = matched.at(-1)!.sortComps[0]!;
+          }
+        }
+      },
+    });
+    totalMatchedSoFar += rowEnd - rowStart;
+    telemetry.pagesScanned += pages;
+  };
+  /** The value of the last row kept so far, once there are enough rows to fill the answer. */
+  let lastKept: ComparableValue | undefined;
+
   const { maxReq, maxBytes } = readBudget(options);
   const ahead = new FilesAhead(options);
   let activeSession: RangeReaderSession | undefined;
 
+  /**
+   * The rows of a sorted page can each sit in another part of a large file. Keeps as many of them, from the
+   * first, as can be filled in without reading too much. The next page starts where this one stops.
+   */
+  const affordable = (page: MatchedShardRow[]): MatchedShardRow[] => {
+    const places = new Map([...openFiles].map(([shardIdx, { metadata, colByName, projCols }]) => {
+      let end = 0;
+      const needed = new Set(projCols.filter((col) => colByName.has(col)));
+      return [shardIdx, metadata.row_groups.map((rg) => ({ end: (end += Number(rg.num_rows)), bytes: groupReadBytes(rg, needed) }))];
+    }));
+    const seen = new Set<object>();
+    let bytes = 0;
+    const stop = page.findIndex(({ shardIdx, rowIdx }) => {
+      const group = places.get(shardIdx)?.find(({ end }) => rowIdx < end);
+      if (!group || seen.has(group)) return false;
+      seen.add(group);
+      bytes += group.bytes;
+      return seen.size > 1 && bytes > FILL_BYTES;
+    });
+    return stop < 0 ? page : page.slice(0, stop);
+  };
+
   /** Fill in every asked column for the rows that made the page, one row group at a time. */
   const fillPage = async (page: MatchedShardRow[]) => {
-    for (const [shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols }] of openFiles) {
+    for (const [shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart }] of openFiles) {
       const wanted = page.filter((item) => item.shardIdx === shardIdx).sort((a, b) => a.rowIdx - b.rowIdx);
       if (!wanted.length) continue;
       // The first step already counted this file. Its turn starts again with what is left of the whole budget.
@@ -2058,29 +2201,38 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       session.begin(maxReq - telemetry.rangeRequests, maxBytes - telemetry.bytesFetched);
       const bytesLeft = () => maxBytes - telemetry.bytesFetched - session.bytesFetched;
       const physicalCols = projCols.filter((c) => colByName.has(c));
+      const needed = new Set(physicalCols);
       let groupStart = 0;
-      for (const rg of metadata.row_groups) {
+      const groups = metadata.row_groups.flatMap((rg) => {
         const first = groupStart;
         groupStart += Number(rg.num_rows);
         const items = wanted.filter(({ rowIdx }) => rowIdx >= first && rowIdx < groupStart);
-        if (!items.length) continue;
-        const start = items[0]!.rowIdx - first;
-        const end = items.at(-1)!.rowIdx - first + 1;
+        return items.length ? [{ rg, first, items }] : [];
+      });
+      while (groups.length) {
+        const batch = groups.splice(0, groupsTogether(groups.map(({ rg }) => groupReadBytes(rg, needed, true))));
         if (physicalCols.length)
-          await prefetchRowGroupSpans(session, rg, physicalCols, bytesLeft(), session.fileSize, 256 * 1024, 8 * 1024 * 1024);
-        const found = physicalCols.length
-          ? await readParquetWindow(
-              (from, length) => readWindowRange(session, tailBuf, from, length),
-              rg, rawSchemaTree, physicalCols, start, end, EXACT_PARQUET_PARSERS, windowBudget, bytesLeft,
-              end - start === items.length ? undefined : new Set(items.map(({ rowIdx }) => rowIdx - first)),
-            )
-          : [];
-        items.forEach((item, at) => {
-          for (const col of projCols) {
-            const node = colByName.get(col);
-            item.projected[col] = toExactAndComparable(node ? found[at]![col] : partitionMap.get(col), node).exact;
-          }
-        });
+          await Promise.all(batch.map(({ rg }) =>
+            prefetchRowGroupSpans(session, rg, physicalCols, bytesLeft(), session.fileSize, 256 * 1024, 8 * 1024 * 1024)));
+        for (const { rg, first, items } of batch) {
+          const start = items[0]!.rowIdx - first;
+          const end = items.at(-1)!.rowIdx - first + 1;
+          const found = physicalCols.length
+            ? await readParquetWindow(
+                (from, length) => readWindowRange(session, tailBuf, from, length),
+                rg, rawSchemaTree, physicalCols, start, end, EXACT_PARQUET_PARSERS, windowBudget, bytesLeft,
+                end - start === items.length ? undefined : new Set(items.map(({ rowIdx }) => rowIdx - first)),
+              )
+            : [];
+          items.forEach((item, at) => {
+            for (const col of projCols) {
+              const node = colByName.get(col);
+              item.projected[col] = toExactAndComparable(node ? found[at]![col] : partitionMap.get(col), node).exact;
+            }
+          });
+          windowBudget.releasePages();
+        }
+        session.clearDataSpans(footerStart);
       }
       telemetry.rangeRequests += session.rangeRequests;
       telemetry.bytesFetched += session.bytesFetched;
@@ -2117,7 +2269,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const { metadata, rawMetadata, rawSchemaTree } = cachedFooter;
       const { colByName, partitionMap, projCols } = shardColumns(cachedFooter, shard, options);
       if (!outputColumns) outputColumns = projCols;
-      if (options.refuseLarge && (unfilteredSliceMode || keysFirst))
+      if (options.refuseLarge && (unfilteredSliceMode || (keysFirst && !filters.length)))
         refuseLargePage(metadata, projCols, options.limit);
 
       // Partition labels are usable only when the footer confirms there is no physical column.
@@ -2138,7 +2290,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const filterColSet = new Set(physicalFilterCols);
       const physicalExtraCols = physicalNeededCols.filter((c) => !filterColSet.has(c));
       const lateMaterialize =
-        !unfilteredSliceMode && !sortedMode && filters.length > 0 && physicalFilterCols.length > 0 && physicalExtraCols.length > 0;
+        filters.length > 0 && physicalFilterCols.length > 0 &&
+        (keysFirst || (!sortedMode && physicalExtraCols.length > 0));
       const pushdownFilter = buildHyparquetFilter(filters, colByName);
       const asyncBuf = session.asAsyncBuffer();
 
@@ -2171,7 +2324,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         let batchIdx = 0;
         while (candIdx < candidates.length && !stopAfterPage) {
           const batchSize =
-            options.pointLookup || batchIdx > 0 ? FILTER_RG_CONCURRENCY : 1;
+            options.pointLookup || sortedMode || batchIdx > 0 ? FILTER_RG_CONCURRENCY : 1;
           let batch = candidates.slice(candIdx, candIdx + batchSize);
           candIdx += batch.length;
           batchIdx++;
@@ -2292,7 +2445,9 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             const kept: Array<{ localIdx: number; physicalRowIdx: number; filterRow: Record<string, unknown> }> = [];
             for (const hit of hits) {
               totalMatchedSoFar++;
-              if (!options.pointLookup) {
+              if (sortedMode) {
+                kept.push(hit);
+              } else if (!options.pointLookup) {
                 if (totalMatchedSoFar <= offset) continue;
                 if (matched.length + kept.length < options.limit) {
                   kept.push(hit);
@@ -2324,24 +2479,29 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               // Read each column once for all matching rows, even when matches are far apart.
               const localStart = kept[0]!.localIdx;
               const localEnd = kept[kept.length - 1]!.localIdx + 1;
-              const extraRows = await readParquetWindow(
-                (start, length) => readWindowRange(session, tailBuf, start, length),
-                cand.rg, rawSchemaTree, physicalExtraCols, localStart, localEnd,
-                EXACT_PARQUET_PARSERS, windowBudget,
-                () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
-                localEnd - localStart === kept.length ? undefined : new Set(kept.map((hit) => hit.localIdx)),
-              );
+              const extraRows = physicalExtraCols.length
+                ? await readParquetWindow(
+                    (start, length) => readWindowRange(session, tailBuf, start, length),
+                    cand.rg, rawSchemaTree, physicalExtraCols, localStart, localEnd,
+                    EXACT_PARQUET_PARSERS, windowBudget,
+                    () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
+                    localEnd - localStart === kept.length ? undefined : new Set(kept.map((hit) => hit.localIdx)),
+                  )
+                : [];
               for (let k = 0; k < kept.length; k++) {
                 const entry = kept[k]!;
                 const merged: Record<string, unknown> = { ...entry.filterRow, ...(extraRows[k] ?? {}) };
                 const projected: ExactObject = {};
-                for (const pCol of projCols) {
-                  const node = colByName.get(pCol);
-                  const rawVal = node ? merged[pCol] : partitionMap.get(pCol);
-                  projected[pCol] = toExactAndComparable(rawVal, node).exact;
+                const raw = (col: string) => (colByName.has(col) ? merged[col] : partitionMap.get(col));
+                if (!keysFirst) {
+                  for (const pCol of projCols) {
+                    projected[pCol] = toExactAndComparable(raw(pCol), colByName.get(pCol)).exact;
+                  }
                 }
-                matched.push({ shardIdx, rowIdx: entry.physicalRowIdx, projected, sortComps: [] });
+                const sortComps = sort.map((s) => sortComparable(raw(s.column), colByName.get(s.column), s));
+                matched.push({ shardIdx, rowIdx: entry.physicalRowIdx, projected, sortComps });
               }
+              if (matched.length >= Math.max(sortTopK * 2, 256)) trimSortedCandidates();
             }
             if (stopAfterPage) break;
           }
@@ -2352,10 +2512,18 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         telemetry.rangeRequests += session.rangeRequests;
         telemetry.bytesFetched += session.bytesFetched;
         activeSession = undefined;
+        if (keysFirst)
+          openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart: cachedFooter.footerStart });
         if (stopAfterPage) break;
         continue;
       }
 
+      const sortColumn = keysFirst && filters.length === 0 && sort.length === 1 ? colByName.get(sort[0]!.column) : undefined;
+      const sortNode =
+        sortColumn?.children.length === 0 && sortColumn.element.repetition_type !== 'REPEATED' ? sortColumn : undefined;
+      if (sortNode) admitSort(metadata, sort[0]!.column);
+      const sortNeeds = new Set(physicalNeededCols);
+      let groupsReady = 0;
       let rgRowStart = 0;
       for (let rgIdx = 0; rgIdx < metadata.row_groups.length; rgIdx++) {
         const rg = metadata.row_groups[rgIdx]!;
@@ -2388,7 +2556,16 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           ? Math.min(rgRowEnd, effectiveRowStart + remainingNeeded)
           : rgRowEnd;
 
-        if (!unfilteredSliceMode && filters.length === 0 && physicalNeededCols.length > 0) {
+        if (sortNode && rgIdx >= groupsReady) {
+          session.clearDataSpans(cachedFooter.footerStart);
+          const next = metadata.row_groups.slice(rgIdx, rgIdx + GROUPS_AHEAD);
+          const batch = next.slice(0, groupsTogether(next.map((group) => groupReadBytes(group, sortNeeds, true))));
+          groupsReady = rgIdx + batch.length;
+          const left = maxBytes - telemetry.bytesFetched - session.bytesFetched;
+          await Promise.all(batch.map((group) =>
+            prefetchRowGroupSpans(session, group, physicalNeededCols, left, session.fileSize)));
+        }
+        if (!sortNode && !unfilteredSliceMode && filters.length === 0 && physicalNeededCols.length > 0) {
           await prefetchRowGroupSpans(
             session,
             rg,
@@ -2396,6 +2573,15 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             maxBytes - telemetry.bytesFetched - session.bytesFetched,
             session.fileSize,
           );
+        }
+
+        if (sortNode) {
+          for (let from = rgRowStart; from < rgRowEnd; from += SORT_ROWS_HELD) {
+            await sortRows(asyncBuf, rawMetadata, sortNode, shardIdx, from, Math.min(from + SORT_ROWS_HELD, rgRowEnd));
+          }
+          telemetry.rowGroupsScanned++;
+          rgRowStart = rgRowEnd;
+          continue;
         }
 
         let rawRows: Record<string, unknown>[];
@@ -2519,7 +2705,10 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               projected[pCol] = decodeCol(pCol).exact;
             }
           }
-          const sortComps = sort.map((s) => decodeCol(s.column).comp);
+          const sortComps = sort.map((s) => {
+            const node = colByName.get(s.column);
+            return s.as ? sortComparable(node ? rawRow[s.column] : partitionMap.get(s.column), node, s) : decodeCol(s.column).comp;
+          });
           matched.push({ shardIdx, rowIdx: physicalRowIdx, projected, sortComps });
           if (sortedMode && matched.length >= Math.max(sortTopK * 2, 256)) {
             trimSortedCandidates();
@@ -2534,13 +2723,14 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       activeSession = undefined;
       if (keysFirst) {
         session.clearDataSpans(cachedFooter.footerStart);
-        openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols });
+        openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart: cachedFooter.footerStart });
       }
       if (stopAfterPage) break;
     }
     if (keysFirst) {
       matched.sort((a, b) => compareMatchedRows(sort, a, b));
-      await fillPage(matched.slice(offset, offset + options.limit));
+      sortedPage = affordable(matched.slice(offset, offset + options.limit));
+      await fillPage(sortedPage);
     }
     if (options.signal?.aborted)
       fail('read_interrupted', 'Remote read aborted by caller.', 408);
@@ -2559,6 +2749,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       ...(reordered ? { reordered } : {}),
     };
   } finally {
+    if (ownSort && largeSort === ownSort) largeSort = undefined;
     ahead.stop(telemetry);
   }
 
@@ -2570,7 +2761,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   if (sortedMode) {
     trimSortedCandidates();
     matched.sort((a, b) => compareMatchedRows(sort, a, b));
-    const page = matched.slice(offset, offset + options.limit);
+    const page = sortedPage ?? matched.slice(offset, offset + options.limit);
     rows = page.map((item) => item.projected);
     hasMore = totalMatchedSoFar > offset + rows.length;
   } else {

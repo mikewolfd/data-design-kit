@@ -62,6 +62,30 @@ test('the last “Show more” goes on at the first new result', async ({ page }
   await expect(results.nth(before).getByRole('link').first()).toBeFocused();
 });
 
+for (const press of ['click', 'Enter'] as const)
+  test(`“Show more” columns works when pressed before its script arrives, by ${press}`, async ({
+    page,
+  }) => {
+    let arrive = () => {};
+    const arrived = new Promise<void>((done) => (arrive = done));
+    await page.route('**/_astro/ColumnFinder*.js', async (route) => {
+      await arrived;
+      await route.continue();
+    });
+    await page.goto('/dataset?catalog=congress&dataset=witnesses');
+    const part = page.locator('astro-island[opts*="ColumnFinder"]');
+    const columns = part.locator('ul.rules > li');
+    const more = part.getByRole('button', { name: /^Show the other \d+$/ });
+    await expect(columns).toHaveCount(8);
+    if (press === 'click') await more.click();
+    else await more.press('Enter');
+    await expect(part).toHaveAttribute('ssr');
+    await expect(columns).toHaveCount(8);
+    arrive();
+    await expect(columns).toHaveCount(21);
+    await expect(more).toHaveCount(0);
+  });
+
 test('another question names the tab and is read out as the heading', async ({ page }) => {
   await page.goto('/ask?catalog=congress&dataset=detail');
   const others = page.getByRole('navigation', { name: 'Other questions' }).getByRole('listitem');

@@ -1,5 +1,6 @@
 ---
 /* What the linking tables around one dataset hold, so a reader can go through them without opening them first. */
+import { labelOf } from '../../lib/screens/counts';
 import { joinsWords } from '../../lib/linking';
 import type { Atlas, Entry } from '../../lib/screens/compact';
 import type { DatasetView } from '../../lib/screens/dataset-view';
@@ -35,7 +36,7 @@ const about = ({ entry, view }: Shown) =>
     <h3><a href={datasetHref(entry.id)}>{entry.title}</a></h3>
     {about({ entry, view }) && <p class="quiet read">{about({ entry, view })}</p>}
     {view?.read && linked
-      ? <RowsFront client:visible read={view.read} known={view.columns.map(({ name, label, type }) => ({ name, label, type }))} structured={view.structured} linked={linked} tableHref={screenHref('table', view.place)} file={wholeFile(view)} {...(view.rows ? { rows: view.rows } : {})} />
+      ? <RowsFront client:visible read={view.read} known={view.columns.map(labelOf)} structured={view.structured} linked={linked} tableHref={screenHref('table', view.place)} file={wholeFile(view)} {...(view.rows ? { rows: view.rows } : {})} />
       : <p class="read">{view?.noRows ?? 'We couldn’t open this table just now.'}</p>}
   </div>)}
   {rest.length > 0 && <details class="more"><summary>{count(rest.length, 'more linking table')}</summary><ul class="web-list">{rest.map((entry) => <li><a href={datasetHref(entry.id)}>{entry.title}</a></li>)}</ul></details>}

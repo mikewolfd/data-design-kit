@@ -8,6 +8,17 @@
 .find-form .field {
   flex: 1 1 16rem;
 }
+@media (max-width: 600px) {
+  .searching .find-form {
+    gap: 12px;
+  }
+  .searching .find-form .field {
+    flex-basis: 9rem;
+  }
+  .searching .find-form .main {
+    padding-inline: 18px;
+  }
+}
 .find-form input {
   font-size: var(--size-lead);
 }
@@ -50,6 +61,10 @@ h1.name {
 .rows .num .cut {
   display: block;
 }
+/* A short number is one thing, however narrow the page. */
+.table.rows td.num.brief {
+  white-space: nowrap;
+}
 .rows .named-cell {
   padding: 8px 0;
 }
@@ -74,6 +89,40 @@ h1.name {
 .chosen.rows th,
 .chosen.rows td {
   max-width: 340px;
+}
+/* A heading that sorts still reads as a heading. Its arrow stays with the last word. */
+.rows .sorter {
+  display: inline-block;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  cursor: pointer;
+}
+/* The arrow is for the eye. A screen reader hears the order from the heading itself. */
+.rows .sorter::after {
+  content: '↕' / '';
+  display: inline-block;
+  margin-left: 0.4em;
+  color: var(--quiet);
+}
+.rows [aria-sort='ascending'] .sorter::after {
+  content: '↑' / '';
+}
+.rows [aria-sort='descending'] .sorter::after {
+  content: '↓' / '';
+}
+.rows .sorter:hover,
+.rows [aria-sort] .sorter {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.rows [aria-sort] .sorter::after {
+  color: inherit;
 }
 /* While columns are being chosen, each heading has its own way out below its name. */
 .chosen.rows thead th .link {
@@ -140,6 +189,11 @@ h1.name {
   padding: 20px clamp(18px, 2vw, 28px) 28px;
   margin-bottom: var(--s5);
 }
+/* The opened row already has the usual highlight as its background, so words a link points at need more. */
+.opened-row mark {
+  background: var(--mark-off);
+  box-shadow: 0 2px var(--mark);
+}
 .opened-row h2 {
   font-size: var(--size-record);
   overflow-wrap: anywhere;
@@ -167,6 +221,17 @@ h1.name {
 }
 .values .blank-cell {
   color: var(--quiet);
+}
+/* What a number counts is read with the number, so it sits right under it. */
+.counted {
+  max-width: 68ch;
+  margin: 12px 0;
+}
+.counted dl > div + div {
+  margin-top: 6px;
+}
+.counted dt {
+  font-weight: 600;
 }
 
 .use-list > li {
@@ -383,6 +448,9 @@ h4.lesser {
   background: var(--ground);
   border-right: var(--line-divide);
 }
+.side-box .chosen tr[aria-current] td:first-child {
+  background: var(--picked);
+}
 .side-box .chosen th:nth-child(2),
 .side-box .chosen td:nth-child(2) {
   padding-left: 16px;
@@ -484,4 +552,11 @@ h4.lesser {
   display: block;
   margin-bottom: 8px;
   font-weight: 600;
+}
+/* SQL from a link is often one long line. It wraps, and the box grows with it, so all of it can be checked. */
+textarea.code {
+  white-space: pre-wrap;
+  field-sizing: content;
+  min-height: 7em;
+  max-height: 70vh;
 }

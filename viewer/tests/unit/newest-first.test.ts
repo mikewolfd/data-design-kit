@@ -6,8 +6,9 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { textTime } from '../../src/domain/temporal';
 import type { ReadRequest, ReadResult } from '../../src/domain/types';
-import { openNewest, openRows, readFront } from '../../src/lib/screens/read';
+import { openFound, openNewest, openRows, readFront } from '../../src/lib/screens/read';
 import {
   beginsNewest,
   frontOf,
@@ -244,6 +245,84 @@ test('a date only the rows reveal is offered, never waited for', async () => {
   assert.equal(opened.later?.name, 'filed');
 });
 
+test('dates kept as text are read however they are written, and never guessed', () => {
+  const day = (text: string) => {
+    const time = textTime(text);
+    return time === undefined ? undefined : new Date(time).toISOString().slice(0, 16);
+  };
+  assert.equal(day('21-Dec-2026'), '2026-12-21T00:00');
+  assert.equal(day('9-Sep-2025'), '2025-09-09T00:00');
+  assert.equal(day('September 30, 2026,  09:29 PM'), '2026-09-30T21:29');
+  assert.equal(day('December 20, 2026,  12:05 AM'), '2026-12-20T00:05');
+  assert.equal(day('Sept. 3, 2025'), '2025-09-03T00:00');
+  assert.equal(day('2026-12-21T10:00:00Z'), '2026-12-21T10:00');
+  for (const text of ['3/4/2026', '31-Feb-2026', 'Marching 3, 2026', '2026', '12 votes 2026', ''])
+    assert.equal(day(text), undefined, text);
+});
+
+/** Votes of one member as the two chambers date them, in an order that means nothing. */
+function foundVotes({ total = 300, fail = false, ignores = false } = {}) {
+  const written = (at: number) => {
+    const date = new Date(Date.UTC(2025, 0, 1 + at));
+    const [month, year] = [
+      date.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' }),
+      date.getUTCFullYear(),
+    ];
+    return at % 2
+      ? `${date.getUTCDate()}-${month.slice(0, 3)}-${year}`
+      : `${month} ${String(date.getUTCDate()).padStart(2, '0')}, ${year},  09:29 PM`;
+  };
+  const all = Array.from({ length: total }, (_, at) => ({
+    vote: `Vote number ${at}`,
+    vote_date: written(at),
+  }));
+  const asked: ReadRequest[] = [];
+  const ask = async (request: ReadRequest) => {
+    asked.push(request);
+    if (request.sort && fail) throw Object.assign(new Error('slow'), { code: 'read_interrupted' });
+    const read = (text: string) => (ignores ? text : textTime(text)!);
+    const rows = request.sort
+      ? [...all].sort((a, b) => (read(a.vote_date) < read(b.vote_date) ? 1 : -1))
+      : all;
+    return {
+      status: 'ok',
+      columns: ['vote', 'vote_date'],
+      rows: rows.slice(0, request.limit),
+      hasMore: total > request.limit!,
+    } as unknown as ReadResult;
+  };
+  const known = [column('vote', 'string'), column('vote_date', 'string')];
+  const table = { known, structured: true, sortsFound: true };
+  const filters = [{ column: 'member_name', op: 'eq', value: 'Moreno (R-OH)' }];
+  return { asked, ask, table, request: { filters } as unknown as ReadRequest };
+}
+
+test('the rows a search finds open with the newest, also where dates are text in two styles', async () => {
+  const { asked, ask, request, table } = foundVotes();
+  const opened = await openFound(ask, request, table);
+  assert.equal(opened.newest?.name, 'vote_date');
+  assert.equal(opened.result.rows[0]!.vote, 'Vote number 299');
+  assert.deepEqual(asked.at(-1)!.sort, [{ column: 'vote_date', direction: 'desc', as: 'date' }]);
+  assert.deepEqual(asked.at(-1)!.filters, request.filters);
+});
+
+test('a search that can’t be sorted shows what it found first and claims no order', async () => {
+  const failed = foundVotes({ fail: true });
+  const opened = await openFound(failed.ask, failed.request, failed.table);
+  assert.equal(opened.newest, undefined);
+  assert.equal(opened.later?.name, 'vote_date');
+  assert.equal(opened.result.rows[0]!.vote, 'Vote number 0');
+  /* A reader that sorts such dates by the alphabet is not believed. */
+  const wrong = foundVotes({ ignores: true });
+  assert.equal((await openFound(wrong.ask, wrong.request, wrong.table)).newest, undefined);
+  const large = foundVotes();
+  await openFound(large.ask, large.request, { ...large.table, sortsFound: false });
+  assert.equal(large.asked.length, 1);
+  const one = foundVotes({ total: 1 });
+  await openFound(one.ask, one.request, one.table);
+  assert.equal(one.asked.length, 1, 'one match needs no order');
+});
+
 test('an order by one and the same day is never claimed', async () => {
   const same = reader('date', { days: () => '2026-12-01' });
   const opened = await openNewest(same.ask, same.request, same.table);
@@ -274,9 +353,12 @@ test('a sorted page reads the sort column first and the other columns only for i
   const root = await mkdtemp(join(tmpdir(), 'ddk-newest-'));
   /* Two files of three row groups. Days repeat and some are blank, so ties and blanks have to keep file order. */
   const script = `
-import sys, pyarrow as pa, pyarrow.parquet as pq
+import sys, calendar, pyarrow as pa, pyarrow.parquet as pq
+def said(month, day, short):
+    name = calendar.month_name[month]
+    return f"{day}-{name[:3]}-2026" if short else f"{name} {day}, 2026"
 for file in range(2):
-    schema = pa.schema([("day", pa.string()), ("id", pa.int64()), ("tags", pa.list_(pa.string())), ("body", pa.string())])
+    schema = pa.schema([("day", pa.string()), ("id", pa.int64()), ("tags", pa.list_(pa.string())), ("body", pa.string()), ("kind", pa.string()), ("said", pa.string())])
     w = pq.ParquetWriter(f"{sys.argv[1]}/{file}.parquet", schema, compression="NONE", use_dictionary=False, data_page_size=4096, write_page_index=True)
     for group in range(3):
         ids = [file * 3000 + group * 1000 + i for i in range(1000)]
@@ -285,6 +367,8 @@ for file in range(2):
             "id": ids,
             "tags": [[f"t{i}", "x"] for i in ids],
             "body": [f"row {i} " + "words " * 60 for i in ids],
+            "kind": [f"k{i % 5}" for i in ids],
+            "said": [None if i % 97 == 0 else said((i * 7) % 12 + 1, (i * 13) % 28 + 1, i % 2) for i in ids],
         }, schema=schema))
     w.close()
 `;
@@ -315,7 +399,9 @@ for file in range(2):
   const expected = Array.from({ length: 6000 }, (_, i) => i).sort((a, b) =>
     day(a) === day(b) ? a - b : day(a) < day(b) ? 1 : -1,
   );
-  const read = (rest: { limit: number; offset?: number; columns?: string[] }) =>
+  const read = (
+    rest: { limit: number } & Partial<Parameters<typeof queryRemoteParquetShards>[0]>,
+  ) =>
     queryRemoteParquetShards({
       shards: files.map((bytes, file) => ({
         url: `http://127.0.0.1:${port}/${file}.parquet`,
@@ -337,6 +423,30 @@ for file in range(2):
       assert.equal(out.totalMatched, 6000);
       assert.equal(out.hasMore, offset + 40 < 6000);
     }
+    /* The rows that match a search are found and sorted from two columns, and only the page is read in full. */
+    const picked = expected.filter((i) => i % 5 === 2);
+    for (const offset of [0, 40]) {
+      const out = await read({
+        limit: 40,
+        offset,
+        filters: [{ column: 'kind', op: 'eq', value: 'k2' }],
+      });
+      assert.deepEqual(
+        out.rows.map((row) => row.id),
+        picked.slice(offset, offset + 40).map(n),
+      );
+      assert.equal(out.totalMatched, picked.length);
+    }
+    /* The same days written the way people write them come in the same order, and not in that of the alphabet. */
+    const said = await read({
+      limit: 40,
+      filters: [{ column: 'kind', op: 'eq', value: 'k2' }],
+      sort: [{ column: 'said', direction: 'desc', as: 'date' }],
+    });
+    assert.deepEqual(
+      said.rows.map((row) => row.id),
+      picked.slice(0, 40).map(n),
+    );
     /* The date can order the rows without being one of the columns asked for. */
     const some = await read({ limit: 3, columns: ['id'] });
     assert.deepEqual(

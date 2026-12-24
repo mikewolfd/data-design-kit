@@ -13,6 +13,7 @@ import {
   parseExactData,
   validNumber,
 } from '../domain/exact';
+import { textOrder } from '../domain/order';
 import type {
   CatalogSnapshot,
   ExactBinding,
@@ -997,10 +998,17 @@ export class CatalogAccess {
       if (reqSort && reqSort.length > 0) {
         matches = [...matches].sort((a, b) => {
           for (const key of reqSort) {
-            const cmp = compareExactValues(
-              exactObjectField(a.row, key.column),
-              exactObjectField(b.row, key.column),
-            );
+            const [first, second] = [a.row, b.row].map((row) => {
+              const value = exactObjectField(row, key.column);
+              const read = key.as && typeof value === 'string' ? textOrder(value, key.as) : (value ?? null);
+              return typeof read === 'bigint' ? { $number: String(read) } : read;
+            });
+            /* Blanks come last whichever way the rows are sorted, as they do in every other reader. */
+            if (first === null || second === null) {
+              if (first === second) continue;
+              return first === null ? 1 : -1;
+            }
+            const cmp = compareExactValues(first, second);
             if (cmp !== 0) return key.direction === 'desc' ? -cmp : cmp;
           }
           return a.index - b.index;

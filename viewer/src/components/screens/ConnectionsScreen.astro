@@ -3,7 +3,7 @@ import Screen from '../../layouts/Screen.astro';
 import { datasetPrompt } from '../../lib/screens/assistant';
 import { reach } from '../../../style-guide/src/data/graph';
 import { datasetHref } from '../../lib/screens/links';
-import { count } from '../../lib/screens/names';
+import { count, namedForComputers } from '../../lib/screens/names';
 import type { DatasetPage } from '../../server/page';
 import { loadAtlas } from '../../server/screens';
 import DatasetBar from './DatasetBar.astro';
@@ -25,9 +25,10 @@ const listed = atlas.groupInputs.get(id)?.length ?? 0;
 const tied = new Set(atlas.joins.flatMap((join) => [join.from, join.to]));
 const names = [...atlas.entries.values()].filter((entry) => tied.has(entry.id) || entry.id === id).map(({ id, title, publisher }) => ({ id, title, publisher })).sort((a, b) => a.title.localeCompare(b.title));
 /* Open the finder on a pair that has something to show: the farthest dataset this one can reach. */
-const best = [...tied].sort((a, b) => (atlas.entries.get(b)?.joins ?? 0) - (atlas.entries.get(a)?.joins ?? 0));
+const plainly = (key: string) => { const entry = atlas.entries.get(key); return entry && !namedForComputers(entry) ? 0 : 1; };
+const best = [...tied].sort((a, b) => plainly(a) - plainly(b) || (atlas.entries.get(b)?.joins ?? 0) - (atlas.entries.get(a)?.joins ?? 0));
 const from = here ? id : best[0] ?? '';
-const far = [...reach(atlas.joins, from)].filter(([, steps]) => steps <= 3).sort((a, b) => b[1] - a[1] || (atlas.entries.get(b[0])?.joins ?? 0) - (atlas.entries.get(a[0])?.joins ?? 0))[0]?.[0] ?? best.find((other) => other !== from) ?? '';
+const far = [...reach(atlas.joins, from)].filter(([, steps]) => steps <= 3).sort((a, b) => plainly(a[0]) - plainly(b[0]) || b[1] - a[1] || (atlas.entries.get(b[0])?.joins ?? 0) - (atlas.entries.get(a[0])?.joins ?? 0))[0]?.[0] ?? best.find((other) => other !== from) ?? '';
 const silent = atlas.silent.map(({ title }) => title);
 const total = atlas.entries.size;
 /* The checklist opens on two things that some dataset carries together. On a dataset's own page they are things it carries, and one of them where no other dataset carries both. */

@@ -178,6 +178,37 @@ test('once it is locked, SQL can’t reach another address or undo the lock', as
   own.close();
 });
 
+test('the engine’s own settings, secrets and lists can’t be read', () => {
+  for (const sql of [
+    'SELECT * FROM duckdb_settings()',
+    'SELECT * FROM "duckdb_settings"()',
+    'SELECT * FROM system.main.DuckDB_Settings()',
+    'SELECT * FROM duckdb_secrets()',
+    "SELECT current_setting('threads') FROM rows",
+    "SELECT current_setting/* a note */('threads')",
+    "SELECT 'threads'.current_setting()",
+    "SELECT current_setting\u200b('threads')",
+    'SELECT * FROM pg_settings',
+    'SELECT * FROM information_schema.tables',
+    "SELECT * FROM 'sqlite_master'",
+    "SELECT * FROM query('SELECT * FROM duckdb_' || 'settings()')",
+    "SELECT * FROM query_table('rows')",
+    'SHOW threads',
+    'SELECT * FROM (SHOW threads)',
+    'SELECT 1 UNION ALL SHOW threads',
+    'SELECT * FROM (/* a note */ show threads)',
+    'SELECT * FROM (-- a note\nshow threads)',
+    'SELECT * FROM enable_logging()',
+  ])
+    assert.throws(() => ask(sql), /^Error: Permission Error: .*own settings/, sql);
+  assert.throws(() => sheetSql('SHOW threads', [], 10), /Take out “SHOW”/);
+  assert.deepEqual(
+    ask("WITH shown AS (SELECT n AS query, 'pg. 4' AS checkpoint FROM rows) SELECT * FROM shown")
+      .first,
+    [0, 'pg. 4'],
+  );
+});
+
 test('a choice left empty is NULL when the question runs and keeps its place when copied', () => {
   const blanks: Blank[] = [
     { name: 'state', label: 'State', type: 'string', start: '', required: false },

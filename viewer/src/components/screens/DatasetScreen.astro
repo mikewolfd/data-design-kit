@@ -1,4 +1,5 @@
 ---
+import { labelOf } from '../../lib/screens/counts';
 import Screen from '../../layouts/Screen.astro';
 import Made from '../../../style-guide/src/components/Made.astro';
 import { datasetPrompt } from '../../lib/screens/assistant';
@@ -25,7 +26,7 @@ interface Props { page: DatasetPage }
 const { page } = Astro.props;
 const { view, container, snapshot } = page;
 const { columns, place } = view;
-const known = columns.map(({ name, label, type }) => ({ name, label, type }));
+const known = columns.map(labelOf);
 /* The names are an extra, so a link that can't be worked out never keeps the page from opening. */
 const leadsOn = view.read && (await linkedColumns(container.catalogService, snapshot, page.dataset.id).catch(() => undefined));
 const front = view.read && (await frontInTime(container, view.read, { known, structured: view.structured, sortable: view.sortable, ...(leadsOn ? { linked: leadsOn } : {}) }));
@@ -98,7 +99,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
 
   <section class="wrap section" id="columns">
     {columns.length > 0 && <div class="head"><h2>What each column holds</h2></div>}
-    {columns.length > 0 && <ColumnFinder client:visible columns={columns} partial={view.partial} />}
+    {columns.length > 0 && <ColumnFinder client:visible={{ rootMargin: '600px' }} columns={columns} partial={view.partial} />}
     {view.madeFrom && <p class="quiet" style="margin-top:24px">The publisher gave no title. This one comes from its name, <code>{view.madeFrom}</code>.</p>}
     {view.otherNames.length > 0 && <p class="quiet" style="margin-top:12px">{view.otherNames.join('. ')}.</p>}
   </section>
@@ -106,7 +107,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
   <section class="wrap section last" id="use">
     <div class="head"><h2>Use this data</h2></div>
     {(view.read || file || view.downloads.length > 1 || asks || view.original) && <ul class="rules begin use-list">
-      {view.read && <li><div><b>Browse and filter the rows</b><br /><span class="quiet">{view.opens ? 'Download only the rows you need' : 'Download the rows you open as a spreadsheet'}</span></div><a class="link strong" href={table}>Browse the rows</a></li>}
+      {view.read && !none && <li><div><b>Browse and filter the rows</b><br /><span class="quiet">{view.opens ? 'Download only the rows you need' : 'Download the rows you open as a spreadsheet'}</span></div><a class="link strong" href={table}>Browse the rows</a></li>}
       {view.opens && !none && <li><div><b>Download a spreadsheet</b><br /><span class="quiet">A CSV file for Excel, Google Sheets or Numbers</span></div><TableSheet client:visible read={view.read!} name={place.dataset!} total={view.rows} file={wholeFile(view)} /></li>}
       {file && <li><div><b>Download everything</b><br /><span class="quiet">{file.says}</span></div><a class="link strong" href={file.url}>Download</a></li>}
       {view.downloads.length > 1 && <li><div><b>Download everything</b><br /><span class="quiet">It comes in {view.downloads.length} files</span></div><details class="more cite"><summary>Show the files</summary><ul>{view.downloads.map((item, at) => <li><a href={item.url}>File {at + 1}</a>, <span class="quiet">{item.says}</span></li>)}</ul></details></li>}
