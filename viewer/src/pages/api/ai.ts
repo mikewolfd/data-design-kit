@@ -13,13 +13,13 @@ import {
   type Asked,
   type RowsRead,
 } from '../../lib/screens/assistant';
-import type { Entry } from '../../lib/screens/compact';
 import { countedIn } from '../../lib/screens/counts';
 import type { DatasetView } from '../../lib/screens/dataset-view';
 import { kindOf, sampleOf, typedColumns, typedValue } from '../../lib/screens/find';
 import { columnWords } from '../../lib/screens/names';
 import { columnsIn, endOf, isRefused, openRows } from '../../lib/screens/read';
 import type { Row } from '../../lib/screens/rows';
+import { lookouts } from '../../lib/screens/subjects';
 import { resolveRequestContainer } from '../../server/container';
 import { rowsMentioning, until } from '../../server/cross-catalog';
 import { withApi } from '../../server/http';
@@ -230,7 +230,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     const entries = [...atlas.entries.values()].filter(
       (entry) => !catalog || entry.id.startsWith(`${catalog}/`),
     );
-    const found = search(entries, query).map((match) => match.entry as Entry);
+    const found = search(entries, query);
     const rows = await rowsMentioning(
       container.catalogService,
       container.searchEngine,
@@ -242,6 +242,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         looked: entries.length,
         silent: atlas.silent,
         rows,
+        elsewhere: lookouts(query, entries),
         titles: new Map([
           ...atlas.catalogs.map(({ id, title }) => [id, title] as const),
           /* A row found by search says as much about who made it as its dataset does in a list. */

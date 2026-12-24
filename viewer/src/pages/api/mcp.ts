@@ -9,7 +9,9 @@ import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets
 import { publisherMetadata } from '../../features/publisher-metadata';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
-import { search } from '../../../style-guide/src/data/search';
+import { stateValue } from '../../../style-guide/src/data/places';
+import { search, type Match } from '../../../style-guide/src/data/search';
+import { stateColumnsOf } from '../../lib/screens/compact';
 import { markWords, rowPages } from '../../lib/screens/assistant';
 import { countedIn, countedText, countNotes, countWords } from '../../lib/screens/counts';
 import { datasetView } from '../../lib/screens/dataset-view';
@@ -969,6 +971,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           const seriesIndex = buildCatalogSeriesIndex(catalog);
           const productIndex = buildCatalogProductIndex(catalog);
           let selectedDatasets = visibleDatasets;
+          let foundBy = new Map<string, Match>();
           if (datasetFilter) {
             const matched = findDatasetByAliasOrId(snapshot, datasetFilter);
             if (!matched || isWithheldDataset(matched)) {
@@ -977,22 +980,26 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             selectedDatasets = [matched];
           } else if (queryFilter) {
             /* Matched and ordered the way the Find page does it, with anything that holds the text as typed after that. */
+            const states = stateColumnsOf(snapshot);
             const found = search(
               visibleDatasets.map((d) => {
                 const intro = datasetBriefSummary(snapshot, d);
+                const columns = [...(disclosedDatasetColumns(snapshot, d.id) ?? [])];
                 return {
                   id: `${snapshot.id}/${d.alias}`,
                   publisher: '',
                   ...plainTitle(snapshot, d),
                   ...(intro.rowMeaning ? { row: intro.rowMeaning } : {}),
                   ...(intro.purpose ? { about: intro.purpose } : {}),
-                  columns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
+                  columns,
+                  states: states(d.alias, columns),
                   joins: 0,
                 };
               }),
               queryFilter,
             );
             const rank = new Map(found.map(({ entry }, at) => [entry.id, at]));
+            foundBy = new Map(found.map((match) => [match.entry.id, match]));
             const rankOf = (d: (typeof visibleDatasets)[number]) => rank.get(`${snapshot.id}/${d.alias}`) ?? found.length;
             selectedDatasets = visibleDatasets.filter((d) => {
               if (rankOf(d) < found.length) return true;
@@ -1064,6 +1071,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             const made = madeBy(d);
             const products = productIndex.productBadgesForDataset(d.id);
             const series = seriesIndex.seriesRefFor(d);
+            const within = foundBy.get(`${snapshot.id}/${d.alias}`)?.within;
             return {
               id: d.id,
               alias: d.alias,
@@ -1079,6 +1087,8 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                       : true,
                   }
                 : {}),
+              /* The table was found by its column for the state, not because it is about that state. */
+              ...(within ? { narrowTo: { state: within.state.name, column: within.column.column, ...(within.column.holds ? { value: stateValue(within.state, within.column) } : {}), note: 'Not checked for rows of this state.' } } : {}),
               ...(products.length > 0 ? { products } : {}),
               ...(series ? { series } : {}),
               ...(description ? { description } : {}),

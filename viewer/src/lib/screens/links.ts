@@ -29,6 +29,10 @@ export function placeOf(key: string): { catalog: string; dataset: string } {
 }
 export const datasetHref = (key: string) => screenHref('dataset', placeOf(key));
 
+/** The rows of a table that hold one value in one column. */
+export const valueHref = (key: string, column: string, value: string) =>
+  screenHref('table', placeOf(key), { find: column, is: value });
+
 /** Where each tab of the old viewer went. */
 const newScreens: Record<string, Screen | 'find'> = {
   Overview: 'dataset',

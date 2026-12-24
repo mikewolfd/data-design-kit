@@ -16,6 +16,8 @@ import { rowAsked } from '../../src/lib/screens/follow';
 import { answerPages } from '../../src/server/answer-page';
 import { inferSqlDatasetBindings } from '../../src/server/read-binding';
 import { GET as textGet } from '../../src/pages/api/ai';
+import { search } from '../../style-guide/src/data/search';
+import { lookouts } from '../../src/lib/screens/subjects';
 import { rowsMentioning } from '../../src/server/cross-catalog';
 import type { CatalogServicePort, SearchEnginePort } from '../../src/server/ports';
 import { fail } from '../../src/server/shared';
@@ -434,4 +436,45 @@ test('a catalog that never answers is named, and the rows of the others are stil
   assert.deepEqual(found.unread, ['slow', 'down']);
   const only = await rowsMentioning(several, engine, { query: 'acme', limit: 3, catalog: 'slow' });
   assert.deepEqual(only, { outcome: 'failed' });
+});
+
+test('a state and a subject no table is about both lead somewhere, and say what was not checked', () => {
+  const entry = (id: string, title: string, columns: string[], more = {}) => ({
+    id: `spicygov/${id}`,
+    publisher: 'SpicyGov',
+    title,
+    columns,
+    joins: 0,
+    rows: true,
+    kept: false,
+    leads: false,
+    ...more,
+  });
+  const entries = [
+    entry('leases', 'Office leases', ['state'], { states: [{ column: 'state', holds: 'abbr' }] }),
+    entry('congress-bills', 'Bills in Congress', ['title']),
+  ];
+  const asked = (query: string) =>
+    searchText(site, query, search(entries, query), {
+      looked: 2,
+      silent: [],
+      rows: { outcome: 'closed' },
+      titles: new Map(),
+      elsewhere: lookouts(query, entries),
+    });
+  const state = asked('new mexico');
+  assert.match(state, /no dataset is only about it, but 1 can be narrowed to the state/);
+  assert.match(state, /None was checked for rows of New Mexico/);
+  assert.match(state, /dataset=leases&column=state&value=NM/);
+  assert.doesNotMatch(state, /every subject/);
+  const subject = asked("tenants' evictions");
+  assert.match(subject, /nothing found/);
+  const one = asked('evictions');
+  assert.match(one, /Bills in Congress: .*sql=SELECT/);
+  assert.match(
+    decodeURIComponent(one).replaceAll('+', ' '),
+    /strpos\(lower\("title"\), 'eviction'\) > 0/,
+  );
+  /* A table is about leases, so nobody is sent to look for them in the titles of bills. */
+  assert.doesNotMatch(asked('leases in ohio'), /every subject/);
 });
