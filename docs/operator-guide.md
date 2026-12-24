@@ -122,6 +122,16 @@ A federation refresh logs `TITLE-SHARED` for the whole federation. The review re
 
 Give `--expected-prior-release-id` when publishing, so a concurrent release is refused instead of overwritten. The [federation guide](federation.md) covers `ddk federation` and `ddk indexed-read`.
 
+### Give a catalog to a tool that reads Apache Ossie
+
+Ossie is a shared format for describing data to AI and dashboard tools. `ddk ossie` writes one compiled catalog as an Ossie 0.3.0.dev0 file:
+
+```text
+ddk ossie out/spicy-gov --output spicy-gov.ossie.json
+```
+
+The report lists what the file leaves out and why, such as links to other catalogs and links that hold only under a condition. The format is an unreleased draft, so make the file again after an upgrade and don't publish it as a stable address. To adopt a newer draft, replace `vendor/ossie`, change `src/ddk/ossie.py`, and compare the allowed values in `src/ddk/column_semantics.py`; the tests name what no longer fits.
+
 ## Connect DocSpec
 
 Recipe checks, job checks, catalog queries and managed operations need the `docspec` executable. Offline checks do not. DDK does not install it; build it from [docspec-rs](https://github.com/Formspec-Labs/docspec-rs) at the revision pinned as `DOCSPEC_RS_REV` in [ci.yml](../.github/workflows/ci.yml):

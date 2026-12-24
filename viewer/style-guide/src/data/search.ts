@@ -171,6 +171,7 @@ export function search(entries: Entry[], query: string): Match[] {
     const name = namesOf(entry).flat();
     const row = tokens(entry.row ?? '');
     const publisher = tokens(entry.publisher);
+    const also = (entry.also ?? []).flatMap(tokens);
     const byName = !places.length && isStoredName(entry, wanted);
     let about: string[] | undefined;
     let score = 0;
@@ -184,6 +185,8 @@ export function search(entries: Entry[], query: string): Match[] {
       if (inTitle) return { adds: 10 * inTitle };
       const inName = fit(name, word);
       if (inName) return { adds: (byName ? 10 : 7) * inName, ...(made ? {} : { why: `Stored under the name ${storedName(entry)}` }) };
+      const inAlso = fit(also, word);
+      if (inAlso) return { adds: 6 * inAlso, why: 'Its publisher also calls it by that name' };
       const inRow = fit(row, word);
       if (inRow) return { adds: 4 * inRow };
       return { adds: publisher.includes(word) ? 3 : 0 };
@@ -194,7 +197,8 @@ export function search(entries: Entry[], query: string): Match[] {
       const inAbout = fit(about, word);
       if (inAbout) return { adds: 2 * inAbout, why: 'Mentioned in its description' };
       const column = entry.columns.find((item) => fit(tokens(item.replaceAll('_', ' ')), word));
-      return column ? { adds: 1, why: `Has a column named ${columnWords(column)}` } : { adds: 0 };
+      const named = column ?? entry.columnsAlso?.find(({ name }) => fit(tokens(name), word))?.column;
+      return named ? { adds: 1, why: `Has a column named ${columnWords(named)}` } : { adds: 0 };
     };
     const all = parts.every(({ words: typed, others }) => {
       const sure = typed.map(strong);

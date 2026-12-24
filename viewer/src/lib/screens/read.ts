@@ -1,7 +1,7 @@
 /** Opens a page of rows, asking for fewer rows or columns when the page would be too large. */
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { exactEqual } from '../../domain/exact';
-import { apart, columnWords } from './names';
+import { apart, columnWords, type ColumnUse } from './names';
 import { sortedRows } from './sorting';
 import type { Linked } from './named';
 import { few } from '../../../style-guide/src/data/opening';
@@ -20,7 +20,7 @@ import {
 
 export type Ask = (request: ReadRequest) => Promise<ReadResult>;
 /** `counts` is set for a column that counts something: the publisher's note on what, or nothing if there is none. */
-export type Label = { name: string; label: string; type: string; counts?: string };
+export type Label = { name: string; label: string; type: string; counts?: string } & ColumnUse;
 /** What the catalog says about a table before it is opened. */
 export type Table = {
   known: Label[];
@@ -520,6 +520,8 @@ export function columnsIn(result: Pick<ReadResult, 'columns'>, known: Label[]): 
         label: column?.label ?? columnWords(name),
         type: column?.type ?? '',
         ...(column?.counts === undefined ? {} : { counts: column.counts }),
+        ...(column?.time === undefined ? {} : { time: column.time }),
+        ...(column?.notAmount ? { notAmount: true } : {}),
       };
     }),
   );

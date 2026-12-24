@@ -3,7 +3,7 @@ import type { CatalogSnapshot, FieldPath } from '../../domain/types';
 import { isLinking } from '../linking';
 import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
-import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
+import { columnsOf, firstSentence, plainTitle, synonymsOf, thingOf } from './names';
 import { mayHoldAmountsOverTime, type Told } from './rows';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { addressStates, type StateColumn } from '../../../style-guide/src/data/places';
@@ -28,6 +28,10 @@ export type Entry = {
   /** How many rows it has, where the catalog says. */
   total?: string;
   columns: string[];
+  /** Other names the publisher gives the table. */
+  also?: string[];
+  /** Other names it gives columns, each with the column it stands for. */
+  columnsAlso?: { name: string; column: string }[];
   /** The columns that hold U.S. states, so that one state's rows can be found. */
   states?: StateColumn[];
   joins: number;
@@ -243,6 +247,10 @@ export function compactCatalog(
       const intro = datasetIntroduction(snapshot, dataset);
       const row = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
       const columns = columnsOf(snapshot.definitions?.[dataset.alias]?.properties);
+      const also = synonymsOf(snapshot.definitions?.[dataset.alias]);
+      const columnsAlso = columns.flatMap(({ name: column, also: names = [] }) =>
+        names.map((name) => ({ name, column })),
+      );
       const rows = datasetRecordAccess(snapshot, dataset).state === 'available';
       const says = openingOf(sortWords(intro.purpose?.replaceAll('`', '') ?? '').people, mostSaid);
       const total = rows && openingTotal(snapshot, dataset);
@@ -262,6 +270,8 @@ export function compactCatalog(
         ...(says && says !== row ? { says } : {}),
         ...(total ? { total } : {}),
         columns: columns.map((column) => column.name),
+        ...(also.length ? { also } : {}),
+        ...(columnsAlso.length ? { columnsAlso } : {}),
         ...(inStates.length ? { states: inStates } : {}),
         joins: 0,
         rows,

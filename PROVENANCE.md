@@ -18,6 +18,8 @@ The catalog additions use independently authored commerce definitions, metadata,
 
 `vendor/odps/1.1.0/` contains the released ODPS schema and license from commit `04995037fc003ead1da27f65a40a09eb0664b591`. `vendor/openlineage/1.55.0/` contains the released OpenLineage event schema, dataset version facet, and license from commit `5ec09f180d0857327a58b85531b7447d069abf07`. The copied files are byte-identical to the recorded Git blobs. See [upstream-artifacts.json](docs/upstream-artifacts.json).
 
+`vendor/ossie/0.3.0.dev0/` contains the draft JSON Schema of Apache Ossie (incubating), with its license and notice, from commit `5c13e62a31513dc7dd44e9b5e241878016a282b3`. It is an unreleased draft. Tests check `ddk ossie` and the values of `semantics` against it; nothing else reads it.
+
 The root `LICENSE` contains the standard Apache License 2.0 text. The original public license text is not a project-specific implementation.
 
 `examples/hard-cases/` copies published metadata for 40 public datasets from three released packages and five OpenAlex records. Its `rows/` folder holds excerpts of three U.S. government datasets, listed as public domain by `vega-datasets`. Its [README](examples/hard-cases/README.md#where-the-metadata-came-from) lists each version, archive digest and licence, and separates copied facts from ours. The catalog in `viewer/fixtures/applications/hard-cases/` is generated from it.

@@ -7,8 +7,9 @@ from typing import Any
 
 from .capabilities import discover_capabilities
 from .catalog_descriptions import stated_layers
+from .column_semantics import declares_semantics, semantics_problems
 from .documents import DocumentError, RegistryError, ResourceLimit, json_pointer, resolve_path, schema_registry
-from .inventory import ProjectInventory
+from .inventory import Artifact, ProjectInventory
 from .policies import check_policy, record_definition_uses
 from .results import CORE_GROUPS, diagnostic, location
 
@@ -235,6 +236,18 @@ def _check_role_and_layer(inventory, alias, artifact):
                        related=[location(inventory.display_path(artifact.path), artifact.pointer)])])
 
 
+def _check_semantics(inventory: ProjectInventory, alias: str, artifact: Artifact) -> None:
+    """DDK-CATALOG-004: refuse a column whose `semantics` has names or values that no reader of them knows."""
+    columns = [prop for prop in (artifact.effective or {}).get("properties", ()) if declares_semantics(prop)]
+    if not columns:
+        return
+    path = inventory.display_path(artifact.path)
+    problems = [diagnostic("CATALOG-COLUMN-SEMANTICS", f"{alias}: {prop['name']} {problem}.", path=path, pointer=artifact.pointer)
+                for prop in columns for problem in semantics_problems(prop)]
+    inventory.report.add("DDK-CATALOG-004", "core.datasets", f"{alias}/semantics", "failed" if problems else "passed",
+                         diagnostics=problems)
+
+
 def check_inventory(
     inventory: ProjectInventory,
     required_groups: Iterable[str] = (),
@@ -275,6 +288,7 @@ def check_inventory(
                 check_policy(inventory, artifact)
             elif artifact and artifact.kind == "dataset":
                 _check_role_and_layer(inventory, alias, artifact)
+                _check_semantics(inventory, alias, artifact)
         record_definition_uses(inventory, inventory.selected_aliases)
     except ResourceLimit as exc:
         _resource_error(inventory, exc)

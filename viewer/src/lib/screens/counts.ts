@@ -21,11 +21,13 @@ export const isCount = ({ name, type }: { name: string; type: string }): boolean
   /^(integer|number|)$/.test(type);
 
 /** A column as the pages carry it. Only a count takes its note along, so a wide table stays small. */
-export const labelOf = ({ name, label, type, says }: Column) => ({
+export const labelOf = ({ name, label, type, says, time, notAmount }: Column) => ({
   name,
   label,
   type,
   ...(isCount({ name, type }) ? { counts: says ?? '' } : {}),
+  ...(time === undefined ? {} : { time }),
+  ...(notAmount ? { notAmount } : {}),
 });
 
 export const countNotes = (columns: Column[]): CountNote[] =>

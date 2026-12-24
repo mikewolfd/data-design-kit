@@ -18,6 +18,7 @@ from typing import Any, TYPE_CHECKING
 
 from .catalog_access import CatalogError, endpoint_when_predicates, field_at
 from .catalog_descriptions import origin_gap, public_dataset, public_product
+from .column_semantics import public_semantics
 from .documents import CodedError, json_dumps, read_json, schema_registry, schema_validator, validate_document
 from .locks import build_lock
 from .results import VERSION
@@ -67,6 +68,7 @@ def _definition_view(definition, paths, descriptions):
         result["physicalType"] = definition["physicalType"]
     if descriptions and [] in paths:
         result.update({key: deepcopy(value) for key, value in definition.items() if key in FIELD_DESCRIPTIONS})
+        result.update(public_semantics(definition))
     properties = []
     for field in definition.get("properties", ()):
         descendants = [path[1:] for path in paths if path and path[0].get("field") == field["name"]]

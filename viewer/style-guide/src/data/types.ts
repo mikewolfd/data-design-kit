@@ -28,6 +28,8 @@ export type Dataset = {
 export type Entry = Omit<Dataset, 'columns'> & {
   columns: string[];
   joins: number;
+  /** Other names the publisher gives the table. */ also?: string[];
+  /** Other names it gives columns. */ columnsAlso?: { name: string; column: string }[];
   /** The columns that hold U.S. states. */ states?: StateColumn[];
 };
 

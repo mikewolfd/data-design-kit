@@ -96,6 +96,12 @@ def _parser():
     review.add_argument("--format", choices=("json", "human"), default="human")
     review.set_defaults(severity=(), output=None)
 
+    ossie = commands.add_parser("ossie", help="Write a compiled catalog as an Apache Ossie semantic model (draft format)")
+    ossie.add_argument("catalog", metavar="DIR", help="A compiled catalog's directory")
+    ossie.add_argument("--output", required=True, metavar="FILE", help="The JSON file to write")
+    ossie.add_argument("--format", choices=("json", "human"), default="human")
+    ossie.set_defaults(severity=())
+
     compare = commands.add_parser(
         "compare", help="Compare a new version of a Parquet table with the one readers have, and fail on losses")
     compare.add_argument("base", help="The Parquet file that readers have now")
@@ -568,6 +574,21 @@ def _review(args):
     return builder.build()
 
 
+def _ossie(args: argparse.Namespace) -> dict[str, Any]:
+    from .catalog_delivery import load_catalog_artifacts
+    from .ossie import OSSIE_VERSION, ossie_model
+
+    model, left_out = ossie_model(load_catalog_artifacts(args.catalog).catalog)
+    write_json_atomic(args.output, model)
+    builder = ReportBuilder("urn:ddk:command:ossie", required_groups=("catalog.ossie",))
+    builder.add("DDK-CATALOG-004", "catalog.ossie", "ossie", "passed", diagnostics=[
+        diagnostic("CATALOG-OSSIE-LEFT-OUT", f"{item['subject']} is not in the file: it {item['reason']}.", severity="info")
+        for item in left_out])
+    builder.metadata["ossie"] = {"output": args.output, "version": OSSIE_VERSION, "datasets": len(model["datasets"]),
+                                 "relationships": len(model.get("relationships", ())), "leftOut": left_out}
+    return builder.build()
+
+
 def _describe(args):
     from .catalog_access import CatalogError
     from .external_draft import browser_access, draft_descriptor, unfinished
@@ -1017,6 +1038,8 @@ def main(argv: list[str] | None = None) -> int:
             report = _compare(args)
         elif args.command == "review":
             report = _review(args)
+        elif args.command == "ossie":
+            report = _ossie(args)
         elif args.command == "publish-external":
             report = _run_publish_external_cli(args)
         else:
