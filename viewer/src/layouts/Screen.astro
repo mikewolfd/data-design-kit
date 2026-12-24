@@ -37,6 +37,19 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
       /* Runs before the first paint, so a chosen appearance never flashes. Without a choice, pages are light. */
       try { const mode = localStorage.getItem('ddk-mode'); if (mode === 'light' || mode === 'dark' || mode === 'auto') document.documentElement.dataset.mode = mode; } catch { /* Storage can be blocked. Pages are then light. */ }
     </script>
+    <script is:inline>
+      /* A part of the page may still be loading its script when its button is pressed. The press waits for it, so it is never lost. */
+      {
+        const pressed = new Map();
+        addEventListener('click', ({ target }) => {
+          const button = target instanceof Element ? target.closest('button[type="button"]') : null;
+          const part = button?.closest('astro-island[ssr]');
+          if (!part) return;
+          if (!pressed.has(part)) part.addEventListener('astro:hydrate', () => { const last = pressed.get(part); pressed.delete(part); if (last.isConnected) last.click(); }, { once: true });
+          pressed.set(part, button);
+        }, true);
+      }
+    </script>
   </head>
   <body>
     <a class="skip" href="#content">Skip to content</a>
