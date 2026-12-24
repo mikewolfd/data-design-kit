@@ -948,6 +948,63 @@ test('a model is marked in the results, and records of collecting wait below the
   await expect(page.getByRole('link', { name: 'Download log' })).toBeVisible();
 });
 
+test('a state leads to tables that can be narrowed to it, and a subject no table has leads to titles', async ({
+  page,
+}) => {
+  const entry = (id: string, title: string, more: object) => ({
+    id,
+    publisher: 'SpicyGov',
+    title,
+    row: 'One record.',
+    columns: ['title'],
+    joins: 0,
+    rows: true,
+    kept: false,
+    leads: false,
+    ...more,
+  });
+  const entries = [
+    entry('spicygov/leases', 'Office space the government rents', {
+      columns: ['state'],
+      states: [{ column: 'state', holds: 'abbr' }],
+    }),
+    entry('spicygov/congress-bills', 'Bills and resolutions in Congress', {}),
+    entry('spicygov/roll-call-votes', 'House and Senate roll-call votes', {}),
+  ];
+  await page.route('**/api/catalogs/*/entries', (route) =>
+    route.fulfill({
+      json: {
+        publisher: 'Any',
+        searchable: false,
+        entries: route.request().url().includes('/watershed/') ? entries : [],
+      },
+    }),
+  );
+  await page.goto('/find?q=new+mexico');
+  await expect(h1(page)).toHaveText(
+    'No dataset is only about New Mexico, but 1 can be narrowed to it',
+  );
+  await expect(page.getByText('We have not checked which of them have rows')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Look for New Mexico rows' })).toHaveAttribute(
+    'href',
+    '/table?catalog=spicygov&dataset=leases&find=state&is=NM',
+  );
+
+  await page.goto('/find?q=rents+in+new+mexico');
+  await expect(h1(page)).toHaveText('1 dataset for “rents in new mexico”');
+  await expect(page.getByRole('link', { name: 'Look for New Mexico rows' })).toBeVisible();
+
+  await page.goto('/find?q=evictions');
+  await expect(h1(page)).toHaveText('No dataset matches “evictions”');
+  await expect(
+    page.getByRole('link', { name: 'Bills in Congress with “eviction” in the title' }),
+  ).toHaveAttribute('href', /^\/ask\?.*dataset=congress-bills.*q=mention.*with\.text=eviction/);
+
+  await page.goto('/find?q=housing');
+  await expect(h1(page)).toHaveText('No dataset matches “housing”');
+  await expect(page.getByRole('link', { name: /roll-call votes/ })).toHaveCount(0);
+});
+
 test('sources a whole group shares are never said to have built one dataset', async ({ page }) => {
   await page.goto('/sources?catalog=hard-cases&dataset=core-eia860-scd-generators');
   await expect(

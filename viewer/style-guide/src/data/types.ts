@@ -1,3 +1,5 @@
+import type { StateColumn } from './places';
+
 /** What a screen needs to know about a dataset. All of it comes from publisher metadata. */
 export type Column = { name: string; type: string; says?: string; codes?: CodeList[] };
 
@@ -23,7 +25,11 @@ export type Dataset = {
 };
 
 /** The slim record each catalog file carries for search. */
-export type Entry = Omit<Dataset, 'columns'> & { columns: string[]; joins: number };
+export type Entry = Omit<Dataset, 'columns'> & {
+  columns: string[];
+  joins: number;
+  /** The columns that hold U.S. states. */ states?: StateColumn[];
+};
 
 export type CatalogFile = { publisher: string; entries: Entry[] };
 

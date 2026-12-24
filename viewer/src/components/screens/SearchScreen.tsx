@@ -5,15 +5,18 @@ import {
   marked,
   named,
   search,
-  typedWords,
+  topicOf,
+  triedAlone,
   type Match,
 } from '../../../style-guide/src/data/search';
+import { stateValue, statesIn } from '../../../style-guide/src/data/places';
 import { opening } from '../../../style-guide/src/data/brand';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
-import { datasetHref } from '../../lib/screens/links';
-import { count, namedForComputers } from '../../lib/screens/names';
+import { datasetHref, valueHref } from '../../lib/screens/links';
+import { columnWords, count, namedForComputers } from '../../lib/screens/names';
 import { visit } from '../../lib/screens/place';
+import { lookoutHref, lookouts } from '../../lib/screens/subjects';
 import { searchTitle } from '../../lib/screens/titles';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
 import { useTitle } from './useTitle';
@@ -41,17 +44,13 @@ function sharedStart(title: string, others: string[]): number {
   return longest >= 60 ? longest : 0;
 }
 
-/** Words a question is built from. On their own they say nothing about data. */
-const askingWords = new Set(
-  'about all any are as at be been between can did do does each from had has have how i is it its many me much my show than that their there these this those was were what when where which who why will with'.split(
-    ' ',
-  ),
-);
-
 function Found({ match, query, others }: { match: Match; query: string; others: string[] }) {
   const entry = match.entry as Entry;
   const made = madeBy(entry);
   const at = sharedStart(entry.title, others);
+  const value = match.within && stateValue(match.within.state, match.within.column);
+  const stateRows =
+    entry.rows && value ? valueHref(entry.id, match.within!.column.column, value) : undefined;
   const title = at ? (
     <>
       <span className="same">{entry.title.slice(0, at)}</span>
@@ -106,6 +105,18 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
         </p>
         <p>{entry.rows ? 'Rows open here' : 'Description only, no rows here'}</p>
         {match.why && <p>{match.why}</p>}
+        {match.within && (
+          <p>
+            {stateRows ? (
+              <>
+                <a href={stateRows}>Look for {match.within.state.name} rows</a>, by its column{' '}
+              </>
+            ) : (
+              'Has a column for the state: '
+            )}
+            {columnWords(match.within.column.column)}
+          </p>
+        )}
       </div>
     </li>
   );
@@ -239,7 +250,16 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       )
       .map((entry) => ({ entry, score: 0 }));
   const everything = query ? search(entries, query) : inOrder(entries);
-  const { main: matches, linking } = folded(everything, query);
+  const { main: every, linking } = folded(everything, query);
+  /* Tables that list every state say nothing about the one that was typed, so they are counted apart. */
+  const inState = every.filter((match) => match.within && !(match.entry as Entry).kept);
+  const matches = every.filter((match) => !match.within);
+  const state = statesIn(query)
+    .map(({ name }) => name)
+    .join(' and ');
+  const topic = topicOf(query);
+  /* "Leases in Texas" asks for leases, and "Texas" for the state alone. */
+  const asksMore = triedAlone(query).length > statesIn(query).length;
   const offered = matches.filter((match) => !(match.entry as Entry).kept);
   /* Records of how other data was collected or matched wait below the rest, unless one was asked for by name. */
   const records = offered.filter(
@@ -267,11 +287,9 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
   const names = missing.map((shelf) => shelf.title).join(' and ');
   const total = answers.reduce((sum, answer) => sum + answer.entries.length, 0);
   const tried =
-    matches.length || looking || missing.length || !query
+    every.length || looking || missing.length || !query
       ? []
-      : typedWords(query)
-          .filter((word) => !askingWords.has(word.toLowerCase()))
-          .map((word) => ({ word, n: search(entries, word).length }));
+      : triedAlone(query).map((word) => ({ word, n: search(entries, word).length }));
   const near = tried.filter((item) => item.n > 0);
   const nowhere = tried.filter((item) => item.n === 0).map((item) => `“${item.word}”`);
   const whose = only ? shelves.find((shelf) => shelf.id === only)?.title : undefined;
@@ -288,8 +306,9 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
   const { inside, look } = useRowHits(searchable, query);
   const hits = hitsIn(inside);
   /* The rows are part of the search, so nothing is ruled out until every search inside them has ended. */
-  const inRows = (state: 'looking' | 'failed') =>
-    searchable.some((shelf) => inside[shelf.id] === state);
+  const inRows = (now: 'looking' | 'failed') =>
+    searchable.some((shelf) => inside[shelf.id] === now);
+  const elsewhere = query && !looking ? lookouts(query, entries) : [];
   const titles = new Map(entries.map((entry) => [entry.id, entry.title]));
 
   return (
@@ -346,11 +365,17 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       )}
       <div role="status" style={{ marginTop: 24 }}>
         <h1 className="long">
-          {looking && !matches.length ? (
+          {looking && !every.length ? (
             <>Looking{said}</>
-          ) : matches.length > 0 ? (
+          ) : inState.length > 0 && !matches.length && !asksMore ? (
             <>
-              {count(matches.length, 'dataset')}
+              No dataset{from} is only about {state}, but{' '}
+              {inState.length === 1 ? '1 can' : `${inState.length} can`} be narrowed to it
+              {looking || missing.length > 0 ? ' so far' : ''}
+            </>
+          ) : every.length > 0 ? (
+            <>
+              {count(matches.length || inState.length, 'dataset')}
               {said}
               {looking || missing.length > 0 ? ' so far' : ''}
             </>
@@ -391,7 +416,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
           <p>
             {names} did not answer, so {missing.length === 1 ? 'its datasets' : 'their datasets'}{' '}
-            weren’t checked. {main.length + older.length === 0 && 'What you want may be there.'}
+            weren’t checked. {every.length === 0 && 'What you want may be there.'}
           </p>
           <div className="actions">
             <button
@@ -406,7 +431,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
           </div>
         </div>
       )}
-      {!looking && missing.length === 0 && matches.length === 0 && query && (
+      {!looking && missing.length === 0 && every.length === 0 && query && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
           <p>
             We checked the title, stored name, description and column names of{' '}
@@ -437,6 +462,35 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
       )}
       {main.length > 0 && (
         <List key={`${query}|${only}|${rowsOnly}`} matches={main} query={query} />
+      )}
+      {inState.length > 0 && (
+        <section style={{ marginTop: matches.length ? 40 : 12 }}>
+          {matches.length > 0 && (
+            <h2 style={{ fontSize: 'var(--size-record)' }}>
+              {count(inState.length, 'more dataset')} can be narrowed to {state}
+            </h2>
+          )}
+          <p className="quiet read">
+            Each has a column for the state. We have not checked which of them have rows for {state}
+            .
+          </p>
+          <List key={`state|${query}|${only}|${rowsOnly}`} matches={inState} query={query} />
+        </section>
+      )}
+      {elsewhere.length > 0 && (
+        <section className="outcome" style={{ paddingTop: 12 }}>
+          <h2 style={{ fontSize: 'var(--size-record)' }}>These tables take in every subject</h2>
+          <p>Look for “{topic}” in their titles:</p>
+          <ul>
+            {elsewhere.map((item) => (
+              <li key={item.entry.id}>
+                <a href={lookoutHref(item)}>
+                  {item.holds} with “{item.text}” in the title
+                </a>
+              </li>
+            ))}
+          </ul>
+        </section>
       )}
       {behind.length > 0 && (
         <details className="more behind">
