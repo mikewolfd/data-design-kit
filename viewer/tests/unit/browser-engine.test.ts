@@ -196,6 +196,11 @@ test('a list or group is read when the catalog shows every part the file has', (
   assert.equal(open(parts.slice(0, -1)), false, 'a part is hidden, or only the file has it');
   assert.equal(open(parts, 'VARCHAR'), false, 'JSON in text can’t be checked');
   assert.equal(open([], 'MAP(VARCHAR, INTEGER)'), false);
+  /* The same for a part: the catalog calls it a group, and the file keeps it as text. */
+  const who = ['[true]', '[true,"who"]', '[true,"who","name"]'];
+  assert.equal(open(who, 'STRUCT(who VARCHAR)[]'), false);
+  assert.equal(open(who, 'STRUCT(who STRUCT("name" VARCHAR))[]'), true);
+  assert.equal(open(['[true]', '[true,"name"]'], 'VARCHAR[]'), false);
 });
 
 test('an error about a list says how to read one, or why it isn’t there', () => {
@@ -342,6 +347,40 @@ test('a column with hidden parts is left out, and a mismatched file is refused',
       bytes: 10,
     },
   ]);
+  /* A group inside a list, with every part of it hidden, is left off the list of parts. */
+  const nested = catalogOf(file());
+  const phone = { name: 'phone', logicalType: 'string' };
+  nested.definitions!.money!.properties = [
+    {
+      name: 'who',
+      logicalType: 'array',
+      items: {
+        name: 'item',
+        logicalType: 'object',
+        properties: [
+          { name: 'home', logicalType: 'object', properties: [phone] },
+          { name: 'work', logicalType: 'object', properties: [phone] },
+          { name: 'nick', logicalType: 'string' },
+        ],
+      },
+    },
+  ];
+  const part = (...names: string[]) => [
+    { field: 'who' },
+    { each: true },
+    ...names.map((field) => ({ field })),
+  ];
+  (nested.catalog.extensions as any)['urn:ddk:catalog:assembly'].disclosedDefinitionPaths.money = [
+    [{ field: 'who' }],
+    part(),
+    part('home'),
+    part('work'),
+    part('work', 'phone'),
+    part('nick'),
+  ];
+  assert.deepEqual(openTables(nested, binding)[0]!.inside, {
+    who: ['[true]', '[true,"work"]', '[true,"work","phone"]', '[true,"nick"]'],
+  });
   assert.throws(() => openTables(catalogOf(file({ version: 'v2' })), binding));
   assert.throws(() => openTables(catalogOf(file(), { id: 'urn:other' }), binding));
   assert.throws(() => openTables(catalogOf(file(), { disclosure: 'withheld' }), binding));

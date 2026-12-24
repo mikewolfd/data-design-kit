@@ -65,9 +65,12 @@ export function partsOf(type: string): string[] | undefined {
 /** A list or group can be read when the catalog shows every part of it that is in the file. */
 function shownWhole(table: OpenTable, { name, type }: Typed): boolean {
   const shown = Object.hasOwn(table.inside ?? {}, name) ? table.inside![name]! : undefined;
-  /* Text can hold a group too, as JSON. Its parts can't be checked, so it stays out. */
   const parts = shown && partsOf(type);
-  return Boolean(parts?.length) && parts!.every((part) => shown!.includes(part));
+  if (!shown || !parts?.length) return false;
+  const under = (part: string, all: string[]) =>
+    all.some((other) => other.startsWith(`${part.slice(0, -1)},`));
+  /* Text can hold a group too, as JSON. Its parts can't be checked, so what the catalog calls a group must be one in the file. */
+  return parts.every((part) => shown.includes(part) && (under(part, parts) || !under(part, shown)));
 }
 
 /** What a reader can do about an error that comes from a list or group. */

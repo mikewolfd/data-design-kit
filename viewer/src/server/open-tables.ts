@@ -1,10 +1,11 @@
 /** Tells a reader's browser where a question's tables are, and which of their columns the catalog shows. */
-import { isObject } from '../domain/exact';
-import type { CatalogSnapshot, ExactBinding } from '../domain/types';
+import { exactEqual, isObject } from '../domain/exact';
+import type { CatalogField, CatalogSnapshot, ExactBinding, FieldPath } from '../domain/types';
 import { partName, type OpenTable } from '../lib/engine/sql';
 import { isWithheldDataset } from '../lib/dataset-products';
 import { filesOf } from '../lib/screens/open-files';
 import {
+  definedColumnKind,
   disclosedDatasetColumns,
   disclosedDatasetFieldPaths,
   withheldDatasetColumns,
@@ -12,6 +13,21 @@ import {
 import { fail } from './shared';
 
 const mostTables = 32;
+
+/** Whether a part holds more than one plain value and the catalog shows nothing under it. */
+function partsHidden(path: FieldPath, paths: FieldPath[], fields?: CatalogField[]): boolean {
+  let field: CatalogField | undefined = { name: '', properties: fields ?? [] };
+  for (const step of path)
+    field =
+      'field' in step ? field?.properties?.find(({ name }) => name === step.field) : field?.items;
+  return (
+    definedColumnKind(field) !== 'scalar' &&
+    !paths.some(
+      (other) =>
+        other.length > path.length && path.every((step, at) => exactEqual(step, other[at]!)),
+    )
+  );
+}
 
 export function openTables(snapshot: CatalogSnapshot, bindings: unknown): OpenTable[] {
   if (!isObject(bindings)) fail('invalid_request', 'Name the tables the question reads.', 400);
@@ -42,15 +58,18 @@ export function openTables(snapshot: CatalogSnapshot, bindings: unknown): OpenTa
       fail('not_open', `The catalog hides columns of ${name} without listing the rest.`, 422);
     /* Part of a group can be hidden. The engine sees what the file holds, so it checks these before it shows them. */
     const inside: Record<string, string[]> = {};
-    for (const [first, ...rest] of (shown && disclosedDatasetFieldPaths(snapshot, dataset!.id)) ||
-      [])
-      if (first && 'field' in first && !shown!.has(first.field) && !hidden.has(first.field)) {
-        inside[first.field] ??= [];
-        if (rest.length)
-          inside[first.field]!.push(
-            partName(rest.map((step) => ('field' in step ? step.field : true))),
-          );
-      }
+    const paths = (shown && disclosedDatasetFieldPaths(snapshot, dataset!.id)) || [];
+    const fields = snapshot.definitions?.[dataset!.alias]?.properties;
+    for (const path of paths) {
+      const [first, ...rest] = path;
+      if (!first || !('field' in first) || shown!.has(first.field) || hidden.has(first.field))
+        continue;
+      inside[first.field] ??= [];
+      if (rest.length && !partsHidden(path, paths, fields))
+        inside[first.field]!.push(
+          partName(rest.map((step) => ('field' in step ? step.field : true))),
+        );
+    }
     return {
       name,
       urls: found!.urls,
