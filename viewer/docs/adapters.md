@@ -96,7 +96,7 @@ A question can run this way when every table it reads is one or more whole Parqu
 - **Nothing downloads until the reader asks for an answer.** The engine is about 9 MB, and the part that reads Parquet is about 3 MB more. That part comes from `extensions.duckdb.org`, and DuckDB checks its signature. The rest comes from this site.
 - **A question stops** after 60 seconds, or after it has read 50 MB. The reader can let it go on to 300 MB. At most 100 rows are shown.
 - **Only a question runs.** The reader's SQL runs as one prepared statement inside a `SELECT`. The engine may open the question's files and no other address, and these settings are locked before the SQL runs.
-- **Columns the catalog hides are left out** of the tables, and so are groups with hidden parts. This isn't access control: the files are public, so anyone can open them directly.
+- **Columns the catalog hides are left out** of the tables, and so are lists and groups with hidden parts. The site sends the parts the catalog shows (`inside`), and the engine compares them with the file, so a part that only the file has keeps its column out too. This isn't access control: the files are public, so anyone can open them directly.
 
 Tables split into many files are slow, because each file takes several requests. Counting 27 million comments in 181 files took longer than the limit.
 

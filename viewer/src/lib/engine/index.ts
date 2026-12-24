@@ -8,6 +8,7 @@ import {
   answerSql,
   fileList,
   inner,
+  hintFor,
   lockSql,
   objectFrom,
   sheetName,
@@ -126,18 +127,17 @@ async function withTables<T>(
   try {
     for (const table of work.tables) {
       const found = names(await connection.query(`DESCRIBE SELECT * FROM ${fileList(table)}`));
-      await connection.query(
-        tableSql(
-          table,
-          found.map(({ name }) => name),
-        ),
-      );
+      await connection.query(tableSql(table, found));
     }
     for (const step of lockSql(work.tables)) await connection.query(step);
     return await use(
       connection,
       names(await askOne(connection, `DESCRIBE SELECT * FROM ${asked}`)),
     );
+  } catch (error) {
+    const says = error instanceof Error ? error.message : '';
+    const hint = hintFor(says, work.tables);
+    throw hint ? new Error(says + hint) : error;
   } finally {
     await connection.close().catch(() => {});
   }
