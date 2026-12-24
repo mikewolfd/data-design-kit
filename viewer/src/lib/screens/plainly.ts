@@ -24,8 +24,15 @@ const signs = [
 export const forComputers = (sentence: string): boolean =>
   signs.some((sign) => sign.test(sentence.replace(/https?:\/\/\S+/g, '')));
 
-/** The points in "U.S.", "v." and "et al." don't end a sentence. */
-const between = /(?<=(?<!\b(?:[A-Z]|v|vs|al|No|Dr|St|e\.g|i\.e))[.!?])\s+(?=["“(]?[A-Z\d])/;
+/** Words that tell a reader what not to do, what to check first or what isn't there. */
+const warnings =
+  /\b(must|never|cannot|avoid|unless|beware|caution|exclud\w+|omit\w*|missing|incomplete|understat\w*|overstat\w*|misread|undercount\w*|over-?report\w*|bias\w*|uncertain\w*|suppress\w*|filter|check|inspect|prefer|only|before (?!20|19)\w+ing|(?:do|does|did|is|are|was|were|has|have|should|can|could|may|will)(?: not|n[’']t))\b|\bcan[’']t\b|^not\b|\bnot (?:a|an|the|directly|comparable|covered|included|all|every)\b/i;
+/** Whether a sentence could change what someone does with the data. A page never folds one, whatever names it holds. */
+export const warnsPeople = (sentence: string): boolean =>
+  warnings.test(sentence) || /\bNOT\b/.test(sentence);
+
+/** The points in "U.S.", "v.", "Sec." and "et al." don't end a sentence. */
+const between = /(?<=(?<!\b(?:[A-Z]|v|vs|al|No|Sec|Dr|St|e\.g|i\.e))[.!?])\s+(?=["“(]?[A-Z\d])/;
 export const sentencesOf = (text: string): string[] =>
   text
     .split(/\n+/)
@@ -33,12 +40,17 @@ export const sentencesOf = (text: string): string[] =>
     .filter(Boolean);
 
 export type Sorted = { people: string; computers: string };
-/** The sentences for people and the ones for computers, each in the publisher's order. */
-export function sortWords(text: string): Sorted {
+/**
+ * The sentences for people and the ones for computers, each in the publisher's order. In a warning, or a list of
+ * what is left out, a sentence that warns stays with the ones for people.
+ */
+export function sortWords(text: string, { warning = false } = {}): Sorted {
   const people: string[] = [];
   const computers: string[] = [];
   for (const sentence of sentencesOf(text))
-    (forComputers(sentence) ? computers : people).push(sentence);
+    (forComputers(sentence) && !(warning && warnsPeople(sentence)) ? computers : people).push(
+      sentence,
+    );
   return { people: people.join(' '), computers: computers.join(' ') };
 }
 

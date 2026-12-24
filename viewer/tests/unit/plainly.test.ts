@@ -9,6 +9,7 @@ import {
   sentencesOf,
   sortWords,
   traceColumn,
+  warnsPeople,
   withoutSaid,
 } from '../../src/lib/screens/plainly';
 
@@ -45,6 +46,28 @@ test('a note is split between people and computers without losing a word', () =>
     people: 'Covers the 50 U.S. states and D.C. as of 2024. Meredith et al. 2024 explain why.',
     computers: 'Keyed on county_fips_2022.',
   });
+});
+
+test('a warning that could change what someone does is never folded for the names it holds', () => {
+  const kept = [
+    "Every row is labeled coa_scope_grade='general_admin_proxy' and MUST NOT be treated as election-only spending without calibration.",
+    'Never conflate A12e and A12d (removed_failed_notice) in list-maintenance or purge analyses.',
+    'Not a uniform public-domain dataset: individual vocabularies carry distinct reuse terms.',
+    'Check source_release and per-scheme rights metadata before republishing individual vocabulary rows.',
+    'Excludes suspicious 00:00 timestamps in evid_db.',
+  ];
+  for (const text of kept) {
+    assert.ok(warnsPeople(text), text);
+    assert.deepEqual(sortWords(text, { warning: true }), { people: text, computers: '' });
+  }
+  /* The rest of the same warning can still fold. */
+  assert.deepEqual(sortWords(`Keyed on county_fips_2022. ${kept[1]}`, { warning: true }), {
+    people: kept[1],
+    computers: 'Keyed on county_fips_2022.',
+  });
+  assert.equal(sortWords(kept[1]!).people, '');
+  /* "Sec." doesn't end a sentence, so a warning isn't cut there. */
+  assert.equal(sentencesOf('Tracks NVRA Sec. 8(d) removals, never felony removals.').length, 1);
 });
 
 test('an opening is made of whole sentences, and a page doesn’t say them twice', () => {

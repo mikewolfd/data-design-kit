@@ -10,7 +10,7 @@ import { isWithheldDataset } from '../dataset-products';
 import { safeLink } from '../display';
 import { builtFromOf } from './built';
 import { columnsOf, dayWords, plainTitle } from './names';
-import { forComputers, sentencesOf } from './plainly';
+import { sortWords } from './plainly';
 
 export type FactLine = {
   title: string;
@@ -276,18 +276,12 @@ export function factsOf(
     ),
   );
   /* Sentences for people and for computers part ways here, so that a page can fold the second kind. */
-  const said = (lines: string[]) =>
+  const said = (lines: string[], warning = false) =>
     [...new Set(lines.map(unticked))].flatMap((text) => {
-      const sentences = sentencesOf(text);
-      const people = sentences.filter((sentence) => !forComputers(sentence));
-      if (!people.length || people.length === sentences.length)
-        return [{ ...line(text), ...(people.length ? {} : { technical: true }) }];
+      const { people, computers } = sortWords(text, { warning });
       return [
-        line(people.join(' ')),
-        {
-          ...line(sentences.filter((sentence) => forComputers(sentence)).join(' ')),
-          technical: true,
-        },
+        ...(people ? [line(computers ? people : text)] : []),
+        ...(computers ? [{ ...line(people ? computers : text), technical: true }] : []),
       ];
     });
   return {
@@ -309,7 +303,7 @@ export function factsOf(
       blank: 'what it leaves out',
       stated: leavesOut.length > 0,
       lines: leavesOut.length
-        ? said(leavesOut)
+        ? said(leavesOut, true)
         : [unsaid(`${publisher} doesn’t say. Something may still be missing`)],
     },
     terms: {

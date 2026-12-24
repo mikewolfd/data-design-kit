@@ -37,7 +37,7 @@ A rule marked **Decided** was asked for or chosen by the product's owner in Dece
 | U7 | Put each tool where its question comes up. There is no tools menu, and a dataset's bar lists only the pages that dataset has. |
 | U8 | Open on a worked example, never an empty box. Keep what the reader is looking at in the address. |
 | U47 | **Decided.** Before anything goes on a page, ask what a person wants to see there and what it lets them do. Open with what the data is, then what one row is, then how much there is. |
-| U48 | Fold away sentences a publisher wrote for computers, such as ones about stored names, fingerprints or checks on files, under a line that counts them. Never rewrite or drop one, and give assistants all of them. `src/lib/screens/plainly.ts` decides. |
+| U48 | Fold away sentences a publisher wrote for computers, such as ones about stored names, fingerprints or checks on files, under a line that counts them. Never rewrite or drop one, and give assistants all of them. A sentence that tells someone what not to do, what to check first or what is missing stays in view, whatever stored names it holds (U5). `src/lib/screens/plainly.ts` decides. |
 | U49 | Say the usual once or not at all, and the exception where it matters. Facts a publisher left blank share one sentence. A section with nothing in it is not a section. |
 | U9 | **Decided.** Draw every page, control and state here before it is built, as part of the whole design. |
 

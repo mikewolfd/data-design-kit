@@ -191,17 +191,24 @@ function keysOf(snapshot: CatalogSnapshot, dataset: CatalogDataset): string[] {
 
 const unticked = (line: string) => line.replaceAll('`', '');
 
-/** A publisher's warning in one piece. Its summary is often its details cut short, and saying both repeats it. */
-function warningOf(summary: string, details?: string) {
+/**
+ * A publisher's warning, with its sentences for computers apart from the rest. Its summary is often its details
+ * cut short, and saying both repeats it.
+ */
+function warningOf(summary: string, details?: string): DatasetView['before'] {
   const start = unticked(summary).replace(/\s*(\.{3}|…)$/, '');
   const more = details && unticked(details);
-  return more?.startsWith(start)
-    ? { says: more, technical: sortWords(more).computers !== '' }
-    : {
-        says: unticked(summary),
-        ...(more ? { more } : {}),
-        technical: sortWords(`${summary} ${more ?? ''}`).computers !== '',
-      };
+  const [first, rest] = more?.startsWith(start) ? [more, ''] : [unticked(summary), more ?? ''];
+  const says = sortWords(first, { warning: true });
+  const also = sortWords(rest, { warning: true });
+  const item = (one: string, other: string) =>
+    one ? { says: one, ...(other ? { more: other } : {}) } : { says: other };
+  return [
+    ...(says.people || also.people ? [item(says.people, also.people)] : []),
+    ...(says.computers || also.computers
+      ? [{ ...item(says.computers, also.computers), technical: true }]
+      : []),
+  ];
 }
 
 function chosenVersion(snapshot: CatalogSnapshot, dataset: CatalogDataset, asked?: string) {
@@ -347,11 +354,17 @@ export function datasetView(
         ]
       : []),
   ];
-  const before = [
+  const warned = [
     ...metadata.flatMap((item) =>
-      (item.cautions ?? []).map(({ summary, details }) => warningOf(summary, details)),
+      (item.cautions ?? []).flatMap(({ summary, details }) => warningOf(summary, details)),
     ),
-    ...(context?.constraints ?? []).map(({ constraint }) => warningOf(constraint)),
+    ...(context?.constraints ?? []).flatMap(({ constraint }) => warningOf(constraint)),
+  ];
+
+  /* Copied code names only the first few, so the ones for people come first. */
+  const before = [
+    ...warned.filter(({ technical }) => !technical),
+    ...warned.filter(({ technical }) => technical),
   ];
 
   const downloads = listed.flatMap((item): Download[] => {
@@ -396,6 +409,7 @@ export function datasetView(
       catalog: place.catalog,
       dataset: dataset.alias,
       ...(versions.length > 1 && place.version ? { version: place.version } : {}),
+      ...(listed.length > 1 && place.resource ? { resource: place.resource } : {}),
     }),
     origin,
   );
@@ -509,7 +523,7 @@ export function datasetView(
             },
           ]
         : []),
-      ...before.map(({ technical, ...item }) => ({ ...item, ...(technical ? { technical } : {}) })),
+      ...before,
     ],
     downloads,
     opens: Boolean(

@@ -8,7 +8,9 @@ const { facts, publisher, said = '' } = Astro.props;
 const first = 4;
 const all = listOf(facts);
 /* A fact with nothing but its own blank goes into the sentence below. One with something to add keeps its place. */
-const shown = all.map((fact) => ({ ...fact, lines: fact.lines.filter((line) => !line.technical && !line.blank).flatMap((line) => { const title = withoutSaid(line.title, said); return title ? [{ ...line, title }] : []; }) })).filter(({ name, stated, lines }) => lines.length > 0 && (stated || name === facts.updated.name));
+const every = all.map((fact) => ({ ...fact, lines: fact.lines.filter((line) => !line.technical && !line.blank).flatMap((line) => { const title = withoutSaid(line.title, said); return title ? [{ ...line, title }] : []; }) }));
+/* What is left out keeps its heading even when the page says all of it elsewhere, folded or not. */
+const shown = every.filter(({ name, stated, lines }) => lines.length > 0 ? stated || name === facts.updated.name : stated && name === facts.leavesOut.name);
 const blank = all.filter((fact) => !fact.stated && !shown.some(({ name }) => name === fact.name)).map((fact) => fact.blank);
 const list = blank.length < 2 ? blank.join('') : `${blank.slice(0, -1).join(', ')} or ${blank.at(-1)}`;
 const notes = facts.note.map((item) => sortWords(item));
@@ -17,6 +19,7 @@ const technical = [...new Set([...notes.map(({ computers }) => withoutSaid(compu
 ---
 <dl class="facts table-facts">
   {shown.map(({ name, lines }) => <><dt>{name}</dt><dd>
+    {lines.length === 0 && <p class="read">See the publisher’s notes on this page.</p>}
     {[lines.slice(0, first), lines.slice(first)].filter((part) => part.length).map((part, at) => {
       const items = <Fragment>{part.map((item) => <p class="read">{item.url ? <a href={item.url}>{item.title}</a> : item.title}{item.says && ` (${item.says})`}</p>)}</Fragment>;
       return at ? <details class="more"><summary>{part.length} more</summary>{items}</details> : items;
