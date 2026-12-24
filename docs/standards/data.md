@@ -48,6 +48,7 @@ If you do not know an answer, say so. Never guess, and never leave a reader to a
 | D11 | Missing, null, empty text and an empty list mean different things. Say which ones can occur and what each means. | Review |
 | D12 | Money and identifiers must use exact types. Store an identifier as text if it can start with a zero. | Review |
 | D13 | A column calculated from others must name them and show the logic. [DDK-POLICY-007][] | Policy `view-sources` |
+| D37 | **New.** Give a table or column the other names people search for in ODCS `synonyms`. Mark the date that says when a row happened with `is_time: true`, and a number that must not be added up with `default_aggregation: none`, in the `semantics` property. [DDK-CATALOG-004][] | `ddk check`, for names and values it doesn't know |
 
 ## Where data came from
 

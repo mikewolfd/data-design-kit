@@ -2,6 +2,21 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 24, 2026 other names, stated dates and an Ossie file
+
+Publishers can give other names, name the date that counts and mark numbers that must not be added up. `ddk ossie` writes a catalog as an Apache Ossie 0.3.0.dev0 draft file. Python and Node on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| The six live catalogs of December 24 (560 tables, 12,834 columns), written as Ossie files and read by Ossie's own `validation/validate.py` at commit 5c13e62a | All six passed. One, `eavs-clc`, had warnings about links to a column that isn't its table's key |
+| Links kept in those files | 470 of 736. The command names each of the others and why Ossie can't state it, such as many-to-many links and links with a condition |
+| `tests/test_ossie.py` | 27 passed |
+| All Python tests, in four parts | Most failures left need a DocSpec program. The other 31 fail the same way on main here: 30 in `test_streaming_quality.py`, where DuckDB 2.0.1 reports an unfinished result, and one because `viewer/node_modules` is installed. A count of vendored files was updated from 9 to 12 for the Ossie schema, license and notice |
+| `viewer/tests/unit/publisher-words.test.ts`, formatting and closest tables | 14 passed |
+| Whole viewer unit suite | The failures left need a DocSpec program. `tsc` and `astro check` found 0 errors |
+| The pages on a live catalog that states any of this | `not_run`: no live catalog states it yet |
+| Browser tests, and other programs that read Ossie files | `not_run` |
+
 ## December 24, 2026 closest tables when Find has no match
 
 When no table has every typed word, Find offers those with at least two of them, or the closest in meaning when the site is given a model. Node 22 and Chrome on macOS, with the 560 public entries of December 24 and `bge-small-en-v1.5` served on the same computer.

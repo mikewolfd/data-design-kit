@@ -62,7 +62,40 @@ export type Column = {
   inside?: string[];
   /** What its values stand for, where the publisher says. */
   codes?: CodeList[];
+  /** Other names the publisher gives it. */
+  also?: string[];
+} & ColumnUse;
+
+/** What the publisher says a column is for, in the words of Apache Ossie. Without it the pages go by names and values. */
+export type ColumnUse = {
+  /** It says when a row happened, or it is a time that doesn't. */
+  time?: boolean;
+  /** Its numbers must not be added up or drawn as amounts. */
+  notAmount?: true;
 };
+
+/** The other names of a table or column. */
+export const synonymsOf = (field: CatalogField | undefined): string[] =>
+  Array.isArray(field?.synonyms)
+    ? field.synonyms.flatMap((item: unknown) => {
+        const name = (item as { synonym?: unknown } | null)?.synonym;
+        return typeof name === 'string' && name.trim() ? [name.trim()] : [];
+      })
+    : [];
+
+function useOf(field: CatalogField): ColumnUse {
+  const own = Array.isArray(field.customProperties) ? field.customProperties : [];
+  const said = own.find(
+    (item: unknown) =>
+      (item as { vendor?: unknown } | null)?.vendor === 'ddk' &&
+      (item as { property?: unknown }).property === 'semantics',
+  ) as { value?: { is_time?: unknown; default_aggregation?: unknown } } | undefined;
+  const { is_time: time, default_aggregation: adds } = said?.value ?? {};
+  return {
+    ...(typeof time === 'boolean' ? { time } : {}),
+    ...(adds === 'none' ? { notAmount: true } : {}),
+  };
+}
 
 function inner(field: CatalogField, depth = 0): string[] {
   if (depth > 6) return [];
@@ -93,12 +126,15 @@ export function columnsOf(fields: CatalogField[] | undefined): Column[] {
     /* A description that only repeats the name is the same as none. */
     const says = text && !saysNothing(field.name, text) ? text : undefined;
     const given = field.businessName?.trim();
+    const also = synonymsOf(field);
     return {
       name: field.name,
       label: given && given.length <= 60 && !looksLikeName(given) ? given : columnWords(field.name),
       type: field.logicalType ?? '',
       ...(says ? { says } : {}),
       ...(inside.length ? { inside } : {}),
+      ...(also.length ? { also } : {}),
+      ...useOf(field),
     };
   });
   return apart(columns);

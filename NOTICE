@@ -13,6 +13,9 @@ The vendor/odps/1.1.0 and vendor/openlineage/1.55.0 directories contain the
 pinned public ODPS and OpenLineage schemas under Apache License 2.0. Upstream
 LICENSE files are preserved alongside them. Source locations and hashes are
 recorded in docs/upstream-artifacts.json.
+The vendor/ossie/0.3.0.dev0 directory contains the draft JSON Schema of Apache
+Ossie (incubating), Copyright 2026 The Apache Software Foundation, under Apache
+License 2.0, with its LICENSE and NOTICE files.
 
 The examples/hard-cases directory, and the catalog built from it in
 viewer/fixtures/applications/hard-cases, copy dataset metadata from

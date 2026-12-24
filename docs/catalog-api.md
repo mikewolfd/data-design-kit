@@ -109,7 +109,7 @@ Select a public view with an explicit disclosure policy. Its shape is defined in
 
 This fragment adds grants to the ordinary policy. A field grant keeps selected fields and necessary structure, with supported types and nullability. Descriptions require `descriptions: true`. `disclosedDefinitionPaths` identifies the partial scope. Public output uses the disclosed object name and withholds unlisted siblings and private native properties. An extension grant permits its complete value. Assembly refuses the view when that value names anything the view withholds, such as an ungranted alias or namespace (`capture`), object name or record identifier; grant those names, or remove them from the extension.
 
-Use `definitionFields: {"urn:example:dataset": [[]]}` to grant root metadata only. With `descriptions: true`, this includes the root description without granting any child field or native/custom property. Empty paths remain invalid for identities and relationships.
+Use `definitionFields: {"urn:example:dataset": [[]]}` to grant root metadata only. With `descriptions: true`, this includes the root description and synonyms without granting any child field or native/custom property. A granted field also shows its synonyms and its `semantics`. Empty paths remain invalid for identities and relationships.
 
 Composite native type strings require a separate explicit grant:
 

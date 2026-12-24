@@ -22,6 +22,7 @@ import type { Linked } from './named';
 import { codeWord, few } from '../../../style-guide/src/data/opening';
 import { columnWords } from '../../../style-guide/src/data/words';
 import { isHash, traceName } from './hashes';
+import type { ColumnUse } from './names';
 
 export { lower } from './names';
 export type RowColumn = {
@@ -30,7 +31,7 @@ export type RowColumn = {
   type: string;
   /** What the column counts, when it holds a count. */
   counts?: string;
-};
+} & ColumnUse;
 export type Row = ExactObject;
 /** After the rows in hand: more are known to follow, none do, or the reader did not say. */
 export type End = 'more' | 'whole' | 'unknown';
@@ -254,13 +255,19 @@ const handled =
 /** Dates that lie ahead, or that belong to a person, don't say which rows are new. */
 const notRecent =
   /(^|[_\s.-])(expir\w*|ends?|ended|due|deadline|until|through|thru|birth|born|dob|death|died)([_\s.-]|$)/i;
+/** The publisher's word comes first. Without it, the name decides. */
 const tellsAge = (column: RowColumn) =>
-  !handled.test(column.name) && !notRecent.test(plainName(column.name));
+  column.time ?? (!handled.test(column.name) && !notRecent.test(plainName(column.name)));
+/** The dates a publisher named as the ones that count, if there are any, and otherwise all it didn't rule out. */
+const timesFirst = (columns: RowColumn[]) => {
+  const named = columns.filter(({ time }) => time);
+  return named.length ? named : columns.filter(({ time }) => time !== false);
+};
 const isDated = (rows: Row[], column: RowColumn) =>
   share(rows, (row) => drawnTime(cell(row, column.name)) !== undefined) >= 0.8;
 
 export function dateColumn(rows: Row[], columns: RowColumn[]): RowColumn | undefined {
-  const found = columns.filter((column) => isDated(rows, column));
+  const found = timesFirst(columns.filter((column) => isDated(rows, column)));
   const varied = found.filter(
     (column) =>
       new Set(
@@ -270,7 +277,7 @@ export function dateColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
         }),
       ).size > 2,
   );
-  return varied.find((column) => !handled.test(column.name)) ?? varied[0];
+  return varied.find((column) => column.time || !handled.test(column.name)) ?? varied[0];
 }
 
 /** A date by its name, for the many catalogs that call every date text. */
@@ -279,16 +286,16 @@ const dateName = /(^|[_\s.-])(date|day|timestamp|datetime|at|on)$/i;
 export function newestColumn(columns: RowColumn[], rows?: Row[]): RowColumn | undefined {
   if (!rows) {
     const likely = columns.filter(tellsAge);
+    const text = (column: RowColumn) => /^(|string|text|varchar|utf8)$/i.test(column.type);
     return (
-      likely.find((column) => /^(date|timestamp)/i.test(column.type)) ??
       likely.find(
-        (column) =>
-          /^(|string|text|varchar|utf8)$/i.test(column.type) &&
-          dateName.test(plainName(column.name)),
-      )
+        (column) => column.time && (/^(date|timestamp)/i.test(column.type) || text(column)),
+      ) ??
+      likely.find((column) => /^(date|timestamp)/i.test(column.type)) ??
+      likely.find((column) => text(column) && dateName.test(plainName(column.name)))
     );
   }
-  const dated = columns.filter((column) => isDated(rows, column) && tellsAge(column));
+  const dated = timesFirst(columns.filter((column) => isDated(rows, column) && tellsAge(column)));
   /* The first rows may all be from one day, and their date still says how new they are. */
   return dateColumn(rows, dated) ?? dated[0];
 }
@@ -350,7 +357,8 @@ function weightOf(rows: Row[], column: RowColumn, names: Set<string>): Weight {
   const name = plainName(column.name);
   const plain = name.toLowerCase();
   if (traceName.test(name)) return 'trace';
-  if (isDated(rows, column)) return handled.test(name) ? 'trace' : 'when';
+  if (isDated(rows, column))
+    return column.time === false || (!column.time && handled.test(name)) ? 'trace' : 'when';
   /* A number beside its own name, such as "Agency" and "Agency name", stands for that name. */
   if (codeWord.test(plain) || names.has(`${plain} name`) || names.has(`${plain}_name`))
     return 'code';
@@ -363,7 +371,7 @@ function weightOf(rows: Row[], column: RowColumn, names: Set<string>): Weight {
     const numbers = values.flatMap((value) => drawnNumber(value) ?? []);
     if (isClock(name, numbers)) return 'trace';
     if (placeName.test(name)) return 'trace';
-    return notMeasured.test(name) ? 'order' : 'amount';
+    return column.notAmount || notMeasured.test(name) ? 'order' : 'amount';
   }
   const texts = values.filter(textual);
   if (values.length && values.every((value) => groupIn(value))) return 'long';
@@ -472,6 +480,7 @@ export function mayHoldAmountsOverTime(columns: RowColumn[]): boolean {
       (column) =>
         /^(integer|number|decimal|float|double)/i.test(column.type) &&
         !dated(column) &&
+        !column.notAmount &&
         !notMeasured.test(plainName(column.name)),
     )
   );
@@ -480,7 +489,7 @@ export function mayHoldAmountsOverTime(columns: RowColumn[]): boolean {
 export function amountColumn(rows: Row[], columns: RowColumn[]): RowColumn | undefined {
   return columns.find((column) => {
     const name = plainName(column.name);
-    if (notMeasured.test(name)) return false;
+    if (column.notAmount || notMeasured.test(name)) return false;
     const numbers = rows.flatMap((row) => drawnNumber(cell(row, column.name)) ?? []);
     if (isClock(name, numbers)) return false;
     return numbers.length >= rows.length * 0.6 && new Set(numbers).size > 2;

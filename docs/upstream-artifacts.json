@@ -80,5 +80,32 @@
     "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
     "license": "Apache-2.0",
     "retrieved": "2026-11-05"
+  },
+  {
+    "path": "vendor/ossie/0.3.0.dev0/ossie-schema.json",
+    "upstream": "https://github.com/apache/ossie/blob/5c13e62a31513dc7dd44e9b5e241878016a282b3/core-spec/ossie-schema.json",
+    "revision": "5c13e62a31513dc7dd44e9b5e241878016a282b3",
+    "gitBlob": "c3bc165396ea61c2cd44e2a8e723068814760c58",
+    "sha256": "b19c09a4f917130f0027e97904497cf72fd643e6c88d4d7631c7f36f0862e244",
+    "license": "Apache-2.0",
+    "retrieved": "2026-12-24"
+  },
+  {
+    "path": "vendor/ossie/0.3.0.dev0/LICENSE",
+    "upstream": "https://github.com/apache/ossie/blob/5c13e62a31513dc7dd44e9b5e241878016a282b3/LICENSE",
+    "revision": "5c13e62a31513dc7dd44e9b5e241878016a282b3",
+    "gitBlob": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
+    "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "license": "Apache-2.0",
+    "retrieved": "2026-12-24"
+  },
+  {
+    "path": "vendor/ossie/0.3.0.dev0/NOTICE",
+    "upstream": "https://github.com/apache/ossie/blob/5c13e62a31513dc7dd44e9b5e241878016a282b3/NOTICE",
+    "revision": "5c13e62a31513dc7dd44e9b5e241878016a282b3",
+    "gitBlob": "e4bc78e2bb5c7e6df4f7692daa419da3076a9bc5",
+    "sha256": "cdd61e3d225833b912985567730c9043394ae21e3ecfe619ed63cff5f170c59a",
+    "license": "Apache-2.0",
+    "retrieved": "2026-12-24"
   }
 ]

@@ -52,7 +52,7 @@ export function ColumnFinder({ columns }: { columns: Column[] }) {
   const inGroup = groups.find((item) => item.name === group);
   const matching = byUse(columns).filter((column) => {
     const hay =
-      `${column.name} ${column.label} ${column.says ?? ''} ${column.inside?.join(' ') ?? ''} ${codesIn(column)}`.toLowerCase();
+      `${column.name} ${column.label} ${column.says ?? ''} ${column.inside?.join(' ') ?? ''} ${column.also?.join(' ') ?? ''} ${codesIn(column)}`.toLowerCase();
     return (
       (!inGroup || inGroup.names.has(column.name)) && wanted.every((word) => hay.includes(word))
     );

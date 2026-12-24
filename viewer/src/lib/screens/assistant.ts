@@ -76,7 +76,8 @@ function described(view: DatasetView): string[] {
   const columns = listed.map((column) => {
     const says = whole ? column.says : column.says && firstSentence(column.says);
     const kind = column.type ? ` (${typeWords(column.type).toLowerCase()})` : '';
-    return `${column.name}${kind}${says ? `: ${says}` : ''}`;
+    const also = column.also?.length ? ` Also called ${column.also.join(', ')}.` : '';
+    return `${column.name}${kind}${says || also ? `:${says ? ` ${says}` : ''}${also}` : ''}`;
   });
   /* A note is beside its column in the list below. What has no note there is said first. */
   const silent = countNotes(view.columns).filter((note) => !explains(note));
