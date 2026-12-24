@@ -46,7 +46,7 @@ function shared(list: unknown[]): string[] {
   for (const item of list)
     for (const [name, value] of exactObjectEntries(item)) {
       if (isGroup(value) && !blankWords(value)) return [];
-      if (names.add(name).size > 6) return [];
+      if (names.add(name).size > 4) return [];
     }
   return [...names];
 }
@@ -60,28 +60,30 @@ function List({ list, depth }: { list: unknown[]; depth: number }) {
   return (
     <>
       {names.length > 0 ? (
-        <table className="nested-table">
-          <thead>
-            <tr>
-              {names.map((name) => (
-                <th key={name} scope="col">
-                  {labels.get(name)}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((item, at) => (
-              <tr key={at}>
+        <div className="scroll" tabIndex={0} role="region" aria-label="A small table">
+          <table className="nested-table">
+            <thead>
+              <tr>
                 {names.map((name) => (
-                  <td key={name}>
-                    <Plain value={exactObjectField(item as ExactObject, name)} />
-                  </td>
+                  <th key={name} scope="col">
+                    {labels.get(name)}
+                  </th>
                 ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {shown.map((item, at) => (
+                <tr key={at}>
+                  {names.map((name) => (
+                    <td key={name}>
+                      <Plain value={exactObjectField(item as ExactObject, name)} />
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       ) : (
         <ol className="nested-list">
           {shown.map((item, at) => (

@@ -65,7 +65,7 @@ export function EmptyTable({
         <p>No columns chosen. Choose one above.</p>
       )}
       <p className="quiet" style={{ marginTop: 12 }}>
-        The cells are blank and the columns are real.
+        These are the table’s real columns. The cells are empty because its rows aren’t here.
       </p>
     </>
   );

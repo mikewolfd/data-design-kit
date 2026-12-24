@@ -139,7 +139,9 @@ export function ColumnPicker({
                   setShown(shown + page * 3);
                 }}
               >
-                Show {Math.min(page * 3, found.length - shown)} more
+                {found.length - shown > page * 3
+                  ? `Show ${page * 3} more of ${found.length}`
+                  : `Show the other ${found.length - shown}`}
               </button>
             )}
             {!same && (

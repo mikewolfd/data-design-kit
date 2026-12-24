@@ -606,6 +606,11 @@ export function Follow() {
             />
           );
         })}
+        {trail.length === 1 && (
+          <li className="pane-next wide" aria-hidden="true">
+            The row you choose opens here, beside this one.
+          </li>
+        )}
       </ol>
       {closed.length > 0 && (
         <section className="section">

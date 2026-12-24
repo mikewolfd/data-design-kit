@@ -118,3 +118,8 @@ export function sizeWords(bytes: number): string {
   }
   return `${value >= 10 || at === 0 ? Math.round(value) : value.toFixed(1)} ${units[at]}`;
 }
+
+const letters = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '');
+/** A title that only repeats the stored name was written for a computer, so a list never opens on it. */
+export const namedForComputers = ({ id, title }: { id: string; title: string }) =>
+  letters(title) === letters(id.slice(id.indexOf('/') + 1));
