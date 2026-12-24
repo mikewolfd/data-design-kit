@@ -23,7 +23,12 @@ const docket = {
     { name: 'document_count', label: 'Document count', says: '' },
   ],
 };
-const comments = { title: 'Comments', as: 'comments', row: 'One posted comment.', counts: [] };
+const comments = {
+  title: 'Comments',
+  as: 'comments',
+  row: 'One posted comment. It can stand for many.',
+  counts: [],
+};
 
 test('a count is known by its name, and never when it holds text', () => {
   for (const name of ['comment_count', 'count', 'commentCount', 'num_votes', 'counts_by_day'])
@@ -72,7 +77,7 @@ test('an answer explains the counts it uses and the rows it counts, and nothing 
     `comment_count in Dockets: ${posted}`,
   ]);
   assert.deepEqual(used('SELECT count(*) AS n FROM comments', ['n']), [
-    'One row of Comments: One posted comment.',
+    'One row of Comments: One posted comment. It can stand for many.',
   ]);
   assert.deepEqual(used(`SELECT title FROM "feed-summary" WHERE title = 'comment_count'`), []);
   assert.deepEqual(used('SELECT title FROM "feed-summary" -- comment_count'), []);
