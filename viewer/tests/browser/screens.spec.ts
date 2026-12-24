@@ -280,6 +280,24 @@ test('a search opens its newest matches first and says so', async ({ page }) => 
   });
 });
 
+test('a search whose newest matches can’t be put first says so and names the heading to press', async ({
+  page,
+}) => {
+  await largeTable(page);
+  await page.route('**/api/read', async (route) => {
+    if (!route.request().postDataJSON().sort) return route.fallback();
+    await route.fulfill({
+      status: 409,
+      json: { error: { code: 'remote_budget', message: 'Range request limit reached.' } },
+    });
+  });
+  await page.goto(`/table?${observations}&find=state&is=Open`);
+  await expect(
+    page.getByText(/^We couldn’t put the newest first, .* Press “Day” to try again\.$/),
+  ).toBeVisible();
+  await expect(page.getByRole('columnheader', { name: 'Day' }).getByRole('button')).toBeVisible();
+});
+
 test('a date that only the rows reveal is offered, and sorted by when someone asks', async ({
   page,
 }) => {

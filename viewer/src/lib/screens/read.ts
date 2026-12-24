@@ -63,6 +63,31 @@ export const isTooLarge = (error: unknown): boolean =>
   pageTooLarge.test(codeOf(error)) || /^(file_budget|remote_budget)$/.test(codeOf(error));
 /** The site is already sorting a large table for someone else. */
 export const isBusy = (error: unknown): boolean => codeOf(error) === 'sort_busy';
+/** How long a sort waits for its turn, and how often it asks. */
+const turn = 10_000;
+const every = 1000;
+/**
+ * Asks for a sort until the site is free to do it. The large sort in the way is often this page's own: when someone
+ * presses a second heading, the site can take a few seconds to notice that the first sort isn't wanted any more. Any
+ * other quick failure is tried once more. A slow one is not, because it would only be as slow again.
+ */
+export const askInTurn =
+  (ask: Ask, signal: AbortSignal): Ask =>
+  async (request) => {
+    const start = Date.now();
+    for (let tries = 1; ; tries++)
+      try {
+        return await ask(request);
+      } catch (error) {
+        const waited = Date.now() - start;
+        const again = isBusy(error)
+          ? waited < turn
+          : tries === 1 && waited < turn / 2 && !isTooLarge(error) && !isRefused(error);
+        if (signal.aborted || !again) throw error;
+        await new Promise((done) => setTimeout(done, every));
+        if (signal.aborted) throw error;
+      }
+  };
 /** The reader turned the question down, so it looked at nothing and asking again will not help. */
 export const isRefused = (error: unknown): boolean =>
   /^(refused|native_scope_refused|disclosure_refused|disclosure_withheld|invalid_filter|invalid_parameters|unknown_column)$/.test(
@@ -219,7 +244,7 @@ export type Opened = {
   large: string[];
   /** The date these rows are sorted by, newest first. */
   newest?: RowColumn;
-  /** A date they could be sorted by, if someone is willing to wait for it. */
+  /** A date they could be sorted by, if someone is willing to wait for it. For a search, one that couldn't be used in time. */
   later?: RowColumn;
 };
 
@@ -367,7 +392,7 @@ export async function openNewest(
 }
 
 /** How long a search waits for its matches to be put in order. */
-const search = 6000;
+const search = 8000;
 
 /**
  * The rows that match a search, newest first where they have a date. The first ones found in the file can be years

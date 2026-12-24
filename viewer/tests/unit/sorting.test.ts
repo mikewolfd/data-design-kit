@@ -21,6 +21,7 @@ import {
   writeOrder,
   type Order,
 } from '../../src/lib/screens/sorting';
+import { askInTurn, type Ask } from '../../src/lib/screens/read';
 import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
 
 const column = (name: string, type = '') => ({ name, label: name, type });
@@ -304,4 +305,131 @@ pq.write_table(pa.table({"v": [(i * 5) % 64 for i in range(64)], "note": [os.ura
       assert.ok(refused.telemetry.bytesFetched < 200_000);
     },
   );
+});
+
+test('a search in a file of many row groups finds its newest matches within the limit on requests', async () => {
+  const groups = 120;
+  const size = 3000;
+  await withFile(
+    `
+import sys, os, pyarrow as pa, pyarrow.parquet as pq
+names = [f"Member {i:04d}" for i in range(1000)]
+with pq.ParquetWriter(sys.argv[1], pa.schema([("id", pa.int64()), ("who", pa.string()), ("note", pa.string()), ("day", pa.string())]), write_page_index=True, data_page_size=1024, write_batch_size=256) as out:
+    for g in range(${groups}):
+        ids = range(g * ${size}, (g + 1) * ${size})
+        out.write_table(pa.table({
+            "id": pa.array(ids, pa.int64()),
+            "who": [names[i * 7 % 1000] for i in ids],
+            "note": [os.urandom(20).hex() for _ in ids],
+            "day": [f"{i * 11 % 28 + 1:02d}-{['Jan', 'Mar', 'Dec'][g % 3]}-{1900 + g * 53 % ${groups}}" for i in ids],
+        }), row_group_size=${size})
+`,
+    async (read) => {
+      const day = (id: number) => {
+        const group = Math.floor(id / size);
+        return (
+          (1900 + ((group * 53) % groups)) * 10_000 +
+          [1, 3, 12][group % 3]! * 100 +
+          ((id * 11) % 28)
+        );
+      };
+      const matches = Array.from({ length: groups * size }, (_, id) => id).filter(
+        (id) => (id * 7) % 1000 === 301,
+      );
+      const expected = [...matches].sort((a, b) => day(b) - day(a) || a - b).slice(0, 100);
+      const out = await read({
+        limit: 100,
+        filters: [{ column: 'who', op: 'eq', value: 'Member 0301' }],
+        sort: [{ column: 'day', direction: 'desc', as: 'date' }],
+      });
+      assert.equal(out.reason, undefined);
+      assert.deepEqual(
+        out.rows.map((row) => row.id),
+        expected.map(n),
+      );
+      assert.equal(out.totalMatched, matches.length);
+      /* Every row group has a match. The limit used to be 256 requests, and this search needed more. */
+      assert.equal(out.telemetry.rowGroupsScanned, groups);
+      assert.ok(out.telemetry.rangeRequests < 400, `${out.telemetry.rangeRequests} requests`);
+    },
+  );
+});
+
+test('a large sort that was given up doesn’t keep the next one waiting', async (t) => {
+  await withFile(
+    `
+import sys, pyarrow as pa, pyarrow.parquet as pq
+pq.write_table(pa.table({"v": pa.array(range(150000), pa.int64())}), sys.argv[1], row_group_size=10000)
+`,
+    async (read) => {
+      const sort = [{ column: 'v', direction: 'desc' as const }];
+      const real = globalThis.fetch;
+      let stall = true;
+      let asked = 0;
+      t.mock.method(globalThis, 'fetch', (...call: Parameters<typeof fetch>) => {
+        if (!stall || ++asked < 4) return real(...call);
+        return new Promise<Response>((_, reject) =>
+          call[1]?.signal?.addEventListener('abort', () => reject(new Error('stopped'))),
+        );
+      });
+      /* This one stops answering after its first few requests, as a read does when its visitor has left. */
+      const left = new AbortController();
+      const first = read({ limit: 5, sort, signal: left.signal });
+      while (asked < 4) await new Promise((done) => setTimeout(done, 5));
+      stall = false;
+      await assert.rejects(read({ limit: 5, sort }), { code: 'sort_busy' });
+      const now = Date.now;
+      const clock = t.mock.method(Date, 'now', () => now() + 5000);
+      assert.equal((await read({ limit: 5, sort })).rows.length, 5);
+      clock.mock.restore();
+      /* Where the reader is told that the visitor left, the next sort can start at once. */
+      stall = true;
+      asked = 0;
+      left.abort();
+      await first;
+      const leaving = new AbortController();
+      const second = read({ limit: 5, sort, signal: leaving.signal });
+      while (asked < 4) await new Promise((done) => setTimeout(done, 5));
+      stall = false;
+      leaving.abort();
+      assert.equal((await second).outcome, 'interrupted');
+      assert.equal((await read({ limit: 5, sort })).rows.length, 5);
+    },
+  );
+});
+
+test('a page waits its turn to sort, and tries any other quick failure once more', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const { signal } = new AbortController();
+  const answers = (codes: string[]) => {
+    let asked = 0;
+    const ask = async () => {
+      const code = codes[asked++];
+      if (code) throw Object.assign(new Error(code), { code });
+      return { status: 'ok' } as Awaited<ReturnType<Ask>>;
+    };
+    return { ask, asked: () => asked };
+  };
+  const run = async (codes: string[], stop = signal) => {
+    const { ask, asked } = answers(codes);
+    let end: unknown;
+    void askInTurn(
+      ask,
+      stop,
+    )({} as Parameters<Ask>[0]).then(
+      () => (end = 'ok'),
+      (error) => (end = error.code),
+    );
+    for (let i = 0; i < 30 && !end; i++) {
+      await new Promise((done) => setImmediate(done));
+      t.mock.timers.tick(1000);
+    }
+    return [end, asked()];
+  };
+  assert.deepEqual(await run(['sort_busy', 'sort_busy', 'sort_busy']), ['ok', 4]);
+  assert.deepEqual(await run(Array(40).fill('sort_busy')), ['sort_busy', 11]);
+  assert.deepEqual(await run(['request_failed']), ['ok', 2]);
+  assert.deepEqual(await run(['request_failed', 'request_failed']), ['request_failed', 2]);
+  assert.deepEqual(await run(['remote_budget']), ['remote_budget', 1]);
+  assert.deepEqual(await run(['sort_busy'], AbortSignal.abort()), ['sort_busy', 1]);
 });
