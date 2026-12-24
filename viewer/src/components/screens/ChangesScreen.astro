@@ -60,8 +60,8 @@ const unknown = ['Which rows changed. This page doesn’t compare the rows thems
     {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
     {choices.length > 1 && <form action="/changes" class="versions" style="margin-top:24px">
       {Object.entries(view.place).map(([key, value]) => <input type="hidden" name={key} value={value} />)}
-      <label>Compare it with<select class="pick" name="against">{choices.map((choice) => <option value={choice.id} selected={choice.id === chosen}>{choice.label}</option>)}</select></label>
-      <button class="link strong" type="submit">Compare</button>
+      <label>Compare this version with<select class="pick" name="against">{choices.map((choice) => <option value={choice.id} selected={choice.id === chosen}>{choice.label}</option>)}</select></label>
+      <button class="main second" type="submit" style="justify-self:start">Compare</button>
     </form>}
   </section>
   {keep && moved > 0 && <section class="wrap picture" aria-label="Every change">
@@ -76,7 +76,7 @@ const unknown = ['Which rows changed. This page doesn’t compare the rows thems
   </section>}
   {facts && facts.length > 0 && <section class="wrap picture" aria-label="What was recorded about each">
     <div class="scroll" tabindex="0" role="region" aria-label="The two versions side by side"><table class="table">
-      <thead><tr><th scope="col">Recorded</th><th scope="col">{before}</th><th scope="col">{now}</th></tr></thead>
+      <thead><tr><th scope="col">Recorded</th><th scope="col" style="white-space:nowrap">{before}</th><th scope="col">{now}</th></tr></thead>
       <tbody>{facts.map((fact) => <tr><td><b>{fact.name}</b></td><td>{fact.before || <span class="quiet">Not stated</span>}</td><td>{fact.now || <span class="quiet">Not stated</span>}</td></tr>)}</tbody>
     </table></div>
   </section>}

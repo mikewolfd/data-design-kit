@@ -1,9 +1,10 @@
 ---
 /* Works before any script arrives, and without one. */
 interface Props { example?: string; start?: string; button?: string }
-const { button = 'Find data' } = Astro.props;
+import { opening } from '../../../style-guide/src/data/brand';
+const { button = 'Find data', example = opening.example } = Astro.props;
 ---
 <form role="search" action="/find" class="find-form">
-  <label class="field"><span class="sr">Find data</span><input id="find" name="q" type="search" value={Astro.props.start} placeholder={Astro.props.example} autocomplete="off" /></label>
+  <label class="field"><span class="sr">Find data</span><input id="find" name="q" type="search" value={Astro.props.start} placeholder={example} autocomplete="off" /></label>
   <button type="submit" class="main">{button}</button>
 </form>

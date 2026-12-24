@@ -8,6 +8,17 @@
 .find-form .field {
   flex: 1 1 16rem;
 }
+@media (max-width: 600px) {
+  .searching .find-form {
+    gap: 12px;
+  }
+  .searching .find-form .field {
+    flex-basis: 9rem;
+  }
+  .searching .find-form .main {
+    padding-inline: 18px;
+  }
+}
 .find-form input {
   font-size: var(--size-lead);
 }
@@ -49,6 +60,10 @@ h1.name {
 }
 .rows .num .cut {
   display: block;
+}
+/* A short number is one thing, however narrow the page. */
+.table.rows td.num.brief {
+  white-space: nowrap;
 }
 .rows .named-cell {
   padding: 8px 0;
@@ -393,6 +408,9 @@ h4.lesser {
   max-width: min(45vw, 340px);
   background: var(--ground);
   border-right: var(--line-divide);
+}
+.side-box .chosen tr[aria-current] td:first-child {
+  background: var(--picked);
 }
 .side-box .chosen th:nth-child(2),
 .side-box .chosen td:nth-child(2) {

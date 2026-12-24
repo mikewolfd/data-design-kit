@@ -75,7 +75,7 @@ for (const press of ['click', 'Enter'] as const)
     await page.goto('/dataset?catalog=congress&dataset=witnesses');
     const part = page.locator('astro-island[opts*="ColumnFinder"]');
     const columns = part.locator('ul.rules > li');
-    const more = part.getByRole('button', { name: /^Show \d+ more$/ });
+    const more = part.getByRole('button', { name: /^Show the other \d+$/ });
     await expect(columns).toHaveCount(8);
     if (press === 'click') await more.click();
     else await more.press('Enter');

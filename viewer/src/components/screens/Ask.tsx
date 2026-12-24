@@ -952,6 +952,10 @@ export function Ask({
             <Copy text={draft ?? sql} label="Copy the SQL" />
           </div>
         )}
+        {/* The answer is announced above. This repeats its error where the SQL is being fixed. */}
+        {draft !== undefined && answer.state === 'failed' && answer.known && answer.says && (
+          <p style={{ marginTop: 12 }}>It did not run: {answer.says}</p>
+        )}
       </section>
     </>
   );

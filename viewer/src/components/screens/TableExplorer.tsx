@@ -811,7 +811,8 @@ export function TableExplorer({
                 Look through the whole table
               </button>
             )}
-            {(filtered || whole) && (
+            {/* With nothing found, the same button is the main one below. */}
+            {(filtered || whole) && found.length > 0 && (
               <button type="button" className="link strong" onClick={clear}>
                 Clear filters
               </button>

@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Looked, type Look } from '../../../style-guide/src/components/Looked';
 import { foldLinking } from '../../lib/linking';
 import { marked, named, search, words, type Match } from '../../../style-guide/src/data/search';
+import { opening } from '../../../style-guide/src/data/brand';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
-import { count } from '../../lib/screens/names';
+import { count, namedForComputers } from '../../lib/screens/names';
 import { visit } from '../../lib/screens/place';
 import { searchTitle } from '../../lib/screens/titles';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
@@ -34,6 +35,13 @@ function sharedStart(title: string, others: string[]): number {
   return longest >= 60 ? longest : 0;
 }
 
+/** Words a question is built from. On their own they say nothing about data. */
+const askingWords = new Set(
+  'about all any are as at be been between can did do does each from had has have how i is it its many me much my show than that their there these this those was were what when where which who why will with'.split(
+    ' ',
+  ),
+);
+
 function Found({ match, query, others }: { match: Match; query: string; others: string[] }) {
   const entry = match.entry as Entry;
   const made = madeBy(entry);
@@ -46,11 +54,14 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
   ) : (
     <Marked text={entry.title} query={query} />
   );
+  /* Two tables can share a title, and then only the publisher tells them apart. */
+  const twin = others.filter((title) => title === entry.title).length > 1;
   return (
     <li className="answer">
       <div>
         <h2 className={entry.title.length > 160 ? 'title very' : 'title'}>
           <a href={datasetHref(entry.id)}>{title}</a>
+          {twin && <span className="same"> from {entry.publisher}</span>}
         </h2>
         <p style={{ marginTop: 6 }}>
           {entry.row?.toLowerCase().includes(entry.title.slice(0, 40).toLowerCase()) &&
@@ -215,7 +226,10 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
     [...list]
       .sort(
         (a, b) =>
-          Number(b.rows) - Number(a.rows) || b.joins - a.joins || a.title.localeCompare(b.title),
+          Number(b.rows) - Number(a.rows) ||
+          Number(namedForComputers(a)) - Number(namedForComputers(b)) ||
+          b.joins - a.joins ||
+          a.title.localeCompare(b.title),
       )
       .map((entry) => ({ entry, score: 0 }));
   const everything = query ? search(entries, query) : inOrder(entries);
@@ -246,12 +260,14 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
   const missing = asked.filter((shelf) => found[shelf.id] === 'failed');
   const names = missing.map((shelf) => shelf.title).join(' and ');
   const total = answers.reduce((sum, answer) => sum + answer.entries.length, 0);
-  const near =
+  const tried =
     matches.length || looking || missing.length || !query
       ? []
       : words(query)
-          .map((word) => ({ word, n: search(entries, word).length }))
-          .filter((item) => item.n > 0);
+          .filter((word) => !askingWords.has(word))
+          .map((word) => ({ word, n: search(entries, word).length }));
+  const near = tried.filter((item) => item.n > 0);
+  const nowhere = tried.filter((item) => item.n === 0).map((item) => `“${item.word}”`);
   const whose = only ? shelves.find((shelf) => shelf.id === only)?.title : undefined;
   useTitle(searchTitle(query, whose));
   const from = whose ? ` from ${whose}` : '';
@@ -289,6 +305,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
             name="q"
             type="search"
             defaultValue={query}
+            placeholder={opening.example}
             autoComplete="off"
           />
         </label>
@@ -317,7 +334,10 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
           ))}
         </div>
       )}
-      <Looked looks={looks} brief={shelves.length > 1} />
+      {/* With nothing typed, nothing was searched for, so only a catalog that is late or silent is news. */}
+      {(query || looks.some((look) => look.state !== 'done')) && (
+        <Looked looks={looks} brief={shelves.length > 1} />
+      )}
       <div role="status" style={{ marginTop: 24 }}>
         <h1 className="long">
           {looking && !matches.length ? (
@@ -384,7 +404,11 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
           <p>
             We checked the title, stored name, description and column names of{' '}
-            {total === 1 ? 'the one dataset' : `all ${total} datasets`}.{' '}
+            {total === 1 ? 'the one dataset' : `all ${total} datasets`}
+            {inRows('failed') ? ', but the search inside their rows did not finish' : ''}.{' '}
+            {near.length > 0 &&
+              nowhere.length > 0 &&
+              `None of them mentions ${nowhere.join(' or ')}. `}
             {near.length > 0
               ? 'Fewer words find more:'
               : 'Try a broader word, or start from something the data would mention.'}

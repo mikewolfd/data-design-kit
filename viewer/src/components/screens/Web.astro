@@ -15,6 +15,9 @@ const loose = !atlas.builtFrom.has(id);
 const lists = loose ? atlas.groupInputs : atlas.builtFrom;
 const sources = (lists.get(id) ?? []).filter((source) => atlas.entries.has(source)).map((source) => ({ source: find(source), others: [...lists].filter(([other, from]) => other !== id && from.includes(source)).length }));
 const byTitle = (keys: string[]) => keys.map(find).sort((a, b) => a.title.localeCompare(b.title));
+/* Two lists can hold the same kind of thing, so a heading that repeats says which columns it goes by. */
+const thingIn = (hub: string, columns: string[]) => atlas.joins.find((item) => item.to === hub && item.toColumns.join() === columns.join())?.thing ?? thingOf(columns, columns, find(hub).title);
+const repeats = (thing: string) => list.filter((branch) => thingIn(branch.hub, branch.hubColumns) === thing).length > 1;
 const from = (other: Entry) => { const says = besideName(here, other); return says && `, ${says}`; };
 /* A shared match rate is only shown when every link in the group was measured the same way. */
 const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.filter((join) => join.to === hub && join.toColumns.join() === columns.join() && (join.from === id || hub === id)).map((join) => join.measured))];
@@ -30,13 +33,12 @@ const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.fil
     {list.map((branch) => {
       const hub = find(branch.hub);
       const mine = branch.hub === id;
-      const join = atlas.joins.find((item) => item.to === branch.hub && item.toColumns.join() === branch.hubColumns.join());
-      const thing = join?.thing ?? thingOf(branch.hubColumns, branch.hubColumns, hub.title);
+      const thing = thingIn(branch.hub, branch.hubColumns);
       const others = byTitle(branch.others);
       const rates = measured(branch.hub, branch.hubColumns);
       return (
         <li>
-          <h3>Same {thing}</h3>
+          <h3>Same {thing}{repeats(thing) && <span class="quiet">, by {branch.hubColumns.map((column) => columnWords(column).replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase())).join(', ')}</span>}</h3>
           <p class="web-hub">
             {mine
               ? <>This dataset is the main list. {count(others.length, 'other dataset')} {others.length === 1 ? 'points' : 'point'} to it.</>

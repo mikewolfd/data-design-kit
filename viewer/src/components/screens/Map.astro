@@ -21,7 +21,7 @@ const nearItems: MapEntry[] = [
 ];
 const farItems: MapEntry[] = [
   ...far.map((item) => ({ title: find(item.id).title, says: [from(item.id), `through ${find(near[item.through]!.id).title}`].filter(Boolean).join(', '), href: datasetHref(item.id), from: item.through })),
-  ...(farMore ? [{ title: `${farMore} more`, more: true, from: farMoreFrom }] : []),
+  ...(farMore ? [{ title: `${farMore} more`, more: true, href: screenHref('connections', placeOf(id)), from: farMoreFrom }] : []),
 ];
 const { columns, lines, rows } = drawMap([
   { kind: 'from', head: loose ? 'Its group’s sources' : 'Built from', items: sources },

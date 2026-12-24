@@ -13,7 +13,7 @@ export const opening = {
   /** Used in place of `lead` when the publishers are named right below it. */
   leadNamed:
     'Every table from these publishers is here. Filter the rows, ask a question, and follow a table into the ones it connects to.',
-  example: 'A table, a subject or a column',
+  example: 'Table, subject or column',
 };
 /** What the Explore with AI button does, in the words beside it. */
 export const aiNote = 'Copies a prompt so your own AI assistant can open these tables too';

@@ -107,7 +107,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
   <section class="wrap section last" id="use">
     <div class="head"><h2>Use this data</h2></div>
     {(view.read || file || view.downloads.length > 1 || asks || view.original) && <ul class="rules begin use-list">
-      {view.read && <li><div><b>Browse and filter the rows</b><br /><span class="quiet">{view.opens ? 'Download only the rows you need' : 'Download the rows you open as a spreadsheet'}</span></div><a class="link strong" href={table}>Browse the rows</a></li>}
+      {view.read && !none && <li><div><b>Browse and filter the rows</b><br /><span class="quiet">{view.opens ? 'Download only the rows you need' : 'Download the rows you open as a spreadsheet'}</span></div><a class="link strong" href={table}>Browse the rows</a></li>}
       {view.opens && !none && <li><div><b>Download a spreadsheet</b><br /><span class="quiet">A CSV file for Excel, Google Sheets or Numbers</span></div><TableSheet client:visible read={view.read!} name={place.dataset!} total={view.rows} file={wholeFile(view)} /></li>}
       {file && <li><div><b>Download everything</b><br /><span class="quiet">{file.says}</span></div><a class="link strong" href={file.url}>Download</a></li>}
       {view.downloads.length > 1 && <li><div><b>Download everything</b><br /><span class="quiet">It comes in {view.downloads.length} files</span></div><details class="more cite"><summary>Show the files</summary><ul>{view.downloads.map((item, at) => <li><a href={item.url}>File {at + 1}</a>, <span class="quiet">{item.says}</span></li>)}</ul></details></li>}
