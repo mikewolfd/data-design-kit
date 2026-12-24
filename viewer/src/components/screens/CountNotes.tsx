@@ -1,5 +1,4 @@
-import { countParts, type Counted } from '../../lib/screens/counts';
-import { firstSentence } from '../../lib/screens/names';
+import { countParts, rowWords, type Counted } from '../../lib/screens/counts';
 
 /** What one count counts, beside its label. */
 export function CountNote({ name, says }: { name: string; says: string }) {
@@ -21,9 +20,7 @@ export function CountNote({ name, says }: { name: string; says: string }) {
 export function CountNotes({ tables, most = 4 }: { tables: Counted[]; most?: number }) {
   const several = tables.length > 1;
   const lines = tables.flatMap(({ title, row, counts }) => [
-    ...(row
-      ? [{ key: `${title}|`, label: `One row of ${title}`, says: firstSentence(row) || row }]
-      : []),
+    ...(row ? [{ key: `${title}|`, label: `One row of ${title}`, says: rowWords(row) }] : []),
     ...counts.map(({ name, label, says }) => ({
       key: `${title}|${name}`,
       name,

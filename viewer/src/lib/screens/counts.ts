@@ -100,9 +100,13 @@ export function countedIn(
   });
 }
 
+/** What one row is. A second sentence often says how many real things it can stand for, so a short text stays whole. */
+export const rowWords = (row: string): string =>
+  row.length <= longest ? row : firstSentence(row) || row;
+
 /** The same as lines of plain text, for assistants. */
 export const countedText = (tables: Counted[]): string[] =>
   tables.flatMap(({ title, row, counts }) => [
-    ...(row ? [`One row of ${title}: ${firstSentence(row) || row}`] : []),
+    ...(row ? [`One row of ${title}: ${rowWords(row)}`] : []),
     ...counts.map((count) => `${count.name} in ${title}: ${countWords(count)}`),
   ]);
