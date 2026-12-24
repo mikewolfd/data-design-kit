@@ -2071,6 +2071,17 @@
       "evidence": "Three readers that fail in different ways."
     },
     {
+      "id": "CASE-CATALOG-016-NAN",
+      "profile": "catalog.jobs",
+      "status": "verified",
+      "expectedDecision": "error",
+      "expectedDiagnostic": "CATALOG-RUN-NAN",
+      "tests": [
+        "tests/test_contract_run.py::test_nan_stops_the_run"
+      ],
+      "evidence": "One reader that writes NaN, and one real DocSpec run whose SQL computes it."
+    },
+    {
       "id": "CASE-CATALOG-016-CYCLE",
       "profile": "catalog.jobs",
       "status": "verified",

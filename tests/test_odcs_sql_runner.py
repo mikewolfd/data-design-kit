@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from decimal import Decimal
 import importlib.util
 import json
 import os
@@ -17,6 +18,7 @@ import pytest
 
 from ddk import odcs_sql_runner
 from ddk.catalog import build_catalog
+from ddk.documents import CodedError
 from ddk.odcs_sql_runner import (
     DEFAULT_SQL_RUNNER_RESOURCES,
     _duckdb_cli_run_tagged_batch,
@@ -678,6 +680,142 @@ def test_a_standard_table_rule_is_followed_or_reported(tmp_path: Path, rule: dic
     report = evaluate_parquet_quality(tmp_path / "t.parquet", contract)
     assert report["unmapped_count"] == (passes is None), report
     assert (report["decision"] == "passed") is bool(passes), report
+
+
+def _quality_engines() -> list[str]:
+    """Every engine here, because each has its own way to compare numbers and names."""
+    engines = [_require_duckdb_python()]
+    return engines + ["docspec"] * bool(os.environ.get("DDK_DOCSPEC_BINARY") or os.environ.get("DDK_DOCSPEC_BIN"))
+
+
+def _statuses(path: Path, column: dict, engine: str, rows: pa.Array) -> dict[str, str]:
+    """What became of each rule of one column. A rule that DDK can't check is `unmapped`."""
+    pq.write_table(pa.table({column["name"]: rows}), path / "t.parquet")
+    [found] = evaluate_parquet_quality(path / "t.parquet", {"name": "t", "properties": [column]}, engine=engine)["datasets"]
+    return {**{item["id"]: item["status"] for item in found["results"]}, **{item["id"]: "unmapped" for item in found["unmapped"]}}
+
+
+INTEGERS = pa.array([1, 2, 2, 50, None], pa.int64())
+TEXTS = pa.array(["a", "b", "None", None, "1"])
+CENTS = pa.array([Decimal("8.62"), Decimal("17.19")], pa.decimal128(12, 2))
+DAYS = pa.array([date(1999, 1, 1), date(2020, 1, 1)])
+ORDERS = pa.array([{"id": 4, "code": "a"}, {"id": None, "code": "b"}, None])
+
+
+@pytest.mark.parametrize(("rows", "logical", "rule", "status"), [
+    # validValues and a pattern must both hold: only "a" is in the list and matches.
+    (TEXTS, "string", {"metric": "invalidValues", "mustBe": 3, "arguments": {"validValues": ["a", "None"], "pattern": "^[ab]$"}}, "passed"),
+    (TEXTS, "string", {"metric": "invalidValues", "mustBe": 0, "arguments": {"validValues": ["a", "b", "None", "1"], "pattern": "^[ab]$"}}, "failed"),
+    # null in a list is not the text "None", and a value of another type matches nothing.
+    (TEXTS, "string", {"metric": "invalidValues", "mustBe": 1, "arguments": {"validValues": ["a", "b", "1", None]}}, "passed"),
+    (TEXTS, "string", {"metric": "missingValues", "mustBe": 2, "arguments": {"missingValues": [None, 1]}}, "passed"),
+    (INTEGERS, "integer", {"metric": "invalidValues", "mustBe": 0, "arguments": {"validValues": [1, 2, 50, None]}}, "passed"),
+    (INTEGERS, "integer", {"metric": "missingValues", "mustBe": 1, "arguments": {"missingValues": [None, "", "N/A", 1.5]}}, "passed"),
+    (INTEGERS, None, {"metric": "missingValues", "mustBe": 0, "arguments": {"missingValues": ["N/A"]}}, "passed"),
+    (INTEGERS, "integer", {"metric": "invalidValues", "mustBe": 0, "arguments": {"validValues": ["N/A"]}}, "failed"),
+    (DAYS, "date", {"metric": "missingValues", "mustBe": 0, "arguments": {"missingValues": [None, "N/A"]}}, "passed"),
+    # Decimals, large whole numbers and 32-bit floats are compared as what they are.
+    (CENTS, "number", {"metric": "invalidValues", "mustBe": 0, "arguments": {"validValues": [8.62, 17.19]}}, "passed"),
+    (CENTS, "number", {"metric": "missingValues", "mustBe": 1, "arguments": {"missingValues": [8.62]}}, "passed"),
+    (pa.array([2**53 + 1]), "integer", {"metric": "invalidValues", "mustBe": 1, "arguments": {"validValues": [2**53, 1.5]}}, "passed"),
+    (pa.array([0.1], pa.float32()), "number", {"metric": "invalidValues", "mustBe": 0, "arguments": {"validValues": [0.1]}}, "passed"),
+    # Without a metric, every comparison is about each value.
+    (INTEGERS, "integer", {"mustBeGreaterThan": 0, "mustNotBe": 50}, "failed"),
+    (INTEGERS, "integer", {"mustBeGreaterThan": 0, "mustNotBeBetween": [3, 60]}, "failed"),
+    (INTEGERS, "integer", {"mustBeGreaterThan": 0, "mustNotBeBetween": [51, 60]}, "passed"),
+    (INTEGERS, "integer", {"mustBeLessThan": 100, "mustBe": 2}, "unmapped"),
+    (INTEGERS, "integer", {"mustBeLessThan": 100, "unit": "percent"}, "unmapped"),
+    (TEXTS, "string", {"mustBeLessThan": 100}, "unmapped"),
+    (TEXTS, "string", {"rule": "validValues", "validValues": ["a"], "mustBeLessThan": 4}, "passed"),
+    (TEXTS, "string", {"rule": "validValues", "validValues": ["a"], "mustBeLessThan": 3}, "failed"),
+    (INTEGERS, "integer", {"type": "custom", "engine": "soda", "implementation": "x", "mustBeLessThan": 100}, "unmapped"),
+    # The answer of a query is a number of any kind, or true or false.
+    (INTEGERS, "integer", {"type": "sql", "query": "SELECT COUNT(*) FROM {object}; -- all; of them", "mustBe": 5}, "passed"),
+    (INTEGERS, "integer", {"type": "sql", "query": "SELECT COUNT(*) FROM {object}; /* all */ ;", "mustBeLessThan": 5}, "failed"),
+    (TEXTS, "string", {"type": "sql", "query": "SELECT COUNT(*) FROM {object} WHERE {property} <> '; -- a'", "mustBe": 4}, "passed"),
+    (INTEGERS, "integer", {"type": "sql", "query": "SELECT COUNT(*) = 5 FROM {object}", "mustBe": True}, "passed"),
+    (INTEGERS, "integer", {"type": "sql", "query": "SELECT COUNT(*) = 5 FROM {object}", "mustBe": False}, "failed"),
+    (INTEGERS, "integer", {"type": "sql", "query": "SELECT COUNT(*) FROM {object}", "mustBe": True}, "failed"),
+    (INTEGERS, "integer", {"type": "sql", "query": "SELECT 2.0e0 FROM {object} LIMIT 1", "mustBe": 2}, "passed"),
+    (CENTS, "number", {"type": "sql", "query": "SELECT CAST(COUNT(*) AS DECIMAL(12,2)) FROM {object}", "mustBe": 2}, "passed"),
+    (CENTS, "number", {"type": "sql", "query": "SELECT MIN({property}) FROM {object}", "mustBe": 8.62}, "passed"),
+    (CENTS, "number", {"type": "sql", "query": "SELECT MIN({property}) FROM {object}", "mustBe": 8}, "failed"),
+    (CENTS, "number", {"type": "sql", "query": "SELECT CAST('NaN' AS DOUBLE)", "mustBeGreaterThan": 8}, "failed"),
+    (CENTS, "number", {"type": "sql", "mustBe": 0}, "unmapped"),
+    # Python's own decimals stop at 28 digits, and a column's do not.
+    (CENTS, "number", {"mustBeLessThan": 1e30}, "passed"),
+    (pa.array([Decimal("9" * 30)], pa.decimal128(38, 0)), "number",
+     {"type": "sql", "query": "SELECT MAX({property}) FROM {object}", "mustBe": 0}, "failed"),
+])
+def test_a_rule_compares_what_it_says(tmp_path: Path, rows: pa.Array, logical: str | None, rule: dict, status: str):
+    column = {"name": "n", **({"logicalType": logical} if logical else {}), "quality": [{"id": "rule", **rule}]}
+    for engine in _quality_engines():
+        assert _statuses(tmp_path, column, engine, rows) == {"rule": status}, engine
+
+
+@pytest.mark.parametrize(("rows", "column", "expected"), [
+    (INTEGERS, {"logicalType": "integer", "logicalTypeOptions": {"minimum": 2, "exclusiveMinimum": 0}},
+     {"n:minimum": "failed", "n:exclusiveMinimum": "passed"}),
+    (INTEGERS, {"logicalType": "integer", "logicalTypeOptions": {"maximum": 10, "exclusiveMaximum": 100}},
+     {"n:maximum": "failed", "n:exclusiveMaximum": "passed"}),
+    (INTEGERS, {"logicalType": "integer", "logicalTypeOptions": {"minimum": 1, "exclusiveMinimum": True}}, {"n:exclusiveMinimum": "failed"}),
+    (INTEGERS, {"logicalType": "integer", "logicalTypeOptions": {"multipleOf": 2}}, {"n:multipleOf": "failed"}),
+    (CENTS, {"logicalType": "number", "logicalTypeOptions": {"multipleOf": 0.01, "maximum": 17.19}},
+     {"n:maximum": "passed", "n:multipleOf": "passed"}),
+    (pa.array([0.3]), {"logicalType": "number", "logicalTypeOptions": {"multipleOf": 0.1}}, {"n:multipleOf": "unmapped"}),
+    (DAYS, {"logicalType": "date", "logicalTypeOptions": {"minimum": "2010-01-01", "exclusiveMaximum": "2020-01-02"}},
+     {"n:minimum": "failed", "n:exclusiveMaximum": "passed"}),
+    (DAYS, {"logicalType": "date", "logicalTypeOptions": {"minimum": "soon"}}, {"n:minimum": "unmapped"}),
+    (pa.array([datetime(2020, 1, 1)], pa.timestamp("us", "UTC")),
+     {"logicalType": "timestamp", "logicalTypeOptions": {"minimum": "2020-01-01T02:00:00+02:00", "maximum": "2019-12-31T00:00:00Z"}},
+     {"n:minimum": "passed", "n:maximum": "failed"}),
+    (TEXTS, {"logicalType": "string", "logicalTypeOptions": {"format": "email", "maxLength": Decimal("1.0")}}, {"n:maxLength": "failed"}),
+    (INTEGERS, {"logicalType": "integer", "enum": [{"value": 1}, {"value": 2}, {"value": 50}, {"value": None}]}, {"n:enum": "passed"}),
+    # A column is required even when a rule of its own allows some blanks.
+    (INTEGERS, {"required": True, "quality": [{"id": "few", "metric": "nullValues", "mustBeLessThan": 3}]},
+     {"n:required": "failed", "few": "passed"}),
+    (INTEGERS, {"required": True, "quality": [{"id": "none", "metric": "nullValues", "mustBe": 0}]}, {"none": "failed"}),
+    # A rule can't take the place of the key by its name.
+    (INTEGERS, {"primaryKey": True, "quality": [{"id": "n:unique", "metric": "nullValues", "mustBe": 1}]},
+     {"n:unique": "passed", "primary_key:unique": "failed"}),
+    # DuckDB takes column names that differ only in case for one.
+    (INTEGERS, {"quality": [{"id": "Rule", "metric": "nullValues"},
+                            {"id": "rule", "metric": "invalidValues", "arguments": {"validValues": [1, 2, 50]}}]},
+     {"Rule": "failed", "rule": "passed"}),
+    # A field is missing only where its object is there.
+    (ORDERS, {"logicalType": "object", "logicalTypeOptions": {"minProperties": 1}, "properties": [
+        {"name": "id", "logicalType": "integer", "required": True, "logicalTypeOptions": {"minimum": 5}},
+        {"name": "code", "logicalType": "string", "required": True, "unique": True}]},
+     {"n:minProperties": "unmapped", "n.id:required": "failed", "n.id:minimum": "failed", "n.code:required": "passed", "n.code:unique": "passed"}),
+    (pa.array([["a"]]), {"logicalType": "array", "items": {"logicalType": "string", "enum": ["b"]}}, {"n:items": "unmapped"}),
+    (TEXTS, {"logicalType": "string", "logicalTypeOptions": {"pattern": 5, "uniqueItems": "yes"}},
+     {"n:pattern": "unmapped", "n:uniqueItems": "unmapped"}),
+])
+def test_a_declared_limit_is_checked_or_reported(tmp_path: Path, rows: pa.Array, column: dict, expected: dict):
+    for engine in _quality_engines():
+        assert _statuses(tmp_path, {"name": "n", **column}, engine, rows) == expected, engine
+
+
+def test_nan_is_never_read_as_the_number_beside_it(tmp_path: Path):
+    """A Parquet file's highest value leaves NaN out. DuckDB must still see it, and DocSpec can't, so DDK refuses."""
+    column = {"name": "n", "logicalType": "number", "logicalTypeOptions": {"maximum": 1},
+              "quality": [{"id": "above", "type": "sql", "query": "SELECT COUNT(*) FROM {object} WHERE {property} > 1", "mustBe": 0}]}
+    rows = pa.array([float("nan"), 0.3])
+    assert _statuses(tmp_path, column, _require_duckdb_python(), rows) == {"n:maximum": "failed", "above": "failed"}
+    if "docspec" in _quality_engines():
+        with pytest.raises(CodedError, match="NaN") as caught:
+            _statuses(tmp_path, column, "docspec", rows)
+        assert caught.value.code == "QUALITY-FILES-INVALID"
+
+
+def test_column_names_that_differ_only_in_case_need_docspec(tmp_path: Path):
+    pq.write_table(pa.table({"Name": [1], "name": pa.array([None], pa.int64())}), tmp_path / "t.parquet")
+    contract = {"name": "t", "properties": [{"name": "name", "required": True}]}
+    with pytest.raises(CodedError, match="differ only in case") as caught:
+        evaluate_parquet_quality(tmp_path / "t.parquet", contract, engine=_require_duckdb_python())
+    assert caught.value.code == "QUALITY-FILES-INVALID"
+    if "docspec" in _quality_engines():
+        assert evaluate_parquet_quality(tmp_path / "t.parquet", contract, engine="docspec")["decision"] == "failed"
 
 
 def test_a_rule_that_lists_rows_reads_the_other_tables_of_the_catalog(tmp_path: Path):

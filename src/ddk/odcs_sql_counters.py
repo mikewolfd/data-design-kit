@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from datetime import date, datetime, time
 from decimal import Decimal
 from hashlib import sha256
 import math
 import re
+from types import NoneType
 from typing import Any, Literal, TYPE_CHECKING
 
 from .catalog_access import CatalogError
@@ -14,6 +16,8 @@ from .column_meaning import column_meaning, declared_years, declares_meaning
 from .documents import CodedError, json_dumps
 
 if TYPE_CHECKING:
+    import pyarrow as pa
+
     from .inventory import Artifact, ProjectInventory
 
 _SUPPORTED_SQL_DIALECTS = frozenset({"datafusion", "duckdb"})
@@ -78,6 +82,82 @@ def format_sql_literal(
     return f"'{text}'"
 
 
+_NUMBER_TEXT = re.compile(r"[+-]?\d+(\.\d+)?")
+_TIMESTAMP_TEXT = re.compile(r"\d{4}-\d\d-\d\d([T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d(:?\d\d)?)?)?")
+_TEXT_TYPES = ("string", "large_string", "string_view")
+_EXACT_TYPES = ("integer", "decimal")
+
+
+def declared_type(prop: Mapping[str, Any]) -> pa.DataType | None:
+    """The Arrow type that a property declares, or None when it declares none that DDK knows."""
+    import pyarrow as pa
+
+    from .docspec_recipe_gate import UnmappedSchemaError, odcs_property_to_pyarrow
+    try:
+        return odcs_property_to_pyarrow(dict(prop), pa)
+    except UnmappedSchemaError:
+        return None
+
+
+def _is_type(dtype: pa.DataType | None, *names: str) -> bool:
+    import pyarrow.types as types
+
+    return dtype is not None and any(getattr(types, f"is_{name}")(dtype) for name in names)
+
+
+def _is_iso(kind: type[date] | type[datetime] | type[time], value: str) -> bool:
+    try:
+        kind.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _number_literal(value: Any, dtype: pa.DataType) -> str | None:
+    """A number of the column's own kind, because DataFusion rounds a decimal that it compares with a float."""
+    if _is_type(dtype, "floating"):
+        text = format_sql_literal(value)
+        fits = value == 0 or 1.2e-38 < abs(value) < 3.4e38
+        return f"CAST({text} AS REAL)" if _is_type(dtype, "float32") and fits else text
+    number = Decimal(str(value))
+    if _is_whole(number) and -(2**63) <= number < 2**63:
+        return str(int(number))
+    _, digits, exponent = number.as_tuple()
+    scale = max(-exponent, 0)
+    precision = max(len(digits) + max(exponent, 0), scale)
+    return f"CAST('{number:f}' AS DECIMAL({precision},{scale}))" if precision <= 38 else None
+
+
+def _typed_literal(value: Any, dtype: pa.DataType | None, logical_type: str | None, dialect: Any) -> str | None:
+    """The value as SQL for a column of this type, or None when the column can't hold such a value."""
+    if value is None or isinstance(value, (Mapping, list)):
+        return None
+    if dtype is None:
+        return format_sql_literal(value, logical_type, dialect=dialect)
+    if _is_type(dtype, "boolean"):
+        return {"true": "TRUE", "false": "FALSE"}.get(str(value).lower())
+    if isinstance(value, bool):
+        return None
+    if _is_type(dtype, *_EXACT_TYPES, "floating"):
+        if isinstance(value, str):
+            if not _NUMBER_TEXT.fullmatch(value):
+                return None
+            value = Decimal(value)
+        return _number_literal(value, dtype)
+    if _is_type(dtype, *_TEXT_TYPES):
+        return format_sql_literal(value if isinstance(value, str) else format_sql_literal(value))
+    if not isinstance(value, str) or _is_type(dtype, "nested"):
+        return None
+    if _is_type(dtype, "date"):
+        return format_sql_literal(value, "date") if len(value) == 10 and _is_iso(date, value) else None
+    if _is_type(dtype, "timestamp"):
+        known = _TIMESTAMP_TEXT.fullmatch(value) and _is_iso(datetime, value)
+        return format_sql_literal(value, "timestamp", dialect=dialect) if known else None
+    if _is_type(dtype, "time") and not _is_iso(time, value):
+        return None
+    return format_sql_literal(value)
+
+
 def _format_table_ref(table_name, table_schema=None):
     """Format an optional schema-qualified SQL table identifier."""
     quoted_name = quote_sql_ident(table_name)
@@ -103,16 +183,26 @@ def _table_ref_variants(table_name, table_schema=None):
     return {f"{sf}.{nf}" for sf in schema_forms for nf in name_forms}
 
 
-def _substitute_template(sql_text, table_ref, column_name=None):
+def _substitute_template(sql_text, table_ref, column=None):
     """Substitute ODCS ${object}/${table} and ${property}/${column} placeholders."""
     rendered = sql_text
     for token in ("${object}", "{object}", "${table}", "{table}"):
         rendered = rendered.replace(token, table_ref)
-    if column_name is not None:
-        quoted_col = quote_sql_ident(column_name)
+    if column is not None:
         for token in ("${property}", "{property}", "${column}", "{column}"):
-            rendered = rendered.replace(token, quoted_col)
-    return rendered.strip().rstrip(";").strip()
+            rendered = rendered.replace(token, column)
+    return _query_text(rendered)
+
+
+_SQL_PARTS = re.compile(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/|.""", re.DOTALL)
+
+
+def _query_text(sql):
+    """The query without the semicolons and comments after it, which would break the SQL around it."""
+    parts = _SQL_PARTS.findall(sql)
+    while parts and (parts[-1].isspace() or parts[-1] == ";" or parts[-1].startswith(("--", "/*"))):
+        parts.pop()
+    return "".join(parts).strip()
 
 
 def _safe_query_suffix(text):
@@ -126,6 +216,11 @@ def _is_int(value):
 
 def _is_number(value):
     return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+
+def _is_whole(value: int | float | Decimal) -> bool:
+    # `%` stops at decimals of more than 28 digits.
+    return value == value.to_integral_value() if isinstance(value, Decimal) else value % 1 == 0
 
 
 _LISTED = re.compile(r"\s*SELECT\s+COUNT\(\*\)\s+FROM\s*\((.*)\)\s*AS\s+wrong_rows\s*", re.IGNORECASE | re.DOTALL)
@@ -177,45 +272,123 @@ def _expected(quality: Mapping[str, Any], value: str) -> str | None:
     return " AND ".join(parts) or f"{value} = 0"
 
 
+def _expected_answer(quality: Mapping[str, Any], value: str, dialect: str) -> str | None:
+    """The same for the answer of a SQL rule, which can be any kind of number, or true or false."""
+    used = [quality[key] for key in (*COMPARE, *BETWEEN) if quality.get(key) is not None]
+    if len(used) == 1 and isinstance(quality.get("mustBe"), bool):
+        return f"CAST({value} AS VARCHAR) = '{str(quality['mustBe']).lower()}'"
+    numbers = [number for given in used for number in (given if isinstance(given, list) else [given])]
+    if dialect == "datafusion" and any(_is_number(number) and not _is_whole(number) for number in numbers):
+        # DataFusion turns the decimal 8.62 into 8.620000000000001. Its text gives the nearest number.
+        value = f"CAST(CAST({value} AS VARCHAR) AS DOUBLE)"
+    # NaN counts as more than every number, so it could pass without being an answer.
+    expected = _expected(quality, value)
+    return expected and f"{expected} AND lower(CAST({value} AS VARCHAR)) <> 'nan'"
+
+
 def _exact_count(quality: Mapping[str, Any]) -> bool:
     """Whether the rule only asks for a whole number of rows, which a plain counter can check."""
     used = [key for key in (*COMPARE, *BETWEEN) if quality.get(key) is not None]
     return quality.get("unit") in (None, "rows") and (not used or used == ["mustBe"] and _is_int(quality["mustBe"]))
 
 
+def counted(value: Any) -> int | float | Decimal | None:
+    """A query's answer as a number, whole when it can be. None when it is not a number."""
+    if isinstance(value, Mapping) and set(value) == {"$number"}:
+        value = Decimal(value["$number"])
+    if not _is_number(value) or not math.isfinite(value):
+        return None
+    return int(value) if _is_whole(value) else value
+
+
 def _is_text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _duplicates(names: list[str], table: str) -> str:
+def _metric(quality: Mapping[str, Any]) -> str | None:
+    """The name of a library rule's metric, empty when it has none. None for every other type of rule."""
+    if (quality.get("type") or "library").strip() != "library":
+        return None
+    return (quality.get("metric") or quality.get("rule") or "").strip()
+
+
+def _means_none(quality: Mapping[str, Any]) -> bool:
+    """Whether the rule allows no wrong row at all, so that a counter must give 0."""
+    return _exact_count(quality) and not quality.get("mustBe")
+
+
+def _listed_rules(owner: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [rule for rule in owner.get("quality") or () if isinstance(rule, Mapping)]
+
+
+def tables_read(schema_obj: Mapping[str, Any]) -> Iterator[str]:
+    """The other tables that the rules of a table and its columns read."""
+    owners = [schema_obj]
+    while owners:
+        owner = owners.pop()
+        for rule in _listed_rules(owner):
+            yield from (row_rule(rule) or {}).get("from", ())
+        owners += owner.get("properties") or ()
+
+
+def _duplicates(columns: list[str], table: str) -> str:
     """Counts the values, or combinations of values, that more than one row has."""
-    columns = ", ".join(quote_sql_ident(name) for name in names)
-    present = " AND ".join(f"{quote_sql_ident(name)} IS NOT NULL" for name in names)
-    return (f"SELECT COUNT(*) FROM (SELECT {columns} FROM {table} "
-            f"WHERE {present} GROUP BY {columns} HAVING COUNT(*) > 1) AS _dup")
+    listed = ", ".join(columns)
+    present = " AND ".join(f"{column} IS NOT NULL" for column in columns)
+    return (f"SELECT COUNT(*) FROM (SELECT {listed} FROM {table} "
+            f"WHERE {present} GROUP BY {listed} HAVING COUNT(*) > 1) AS _dup")
 
 
-def _property_count(metric, args, quality, col, logical_type, name, table, regex_fn, dialect) -> tuple[str, str] | None:
-    """The kind of a library metric on one column, and the SQL that counts it. None for a metric DDK doesn't know."""
-    def listed(values):
-        return ", ".join(format_sql_literal(value, logical_type, dialect=dialect) for value in values)
+# The limits of `logicalTypeOptions` and what a wrong value looks like.
+_SIZES = {
+    "minLength": ("length", "character_length", "<", "have character length >= {}"),
+    "maxLength": ("length", "character_length", ">", "have character length <= {}"),
+    "minItems": ("array_length", "array_length", "<", "contain at least {} item(s)"),
+    "maxItems": ("array_length", "array_length", ">", "contain at most {} item(s)"),
+}
+_BOUNDS = {"minimum": ("<", ">="), "exclusiveMinimum": ("<=", ">"), "maximum": (">", "<="), "exclusiveMaximum": (">=", "<")}
+# A rule without a metric compares each value of the column.
+_VALUE_RULES = {"minimum": "<", "mustBeGreaterOrEqualTo": "<", "exclusiveMinimum": "<=", "mustBeGreaterThan": "<=",
+                "maximum": ">", "mustBeLessOrEqualTo": ">", "exclusiveMaximum": ">=", "mustBeLessThan": ">=", "mustNotBe": "="}
+# Options that describe a type. They are not limits that DDK checks.
+_DESCRIPTIVE = {"format", "timezone", "defaultTimezone", "precision", "scale", "byteLength", "elementType",
+                "distanceMetric", "embeddingModel", "embeddingModelVersion"}
 
-    kind = wrong = None
-    if metric in {"nullValues", "notNull"}:
-        kind, wrong = "not_null", f"{col} IS NULL"
-    elif metric in {"duplicateValues", "unique"}:
-        return "uniqueness", _duplicates([name], table)
-    elif metric == "missingValues" and isinstance(args.get("missingValues"), list) and args["missingValues"]:
-        values = [value for value in args["missingValues"] if value is not None]
-        tests = [f"{col} IS NULL"] * (None in args["missingValues"]) + [f"{col} IN ({listed(values)})"] * bool(values)
-        kind, wrong = "missing", " OR ".join(tests)
-    elif metric == "invalidValues":
-        valid, pattern = (args.get(key, quality.get(key)) for key in ("validValues", "pattern"))
-        tests = [f"{col} NOT IN ({listed(valid)})"] if isinstance(valid, list) and valid else []
-        tests += [f"NOT {regex_fn}({col}, {format_sql_literal(pattern)})"] if isinstance(pattern, str) else []
-        if tests:
-            kind, wrong = "enum" if isinstance(valid, list) and valid else "pattern", f"{col} IS NOT NULL AND ({' OR '.join(tests)})"
-    return (kind, f"SELECT COUNT(*) FROM {table} WHERE {wrong}") if kind else None
+
+def _outside(quality: Mapping[str, Any], column: str, literal: Callable[[Any], str | None]) -> str | None:
+    """What a value that breaks the comparisons looks like. None when there are none, or when DDK can't check one."""
+    if quality.get("mustBe") is not None or quality.get("unit") not in (None, "rows"):
+        return None
+    tests = [(f"{column} {operator} {{}}", [quality[key]])
+             for key, operator in _VALUE_RULES.items() if quality.get(key) is not None]
+    tests += [(form, quality[key]) for key, form in (("mustBeBetween", f"({column} < {{}} OR {column} > {{}})"),
+                                                     ("mustNotBeBetween", f"{column} BETWEEN {{}} AND {{}}"))
+              if quality.get(key) is not None]
+    parts = []
+    for form, values in tests:
+        known = [literal(value) for value in values] if isinstance(values, list) else []
+        if len(known) != form.count("{}") or None in known:
+            return None
+        parts.append(form.format(*known))
+    return " OR ".join(parts) or None
+
+
+def _options(prop: Mapping[str, Any]) -> dict[str, Any]:
+    """The type options that are set. An exclusive bound written as `true` takes its number from the plain one."""
+    found = prop.get("logicalTypeOptions")
+    options = {key: value for key, value in found.items() if value is not None} if isinstance(found, Mapping) else {}
+    for plain, exclusive in (("minimum", "exclusiveMinimum"), ("maximum", "exclusiveMaximum")):
+        if isinstance(options.get(exclusive), bool) and options.pop(exclusive) and plain in options:
+            options[exclusive] = options.pop(plain)
+    return options
+
+
+def _has_rules(prop: Any) -> bool:
+    """Whether a list's items, or anything inside them, have rules of their own."""
+    return isinstance(prop, Mapping) and (
+        any(prop.get(key) for key in ("required", "unique", "primaryKey", "enum", "quality"))
+        or bool(set(_options(prop)) - _DESCRIPTIVE)
+        or any(_has_rules(child) for child in (prop.get("items"), *(prop.get("properties") or ()))))
 
 
 def compile_odcs_quality_counters(
@@ -223,8 +396,9 @@ def compile_odcs_quality_counters(
     table_name: str,
     *,
     query_name: str | None = None,
-    table_schema: str = "outputs",
+    table_schema: str | None = "outputs",
     dialect: Literal["datafusion", "duckdb"] = "datafusion",
+    column_types: Mapping[str, pa.DataType] | None = None,
 ) -> dict[str, Any]:
     """Lower standard ODCS 3.x quality rules on an object/properties into SQL zero-counters.
 
@@ -239,6 +413,9 @@ def compile_odcs_quality_counters(
     By default ``table_schema="outputs"`` targets the exported ``outputs.<table_name>`` relation
     registered by ``docspec`` after Parquet materialization. Pass ``table_schema=None`` only when
     compiling counters against an unqualified standalone or input relation.
+
+    A value in a rule is written in its column's type. ``column_types`` gives the types of a known file.
+    Without it, they are the types that the contract declares.
 
     Returns a dictionary containing:
       - ``table``: target table/view name in the JobSpec
@@ -259,176 +436,170 @@ def compile_odcs_quality_counters(
     quoted_table = _format_table_ref(table_name, table_schema)
     table_slug = _safe_query_suffix(table_name)
     aggregate_query_name = query_name or f"odcs_counters_{table_slug}"
+    all_rows = f"SELECT COUNT(*) FROM {quoted_table}"
 
     rules = []
     scalar_projections = []
     explicit_queries = []
     unmapped = []
-    seen_rule_ids = set()
-    seen_query_names = set()
+    rule_ids, query_names, column_names, unique_columns = set(), {aggregate_query_name}, set(), set()
 
-    def unique_id(candidate):
-        if candidate not in seen_rule_ids:
-            seen_rule_ids.add(candidate)
-            return candidate
-        suffix = 2
-        while f"{candidate}:{suffix}" in seen_rule_ids:
-            suffix += 1
-        final = f"{candidate}:{suffix}"
-        seen_rule_ids.add(final)
-        return final
+    def unused(candidate, taken, separator, fold=str):
+        name, suffix = candidate, 2
+        while fold(name) in taken:
+            name, suffix = f"{candidate}{separator}{suffix}", suffix + 1
+        taken.add(fold(name))
+        return name
 
-    def unique_query_name(candidate):
-        if candidate not in seen_query_names and candidate != aggregate_query_name:
-            seen_query_names.add(candidate)
-            return candidate
-        suffix = 2
-        while f"{candidate}_{suffix}" in seen_query_names or f"{candidate}_{suffix}" == aggregate_query_name:
-            suffix += 1
-        final = f"{candidate}_{suffix}"
-        seen_query_names.add(final)
-        return final
+    def refuse(rule_id, reason):
+        unmapped.append({"id": str(rule_id), "reason": reason})
 
-    def add_scalar_counter(rule_id, kind, expr_sql, description, must_be=0):
-        rid = unique_id(rule_id)
-        alias_sql = f"{expr_sql} AS {quote_sql_ident(rid)}"
-        scalar_projections.append(alias_sql)
-        rules.append({
-            "id": rid,
-            "kind": kind,
-            "query": aggregate_query_name,
-            "column": rid,
-            "sql": expr_sql,
-            "mustBe": must_be,
-            "description": description,
-        })
+    def add_aggregate(rule_id, kind, sql, description):
+        rid = unused(str(rule_id), rule_ids, ":")
+        # DuckDB takes two column names that differ only in case for one.
+        column = unused(rid, column_names, ":", str.lower)
+        scalar_projections.append(f"{sql} AS {quote_sql_ident(column)}")
+        rules.append({"id": rid, "kind": kind, "query": aggregate_query_name, "column": column, "sql": sql,
+                      "mustBe": 0, "description": description})
 
-    def add_uniqueness_query(rule_id, preferred_q_name, prop_names, description, must_be=0):
-        rid = unique_id(rule_id)
-        q_name = unique_query_name(preferred_q_name)
-        dup_sql = _duplicates(prop_names, quoted_table)
-        explicit_queries.append({"name": q_name, "sql": dup_sql})
-        rules.append({
-            "id": rid,
-            "kind": "uniqueness",
-            "query": q_name,
-            "column": None,
-            "sql": dup_sql,
-            "mustBe": must_be,
-            "description": description,
-        })
+    def add_counter(rule_id, kind, wrong, description):
+        add_aggregate(rule_id, kind, f"COUNT(CASE WHEN {wrong} THEN 1 END)", description)
 
-    def add_measured(quality, raw_id, preferred, kind, measure_sql, description, whole=None):
+    def add_query(rule_id, kind, preferred, sql, description, must_be=0, **more):
+        rid = unused(str(rule_id), rule_ids, ":")
+        name = unused(preferred, query_names, "_")
+        explicit_queries.append({"name": name, "sql": sql})
+        rules.append({"id": rid, "kind": kind, "query": name, "column": None, "sql": sql, "mustBe": must_be,
+                      "description": description, **more})
+
+    def add_measured(rule_id, kind, preferred, measure_sql, expected, description):
         """Compare a number that SQL measures. The query gives 1 when the comparison fails, and 0 when it holds."""
-        unit = quality.get("unit")
-        expected = _expected(quality, "_measured.n")
-        # A SQL rule's query returns the number itself, so its unit is only a label.
-        if expected is None or kind != "sql" and (unit not in (None, "rows", "percent") or unit == "percent" and whole is None):
-            unmapped.append({"id": str(raw_id), "reason": f"The rule's comparison or unit is not one that DDK can check: {unit or 'rows'}."})
+        if expected is None:
+            refuse(rule_id, "The rule's comparison is not one that DDK can check.")
             return
-        if kind != "sql" and unit == "percent":
-            measure_sql = f"SELECT COALESCE(100.0 * ({measure_sql}) / NULLIF(({whole}), 0), 0)"
-        rid = unique_id(raw_id)
-        q_name = unique_query_name(preferred)
         # The line break keeps a comment on the last line from hiding the bracket.
-        sql = (f"SELECT CASE WHEN {expected} THEN 0 ELSE 1 END AS {quote_sql_ident(rid)} "
-               f"FROM (SELECT ({measure_sql}\n) AS n) AS _measured")
-        explicit_queries.append({"name": q_name, "sql": sql})
-        rules.append({"id": rid, "kind": kind, "query": q_name, "column": None, "sql": sql, "mustBe": 0,
-                      "description": description})
+        add_query(rule_id, kind, preferred, f"SELECT CASE WHEN {expected} THEN 0 ELSE 1 END AS {quote_sql_ident(rule_id)} "
+                  f"FROM (SELECT ({measure_sql}\n) AS n) AS _measured", description)
 
-    for prop in schema_obj.get("properties", ()) or ():
-        if not isinstance(prop, dict) or not isinstance(prop.get("name"), str) or not prop["name"]:
-            continue
-        prop_name = prop["name"]
-        col = quote_sql_ident(prop_name)
+    def add_count(quality, rule_id, kind, preferred, count_sql, description):
+        """Compare a number of rows, or the share they are of all rows."""
+        unit = quality.get("unit")
+        if unit not in (None, "rows", "percent") or unit == "percent" and kind == "row_count":
+            refuse(rule_id, f"The rule's unit is not one that DDK can check: {unit}.")
+            return
+        if unit == "percent":
+            count_sql = f"SELECT COALESCE(100.0 * ({count_sql}) / NULLIF(({all_rows}), 0), 0)"
+        add_measured(rule_id, kind, preferred, count_sql, _expected(quality, "_measured.n"), description)
+
+    def add_duplicates(quality, rule_id, preferred, columns, description):
+        sql = _duplicates(columns, quoted_table)
+        if _exact_count(quality):
+            add_query(rule_id, "uniqueness", preferred, sql, description, quality.get("mustBe") or 0)
+        else:
+            add_count(quality, rule_id, "uniqueness", preferred, sql, description)
+
+    def add_sql(quality, rule_id, description, column=None):
+        listed = row_rule(quality)
+        if listed == {}:
+            refuse(rule_id, "A rule that lists the wrong rows needs the query SELECT COUNT(*) FROM (...) AS "
+                   "wrong_rows and mustBe 0, and may name the other tables it reads in `from`.")
+        elif listed:
+            rows_sql = _substitute_template(listed["rows"], quoted_table, column)
+            add_query(rule_id, "rows", f"odcs_rows_{table_slug}_{_safe_query_suffix(rule_id)}",
+                      f"SELECT COUNT(*) FROM ({rows_sql}\n) AS _rows", description, rowsSql=rows_sql, **{"from": listed["from"]})
+        elif not _is_text(quality.get("query")):
+            refuse(rule_id, "A sql rule needs a query.")
+        else:
+            sql = _substitute_template(quality["query"], quoted_table, column)
+            preferred = quality.get("id") or quality.get("name") or f"odcs_sql_{_safe_query_suffix(rule_id)}"
+            # The query returns the number itself, so its unit is only a label.
+            if _exact_count({**quality, "unit": None}):
+                add_query(rule_id, "sql", preferred, sql, description, quality.get("mustBe") or 0)
+            else:
+                add_measured(rule_id, "sql", preferred, sql,
+                             _expected_answer(quality, "_measured.n", dialect), description)
+
+    def add_years(name, col, year, listed):
+        known = ", ".join(map(str, listed))
+        add_counter(f"{name}:years", "years", f"{col} IS NOT NULL AND ({year} IS NULL OR {year} NOT IN ({known}))",
+                    f"Property {name!r} must be blank outside {known}.")
+        # One term for each year, because several COUNT(DISTINCT ...) in one query can fail to plan.
+        absent = " + ".join(
+            f"CASE WHEN COUNT(CASE WHEN {year} = {value} THEN {col} END) = 0 THEN 1 ELSE 0 END" for value in listed)
+        add_aggregate(f"{name}:years-present", "years", absent, f"Property {name!r} must have a value in each of {known}.")
+
+    def add_property(prop, name, col, dtype, present=""):
+        """Add the rules of a column, or of a field inside an object column. `present` tests that the object is there."""
+        if _is_type(dtype, "dictionary"):
+            dtype = dtype.value_type
         lt = prop.get("logicalType")
-        opts = prop.get("logicalTypeOptions") if isinstance(prop.get("logicalTypeOptions"), dict) else {}
-        prop_quality = prop.get("quality") if isinstance(prop.get("quality"), list) else []
+        options = _options(prop)
+        prop_quality = _listed_rules(prop)
+        is_null = f"{present}{col} IS NULL"
 
-        has_explicit_not_null = any(
-            isinstance(q, dict)
-            and (q.get("metric") or q.get("rule")) in {"nullValues", "notNull"}
-            and q.get("mustBe") in (None, 0)
-            for q in prop_quality
-        )
-        if prop.get("required") is True and not has_explicit_not_null:
-            add_scalar_counter(
-                f"{prop_name}:required",
-                "not_null",
-                f"COUNT(CASE WHEN {col} IS NULL THEN 1 END)",
-                f"Property {prop_name!r} must not be NULL.",
-            )
+        def literal(value):
+            return _typed_literal(value, dtype, lt, dialect)
+
+        def bound(value):
+            # Text sorts by its letters, so a number says nothing about it.
+            return None if _is_type(dtype, *_TEXT_TYPES) and not isinstance(value, str) else literal(value)
+
+        def listed(values):
+            """The values that the column can hold. No row has any of the others."""
+            return ", ".join(known for value in values if (known := literal(value)) is not None)
+
+        def not_in(values):
+            return f"{col} NOT IN ({known})" if (known := listed(values)) else "TRUE"
+
+        def not_matching(pattern):
+            return f"NOT {regex_fn}({col}, {format_sql_literal(pattern)})"
+
+        def add_wrong(quality, rule_id, kind, wrong, description):
+            if _means_none(quality):
+                add_counter(rule_id, kind, wrong, description)
+            else:
+                preferred = quality.get("id") or quality.get("name") or f"odcs_measured_{table_slug}_{_safe_query_suffix(rule_id)}"
+                add_count(quality, rule_id, kind, preferred, f"{all_rows} WHERE {wrong}", description)
+
+        def add_limit(key, kind, wrong, words):
+            add_counter(f"{name}:{key}", kind, f"{col} IS NOT NULL AND {wrong}", f"Property {name!r} must {words}.")
+
+        if prop.get("required") is True and not any(
+                _metric(q) in {"nullValues", "notNull"} and _means_none(q) for q in prop_quality):
+            add_counter(f"{name}:required", "not_null", is_null, f"Property {name!r} must not be NULL.")
 
         if prop.get("unique") is True:
-            add_uniqueness_query(
-                f"{prop_name}:unique",
-                f"odcs_uniq_{table_slug}_{_safe_query_suffix(prop_name)}",
-                [prop_name],
-                f"Property {prop_name!r} must have no duplicate non-null values.",
-            )
+            unique_columns.add(name)
+            add_duplicates({}, f"{name}:unique", f"odcs_uniq_{table_slug}_{_safe_query_suffix(name)}", [col],
+                           f"Property {name!r} must have no duplicate non-null values.")
 
-        raw_enum = prop.get("enum") if isinstance(prop.get("enum"), list) else (
-            opts.get("enum") if isinstance(opts.get("enum"), list) else None
-        )
-        if raw_enum:
-            enum_values = [
-                item["value"] if isinstance(item, dict) and "value" in item else item
-                for item in raw_enum
-            ]
-            in_list = ", ".join(format_sql_literal(v, lt, dialect=dialect) for v in enum_values)
-            add_scalar_counter(
-                f"{prop_name}:enum",
-                "enum",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND {col} NOT IN ({in_list}) THEN 1 END)",
-                f"Property {prop_name!r} must belong to its declared enum.",
-            )
+        enum = prop["enum"] if isinstance(prop.get("enum"), list) else options.get("enum")
+        if isinstance(enum, list):
+            values = [item["value"] if isinstance(item, Mapping) and "value" in item else item for item in enum]
+            add_limit("enum", "enum", not_in(values), "belong to its declared enum")
 
-        # String length & regex pattern options
-        min_len = opts.get("minLength")
-        if _is_int(min_len) and min_len > 0:
-            add_scalar_counter(
-                f"{prop_name}:minLength",
-                "length",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND character_length({col}) < {min_len} THEN 1 END)",
-                f"Property {prop_name!r} must have character length >= {min_len}.",
-            )
-        max_len = opts.get("maxLength")
-        if _is_int(max_len) and max_len >= 0:
-            add_scalar_counter(
-                f"{prop_name}:maxLength",
-                "length",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND character_length({col}) > {max_len} THEN 1 END)",
-                f"Property {prop_name!r} must have character length <= {max_len}.",
-            )
-        pattern = opts.get("pattern")
-        if isinstance(pattern, str) and pattern:
-            pat_lit = format_sql_literal(pattern)
-            add_scalar_counter(
-                f"{prop_name}:pattern",
-                "pattern",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT {regex_fn}({col}, {pat_lit}) THEN 1 END)",
-                f"Property {prop_name!r} must match regex {pattern!r}.",
-            )
+        def add_size(key):
+            kind, measure, operator, words = _SIZES[key]
+            size = counted(options[key])
+            if not _is_int(size) or size < 0:
+                refuse(f"{name}:{key}", "Write the limit as a whole number.")
+                return
+            if (operator, size) == ("<", 0):
+                return
+            if kind == "length" and _is_type(dtype, "binary", "large_binary", "fixed_size_binary", "binary_view"):
+                measure = "octet_length"
+            measured = f"COALESCE({measure}({col}), 0)" if kind == "array_length" else f"{measure}({col})"
+            add_limit(key, kind, f"{measured} {operator} {size}", words.format(size))
 
-        # Array cardinality & distinctness options
-        min_items = opts.get("minItems")
-        if _is_int(min_items) and min_items > 0:
-            add_scalar_counter(
-                f"{prop_name}:minItems",
-                "array_length",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND COALESCE(array_length({col}), 0) < {min_items} THEN 1 END)",
-                f"Property {prop_name!r} must contain at least {min_items} item(s).",
-            )
-        max_items = opts.get("maxItems")
-        if _is_int(max_items) and max_items >= 0:
-            add_scalar_counter(
-                f"{prop_name}:maxItems",
-                "array_length",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND COALESCE(array_length({col}), 0) > {max_items} THEN 1 END)",
-                f"Property {prop_name!r} must contain at most {max_items} item(s).",
-            )
-        if opts.get("uniqueItems") is True:
+        for key in ("minLength", "maxLength"):
+            if key in options:
+                add_size(key)
+        if isinstance(options.get("pattern"), str) and options["pattern"]:
+            add_limit("pattern", "pattern", not_matching(options["pattern"]), f"match regex {options['pattern']!r}")
+        for key in ("minItems", "maxItems"):
+            if key in options:
+                add_size(key)
+        if options.get("uniqueItems") is True:
             if dialect == "duckdb":
                 distinct_items_sql = (
                     f"(COALESCE(array_length(list_distinct({col})), 0) + "
@@ -436,280 +607,99 @@ def compile_odcs_quality_counters(
                 )
             else:
                 distinct_items_sql = f"COALESCE(array_length(array_distinct({col})), 0)"
-            add_scalar_counter(
-                f"{prop_name}:uniqueItems",
-                "unique_items",
-                (
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND "
-                    f"COALESCE(array_length({col}), 0) <> {distinct_items_sql} "
-                    f"THEN 1 END)"
-                ),
-                f"Property {prop_name!r} must contain no duplicate array items.",
-            )
-
-        # Range bounds in logicalTypeOptions
-        exc_min = opts.get("exclusiveMinimum")
-        if _is_number(exc_min):
-            lit = format_sql_literal(exc_min, lt, dialect=dialect)
-            add_scalar_counter(
-                f"{prop_name}:exclusiveMinimum",
-                "range",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND {col} <= {lit} THEN 1 END)",
-                f"Property {prop_name!r} must be > {exc_min}.",
-            )
-        elif "minimum" in opts and _is_number(opts["minimum"]):
-            bound = opts["minimum"]
-            lit = format_sql_literal(bound, lt, dialect=dialect)
-            if exc_min is True:
-                add_scalar_counter(
-                    f"{prop_name}:exclusiveMinimum",
-                    "range",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND {col} <= {lit} THEN 1 END)",
-                    f"Property {prop_name!r} must be > {bound}.",
-                )
+            add_limit("uniqueItems", "unique_items", f"COALESCE(array_length({col}), 0) <> {distinct_items_sql}",
+                      "contain no duplicate array items")
+        for key, (operator, words) in _BOUNDS.items():
+            if key in options:
+                if (limit := bound(options[key])) is None:
+                    refuse(f"{name}:{key}", f"The column can't be compared with {options[key]!r}.")
+                else:
+                    add_limit(key, "range", f"{col} {operator} {limit}", f"be {words} {options[key]}")
+        if "multipleOf" in options:
+            step = options["multipleOf"]
+            # Binary fractions such as 0.1 have no exact multiples.
+            exact = _is_type(dtype, *_EXACT_TYPES) or _is_number(step) and _is_whole(step) and _is_type(dtype, "floating")
+            if exact and _is_number(step) and step > 0 and (divisor := literal(step)):
+                add_limit("multipleOf", "multiple", f"{col} % {divisor} <> 0", f"be a multiple of {step}")
             else:
-                add_scalar_counter(
-                    f"{prop_name}:minimum",
-                    "range",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND {col} < {lit} THEN 1 END)",
-                    f"Property {prop_name!r} must be >= {bound}.",
-                )
-
-        exc_max = opts.get("exclusiveMaximum")
-        if _is_number(exc_max):
-            lit = format_sql_literal(exc_max, lt, dialect=dialect)
-            add_scalar_counter(
-                f"{prop_name}:exclusiveMaximum",
-                "range",
-                f"COUNT(CASE WHEN {col} IS NOT NULL AND {col} >= {lit} THEN 1 END)",
-                f"Property {prop_name!r} must be < {exc_max}.",
-            )
-        elif "maximum" in opts and _is_number(opts["maximum"]):
-            bound = opts["maximum"]
-            lit = format_sql_literal(bound, lt, dialect=dialect)
-            if exc_max is True:
-                add_scalar_counter(
-                    f"{prop_name}:exclusiveMaximum",
-                    "range",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND {col} >= {lit} THEN 1 END)",
-                    f"Property {prop_name!r} must be < {bound}.",
-                )
-            else:
-                add_scalar_counter(
-                    f"{prop_name}:maximum",
-                    "range",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND {col} > {lit} THEN 1 END)",
-                    f"Property {prop_name!r} must be <= {bound}.",
-                )
+                refuse(f"{name}:multipleOf", "Only a whole number, or a column of decimals, can be checked exactly.")
+        for key, kind in (("enum", list), ("pattern", str), ("uniqueItems", bool)):
+            if key in options and not isinstance(options[key], kind):
+                refuse(f"{name}:{key}", f"DDK can't read {options[key]!r}.")
+        checked = {*_SIZES, *_BOUNDS, "enum", "pattern", "uniqueItems", "multipleOf"}
+        for key in sorted(set(options) - checked - _DESCRIPTIVE):
+            refuse(f"{name}:{key}", "DDK does not check this option.")
 
         # Zero and years from the column's declared meaning (DDK-POLICY-010)
         meaning = column_meaning(prop) or {}
         if declares_meaning(prop) and not meaning:
-            unmapped.append({"id": f"{prop_name}:meaning", "reason": "Write one meaning, as an object."})
+            refuse(f"{name}:meaning", "Write one meaning, as an object.")
         if meaning.get("zero") == "never":
-            add_scalar_counter(
-                f"{prop_name}:zero", "zero", f"COUNT(CASE WHEN {col} = 0 THEN 1 END)",
-                f"Property {prop_name!r} must never be 0.",
-            )
+            add_counter(f"{name}:zero", "zero", f"{col} = 0", f"Property {name!r} must never be 0.")
         if "years" in meaning:
             years = declared_years(meaning)
             if years is None:
-                unmapped.append({"id": f"{prop_name}:years", "reason": "Give years as a column and a list of whole numbers."})
+                refuse(f"{name}:years", "Give years as a column and a list of whole numbers.")
             else:
-                year, listed = quote_sql_ident(years[0]), sorted(years[1])
-                known = ", ".join(map(str, listed))
-                add_scalar_counter(
-                    f"{prop_name}:years", "years",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND ({year} IS NULL OR {year} NOT IN ({known})) THEN 1 END)",
-                    f"Property {prop_name!r} must be blank outside {known}.",
-                )
-                # One term for each year, because several COUNT(DISTINCT ...) in one query can fail to plan.
-                absent = " + ".join(
-                    f"CASE WHEN COUNT(CASE WHEN {year} = {value} THEN {col} END) = 0 THEN 1 ELSE 0 END" for value in listed)
-                add_scalar_counter(
-                    f"{prop_name}:years-present", "years", absent,
-                    f"Property {prop_name!r} must have a value in each of {known}.",
-                )
+                add_years(name, col, quote_sql_ident(years[0]), sorted(years[1]))
 
-        # Property-level ODCS quality array
-        for q_index, q in enumerate(prop_quality):
-            if not isinstance(q, dict):
-                continue
-            raw_id = q.get("id") or q.get("name") or f"{prop_name}:quality:{q_index}"
-            desc = q.get("description") or f"Property {prop_name!r} quality rule {raw_id!r}."
-            q_type = (q.get("type") or "library").strip()
-            metric = (q.get("metric") or q.get("rule") or "").strip()
-            args = q.get("arguments") if isinstance(q.get("arguments"), dict) else {}
-
-            if q_type == "sql" and _is_text(q.get("query")) and not _exact_count({**q, "unit": None}):
-                add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_sql_{_safe_query_suffix(raw_id)}", "sql",
-                             _substitute_template(q["query"], quoted_table, prop_name).strip().rstrip(";"), desc)
-                continue
-
-            if q_type == "sql" and _is_text(q.get("query")):
-                rid = unique_id(raw_id)
-                preferred_q_name = q.get("id") or q.get("name") or f"odcs_sql_{_safe_query_suffix(rid)}"
-                q_name = unique_query_name(preferred_q_name)
-                rendered_sql = _substitute_template(q["query"], quoted_table, prop_name)
-                must_be = 0 if q.get("mustBe") is None else q["mustBe"]
-                explicit_queries.append({"name": q_name, "sql": rendered_sql})
-                rules.append({
-                    "id": rid,
-                    "kind": "sql",
-                    "query": q_name,
-                    "column": None,
-                    "sql": rendered_sql,
-                    "mustBe": must_be,
-                    "description": desc,
-                })
-                continue
-
-            measured = _property_count(metric, args, q, col, lt, prop_name, quoted_table, regex_fn, dialect)
-            if measured and not (_exact_count(q) and (metric in {"duplicateValues", "unique"} or q.get("mustBe") in (None, 0))
-                                 and metric != "missingValues"):
-                add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_measured_{table_slug}_{_safe_query_suffix(raw_id)}",
-                             measured[0], measured[1], desc, whole=f"SELECT COUNT(*) FROM {quoted_table}")
-                continue
-
-            if metric in {"nullValues", "notNull"} and q.get("mustBe") in (None, 0):
-                add_scalar_counter(raw_id, "not_null", f"COUNT(CASE WHEN {col} IS NULL THEN 1 END)", desc)
-                continue
-
-            if metric in {"duplicateValues", "unique"} and (q.get("mustBe") is None or _is_int(q.get("mustBe"))):
-                must_be = 0 if q.get("mustBe") is None else q["mustBe"]
+        for index, q in enumerate(prop_quality):
+            raw_id = str(q.get("id") or q.get("name") or f"{name}:quality:{index}")
+            desc = q.get("description") or f"Property {name!r} quality rule {raw_id!r}."
+            metric = _metric(q)
+            args = q.get("arguments") if isinstance(q.get("arguments"), Mapping) else {}
+            valid, pattern = (args.get(key, q.get(key)) for key in ("validValues", "pattern"))
+            missing = args.get("missingValues")
+            if (q.get("type") or "").strip() == "sql":
+                add_sql(q, raw_id, desc, col)
+            elif metric in {"nullValues", "notNull"}:
+                add_wrong(q, raw_id, "not_null", is_null, desc)
+            elif metric in {"duplicateValues", "unique"}:
                 preferred = q.get("id") or q.get("name") or f"odcs_dup_{table_slug}_{_safe_query_suffix(raw_id)}"
-                add_uniqueness_query(raw_id, preferred, [prop_name], desc, must_be=must_be)
-                continue
+                add_duplicates(q, raw_id, preferred, [col], desc)
+            elif metric == "missingValues" and isinstance(missing, list) and missing:
+                tests = [is_null] * (None in missing) + [f"{col} IN ({known})" for known in [listed(missing)] if known]
+                add_wrong(q, raw_id, "missing", " OR ".join(tests) or "FALSE", desc)
+            elif metric in {"", "invalidValues", "validValues", "pattern"} and (
+                    isinstance(valid, list) and isinstance(pattern, (str, NoneType)) or valid is None and isinstance(pattern, str)):
+                tests = ([] if valid is None else [not_in(valid)]) + ([] if pattern is None else [not_matching(pattern)])
+                wrong = tests[0] if len(tests) == 1 else f"({' OR '.join(tests)})"
+                add_wrong(q, raw_id, "pattern" if valid is None else "enum", f"{col} IS NOT NULL AND {wrong}", desc)
+            elif metric == "" and (wrong := _outside(q, col, bound)):
+                add_counter(raw_id, "range", f"{col} IS NOT NULL AND ({wrong})", desc)
+            else:
+                refuse(raw_id, f"Unsupported property quality rule {q.get('type') or 'library'}:{metric or 'unknown'}.")
 
-            valid_vals = args.get("validValues") if isinstance(args.get("validValues"), list) else (
-                q.get("validValues") if isinstance(q.get("validValues"), list) else None
-            )
-            if valid_vals and q.get("mustBe") in (None, 0):
-                in_list = ", ".join(format_sql_literal(v, lt, dialect=dialect) for v in valid_vals)
-                add_scalar_counter(
-                    raw_id,
-                    "enum",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND {col} NOT IN ({in_list}) THEN 1 END)",
-                    desc,
-                )
-                continue
+        if _has_rules(prop.get("items")):
+            refuse(f"{name}:items", "DDK does not check the rules of a list's items.")
+        fields = {field.name: field.type for field in dtype} if _is_type(dtype, "struct") else {}
+        for child in prop.get("properties") or ():
+            child_name = f"{name}.{child['name']}"
+            if child.get("primaryKey") is True:
+                refuse(f"{child_name}:primaryKey", "DDK checks a primary key of whole columns only.")
+            add_property(child, child_name, f"{col}['{child['name'].replace(chr(39), chr(39) * 2)}']",
+                         fields.get(child["name"], declared_type(child)), f"{col} IS NOT NULL AND ")
 
-            q_pattern = args.get("pattern") if isinstance(args.get("pattern"), str) else (
-                q.get("pattern") if isinstance(q.get("pattern"), str) else None
-            )
-            if q_pattern and q.get("mustBe") in (None, 0):
-                pat_lit = format_sql_literal(q_pattern)
-                add_scalar_counter(
-                    raw_id,
-                    "pattern",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND NOT {regex_fn}({col}, {pat_lit}) THEN 1 END)",
-                    desc,
-                )
-                continue
+    types = dict(column_types or {})
+    for prop in schema_obj.get("properties") or ():
+        if isinstance(prop, Mapping) and _is_text(prop.get("name")):
+            add_property(prop, prop["name"], quote_sql_ident(prop["name"]), types.get(prop["name"], declared_type(prop)))
 
-            # Without a metric, a comparison is about each value of the column.
-            range_clauses = []
-            for key, op in () if metric else (
-                ("minimum", "<"),
-                ("mustBeGreaterOrEqualTo", "<"),
-                ("exclusiveMinimum", "<="),
-                ("mustBeGreaterThan", "<="),
-                ("maximum", ">"),
-                ("mustBeLessOrEqualTo", ">"),
-                ("exclusiveMaximum", ">="),
-                ("mustBeLessThan", ">="),
-            ):
-                if key in q and _is_number(q[key]):
-                    range_clauses.append(f"{col} {op} {format_sql_literal(q[key], lt, dialect=dialect)}")
-            if not metric and isinstance(q.get("mustBeBetween"), list) and len(q["mustBeBetween"]) == 2:
-                low_v, high_v = q["mustBeBetween"]
-                range_clauses.append(
-                    f"({col} < {format_sql_literal(low_v, lt, dialect=dialect)} OR {col} > {format_sql_literal(high_v, lt, dialect=dialect)})"
-                )
-            if range_clauses:
-                combined = " OR ".join(range_clauses)
-                add_scalar_counter(
-                    raw_id,
-                    "range",
-                    f"COUNT(CASE WHEN {col} IS NOT NULL AND ({combined}) THEN 1 END)",
-                    desc,
-                )
-                continue
-
-            unmapped.append({"id": str(raw_id), "reason": f"Unsupported property quality rule {q_type}:{metric or 'unknown'}."})
-
-    # Object-level ODCS quality array
-    obj_quality = schema_obj.get("quality") if isinstance(schema_obj.get("quality"), list) else []
-    for q_index, q in enumerate(obj_quality):
-        if not isinstance(q, dict):
-            continue
-        raw_id = q.get("id") or q.get("name") or f"object:quality:{q_index}"
+    for index, q in enumerate(_listed_rules(schema_obj)):
+        raw_id = str(q.get("id") or q.get("name") or f"object:quality:{index}")
         desc = q.get("description") or f"Dataset quality rule {raw_id!r}."
-        q_type = (q.get("type") or "library").strip()
-        metric = (q.get("metric") or q.get("rule") or "").strip()
-        args = q.get("arguments") if isinstance(q.get("arguments"), dict) else {}
-
-        if (listed := row_rule(q)) is not None:
-            if not listed:
-                unmapped.append({"id": str(raw_id), "reason": "A rule that lists the wrong rows needs the query SELECT COUNT(*) FROM (...) AS "
-                                 "wrong_rows and mustBe 0, and may name the other tables it reads in `from`."})
-                continue
-            rid = unique_id(raw_id)
-            # Two tables of one job can each have a rule with this name.
-            q_name = unique_query_name(f"odcs_rows_{table_slug}_{_safe_query_suffix(rid)}")
-            rows_sql = _substitute_template(listed["rows"], quoted_table)
-            # The line break keeps a comment on the last line from hiding the bracket.
-            count_sql = f"SELECT COUNT(*) FROM ({rows_sql}\n) AS _rows"
-            explicit_queries.append({"name": q_name, "sql": count_sql})
-            rules.append({
-                "id": rid, "kind": "rows", "query": q_name, "column": None, "sql": count_sql, "mustBe": 0,
-                "description": desc, "rowsSql": rows_sql, "from": listed["from"],
-            })
-            continue
-
-        if q_type == "sql" and _is_text(q.get("query")) and not _exact_count({**q, "unit": None}):
-            add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_sql_{_safe_query_suffix(raw_id)}", "sql",
-                         _substitute_template(q["query"], quoted_table).strip().rstrip(";"), desc)
-            continue
-
-        if q_type == "sql" and _is_text(q.get("query")):
-            rid = unique_id(raw_id)
-            preferred_q_name = q.get("id") or q.get("name") or f"odcs_sql_{_safe_query_suffix(rid)}"
-            q_name = unique_query_name(preferred_q_name)
-            rendered_sql = _substitute_template(q["query"], quoted_table)
-            must_be = 0 if q.get("mustBe") is None else q["mustBe"]
-            explicit_queries.append({"name": q_name, "sql": rendered_sql})
-            rules.append({
-                "id": rid,
-                "kind": "sql",
-                "query": q_name,
-                "column": None,
-                "sql": rendered_sql,
-                "mustBe": must_be,
-                "description": desc,
-            })
-            continue
-
-        if metric == "duplicateValues" and isinstance(args.get("properties"), list) and args["properties"]:
-            dup_props = [str(p) for p in args["properties"]]
-            if not _exact_count(q):
-                add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_dup_{_safe_query_suffix(raw_id)}", "uniqueness",
-                             _duplicates(dup_props, quoted_table), desc, whole=f"SELECT COUNT(*) FROM {quoted_table}")
-                continue
-            must_be = 0 if q.get("mustBe") is None else q.get("mustBe")
-            if not _is_int(must_be):
-                unmapped.append({"id": str(raw_id), "reason": "duplicateValues mustBe must be an integer counter target."})
-                continue
-            preferred = q.get("id") or q.get("name") or f"odcs_dup_{_safe_query_suffix(raw_id)}"
-            add_uniqueness_query(raw_id, preferred, dup_props, desc, must_be=must_be)
-            continue
-
-        if metric == "rowCount" and any(q.get(key) is not None for key in (*COMPARE, *BETWEEN)):
-            add_measured(q, raw_id, q.get("id") or q.get("name") or f"odcs_rowcount_{_safe_query_suffix(raw_id)}", "row_count",
-                         f"SELECT COUNT(*) FROM {quoted_table}", desc)
-            continue
-
-        unmapped.append({"id": str(raw_id), "reason": f"Unsupported object quality rule {q_type}:{metric or 'unknown'}."})
+        metric = _metric(q)
+        columns = q["arguments"].get("properties") if isinstance(q.get("arguments"), Mapping) else None
+        preferred = q.get("id") or q.get("name")
+        if (q.get("type") or "").strip() == "sql":
+            add_sql(q, raw_id, desc)
+        elif metric == "duplicateValues" and isinstance(columns, list) and columns:
+            add_duplicates(q, raw_id, preferred or f"odcs_dup_{_safe_query_suffix(raw_id)}",
+                           [quote_sql_ident(str(column)) for column in columns], desc)
+        elif metric == "rowCount" and any(q.get(key) is not None for key in (*COMPARE, *BETWEEN)):
+            add_count(q, raw_id, "row_count", preferred or f"odcs_rowcount_{_safe_query_suffix(raw_id)}", all_rows, desc)
+        else:
+            refuse(raw_id, f"Unsupported object quality rule {q.get('type') or 'library'}:{metric or 'unknown'}.")
 
     # Composite or single-column primaryKey / DDK rowIdentity
     pk_cols = [
@@ -726,13 +716,9 @@ def compile_odcs_quality_counters(
                 if isinstance(cp.get("value"), list) and all(isinstance(x, str) and x for x in cp["value"]):
                     pk_cols = list(cp["value"])
                     break
-    if pk_cols and not (len(pk_cols) == 1 and f"{pk_cols[0]}:unique" in seen_rule_ids):
-        add_uniqueness_query(
-            "primary_key:unique",
-            f"odcs_pk_{table_slug}",
-            pk_cols,
-            f"Primary key ({', '.join(pk_cols)}) must have no duplicate values.",
-        )
+    if pk_cols and not (len(pk_cols) == 1 and pk_cols[0] in unique_columns):
+        add_duplicates({}, "primary_key:unique", f"odcs_pk_{table_slug}", [quote_sql_ident(column) for column in pk_cols],
+                       f"Primary key ({', '.join(pk_cols)}) must have no duplicate values.")
 
     queries = []
     if scalar_projections:
@@ -1130,13 +1116,14 @@ def evaluate_job_quality_queries(
                 },
             }
             must_be = rule.get("mustBe", 0)
-            if not _is_int(value):
+            count = counted(value)
+            if count is None:
                 checks.append({
                     **identity,
                     "status": "unknown",
-                    "reason": f"Counter {rule['id']!r} returned non-integer value {value!r}.",
+                    "reason": f"Counter {rule['id']!r} returned {value!r}, which is not a number.",
                 })
-            elif value == must_be:
+            elif count == must_be:
                 checks.append({
                     **identity,
                     "status": "passed",
@@ -1148,7 +1135,7 @@ def evaluate_job_quality_queries(
                     **identity,
                     "status": "failed",
                     "record": record,
-                    "reason": f"{ds_alias}: Zero-counter SQL rule {rule['id']!r} observed {value} violation(s) (expected {must_be}).",
+                    "reason": f"{ds_alias}: Zero-counter SQL rule {rule['id']!r} observed {count} violation(s) (expected {must_be}).",
                 })
             obligations.append(identity)
 

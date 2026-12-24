@@ -2,6 +2,19 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 24, 2026 contract rules on wrong data
+
+Rules that passed on wrong data, or failed on right data, found by an outside review of `ddk run` and the SQL runner. Python 3.12 on Linux, DuckDB 2.0.1 and a DocSpec build without Substrait.
+
+| Check | Result |
+| --- | --- |
+| All Python tests, in three parts | 2,223 passed, 32 skipped. One failed because the DocSpec build had no Substrait, and one because `viewer/node_modules` was installed. Both fail the same way without this change |
+| About 12,000 random rules on DuckDB and 7,800 on DocSpec, compared with results worked out in Python | No differences |
+| The rules compiled for every contract table in this repository, before and after | The same SQL |
+| 71 of dad_data's 72 source tables, built with this version | Passed. The other source refused the download |
+| DuckDB 1.3 to 1.5 | About 82 of 102 runner tests fail, because the runner sets a memory limit those versions don't have. The lowest version is now 2.0 |
+| A time limit without a zone, on a column in New York time | Known difference: DuckDB passes and DocSpec fails |
+
 ## December 23, 2026 table comparison
 
 `ddk compare` finds what a new version of a table lost or changed. Python 3.13 on Linux.
