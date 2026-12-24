@@ -980,7 +980,6 @@
         "urn:spicy-regs:rel:members:bioguide_id:to:spicyentities:entity-identifiers:source_identifier",
         "urn:spicy-regs:rel:sam_entities:uei:to:spicyentities:entity-identifiers:source_identifier",
         "urn:spicy-regs:rel:sam_exclusion_observations:uei:to:spicyentities:entity-identifiers:source_identifier",
-        "urn:spicy-regs:rel:unified_agenda:agency_code:to:spicyentities:entity-identifiers:source_identifier",
         "urn:spicy-regs:rel:usaspending_recipients:uei:to:spicyentities:entity-identifiers:source_identifier"
       ],
       "congressional-tech": [
