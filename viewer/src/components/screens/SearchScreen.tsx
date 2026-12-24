@@ -18,7 +18,9 @@ import { columnWords, count, namedForComputers } from '../../lib/screens/names';
 import { visit } from '../../lib/screens/place';
 import { lookoutHref, lookouts } from '../../lib/screens/subjects';
 import { searchTitle } from '../../lib/screens/titles';
+import { closestSays } from '../../lib/screens/closest';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
+import { useClosest } from './useClosest';
 import { useTitle } from './useTitle';
 
 export type Shelf = { id: string; title: string };
@@ -308,6 +310,8 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
   /* The rows are part of the search, so nothing is ruled out until every search inside them has ended. */
   const inRows = (now: 'looking' | 'failed') =>
     searchable.some((shelf) => inside[shelf.id] === now);
+  const nothing = Boolean(query) && !looking && !missing.length && !every.length;
+  const close = useClosest(entries, query, nothing);
   const elsewhere = query && !looking ? lookouts(query, entries) : [];
   const titles = new Map(entries.map((entry) => [entry.id, entry.title]));
 
@@ -459,6 +463,13 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
             </div>
           )}
         </div>
+      )}
+      {close && close.matches.length > 0 && (
+        <section style={{ marginTop: 24 }}>
+          <h2 style={{ fontSize: 'var(--size-record)' }}>The closest datasets</h2>
+          <p className="quiet read">{closestSays[close.by]}</p>
+          <List key={`close|${query}|${only}|${rowsOnly}`} matches={close.matches} query={query} />
+        </section>
       )}
       {main.length > 0 && (
         <List key={`${query}|${only}|${rowsOnly}`} matches={main} query={query} />

@@ -55,6 +55,10 @@ export const LIMITS = Object.freeze({
   rowBytes: 448 * 1024,
   requestBytes: READ_REQUEST_BYTES,
   deadlineMs: 5000,
+  /** Comparing tables by meaning: the longest search, the most tables, and how long a model on another server may take. */
+  meaningQuery: 300,
+  meaningTables: 2000,
+  meaningMs: 30_000,
 });
 
 export class ViewerError extends Error {

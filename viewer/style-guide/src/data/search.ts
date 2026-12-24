@@ -268,3 +268,21 @@ export function search(entries: Entry[], query: string): Match[] {
   for (const match of meant) found.push({ ...match, score: match.score - down });
   return found.sort((a, b) => b.score - a.score || a.entry.title.localeCompare(b.entry.title));
 }
+
+/** For when nothing has every word: the tables with at least two of the things typed, best first. A word few tables use counts for more. One word alone brings up too much that has nothing to do with the search. */
+export function partly(entries: Entry[], query: string): Match[] {
+  const near = new Map<string, { match: Match; score: number; met: number }>();
+  for (const word of triedAlone(query)) {
+    const having = search(entries, word);
+    const rare = Math.log(1 + entries.length / (1 + having.length));
+    for (const match of having) {
+      const one = near.get(match.entry.id) ?? { match, score: 0, met: 0 };
+      const score = one.score + rare * (match.passing ? 0.4 : 1) * (1 + match.score / 20);
+      near.set(match.entry.id, { ...one, score, met: one.met + 1 });
+    }
+  }
+  return [...near.values()]
+    .filter(({ met }) => met > 1)
+    .map(({ match: { entry }, score }) => ({ entry, score }))
+    .sort((a, b) => b.score - a.score || a.entry.title.localeCompare(b.entry.title));
+}

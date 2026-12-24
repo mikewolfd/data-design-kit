@@ -18,6 +18,9 @@
   // Let AI assistants run SQL, once query-server/ is deployed (docs/adapters.md says what it costs):
   // "services": [{ "binding": "QUERY_SERVER", "service": "ddk-query-server" }]
   //
+  // Find tables by meaning when no table has the words (docs/adapters.md says what it costs):
+  // "ai": { "binding": "AI" }
+  //
   // Bind your Cloudflare R2 bucket for zero-egress edge catalog & Hyparquet range reads:
   // "r2_buckets": [
   //   {

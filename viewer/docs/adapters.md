@@ -125,6 +125,19 @@ Then add the binding to the viewer's Worker and deploy that:
 
 Remove the binding to turn it off.
 
+## Finding tables by meaning
+
+Find looks for the words that were typed. When no table has all of them, it offers up to five that have at least two of them. With a language model it offers the closest in meaning instead, so "where did supreme court justices go to law school" leads to the schools table. The page says these are only the closest. `GET /api/closest?q=…` answers for the page, and `GET /api/ai?q=…` shows the same tables to assistants. MCP `catalog_browse` still looks for words only.
+
+This is off unless the site is given a model, in one of two ways:
+
+- **On Cloudflare**, add `"ai": { "binding": "AI" }` to the Worker's settings. It uses `@cf/baai/bge-small-en-v1.5`. Cloudflare gives each account 10,000 units a day free and charges $0.011 for each 1,000 after that on the paid plan (prices read on December 24, 2026). A million tokens is 1,841 units, so a search costs far less than one. Tables are sent once, then kept in Cloudflare's cache for up to 30 days. A binding used from `wrangler dev` counts too.
+- **On the Node server**, set `DDK_MEANING_URL` to a server that answers like OpenAI's `/v1/embeddings`. It should run the same model, because the cutoff for "close" (0.6) was chosen with it.
+
+Titles, row meanings and descriptions of tables are sent to the model, and so is what the visitor typed. Rows are not. Only searches that found nothing are sent. If the model doesn't answer, the page falls back to the tables with some of the words.
+
+Remove the binding or the setting to turn it off.
+
 ## Work and retention limits
 
 The implementation declares separate limits: 4 MiB per `catalog.lock.json`, 16 MiB per catalog control or companion file, 2,048 listed inventory files, 32 configured sources, at most 2 retained parsed catalog sets and 128 MiB of retained wire/serialized-metadata accounting, 64 KiB request bodies, 512 KiB read/query results, at most 100 requested rows, and 8 concurrent API requests. Control/row reads and request bodies have deadlines. The fixture reader alone may parse up to 10,000 rows from a small pinned JSON file; it is not the native scalability path.
