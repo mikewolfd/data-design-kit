@@ -4,6 +4,7 @@ import type { ExactValue } from '../src/domain/types';
 import {
   answerSql,
   fileList,
+  hintFor,
   inner,
   lockSql,
   objectFrom,
@@ -47,12 +48,7 @@ export async function answer({ tables, sql, limit }: Question): Promise<Answer> 
     await connection.run('LOAD httpfs');
   for (const table of tables) {
     const found = await columnsOf(connection, fileList(table));
-    await connection.run(
-      tableSql(
-        table,
-        found.map(({ name }) => name),
-      ),
-    );
+    await connection.run(tableSql(table, found));
   }
   for (const step of lockSql(tables)) await connection.run(step);
   const columns = await columnsOf(connection, asked);
@@ -68,9 +64,10 @@ export async function answer({ tables, sql, limit }: Question): Promise<Answer> 
 
 process.once('message', (question: Question) => {
   answer(question)
-    .catch((error: unknown) => ({
-      problem: 'sql' as const,
-      says: String(error instanceof Error ? error.message : error).slice(0, 1000),
-    }))
+    .catch((error: unknown) => {
+      const says = String(error instanceof Error ? error.message : error);
+      const hint = hintFor(says, question.tables);
+      return { problem: 'sql' as const, says: says.slice(0, 1000 - hint.length) + hint };
+    })
     .then((said) => process.send!(said, () => process.exit(0)));
 });

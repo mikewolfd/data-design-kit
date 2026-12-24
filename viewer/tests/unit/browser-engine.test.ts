@@ -5,8 +5,10 @@ import duck from '@duckdb/duckdb-wasm/blocking';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import {
   answerSql,
+  hintFor,
   inner,
   lockSql,
+  partsOf,
   rowsSql,
   sheetName,
   sheetSql,
@@ -19,6 +21,7 @@ import { csvLine } from '../../src/lib/screens/rows';
 import { filesOf } from '../../src/lib/screens/open-files';
 import { openTables } from '../../src/server/open-tables';
 
+const plain = (...names: string[]) => names.map((name) => ({ name, type: 'VARCHAR' }));
 const require = createRequire(import.meta.url);
 let conn: ReturnType<Awaited<ReturnType<typeof duck.createDuckDB>>['connect']>;
 before(async () => {
@@ -152,10 +155,70 @@ test('only a question runs, never a command or a second statement', () => {
 test('a table holds only the columns the catalog shows', () => {
   const table = { name: 'money', urls: ["https://a.example/it's.parquet"], columns: ['a', 'gone'] };
   assert.equal(
-    tableSql(table, ['a', 'secret']),
+    tableSql(table, plain('a', 'secret')),
     `CREATE VIEW "money" AS SELECT "a" FROM read_parquet(['https://a.example/it''s.parquet'])`,
   );
-  assert.throws(() => tableSql(table, ['secret']), /No column of money/);
+  assert.throws(() => tableSql(table, plain('secret')), /No column of money/);
+});
+
+const votes =
+  'STRUCT(party VARCHAR, "yea-total" BIGINT, paid DECIMAL(9,2), "odd ""name""" STRUCT(a TIMESTAMP WITH TIME ZONE)[])[]';
+const parts = [
+  [true],
+  [true, 'party'],
+  [true, 'yea-total'],
+  [true, 'paid'],
+  [true, 'odd "name"'],
+  [true, 'odd "name"', true],
+  [true, 'odd "name"', true, 'a'],
+].map((part) => JSON.stringify(part));
+
+test('a list or group is read when the catalog shows every part the file has', () => {
+  assert.deepEqual(partsOf(votes), parts);
+  assert.deepEqual(partsOf('VARCHAR'), []);
+  assert.deepEqual(partsOf('INTEGER[2][]'), ['[true]', '[true,true]']);
+  for (const odd of ['MAP(VARCHAR, INTEGER)', 'STRUCT(a MAP(VARCHAR, INTEGER))', 'STRUCT(a', ''])
+    assert.equal(partsOf(odd), undefined, odd);
+  const open = (inside: string[], type = votes) =>
+    tableSql(
+      {
+        name: 'v',
+        urls: ['https://a.example/v.parquet'],
+        columns: ['id'],
+        inside: { totals: inside },
+      },
+      [
+        { name: 'id', type: 'BIGINT' },
+        { name: 'totals', type },
+      ],
+    ).includes('"totals"');
+  assert.equal(open(parts), true);
+  assert.equal(open(parts.slice(0, -1)), false, 'a part is hidden, or only the file has it');
+  assert.equal(open(parts, 'VARCHAR'), false, 'JSON in text can’t be checked');
+  assert.equal(open([], 'MAP(VARCHAR, INTEGER)'), false);
+  /* The same for a part: the catalog calls it a group, and the file keeps it as text. */
+  const who = ['[true]', '[true,"who"]', '[true,"who","name"]'];
+  assert.equal(open(who, 'STRUCT(who VARCHAR)[]'), false);
+  assert.equal(open(who, 'STRUCT(who STRUCT("name" VARCHAR))[]'), true);
+  assert.equal(open(['[true]', '[true,"name"]'], 'VARCHAR[]'), false);
+});
+
+test('an error about a list says how to read one, or why it isn’t there', () => {
+  const said = (sql: string) => {
+    try {
+      ask(sql);
+    } catch (error) {
+      return hintFor(String(error), [{ name: 'v', urls: [], inside: { gone: [] } }]);
+    }
+    return assert.fail(sql);
+  };
+  const from = "FROM (SELECT [{'yea-total': 1}] AS totals)";
+  assert.match(said(`SELECT totals.party ${from}`), /unnest/);
+  assert.match(said(`SELECT totals[1].yea-total ${from}`), /double quotes/);
+  assert.match(said(`SELECT 1 ${from} WHERE totals LIKE '%x%'`), /unnest/);
+  assert.match(said(`SELECT gone ${from}`), /“gone” is left out/);
+  assert.equal(said(`SELECT nothing ${from}`), '');
+  assert.deepEqual(ask(`SELECT item."yea-total" ${from}, unnest(totals) AS t(item)`).first, [1]);
 });
 
 test('once it is locked, SQL can’t reach another address or undo the lock', async () => {
@@ -276,8 +339,48 @@ test('a browser is sent only files it can open, all of them or none', () => {
 
 test('a column with hidden parts is left out, and a mismatched file is refused', () => {
   assert.deepEqual(openTables(catalogOf(file()), binding), [
-    { name: 'money', urls: ['https://a.example/a.parquet'], columns: ['paid'], bytes: 10 },
+    {
+      name: 'money',
+      urls: ['https://a.example/a.parquet'],
+      columns: ['paid'],
+      inside: { who: [] },
+      bytes: 10,
+    },
   ]);
+  /* A group inside a list, with every part of it hidden, is left off the list of parts. */
+  const nested = catalogOf(file());
+  const phone = { name: 'phone', logicalType: 'string' };
+  nested.definitions!.money!.properties = [
+    {
+      name: 'who',
+      logicalType: 'array',
+      items: {
+        name: 'item',
+        logicalType: 'object',
+        properties: [
+          { name: 'home', logicalType: 'object', properties: [phone] },
+          { name: 'work', logicalType: 'object', properties: [phone] },
+          { name: 'nick', logicalType: 'string' },
+        ],
+      },
+    },
+  ];
+  const part = (...names: string[]) => [
+    { field: 'who' },
+    { each: true },
+    ...names.map((field) => ({ field })),
+  ];
+  (nested.catalog.extensions as any)['urn:ddk:catalog:assembly'].disclosedDefinitionPaths.money = [
+    [{ field: 'who' }],
+    part(),
+    part('home'),
+    part('work'),
+    part('work', 'phone'),
+    part('nick'),
+  ];
+  assert.deepEqual(openTables(nested, binding)[0]!.inside, {
+    who: ['[true]', '[true,"work"]', '[true,"work","phone"]', '[true,"nick"]'],
+  });
   assert.throws(() => openTables(catalogOf(file({ version: 'v2' })), binding));
   assert.throws(() => openTables(catalogOf(file(), { id: 'urn:other' }), binding));
   assert.throws(() => openTables(catalogOf(file(), { disclosure: 'withheld' }), binding));
