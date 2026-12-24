@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { CSSProperties } from 'react';
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import type { ExactValue, ReadRequest, ReadResult } from '../../domain/types';
@@ -97,6 +97,15 @@ function orderMatches(newest: string | undefined): boolean {
 }
 type Picks = ReadonlyMap<string, string>;
 const page = 20;
+
+/* The width where the style guide starts to fold things for a phone. */
+const phoneWidth = '(max-width: 820px)';
+const isNarrow = () => matchMedia(phoneWidth).matches;
+function onNarrow(changed: () => void) {
+  const width = matchMedia(phoneWidth);
+  width.addEventListener('change', changed);
+  return () => width.removeEventListener('change', changed);
+}
 
 function BarFilter({
   filter,
@@ -276,6 +285,8 @@ export function TableExplorer({
   const [chosen, setChosen] = useState<string[]>();
   const [shown, setShown] = useState(page);
   const [more, setMore] = useState(false);
+  /* On a phone the rows come before the notes on what their numbers count. */
+  const narrow = useSyncExternalStore(onNarrow, isNarrow, () => false);
   const [choosing, setChoosing] = useState(false);
   /** The open row, by its place among the rows that are loaded. */
   const [open, setOpen] = useState<number>();
@@ -507,21 +518,31 @@ export function TableExplorer({
     askable.find((column) => sampleOf(column.name, samples) !== '')?.name ??
     askable[0]?.name;
   const looking = look ?? (usual ? { column: usual, text: sampleOf(usual, samples) } : undefined);
+  /* A phone folds the filters so the rows come first, except where a value has to be changed. */
+  const mustChange =
+    Boolean(misfit) || (whole !== undefined && (loaded ? !rows.length : failed !== undefined));
+  const findable =
+    looking !== undefined &&
+    askable.length > 0 &&
+    (whole !== undefined || Boolean(misfit) || rows.length > page);
+  /* With nothing to filter by there is no button to unfold with, so nothing is folded. */
+  const unfolded = more || mustChange || !(filters.length > 0 || findable);
   /* Its key keeps it the same form while the rows come and go, so the keyboard keeps its place. */
   const finder = looking && askable.length > 0 && (
-    <FindValue
-      key="find"
-      columns={askable}
-      rows={samples}
-      look={looking}
-      busy={busy}
-      onLook={setLook}
-      onFind={(wanted, value) => {
-        setLook(wanted);
-        write(wanted);
-        lookup(wanted, value);
-      }}
-    />
+    <div key="find" className={unfolded ? undefined : 'folded'}>
+      <FindValue
+        columns={askable}
+        rows={samples}
+        look={looking}
+        busy={busy}
+        onLook={setLook}
+        onFind={(wanted, value) => {
+          setLook(wanted);
+          write(wanted);
+          lookup(wanted, value);
+        }}
+      />
+    </div>
   );
 
   if (!loaded) {
@@ -775,51 +796,59 @@ export function TableExplorer({
     />
   );
 
+  const counted = found.length > 0 && !openRow && (
+    <CountNotes tables={shownCounts(shownColumns)} most={2} />
+  );
+
   return (
     <>
       {!example && rows.length > 0 && (
         <p className="quiet" style={{ marginBottom: 20 }}>
-          {filters.length > 0
-            ? 'Choose a bar to narrow the rows, or a row to read all of it.'
-            : 'Choose a row to read all of it.'}
+          {filters.length > 0 && (
+            <span className={unfolded ? undefined : 'folded'}>
+              Choose a bar to narrow the rows, or a row to read all of it.
+            </span>
+          )}
+          {!(filters.length > 0 && unfolded) && (
+            <span className={filters.length > 0 ? 'phone' : undefined}>
+              Choose a row to read all of it.
+            </span>
+          )}
         </p>
       )}
+      {(filters.length > 0 || findable) && !mustChange && (
+        <button
+          type="button"
+          className="main second phone"
+          style={{ marginBottom: 20 }}
+          aria-expanded={more}
+          onClick={() => setMore(!more)}
+        >
+          {more ? 'Hide filters' : 'Filter the rows'}
+        </button>
+      )}
       {filters.length > 0 && (
-        <>
-          <div className={more ? 'filters' : 'filters fewer'}>
-            {[...bars, ...lists].map((filter) => {
-              const Shape = filter.shape === 'bars' ? BarFilter : ListFilter;
-              return (
-                <Shape
-                  key={filter.column.name}
-                  filter={filter}
-                  counts={countsFor(filter)}
-                  picked={picks.get(filter.column.name)}
-                  onPick={(key) => pick(filter.column.name, key)}
-                />
-              );
-            })}
-          </div>
-          {filters.length > 1 && (
-            <button
-              type="button"
-              className="link strong phone"
-              aria-expanded={more}
-              onClick={() => setMore(!more)}
-            >
-              {more
-                ? 'Hide filters'
-                : `${filters.length - 1} more ${filters.length === 2 ? 'filter' : 'filters'}`}
-            </button>
-          )}
-        </>
+        <div className={unfolded ? 'filters' : 'filters folded'}>
+          {[...bars, ...lists].map((filter) => {
+            const Shape = filter.shape === 'bars' ? BarFilter : ListFilter;
+            return (
+              <Shape
+                key={filter.column.name}
+                filter={filter}
+                counts={countsFor(filter)}
+                picked={picks.get(filter.column.name)}
+                onPick={(key) => pick(filter.column.name, key)}
+              />
+            );
+          })}
+        </div>
       )}
       {misfit && (
         <p className="note" role="status">
           <b>The value in your link was not looked up, so these are the first rows.</b> {misfit}
         </p>
       )}
-      {(whole || misfit || rows.length > page) && finder}
+      {findable && finder}
       {!structured && !ended && (
         <p className="quiet">
           This catalog can’t look up one value across the whole table. The charts filter only the
@@ -849,8 +878,20 @@ export function TableExplorer({
               </>
             )}
           </p>
+          {/* The bars name the choice themselves, unless a phone has folded them. */}
+          {filtered && !unfolded && (
+            <p className="phone">
+              Only where{' '}
+              {picked
+                .map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`)
+                .join(' and ')}
+            </p>
+          )}
           {unseen.length > 0 && (
-            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
+            <p
+              className={unfolded ? 'quiet small' : 'quiet small folded'}
+              style={{ fontSize: 'var(--size-small)' }}
+            >
               {codeWords(unseen.map((column) => column.label))}
             </p>
           )}
@@ -898,7 +939,7 @@ export function TableExplorer({
             {unseen.length > 0 && (
               <button
                 type="button"
-                className="link strong"
+                className={unfolded ? 'link strong' : 'link strong folded'}
                 onClick={() => choose([...showing, ...unseen.map((column) => column.name)])}
               >
                 Show the long codes
@@ -912,7 +953,7 @@ export function TableExplorer({
             {canReorder && (
               <button
                 type="button"
-                className="link strong"
+                className={unfolded ? 'link strong' : 'link strong folded'}
                 aria-disabled={busy}
                 onClick={() => !busy && reorder()}
               >
@@ -971,7 +1012,7 @@ export function TableExplorer({
         </OpenRow>
       )}
       {/* An opened row says this beside each of its own counts. */}
-      {found.length > 0 && !openRow && <CountNotes tables={shownCounts(shownColumns)} most={2} />}
+      {!narrow && counted}
       {found.length > 0 ? (
         shownColumns.length ? (
           <SideScroll label="Rows, scrolls sideways">
@@ -1038,6 +1079,7 @@ export function TableExplorer({
           </div>
         </div>
       )}
+      {narrow && counted}
       <div className="actions" style={{ marginTop: 12 }}>
         {found.length > shown && (
           <button type="button" className="link strong" onClick={() => setShown(shown + page)}>
