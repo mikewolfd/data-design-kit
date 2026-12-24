@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { CSSProperties } from 'react';
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import type { ExactValue, ReadRequest, ReadResult } from '../../domain/types';
 import {
@@ -37,6 +36,7 @@ import {
 } from '../../lib/screens/read';
 import {
   cell,
+  columnSays,
   filtersOf,
   lower,
   nameColumn,
@@ -61,6 +61,7 @@ import {
 import { rowsTitle } from '../../lib/screens/titles';
 import { CountNotes } from './CountNotes';
 import { ColumnPicker, Remove, toggled } from './ColumnPicker';
+import { ColumnShape } from './ColumnShape';
 import { FindValue } from './FindValue';
 import { FollowRow } from './FollowRow';
 import { OpenRow } from './OpenRow';
@@ -87,6 +88,8 @@ type Props = {
   sortsAll: boolean;
   /** The columns that name one row, and the page they are part of. */
   keys: string[];
+  /** The table each column leads to. */
+  leads: Record<string, { title: string; key: string }>;
   place: Place & { dataset: string };
   follows: boolean;
   /** Set when the page has already said that these rows are made up. */
@@ -103,7 +106,8 @@ function orderMatches(newest: string | undefined): boolean {
   return !/^\d+$/.test(asked.get('row') ?? '') || made !== '';
 }
 type Picks = ReadonlyMap<string, string>;
-const page = 20;
+/* A wide page holds the rows in a sheet whose headings stay, so it can take all of them at once. */
+const pages = { narrow: 20, wide: 100 };
 
 /* The width where the style guide starts to fold things for a phone. */
 const phoneWidth = '(max-width: 820px)';
@@ -112,90 +116,6 @@ function onNarrow(changed: () => void) {
   const width = matchMedia(phoneWidth);
   width.addEventListener('change', changed);
   return () => width.removeEventListener('change', changed);
-}
-
-function BarFilter({
-  filter,
-  counts,
-  picked,
-  onPick,
-}: {
-  filter: Filter;
-  counts: number[];
-  picked: string | undefined;
-  onPick: (key: string) => void;
-}) {
-  const top = Math.max(...counts, 1);
-  return (
-    <div className="filter" role="group" aria-label={`Filter by ${filter.column.label}`}>
-      <h3>{filter.column.label}</h3>
-      <div className="bars">
-        {filter.bins.map((bin, at) => (
-          <button
-            key={bin.key}
-            type="button"
-            aria-pressed={picked === bin.key}
-            disabled={!counts[at] && picked !== bin.key}
-            title={`${bin.label}: ${count(counts[at]!, 'row')}`}
-            aria-label={`${bin.label}, ${count(counts[at]!, 'row')}`}
-            className={picked !== undefined && picked !== bin.key ? 'off' : ''}
-            onClick={() => onPick(bin.key)}
-          >
-            <i style={{ '--h': `${(counts[at]! / top) * 100}%` } as CSSProperties} />
-          </button>
-        ))}
-      </div>
-      <p className="range">
-        <span>{filter.low}</span>
-        <span>{filter.high}</span>
-      </p>
-    </div>
-  );
-}
-
-function ListFilter({
-  filter,
-  counts,
-  picked,
-  onPick,
-}: {
-  filter: Filter;
-  counts: number[];
-  picked: string | undefined;
-  onPick: (key: string) => void;
-}) {
-  const [all, setAll] = useState(false);
-  const top = Math.max(...counts, 1);
-  return (
-    <div className="filter" role="group" aria-label={`Filter by ${filter.column.label}`}>
-      <h3>{filter.column.label}</h3>
-      <div className="choices">
-        {(all ? filter.bins : filter.bins.slice(0, 4)).map((bin, at) => (
-          <button
-            key={bin.key}
-            type="button"
-            aria-pressed={picked === bin.key}
-            className={picked !== undefined && picked !== bin.key ? 'off' : ''}
-            onClick={() => onPick(bin.key)}
-          >
-            <span>{bin.label}</span>
-            <span>{counts[at]}</span>
-            <i style={{ '--w': `${Math.max(1, (counts[at]! / top) * 100)}%` } as CSSProperties} />
-          </button>
-        ))}
-      </div>
-      {filter.bins.length > 4 && (
-        <button
-          type="button"
-          className="link small"
-          aria-expanded={all}
-          onClick={() => setAll(!all)}
-        >
-          {all ? 'Show fewer' : `Show ${filter.bins.length - 4} more`}
-        </button>
-      )}
-    </div>
-  );
 }
 
 /** Every chart is a filter and every filter is a chart. Counts always say how many rows were looked at. */
@@ -211,6 +131,7 @@ export function TableExplorer({
   sortsFound,
   sortsAll,
   keys,
+  leads,
   place,
   follows,
   example,
@@ -290,10 +211,11 @@ export function TableExplorer({
   /** The first rows of the table, kept so the look-up line still has real values to offer after a search. */
   const [front, setFront] = useState<Row[]>([]);
   const [chosen, setChosen] = useState<string[]>();
-  const [shown, setShown] = useState(page);
-  const [more, setMore] = useState(false);
-  /* On a phone the rows come before the notes on what their numbers count. */
   const narrow = useSyncExternalStore(onNarrow, isNarrow, () => false);
+  const page = narrow ? pages.narrow : pages.wide;
+  const [turns, setTurns] = useState(1);
+  const shown = turns * page;
+  const [finding, setFinding] = useState(false);
   const [choosing, setChoosing] = useState(false);
   /** The open row, by its place among the rows that are loaded. */
   const [open, setOpen] = useState<number>();
@@ -304,6 +226,10 @@ export function TableExplorer({
   const rows = loaded?.rows ?? [];
   const columns = loaded?.columns ?? [];
   const filters = useMemo(() => filtersOf(rows, columns), [loaded?.rows]);
+  const shapes = useMemo(
+    () => new Map(filters.map((filter) => [filter.column.name, filter])),
+    [filters],
+  );
   /** The columns the table's own first rows opened with. The rows that match a search never change them. */
   const first = useRef<string[] | undefined>(undefined);
   const start = useMemo(() => {
@@ -403,7 +329,7 @@ export function TableExplorer({
     });
     setPicks(new Map());
     setOpen(undefined);
-    setShown(page);
+    setTurns(1);
     void load(next, { also: wanted.column, order: orderFound() });
   };
   /** The address holds what was looked up, so a copied link opens the same rows. */
@@ -525,18 +451,16 @@ export function TableExplorer({
     askable.find((column) => sampleOf(column.name, samples) !== '')?.name ??
     askable[0]?.name;
   const looking = look ?? (usual ? { column: usual, text: sampleOf(usual, samples) } : undefined);
-  /* A phone folds the filters so the rows come first, except where a value has to be changed. */
+  /* The look-up line waits behind its button so the rows come first, except where a value has to be changed. */
   const mustChange =
     Boolean(misfit) || (whole !== undefined && (loaded ? !rows.length : failed !== undefined));
   const findable =
     looking !== undefined &&
     askable.length > 0 &&
-    (whole !== undefined || Boolean(misfit) || rows.length > page);
-  /* With nothing to filter by there is no button to unfold with, so nothing is folded. */
-  const unfolded = more || mustChange || !(filters.length > 0 || findable);
+    (whole !== undefined || Boolean(misfit) || rows.length > pages.narrow);
   /* Its key keeps it the same form while the rows come and go, so the keyboard keeps its place. */
   const finder = looking && askable.length > 0 && (
-    <div key="find" className={unfolded ? undefined : 'folded'}>
+    <div key="find" id="look-up" hidden={!finding && !mustChange}>
       <FindValue
         columns={askable}
         rows={samples}
@@ -621,32 +545,28 @@ export function TableExplorer({
 
   /* An end nobody stated is never called the end. */
   const ended = loaded.end === 'whole';
+  const picked = filters.flatMap((filter) => {
+    const bin = filter.bins.find((item) => item.key === picks.get(filter.column.name));
+    return bin ? [{ filter, bin }] : [];
+  });
   const passes = (row: Row, skip?: string) =>
-    filters.every((filter) => {
-      const key = picks.get(filter.column.name);
-      return (
-        key === undefined ||
-        filter.column.name === skip ||
-        filter.bins.find((bin) => bin.key === key)?.test(cell(row, filter.column.name))
-      );
-    });
+    picked.every(
+      ({ filter, bin }) => filter.column.name === skip || bin.test(cell(row, filter.column.name)),
+    );
   /** The order the reader chose, once the rows are in it. */
   const by = (ended ? local : undefined) ?? loaded.sorted;
   const matching = rows.filter((row) => passes(row));
   const found = ended && local ? sortedRows(matching, local) : matching;
   const countsFor = (filter: Filter) => {
+    if (!picks.size) return filter.bins.map((bin) => bin.count);
     const left = rows.filter((row) => passes(row, filter.column.name));
     return filter.bins.map(
       (bin) => left.filter((row) => bin.test(cell(row, filter.column.name))).length,
     );
   };
-  const picked = filters.flatMap((filter) => {
-    const bin = filter.bins.find((item) => item.key === picks.get(filter.column.name));
-    return bin ? [{ filter, bin }] : [];
-  });
   const filtered = picked.length > 0;
   const pick = (column: string, key: string) => {
-    setShown(page);
+    setTurns(1);
     setOpen(undefined);
     setPicks((now) => {
       const next = new Map(now);
@@ -684,7 +604,7 @@ export function TableExplorer({
   const resort = (order: Order | undefined) => {
     setProblem('');
     setOpen(undefined);
-    setShown(page);
+    setTurns(1);
     keepOrder(order);
     setLocal(order);
     if (ended && (order || !loaded.sorted)) return;
@@ -734,8 +654,6 @@ export function TableExplorer({
     known.filter((column) => large.has(column.name)).map((column) => column.label),
   );
   const some = all.length > columns.length;
-  const bars = filters.filter((filter) => filter.shape === 'bars');
-  const lists = filters.filter((filter) => filter.shape === 'list');
   const loadedWords = loaded.stopped
     ? `${count(rows.length, 'match', 'matches')} found so far`
     : !ended
@@ -757,9 +675,19 @@ export function TableExplorer({
     write();
     setPicks(new Map());
     setOpen(undefined);
-    setShown(page);
+    setTurns(1);
     again();
   };
+  const reorderer = canReorder && (
+    <button
+      type="button"
+      className="link strong"
+      aria-disabled={busy}
+      onClick={() => !busy && reorder()}
+    >
+      {loaded.newest ? 'Show the file’s own order' : 'Show the newest first'}
+    </button>
+  );
   /* A bar with a range counts only the rows opened here, so no whole table can be asked for it. */
   const ranged = picked.some(({ bin }) => bin.exact === undefined);
   const narrowed = [
@@ -807,59 +735,31 @@ export function TableExplorer({
     />
   );
 
-  const counted = found.length > 0 && !openRow && (
-    <CountNotes tables={shownCounts(shownColumns)} most={2} />
+  /* Left unsaid where the source didn't say whether it has more, because the line below gives both sides. */
+  const of = !ended && !whole && total && loaded.end === 'more' ? ` of ${total}` : '';
+  const counted = shownCounts(shownColumns);
+  const charted = shownColumns.some(({ name }) => shapes.has(name));
+  /** Each heading says what its column holds, draws it where it can, and names the table it leads to. */
+  const shape = (column: RowColumn) => (
+    <ColumnShape
+      filter={shapes.get(column.name)}
+      says={columnSays(rows, column.name)}
+      counts={(filter) => countsFor(filter)}
+      picked={picks.get(column.name)}
+      onPick={(key) => pick(column.name, key)}
+      room={narrow ? 3 : 4}
+      leads={Object.hasOwn(leads, column.name) ? leads[column.name] : undefined}
+      counted={column.counts !== undefined && !openRow}
+    />
   );
 
   return (
     <>
-      {!example && rows.length > 0 && (
-        <p className="quiet" style={{ marginBottom: 20 }}>
-          {filters.length > 0 && (
-            <span className={unfolded ? undefined : 'folded'}>
-              Choose a bar to narrow the rows, or a row to read all of it.
-            </span>
-          )}
-          {!(filters.length > 0 && unfolded) && (
-            <span className={filters.length > 0 ? 'phone' : undefined}>
-              Choose a row to read all of it.
-            </span>
-          )}
-        </p>
-      )}
-      {(filters.length > 0 || findable) && !mustChange && (
-        <button
-          type="button"
-          className="main second phone"
-          style={{ marginBottom: 20 }}
-          aria-expanded={more}
-          onClick={() => setMore(!more)}
-        >
-          {more ? 'Hide filters' : 'Filter the rows'}
-        </button>
-      )}
-      {filters.length > 0 && (
-        <div className={unfolded ? 'filters' : 'filters folded'}>
-          {[...bars, ...lists].map((filter) => {
-            const Shape = filter.shape === 'bars' ? BarFilter : ListFilter;
-            return (
-              <Shape
-                key={filter.column.name}
-                filter={filter}
-                counts={countsFor(filter)}
-                picked={picks.get(filter.column.name)}
-                onPick={(key) => pick(filter.column.name, key)}
-              />
-            );
-          })}
-        </div>
-      )}
       {misfit && (
         <p className="note" role="status">
           <b>The value in your link was not looked up, so these are the first rows.</b> {misfit}
         </p>
       )}
-      {findable && finder}
       {!structured && !ended && (
         <p className="quiet">
           This catalog can’t look up one value across the whole table. The charts filter only the
@@ -873,6 +773,20 @@ export function TableExplorer({
         open={choosing}
         onOpen={setChoosing}
         onChoose={choose}
+        also={
+          findable &&
+          !mustChange && (
+            <button
+              type="button"
+              className="link strong"
+              aria-expanded={finding}
+              aria-controls="look-up"
+              onClick={() => setFinding(!finding)}
+            >
+              Look up a value
+            </button>
+          )
+        }
       >
         <div role="status">
           <p>
@@ -880,99 +794,84 @@ export function TableExplorer({
             {filtered ? (
               <>
                 <b>{count(found.length, 'row')}</b> in the {loadedWords}
+                {of}
               </>
             ) : !rows.length ? (
               <b>{ended ? 'nothing found' : 'nothing found yet'}</b>
             ) : (
               <>
                 Showing the <b>{loadedWords}</b>
+                {of}
               </>
             )}
           </p>
-          {/* The bars name the choice themselves, unless a phone has folded them. */}
-          {filtered && !unfolded && (
-            <p className="phone">
+          {/* The chosen bar can be in a column that has scrolled away. */}
+          {filtered && (
+            <p>
               Only where{' '}
               {picked
                 .map(({ filter, bin }) => `${filter.column.label} is ${bin.label}`)
                 .join(' and ')}
             </p>
           )}
-          {unseen.length > 0 && (
-            <p
-              className={unfolded ? 'quiet small' : 'quiet small folded'}
-              style={{ fontSize: 'var(--size-small)' }}
-            >
-              {codeWords(unseen.map((column) => column.label))}
-            </p>
-          )}
-          {(sorting ?? by) && (
-            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
-              {sorting
-                ? `Sorting by ${orderWords(sorting)}`
-                : `Sorted by ${orderWords(by!)}.${ended ? '' : whole ? ' That covers every match, not only the ones opened.' : ' That covers the whole table, not only these rows.'}${!ended && !loaded.next ? ' This is as far as sorted rows open here.' : ''}`}
-            </p>
-          )}
-          {!canSort && (
-            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
-              {!structured
-                ? 'This catalog can’t sort a table that isn’t all on this page.'
-                : canSortFound
-                  ? 'This table is too large to sort as a whole. Look up a value first, then sort the rows that match.'
-                  : 'This table is too large to sort here. Look up a value first. If this page can hold every match, you can sort them.'}
-            </p>
-          )}
-          {!by && !sorting && dated && (loaded.newest || unordered || !ended) && (
-            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
-              {loaded.newest
-                ? `Newest first, by ${lower(dated.label)}.`
-                : unordered
-                  ? `We couldn’t put the newest first, so these are in the order the publisher’s file keeps them.${canSort ? ` Press “${dated.label}” to try again.` : ''}`
-                  : loaded.order === 'source-row'
-                    ? 'In the order the publisher’s file keeps them, which may not be by date.'
-                    : 'Not sorted by date.'}
-            </p>
-          )}
-          {!ended && (
-            <p className="quiet small" style={{ fontSize: 'var(--size-small)' }}>
-              {loaded.stopped
-                ? 'We couldn’t look through the whole table in time, so there may be more matches.'
-                : loaded.end === 'unknown'
-                  ? `The source did not say whether there are more ${whole ? 'matches' : 'rows'}.${total && !whole ? ` The publisher says the whole table has ${total}.` : ''}`
-                  : whole
-                    ? `We searched the whole table. More matches haven’t been opened yet${filters.length ? ', and the charts count only the ones that have' : ''}.`
-                    : total
-                      ? `These counts cover only the rows opened here. The whole table has ${total}.`
-                      : 'The table has more rows, not counted here.'}
-            </p>
-          )}
-        </div>
-        {(canAskWhole || filtered || whole || canReorder || by || unseen.length > 0) && (
-          <div className="actions">
-            {unseen.length > 0 && (
-              <button
-                type="button"
-                className={unfolded ? 'link strong' : 'link strong folded'}
-                onClick={() => choose([...showing, ...unseen.map((column) => column.name)])}
-              >
-                Show the long codes
-              </button>
+          <div className="notes">
+            {!example && (
+              <p className="wide">
+                {charted
+                  ? 'Choose a bar to narrow the rows, or a row to read all of it.'
+                  : 'Choose a row to read all of it.'}
+              </p>
             )}
+            {(sorting ?? by) && (
+              <p>
+                {sorting
+                  ? `Sorting by ${orderWords(sorting)}`
+                  : `Sorted by ${orderWords(by!)}.${ended ? '' : whole ? ' That covers every match, not only the ones opened.' : ' That covers the whole table, not only these rows.'}${!ended && !loaded.next ? ' This is as far as sorted rows open here.' : ''}`}
+              </p>
+            )}
+            {!canSort && (
+              <p>
+                {!structured
+                  ? 'This catalog can’t sort a table that isn’t all on this page.'
+                  : canSortFound
+                    ? 'This table is too large to sort as a whole. Look up a value first, then sort the rows that match.'
+                    : 'This table is too large to sort here. Look up a value first. If this page can hold every match, you can sort them.'}
+              </p>
+            )}
+            {!by && !sorting && dated && (loaded.newest || unordered || !ended) && (
+              <p>
+                {loaded.newest
+                  ? `Newest first, by ${lower(dated.label)}.`
+                  : unordered
+                    ? `We couldn’t put the newest first, so these are in the order the publisher’s file keeps them.${canSort ? ` Press “${dated.label}” to try again.` : ''}`
+                    : loaded.order === 'source-row'
+                      ? 'In the order the publisher’s file keeps them, which may not be by date.'
+                      : 'Not sorted by date.'}
+              </p>
+            )}
+            {!ended && (of ? charted : true) && (
+              <p className={of ? 'wide' : undefined}>
+                {loaded.stopped
+                  ? 'We couldn’t look through the whole table in time, so there may be more matches.'
+                  : loaded.end === 'unknown'
+                    ? `The source did not say whether there are more ${whole ? 'matches' : 'rows'}.${total && !whole ? ` The publisher says the whole table has ${total}.` : ''}`
+                    : whole
+                      ? `We searched the whole table. More matches haven’t been opened yet${filters.length ? ', and the charts count only the ones that have' : ''}.`
+                      : of
+                        ? 'The charts count only the rows opened here.'
+                        : 'The table has more rows, not counted here.'}
+              </p>
+            )}
+          </div>
+        </div>
+        {(canAskWhole || filtered || whole || (canReorder && !loaded.newest) || by) && (
+          <div className="actions">
             {by && (
               <button type="button" className="link strong" onClick={() => resort(undefined)}>
                 Stop sorting
               </button>
             )}
-            {canReorder && (
-              <button
-                type="button"
-                className={unfolded ? 'link strong' : 'link strong folded'}
-                aria-disabled={busy}
-                onClick={() => !busy && reorder()}
-              >
-                {loaded.newest ? 'Show the file’s own order' : 'Show the newest first'}
-              </button>
-            )}
+            {!loaded.newest && reorderer}
             {canAskWhole && (
               <button type="button" className="link strong" onClick={askWhole}>
                 Look through the whole table
@@ -987,6 +886,7 @@ export function TableExplorer({
           </div>
         )}
       </ColumnPicker>
+      {findable && finder}
       {/* It stands beside the headings and buttons it is about, not below a hundred rows. */}
       <p role="alert">{problem}</p>
       {openRow && (
@@ -1026,14 +926,13 @@ export function TableExplorer({
           }
         </OpenRow>
       )}
-      {/* An opened row says this beside each of its own counts. */}
-      {!narrow && counted}
       {found.length > 0 ? (
         shownColumns.length ? (
           <SideScroll label="Rows, scrolls sideways">
             <RowsTable
               wide
               raw
+              {...(filters.length > 0 && !choosing ? { shape } : {})}
               {...(choosing
                 ? {
                     head: (column: Label) => (
@@ -1094,10 +993,27 @@ export function TableExplorer({
           </div>
         </div>
       )}
-      {narrow && counted}
+      {/* An opened row says this beside each of its own counts. */}
+      {found.length > 0 && !openRow && (
+        <div id="what-counts">
+          <CountNotes tables={counted} most={2} />
+        </div>
+      )}
+      {unseen.length > 0 && (
+        <p className="quiet">
+          {codeWords(unseen.map((column) => column.label))}{' '}
+          <button
+            type="button"
+            className="link strong"
+            onClick={() => choose([...showing, ...unseen.map((column) => column.name)])}
+          >
+            Show the long codes
+          </button>
+        </p>
+      )}
       <div className="actions" style={{ marginTop: 12 }}>
         {found.length > shown && (
-          <button type="button" className="link strong" onClick={() => setShown(shown + page)}>
+          <button type="button" className="link strong" onClick={() => setTurns(turns + 1)}>
             Show {Math.min(page, found.length - shown)} more
           </button>
         )}
@@ -1108,13 +1024,14 @@ export function TableExplorer({
             aria-disabled={busy}
             onClick={() => {
               if (busy) return;
-              setShown(shown + page);
+              setTurns(turns + 1);
               void load(loaded.request, { onto: loaded });
             }}
           >
             {busy ? 'Opening more rows' : `Open ${loaded.limit} more rows`}
           </button>
         )}
+        {loaded.newest && reorderer}
         {found.length > 0 && (
           <button type="button" className="link" onClick={download}>
             Download {found.length === 1 ? 'this row' : `these ${found.length} rows`}

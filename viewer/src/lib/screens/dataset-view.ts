@@ -91,6 +91,8 @@ export type DatasetView = PlainTitle & {
   sortsAll: boolean;
   /** What a table marked as a linking table joins, one line for each column that leads somewhere. */
   joins?: JoinEnd[];
+  /** The table that each column leads to, where the publisher states the link and this site has the table. */
+  leads: Record<string, { title: string; key: string }>;
   /** Links from one row to matching rows elsewhere can be followed. */
   follows: boolean;
   noRows: string;
@@ -266,6 +268,7 @@ export function datasetView(
     return lists ? { ...column, codes: lists } : column;
   });
   const rows = rowTotal(version, resource);
+  const ends = joinEnds(snapshot, dataset);
   const canRead = version && resource && readable.includes(resource);
   const kinds = new Set((version?.coverage ?? []).map((item) => item.kind));
   const empty =
@@ -450,7 +453,12 @@ export function datasetView(
     sortable: sorts(mostSorted),
     sortsFound: sorts(mostSearched),
     sortsAll: sorts(mostAsked),
-    ...(isLinking(dataset) ? { joins: joinEnds(snapshot, dataset) } : {}),
+    ...(isLinking(dataset) ? { joins: ends } : {}),
+    leads: Object.fromEntries(
+      ends.flatMap(({ columns: from, title, key }) =>
+        from.length === 1 && key ? [[from[0]!, { title, key }]] : [],
+      ),
+    ),
     follows: snapshot.capabilities.rowAction ?? snapshot.capabilities.read === true,
     noRows: lost
       ? 'This catalog does not list the version in your link.'

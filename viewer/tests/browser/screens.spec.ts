@@ -212,31 +212,42 @@ test('filters say how many rows were looked at, and the whole table can be asked
   await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
 });
 
-test('a phone folds the filters, and still names the ones in use', async ({ page }) => {
+test('each heading holds a chart of its column, and the headings stay while the rows scroll', async ({
+  page,
+}) => {
+  await largeTable(page);
+  await page.goto(`/table?${observations}`);
+  const sheet = page.getByRole('region', { name: 'Rows, scrolls sideways' });
+  await expect(sheet.getByRole('row')).toHaveCount(102);
+  await expect(sheet.locator('thead .shapes td')).toHaveCount(40);
+  await sheet.evaluate((box) => box.scrollTo(0, box.scrollHeight));
+  await expect(sheet.getByRole('columnheader').first()).toBeInViewport();
+  const state = page.getByRole('group', { name: 'Filter by State' });
+  await state.getByRole('button', { name: /Open/ }).click();
+  await expect(page.getByText('34 rows in the first 100 rows')).toBeVisible();
+  await expect(state.getByRole('button', { name: /Open/ })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('a phone keeps the charts in the headings, and names the ones in use', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const asked: Record<string, any>[] = [];
-  await largeTable(page, asked);
+  await largeTable(page);
   await page.goto(`/table?${observations}`);
   const state = page.getByRole('group', { name: 'Filter by State' });
-  const fold = page.getByRole('button', { name: 'Filter the rows' });
   const find = page.getByRole('form', { name: 'Look up one value' });
-  await expect(fold).toHaveAttribute('aria-expanded', 'false');
-  await expect(state).toBeHidden();
   await expect(find).toBeHidden();
-  await fold.click();
+  await expect(page.locator('tbody tr').first()).toBeInViewport();
   await state.getByRole('button', { name: /Open/ }).click();
-  await page.getByRole('button', { name: 'Hide filters' }).click();
-  await expect(state).toBeHidden();
   await expect(page.getByText('Only where State is Open')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
-  /* A link that looks up a value says so above the rows, with the filters still folded. */
+  /* A link that looks up a value says so above the rows, with the look-up line still away. */
   await page.goto(`/table?${observations}&find=state&is=Open`);
   await expect(page.getByText('Where State is exactly “Open”')).toBeVisible();
   await expect(find).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Clear filters' })).toBeVisible();
+  await page.getByRole('button', { name: 'Look up a value' }).click();
+  await expect(find).toBeVisible();
 });
 
-test('a small table on a phone folds nothing, because nothing could unfold it', async ({
+test('a table of three rows has no charts, and its long codes are one press away', async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -251,7 +262,9 @@ test('a small table on a phone folds nothing, because nothing could unfold it', 
     end: 'whole',
   }));
   await page.goto(`/table?${observations}`);
-  await expect(page.getByRole('button', { name: 'Filter the rows' })).toHaveCount(0);
+  await expect(page.getByRole('cell', { name: 'Seen on site 1' })).toBeVisible();
+  await expect(page.locator('.shapes')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Look up a value' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Show the long codes' })).toBeVisible();
 });
 
@@ -267,7 +280,7 @@ test('a table opens newest first, says so, and can go back to the order of its f
     { column: 'day', direction: 'desc', as: 'date' },
   ]);
   /* More rows come from the same question. */
-  await page.getByRole('button', { name: 'Show 20 more' }).click();
+  await page.getByRole('button', { name: 'Open 100 more rows' }).click();
   await page.getByRole('button', { name: 'Show the file’s own order' }).click();
   await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
   await expect(page.getByText('Not sorted by date.')).toBeVisible();
@@ -454,6 +467,7 @@ test('a lookup in a very wide table keeps the columns the page opened with', asy
   const before = await headings.allTextContents();
   const searched = extra.find((name) => !before.includes(name))!;
   const count = asked.length;
+  await page.getByRole('button', { name: 'Look up a value' }).click();
   const find = page.getByRole('form', { name: 'Look up one value' });
   await find.getByRole('combobox', { name: 'Find rows where' }).selectOption(searched);
   await find.getByRole('textbox').fill('something');
@@ -536,11 +550,6 @@ test('an end the source did not state is never called the whole table', async ({
       : { continuation: 'more', hasMore: true, nextCursor: 'next' },
   );
   await page.goto(`/table?${observations}`);
-  for (let turn = 0; turn < 4; turn += 1)
-    await page
-      .getByRole('button', { name: /^Show \d+ more$/ })
-      .last()
-      .click();
   await page.getByRole('button', { name: 'Open 100 more rows' }).click();
   await expect(page.getByText('Showing the first 200 rows')).toBeVisible();
   await expect(page.getByText('did not say whether there are more rows')).toBeVisible();
@@ -598,7 +607,7 @@ test('an unclear answer is not shown as no match, and there is a way back', asyn
 
 test('one row leads to its match in another dataset', async ({ page }) => {
   await page.goto(`/table?${observations}`);
-  await page.getByRole('cell').getByRole('button', { name: 'ALDER' }).first().click();
+  await page.locator('tbody').getByRole('button', { name: 'ALDER' }).first().click();
   await page.getByRole('button', { name: 'Synthetic station register' }).click();
   await expect(page.getByText('1 matching row')).toBeVisible();
 });
@@ -843,7 +852,7 @@ test('a question that got no answer is never shown as one with no rows', async (
 
 test('one row opens the rows it leads to, and the address keeps the trail', async ({ page }) => {
   await page.goto(`/table?${observations}`);
-  await page.getByRole('cell').getByRole('button', { name: 'ALDER' }).first().click();
+  await page.locator('tbody').getByRole('button', { name: 'ALDER' }).first().click();
   await page.getByRole('link', { name: 'Follow this row from dataset to dataset' }).click();
   await expect(page).toHaveURL(/\/follow\?/);
   await page.locator('.pane').first().getByRole('listitem').getByRole('button').first().click();
@@ -1174,6 +1183,7 @@ test('a typed value is looked up in the whole table, and the address keeps it', 
   const asked: Record<string, any>[] = [];
   await largeTable(page, asked);
   await page.goto(`/table?${observations}`);
+  await page.getByRole('button', { name: 'Look up a value' }).click();
   const find = page.getByRole('form', { name: 'Look up one value' });
   await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
   await expect(find.getByRole('textbox')).not.toHaveValue('');
@@ -1251,6 +1261,7 @@ test('the keyboard keeps its place while a value is looked up', async ({ page })
     reply = next;
     held = new Promise<void>((done) => (answer = done));
     await page.goto(`/table?${observations}`);
+    await page.getByRole('button', { name: 'Look up a value' }).click();
     const find = page.getByRole('form', { name: 'Look up one value' });
     await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
     const button = find.getByRole('button', { name: 'Find these rows' });
@@ -1280,6 +1291,7 @@ test('a copied lookup link asks exactly what the form asked', async ({ page }) =
     };
   });
   await page.goto(`/table?${observations}`);
+  await page.getByRole('button', { name: 'Look up a value' }).click();
   const find = page.getByRole('form', { name: 'Look up one value' });
   await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
   await find.getByRole('combobox', { name: 'is exactly' }).selectOption('No');

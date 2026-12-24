@@ -87,11 +87,6 @@ test('a link opens in the order it names, and more rows and downloads keep it', 
   await page.goto(`/table?${observations}&sort=paid&order=lowest`);
   await expect(heading(page, 'Paid')).toHaveAttribute('aria-sort', 'ascending');
   await expect(page.getByText('Sorted by paid, lowest first.')).toBeVisible();
-  for (let turn = 0; turn < 4; turn += 1)
-    await page
-      .getByRole('button', { name: /^Show \d+ more$/ })
-      .last()
-      .click();
   await page.getByRole('button', { name: 'Open 100 more rows' }).click();
   await expect(page.getByText('Showing the first 200 rows')).toBeVisible();
   expect(asked.at(-1)).toMatchObject({
