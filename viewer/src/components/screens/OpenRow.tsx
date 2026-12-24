@@ -13,6 +13,7 @@ import {
 import { decodeExactBinary } from '../../domain/exact';
 import { isHash } from '../../lib/screens/hashes';
 import { count } from '../../lib/screens/names';
+import { CountNote } from './CountNotes';
 import { Nested } from './Nested';
 import { Arrow } from '../../../style-guide/src/components/Marks';
 
@@ -136,6 +137,11 @@ export function Values({ row, columns: given }: { row: Row; columns: RowColumn[]
               <dt className="note">{column.label}</dt>
               <dd className={blankWords(value) ? 'blank-cell' : undefined}>
                 <Value value={value} name={column.name} />
+                {column.counts !== undefined && !blankWords(value) && (
+                  <div className="quiet small">
+                    <CountNote name={column.name} says={column.counts} />
+                  </div>
+                )}
               </dd>
             </div>
           );

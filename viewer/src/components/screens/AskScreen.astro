@@ -3,6 +3,7 @@ import Screen from '../../layouts/Screen.astro';
 import { datasetPrompt } from '../../lib/screens/assistant';
 import { likeQuestions, readyOf } from '../../lib/screens/asked';
 import { plainQuestions, questionsOf } from '../../lib/screens/ask';
+import { countedBy, countedOf } from '../../lib/screens/counted';
 import { guidesOf } from '../../lib/screens/guides';
 import { nearOf } from '../../lib/screens/tables';
 import { screenHref } from '../../lib/screens/links';
@@ -26,6 +27,7 @@ const open = opening && changed !== null ? ownSql : opening?.words;
 const guides = guidesOf(snapshot, dataset.alias);
 const near = nearOf(await compactById(container, snapshot.id), view.key);
 const labels = Object.fromEntries(view.columns.map(({ name, label }) => [name, label]));
+const counted = Object.fromEntries([[view.key, countedOf(view)] as const, ...countedBy(snapshot, [...new Set(questions.flatMap((question) => question.inputs.map((input) => input.key)))].filter((key) => key && key !== view.key))]);
 const more = snapshot.catalog.recipes.length - questions.length;
 const all = more > 0 ? { href: `/ask?${new URLSearchParams({ catalog: snapshot.id })}`, says: `Questions about other data from ${snapshot.title}` } : undefined;
 ---
@@ -41,7 +43,7 @@ const all = more > 0 ? { href: `/ask?${new URLSearchParams({ catalog: snapshot.i
       <p class="actions" style="margin-top:32px">{(questions.length > 0 || plain) && <a class="link strong" href={screenHref('ask', view.place)}>Choose from the ready-made questions</a>}<a class="link strong" href={`/ask?${new URLSearchParams({ ask: typed })}`}>Look in every table</a></p>
     </>}
     {!typed && <div style="margin-top:clamp(40px,4vw,56px)">{questions.length || plain
-      ? <Ask client:load dataset={view.title} catalog={snapshot.id} sha256={snapshot.identity.catalogSha256} questions={questions} {...(plain ? { plain } : {})} sql={snapshot.capabilities.sql === true} inBrowser={snapshot.capabilities.inBrowser === true} labels={labels} guides={guides} near={near} about={view.key} {...(all ? { all } : {})} />
+      ? <Ask client:load dataset={view.title} catalog={snapshot.id} sha256={snapshot.identity.catalogSha256} questions={questions} {...(plain ? { plain } : {})} sql={snapshot.capabilities.sql === true} inBrowser={snapshot.capabilities.inBrowser === true} labels={labels} counted={counted} guides={guides} near={near} about={view.key} {...(all ? { all } : {})} />
       : <>
         <h1 class="long">{guides.length ? 'How the publisher uses this data' : 'This publisher has no questions for this dataset yet'}</h1>
         <p class="lead" style="margin:16px 0 24px;max-width:54ch">{view.read ? 'This site can’t run questions on it. You can still filter its rows.' : `${view.noRows} You can still see what its columns hold.`}</p>

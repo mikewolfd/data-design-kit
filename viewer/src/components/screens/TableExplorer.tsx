@@ -24,6 +24,7 @@ import { rowAsked, trailHref, whereOf } from '../../lib/screens/follow';
 import type { Place } from '../../lib/screens/links';
 import { columnWords, count } from '../../lib/screens/names';
 import { request } from '../../lib/client';
+import { shownCounts } from '../../lib/screens/counts';
 import { beside, codeWords, largeWords, readWhole, type Label } from '../../lib/screens/read';
 import {
   cell,
@@ -39,6 +40,7 @@ import {
   type RowColumn,
 } from '../../lib/screens/rows';
 import { rowsTitle } from '../../lib/screens/titles';
+import { CountNotes } from './CountNotes';
 import { ColumnPicker, Remove, toggled } from './ColumnPicker';
 import { FindValue } from './FindValue';
 import { FollowRow } from './FollowRow';
@@ -848,6 +850,8 @@ export function TableExplorer({
           }
         </OpenRow>
       )}
+      {/* An opened row says this beside each of its own counts. */}
+      {found.length > 0 && !openRow && <CountNotes tables={shownCounts(shownColumns)} most={2} />}
       {found.length > 0 ? (
         shownColumns.length ? (
           <SideScroll label="Rows, scrolls sideways">
