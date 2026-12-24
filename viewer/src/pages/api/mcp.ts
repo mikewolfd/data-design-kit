@@ -106,7 +106,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_query',
     description:
-      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. After SQL, pagesForPeople leads to where a person can see the answer and check the SQL, and whatCountsCount says what its numbers count: say it with the number.',
+      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. A column that holds a list of groups is opened with unnest, and names with a hyphen need double quotes: SELECT vote_id, item."yea-total" FROM votes, unnest(party_totals) AS t(item). After SQL, pagesForPeople leads to where a person can see the answer and check the SQL, and whatCountsCount says what its numbers count: say it with the number.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],

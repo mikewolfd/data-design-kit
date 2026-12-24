@@ -21,13 +21,16 @@ before(async () => {
     'gifts.parquet',
     `SELECT range AS id, 'donor ' || range % 3 AS donor, 9007199254740993 + range AS big,
       (range / 10)::DECIMAL(9, 2) AS amount, DATE '2026-01-02' AS day, [[1, 2]] AS pairs,
-      {'a': range} AS inside, 'hidden' AS secret FROM range(30)`,
+      {'a': range} AS inside, [{'party': 'R', 'yea-total': range}] AS totals,
+      [{'phone': 'hidden'}] AS people, 'hidden' AS secret FROM range(30)`,
   );
   await write('other.parquet', "SELECT 'not for you' AS word");
   if (!server.listening) await once(server, 'listening');
   query = `http://127.0.0.1:${server.address().port}`;
   const columns = ['id', 'donor', 'big', 'amount', 'day', 'pairs', 'inside'];
-  tables = [{ name: 'gifts', urls: [join(folder, 'gifts.parquet')], columns }];
+  /* The catalog shows every part of the totals, and hides a part of the people. */
+  const inside = { totals: ['[true]', '[true,"party"]', '[true,"yea-total"]'], people: ['[true]'] };
+  tables = [{ name: 'gifts', urls: [join(folder, 'gifts.parquet')], columns, inside }];
 });
 after(async () => {
   server.close();
@@ -65,8 +68,18 @@ test('values keep every digit, and it says when there are more rows', async () =
       day: '2026-01-02',
       pairs: [[1, 2]],
       inside: { a: 0 },
+      totals: [{ party: 'R', 'yea-total': 0 }],
     },
   ]);
+});
+
+test('a list of groups can be read, unless the catalog hides a part of it', async () => {
+  const { rows } = await ask(
+    'SELECT id, item."yea-total" AS yea FROM gifts, unnest(totals) AS t(item) ORDER BY id DESC LIMIT 1',
+  );
+  assert.deepEqual(rows, [{ id: 29, yea: 29 }]);
+  assert.match((await ask('SELECT people FROM gifts')).says, /“people” is left out of SQL/);
+  assert.match((await ask('SELECT totals.party FROM gifts')).says, /unnest\(my_column\)/);
 });
 
 test('only the named files and shown columns can be read, and nothing can be changed', async () => {

@@ -9,17 +9,90 @@ export type OpenTable = {
   urls: string[];
   /** The columns the catalog shows. Left out when it shows all of them. */
   columns?: string[];
+  /** Columns that hold lists or groups, and the parts of each that the catalog shows, as `partName` writes them. */
+  inside?: Record<string, string[]>;
   bytes?: number;
 };
+/** A column's name and the engine's word for what it holds. */
+export type Typed = { name: string; type: string };
 
 const named = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
 export const fileList = (table: OpenTable) =>
   `read_parquet([${table.urls.map(quoted).join(', ')}]${table.urls.length > 1 ? ', hive_partitioning = true' : ''})`;
 
+type Part = (string | true)[];
+/** One part of a list or group: the names that lead to it, and `true` for the items of a list. */
+export const partName = (part: Part) => JSON.stringify(part);
+
+/** Every part of a list or group, read from its type, such as `STRUCT(party VARCHAR)[]`. Nothing for a type that isn't understood. */
+export function partsOf(type: string): string[] | undefined {
+  const words = type.match(/"(?:[^"]|"")*"|'(?:[^']|'')*'|\[\d*\]|[(),]|[^\s"'(),[\]]+/g) ?? [];
+  let at = 0;
+  const read = (): Part[] | undefined => {
+    let parts: Part[] = [];
+    if (words[at] === 'STRUCT') {
+      at += 1;
+      do {
+        at += 1;
+        const word = words[at++];
+        const inside = read();
+        if (!word || !inside) return undefined;
+        const name = word.startsWith('"') ? word.slice(1, -1).replaceAll('""', '"') : word;
+        parts.push([name], ...inside.map((part) => [name, ...part]));
+      } while (words[at] === ',');
+      if (words[at++] !== ')') return undefined;
+    } else {
+      /* The parts of these have no names the catalog could list. */
+      if (/^(MAP|UNION|VARIANT|JSON|GEOMETRY)$/.test(words[at] ?? '')) return undefined;
+      const start = at;
+      /* A plain type can have brackets of its own, as in DECIMAL(9,2). */
+      for (let depth = 0; at < words.length; at += 1) {
+        const word = words[at]!;
+        if (!depth && /^[,)[]/.test(word)) break;
+        depth += word === '(' ? 1 : word === ')' ? -1 : 0;
+      }
+      if (at === start) return undefined;
+    }
+    for (; words[at]?.startsWith('['); at += 1)
+      parts = [[true], ...parts.map((part): Part => [true, ...part])];
+    return parts;
+  };
+  const parts = read();
+  return parts && at === words.length ? parts.map(partName) : undefined;
+}
+
+/** A list or group can be read when the catalog shows every part of it that is in the file. */
+function shownWhole(table: OpenTable, { name, type }: Typed): boolean {
+  const shown = Object.hasOwn(table.inside ?? {}, name) ? table.inside![name]! : undefined;
+  const parts = shown && partsOf(type);
+  if (!shown || !parts?.length) return false;
+  const under = (part: string, all: string[]) =>
+    all.some((other) => other.startsWith(`${part.slice(0, -1)},`));
+  /* Text can hold a group too, as JSON. Its parts can't be checked, so what the catalog calls a group must be one in the file. */
+  return parts.every((part) => shown.includes(part) && (under(part, parts) || !under(part, shown)));
+}
+
+/** What a reader can do about an error that comes from a list or group. */
+export function hintFor(error: string, tables: OpenTable[]): string {
+  const missing = /Referenced column "((?:[^"]|"")*)" not found/.exec(error)?.[1];
+  if (missing && tables.some(({ inside }) => inside && Object.hasOwn(inside, missing)))
+    return `\n\n“${missing}” is left out of SQL, because its file holds parts that the catalog doesn’t show.`;
+  return /because it is not a struct|Could not find key|No function matches[^]*?(STRUCT\(|\[\])/.test(
+    error,
+  )
+    ? '\n\nThis column holds a list or a group. Open a list first, then name a part of each item: SELECT item."some-part" FROM my_table, unnest(my_column) AS t(item). Names with a hyphen need double quotes.'
+    : '';
+}
+
 /** A table the reader's SQL can name. It holds only the columns the catalog shows. */
-export function tableSql(table: OpenTable, found: string[]): string {
-  const shown = table.columns ? found.filter((name) => table.columns!.includes(name)) : found;
+export function tableSql(table: OpenTable, found: Typed[]): string {
+  const shown = found
+    .filter(
+      (column) =>
+        !table.columns || table.columns.includes(column.name) || shownWhole(table, column),
+    )
+    .map(({ name }) => name);
   if (!shown.length) throw new Error(`No column of ${table.name} can be read here.`);
   return `CREATE VIEW ${named(table.name)} AS SELECT ${shown.map(named).join(', ')} FROM ${fileList(table)}`;
 }
@@ -54,7 +127,6 @@ function aboutData(sql: string): string {
   );
 }
 
-export type Typed = { name: string; type: string };
 /** The reader's SQL becomes a table inside ours, so only a question can run, never a command. Prepare the result: that refuses a second statement. */
 export const inner = (sql: string) => `(\n${aboutData(sql.trim()).replace(/;+\s*$/, '')}\n)`;
 const plainNumber = /^(U?(TINY|SMALL)INT|U?INTEGER|FLOAT|DOUBLE|BOOLEAN|VARCHAR)$/;
