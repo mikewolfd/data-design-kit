@@ -400,6 +400,24 @@ test('a search finds rows in every catalog, with a way to open each one', async 
   assert.match(text, /Not all rows were searched in: Quiet catalog\./);
 });
 
+test('a row whose key is bytes is never offered as an address that looks it up', async () => {
+  const link_key = { type: 'binary', encoding: 'base64', value: 'AAECAwQFBgc=' };
+  const text = await searched(
+    engineThat(async () => ({
+      results: [
+        {
+          title: 'Eviction',
+          locator: { catalogId: 'money', dataset: 'gifts', primaryKey: { link_key } },
+        },
+      ],
+    })),
+    'money',
+  );
+  assert.doesNotMatch(text, /column=link_key/);
+  assert.match(text, /Dataset: \S+catalog=money&dataset=gifts\n/);
+  assert.match(text, /Row key: link_key=AAECAwQFBgc=/);
+});
+
 test('no rows, no row search and a failed row search are three different answers', async () => {
   const none = await searched(engineThat(async () => ({ results: [], hasMore: false })));
   assert.match(none, /nothing found/);

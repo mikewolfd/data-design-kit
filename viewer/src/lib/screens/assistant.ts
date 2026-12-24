@@ -13,7 +13,7 @@ import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { safeLink } from '../display';
 import { columnWords, count, firstSentence, typeWords } from './names';
 import { isExactNumber } from '../../domain/exact';
-import { cell, csvOf, valueText, type Row, type RowColumn } from './rows';
+import { bytesIn, cell, csvOf, isGroup, valueText, type Row, type RowColumn } from './rows';
 
 /** What the "Explore with AI" button copies, and what it is about. */
 export type Prompt = { about?: string; text: string };
@@ -217,13 +217,17 @@ function hitText(hit: RowHit, origin: string, titles: Map<string, string>): stri
     ([name, value]) => [name, valueText(value)] as const,
   );
   const [only] = key;
+  /* Bytes, lists and groups have no text to look up, so an address with one is a dead end. */
+  const byAddress = Object.values(locator?.primaryKey ?? {}).every(
+    (value) => bytesIn(value) === undefined && !isGroup(value),
+  );
   const where = locator?.primaryKey && whereOf(locator.primaryKey, Object.keys(locator.primaryKey));
   const source = safeLink(hit.source_url ?? '');
   return [
     `- ${title}${date ? ` (${date.slice(0, 10)})` : ''}${place ? `, in ${titles.get(keyOf(place.catalog, place.dataset)) ?? columnWords(place.dataset)}` : ''}`,
     ...(says && says !== title ? [`Says: ${says}`] : []),
     /* Only one column can be looked up by address, so a longer key is written out beside the dataset. */
-    ...(place && only && key.length === 1
+    ...(place && only && key.length === 1 && byAddress
       ? [`Row: ${textHref(origin, place, { column: only[0], value: only[1] })}`]
       : place
         ? [
