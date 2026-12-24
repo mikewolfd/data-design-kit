@@ -5,7 +5,7 @@ import { request } from '../../lib/client';
 import { easyValues } from '../../lib/screens/easy';
 import { count } from '../../lib/screens/names';
 import { codeWords, isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
-import { cell, lower, type Front, type Told } from '../../lib/screens/rows';
+import { cell, lower, rowsToShow, type Front, type Told } from '../../lib/screens/rows';
 import { isHash } from '../../lib/screens/hashes';
 import type { Linked } from '../../lib/screens/named';
 import type { WholeFile } from '../../lib/screens/use';
@@ -104,7 +104,7 @@ export function RowsFront({
         ? []
         : chart
           ? chart.marks.slice(start, start + room).map((mark) => mark.row)
-          : front.rows.slice(0, room).map((_, index) => index),
+          : rowsToShow(front, room),
     [front, chart, start],
   );
   const nearRows = useMemo(() => beside.map((index) => front!.rows[index]!), [front, beside]);
@@ -149,6 +149,8 @@ export function RowsFront({
     );
 
   const current = chart?.marks[place]?.row;
+  /* Rows picked for what they hold are not the first ones, so the page says so. */
+  const picked = !chart && beside.some((row, index) => row !== index);
   const narrow = [
     front.columns[0]?.name,
     ...(chart
@@ -217,13 +219,15 @@ export function RowsFront({
         <div className="picture-says">
           <p>
             {lookedAt(front)}
-            {front.end === 'whole'
-              ? ''
-              : front.newest
-                ? ` by ${lower(front.newest.label)}`
-                : front.filed
-                  ? ', in the order the publisher’s file keeps them'
-                  : ''}
+            {picked
+              ? ', with the most complete ones shown here'
+              : front.end === 'whole'
+                ? ''
+                : front.newest
+                  ? ` by ${lower(front.newest.label)}`
+                  : front.filed
+                    ? ', in the order the publisher’s file keeps them'
+                    : ''}
             .
           </p>
         </div>
@@ -243,7 +247,9 @@ export function RowsFront({
                 ? 'Rows around the one marked on the chart'
                 : front.newest
                   ? 'The newest rows'
-                  : 'The first rows'
+                  : picked
+                    ? 'The most complete of the first rows'
+                    : 'The first rows'
             }
           />
           {front.large && (

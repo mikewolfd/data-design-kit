@@ -702,6 +702,8 @@ export type Front = {
   large?: string[];
   /** Columns left out because they hold only long made codes. */
   codes?: string[];
+  /** What a linking table joins, among the columns shown. */
+  ends?: string[];
 };
 
 const clipped = (value: unknown): unknown => {
@@ -798,6 +800,7 @@ export function frontOf(
     ...(name ? { name } : {}),
     ...(hidden.length ? { codes: hidden.map((column) => column.label) } : {}),
     ...(total === undefined ? {} : { total }),
+    ...(linked?.joins ? { ends: linked.show.filter((item) => wanted.includes(item)) } : {}),
     columns: wanted.flatMap((item) => columns.find((column) => column.name === item) ?? []),
     rows: rows.map((row) =>
       Object.fromEntries(
@@ -807,6 +810,18 @@ export function frontOf(
       ),
     ) as Row[],
   };
+}
+
+/**
+ * Which rows to write out under a table's name: the first ones, or on a linking table the ones where most of what it
+ * joins is filled in. They are picked from the rows already here, so nothing more is read. Each keeps its place in
+ * `rows`, which is how a link opens it.
+ */
+export function rowsToShow({ rows, ends = [], newest }: Front, room: number): number[] {
+  const all = rows.map((_, index) => index);
+  if (newest || !ends.length) return all.slice(0, room);
+  const full = rows.map((row) => ends.filter((name) => filled(row, name)).length);
+  return all.sort((a, b) => full[b]! - full[a]! || a - b).slice(0, room);
 }
 
 /** `exact` is set when a publisher's own value names the bar, so a server can be asked for the same rows. */

@@ -5,7 +5,7 @@ import { foldLinking, isLinking, joinsWords, LINKING_TAG } from '../../src/lib/l
 import { datasetPrompt } from '../../src/lib/screens/assistant';
 import { compactCatalog, atlasOf, openers } from '../../src/lib/screens/compact';
 import { datasetView, findDataset } from '../../src/lib/screens/dataset-view';
-import { frontOf, type Row } from '../../src/lib/screens/rows';
+import { frontOf, rowsToShow, type Row } from '../../src/lib/screens/rows';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
 import { linkedColumns } from '../../src/server/names';
@@ -135,4 +135,24 @@ test('both ends come first on a linking table’s page, and no chart is drawn', 
     ['from', 'to'],
   );
   assert.equal(front.columns.length, 4);
+});
+
+test('a linking table’s preview shows the rows with both sides filled in first', () => {
+  const columns = ['from', 'to', 'note'].map((name) => ({ name, label: name, type: 'string' }));
+  const row = (from: string | null, to: string | null) => ({ from, to, note: 'why' });
+  const rows = [
+    row(null, ''),
+    row('a', null),
+    row('b', 'c'),
+    row(null, null),
+    row('d', 'e'),
+  ] as Row[];
+  const linked = { joins: true, show: ['from', 'to'], carry: [] };
+  const front = frontOf(rows, columns, 'more', undefined, false, undefined, linked);
+  /* Each number is the row's own place, so its link still opens that row. */
+  assert.deepEqual(rowsToShow(front, 3), [2, 4, 1]);
+  assert.deepEqual(front.rows[2], rows[2]);
+  /* Other tables, and rows in order of date, stay as they are. */
+  assert.deepEqual(rowsToShow(frontOf(rows, columns, 'more'), 3), [0, 1, 2]);
+  assert.deepEqual(rowsToShow({ ...front, newest: columns[2]! }, 3), [0, 1, 2]);
 });
