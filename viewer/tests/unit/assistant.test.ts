@@ -346,11 +346,11 @@ const service = {
   }),
   snapshot: async (id: string) => ({ id }),
 } as unknown as CatalogServicePort;
-const searched = async (engine: SearchEnginePort, catalog?: string) =>
+const searched = async (engine: SearchEnginePort, catalog?: string, from = service) =>
   searchText(site, 'acme', [], {
     looked: 9,
     silent: [],
-    rows: await rowsMentioning(service, engine, {
+    rows: await rowsMentioning(from, engine, {
       query: 'acme',
       limit: 2,
       ...(catalog ? { catalog } : {}),
@@ -416,6 +416,42 @@ test('a row whose key is bytes is never offered as an address that looks it up',
   assert.doesNotMatch(text, /column=link_key/);
   assert.match(text, /Dataset: \S+catalog=money&dataset=gifts\n/);
   assert.match(text, /Row key: link_key=AAECAwQFBgc=/);
+});
+
+test('a key of bytes that the search writes as plain text is known by the type in the catalog', async () => {
+  const link_key = '021dcf492de59023';
+  const identities = [
+    {
+      dataset: 'gifts',
+      kind: 'key',
+      fields: [{ path: [{ field: 'link_key' }], virtual: false, physicalType: 'fixed[8]' }],
+    },
+  ];
+  const definitions = {
+    gifts: { properties: [{ name: 'link_key', logicalType: 'string', physicalType: 'fixed[8]' }] },
+  };
+  const engine = engineThat(async () => ({
+    results: [
+      {
+        title: 'Eviction',
+        locator: { catalogId: 'money', dataset: 'gifts', primaryKey: { link_key } },
+      },
+      {
+        title: 'Rent',
+        locator: { catalogId: 'money', dataset: 'loans', primaryKey: { link_key } },
+      },
+    ],
+  }));
+  for (const known of [{ catalog: { identities } }, { catalog: {}, definitions }]) {
+    const text = await searched(engine, 'money', {
+      ...service,
+      snapshot: async (id: string) => ({ id, ...known }),
+    } as unknown as CatalogServicePort);
+    assert.doesNotMatch(text, /dataset=gifts&column=/);
+    assert.match(text, /Row key: link_key=021dcf492de59023/);
+    /* The same name in another table is ordinary text there, and still opens. */
+    assert.match(text, /dataset=loans&column=link_key&value=021dcf492de59023/);
+  }
 });
 
 test('no rows, no row search and a failed row search are three different answers', async () => {
