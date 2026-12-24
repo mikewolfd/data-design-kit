@@ -548,7 +548,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'The catalog fails',
         ending: 'stopped',
         says: 'We couldn’t open this catalog',
-        more: 'The data itself is with its publisher and has not changed.',
+        more: 'This tells you nothing about the data itself, so try again before you draw a conclusion.',
         offers: 'Try again',
       },
     ],

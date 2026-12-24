@@ -66,7 +66,7 @@ Nine pages are for everyone: the front page, search (`/find`), a dataset (`/data
 
 The viewer does not execute pipelines, schedule work, choose releases or publish data. An available file does not mean a reader is connected, and a successful read does not show that the data passed its checks.
 
-The [style guide](docs/style-guide.md) sets the type, colors and spacing of the nine pages, and the [content guide](docs/content-guide.md) sets the wording. The viewer imports its stylesheets, palettes and small components directly, so a change there changes the viewer.
+The [style guide](docs/style-guide.md) sets how the pages look and behave, and the [content guide](docs/content-guide.md) sets the wording. The viewer imports its stylesheets, palettes and small components directly, so a change there changes the viewer.
 
 ## Follow a record in either direction
 
