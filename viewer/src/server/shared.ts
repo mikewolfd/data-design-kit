@@ -28,7 +28,7 @@ export const ASSEMBLY = 'urn:ddk:catalog:assembly';
 export const OUTPUT_SET = 'urn:ddk:catalog:output-set';
 export const TRANSPORT = 'ddk-exact-json-v1' as const;
 
-export type StructuredFilterOp = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in';
+export type StructuredFilterOp = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains';
 export interface StructuredFilterSpec {
   column: string;
   op: StructuredFilterOp;
@@ -212,7 +212,7 @@ export function checkedReadBinding(
   return { release };
 }
 
-const VALID_FILTER_OPS = new Set<StructuredFilterOp>(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'in']);
+const VALID_FILTER_OPS = new Set<StructuredFilterOp>(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'in', 'contains']);
 
 export function checkedColumns(value: unknown): string[] | undefined {
   if (value === undefined) return undefined;
@@ -251,6 +251,8 @@ export function checkedFilters(value: unknown): StructuredFilterSpec[] | undefin
       (!Array.isArray(item.value) || item.value.length === 0 || item.value.length > 256)
     )
       fail('invalid_filter', 'Filter operator "in" requires a bounded non-empty array of values.');
+    if (item.op === 'contains' && (typeof item.value !== 'string' || !item.value.trim() || item.value.length > 2000))
+      fail('invalid_filter', 'Filter operator "contains" requires some text to look for.');
     return { column: item.column, op: item.op as StructuredFilterOp, value: item.value };
   });
 }

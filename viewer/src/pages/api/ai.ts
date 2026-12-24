@@ -13,13 +13,20 @@ import {
   type Asked,
   type RowsRead,
 } from '../../lib/screens/assistant';
-import type { Entry } from '../../lib/screens/compact';
 import { countedIn } from '../../lib/screens/counts';
 import type { DatasetView } from '../../lib/screens/dataset-view';
-import { kindOf, sampleOf, typedColumns, typedValue } from '../../lib/screens/find';
+import {
+  holdsText,
+  kindOf,
+  sampleOf,
+  typedColumns,
+  typedPart,
+  typedValue,
+} from '../../lib/screens/find';
 import { columnWords } from '../../lib/screens/names';
 import { columnsIn, endOf, isRefused, openRows } from '../../lib/screens/read';
 import type { Row } from '../../lib/screens/rows';
+import { lookouts } from '../../lib/screens/subjects';
 import { resolveRequestContainer } from '../../server/container';
 import { rowsMentioning, until } from '../../server/cross-catalog';
 import { withApi } from '../../server/http';
@@ -100,15 +107,20 @@ async function rowsOf(
   }
 }
 
-/** Asks for one exact value. The first rows say what kind of value the column holds, which a catalog can get wrong. */
+/** Asks for one exact value, or for text anywhere in a column. The first rows say what kind of value the column holds, which a catalog can get wrong. */
 async function lookUp(
   service: CatalogServicePort,
   view: DatasetView & { read: ReadRequest },
   asked: Asked,
   late: AbortSignal,
-): Promise<RowsRead> {
+): Promise<{ read: RowsRead; looser?: boolean }> {
+  const problem = (says: string) => ({ read: { problem: says } });
   if (!view.structured)
-    return { problem: 'this catalog can’t look up one value across a whole dataset.' };
+    return problem('this catalog can’t look up one value across a whole dataset.');
+  if (asked.part && !view.sortsAll)
+    return problem(
+      'this dataset is too large to look for part of a value, so nothing was looked up. Use value= with the exact value.',
+    );
   const label = view.columns.find((column) => column.name === asked.column) ?? {
     name: asked.column,
     label: columnWords(asked.column),
@@ -116,14 +128,24 @@ async function lookUp(
   };
   const { rows } = await rowsOf(service, view, view.read, late, asked.column);
   /* These rows were not matched against the value, so they are never the answer. */
-  if (late.aborted) return { problem: tookTooLong };
+  if (late.aborted) return problem(tookTooLong);
   const kind = kindOf(label, rows);
-  if (!kind)
-    return { problem: 'this column holds lists, groups or bytes, which can’t be looked up.' };
-  const typed = typedValue(kind, asked.value);
-  if ('wrong' in typed) return { problem: `nothing was looked up. ${typed.wrong}` };
-  const filters = [{ column: asked.column, op: 'eq' as const, value: typed.value }];
-  return (await rowsOf(service, view, { ...view.read, filters }, late, asked.column)).read;
+  if (!kind) return problem('this column holds lists, groups or bytes, which can’t be looked up.');
+  const text = holdsText(label, rows);
+  if (asked.part && !text)
+    return problem('this column doesn’t hold text. Use value= with the exact value.');
+  const typed = asked.part ? typedPart(asked.value) : typedValue(kind, asked.value);
+  if ('wrong' in typed) return problem(`nothing was looked up. ${typed.wrong}`);
+  const filters = [
+    {
+      column: asked.column,
+      op: asked.part ? ('contains' as const) : ('eq' as const),
+      value: typed.value,
+    },
+  ];
+  const { read } = await rowsOf(service, view, { ...view.read, filters }, late, asked.column);
+  const none = 'rows' in read && !read.rows.length && read.all;
+  return { read, looser: none && !asked.part && text && view.sortsAll };
 }
 
 /** Runs SQL over the datasets of one catalog that it names. */
@@ -179,10 +201,19 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         );
       const { view } = page;
       const column = get('column');
-      const value = url.searchParams.get('value') ?? undefined;
+      const inside = url.searchParams.get('contains')?.trim() || undefined;
+      const value = url.searchParams.get('value') ?? inside;
       if ((column === undefined) !== (value === undefined))
-        fail('invalid_request', 'To look up a value, give both column and value.');
-      const asked = column !== undefined && value !== undefined ? { column, value } : undefined;
+        fail(
+          'invalid_request',
+          'To look up a value, give both column and value, or column and contains.',
+        );
+      if (inside && url.searchParams.has('value'))
+        fail('invalid_request', 'Give value or contains, not both.');
+      const asked =
+        column !== undefined && value !== undefined
+          ? { column, value, ...(inside ? { part: true } : {}) }
+          : undefined;
       if (asked) {
         boundedText(asked.column, 'column');
         boundedText(asked.value, 'value');
@@ -190,10 +221,10 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       const service = container.catalogService;
       const late = AbortSignal.timeout(patienceMs);
       const first = view.read && !asked ? await rowsOf(service, view, view.read, late) : undefined;
-      const read =
+      const { read, looser } =
         view.read && asked
           ? await lookUp(service, { ...view, read: view.read }, asked, late)
-          : first?.read;
+          : { read: first?.read };
       /* The example is a value that is really there. */
       const [sample] =
         first && view.structured
@@ -209,6 +240,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           own: await compactById(container, view.place.catalog),
           ...(read ? { read } : {}),
           ...(asked ? { asked } : {}),
+          ...(looser ? { looser } : {}),
           ...(sample ? { sample } : {}),
         }),
       );
@@ -230,7 +262,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     const entries = [...atlas.entries.values()].filter(
       (entry) => !catalog || entry.id.startsWith(`${catalog}/`),
     );
-    const found = search(entries, query).map((match) => match.entry as Entry);
+    const found = search(entries, query);
     const rows = await rowsMentioning(
       container.catalogService,
       container.searchEngine,
@@ -242,6 +274,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         looked: entries.length,
         silent: atlas.silent,
         rows,
+        elsewhere: lookouts(query, entries),
         titles: new Map([
           ...atlas.catalogs.map(({ id, title }) => [id, title] as const),
           /* A row found by search says as much about who made it as its dataset does in a list. */

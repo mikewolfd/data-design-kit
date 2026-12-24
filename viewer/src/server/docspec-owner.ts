@@ -32,6 +32,7 @@ import type {
   OwnerReader,
   OwnerSql,
   ReadOutcome,
+  StructuredFilterOp,
   StructuredFilterSpec,
   StructuredSortSpec,
 } from './access';
@@ -46,6 +47,7 @@ import {
   decimalScaleOf,
   isDecimalElement,
   parseFilterComparable,
+  isTextColumn,
   timestampUnit,
 } from './hyparquet-shards';
 import { datasetKeyIndexes, queryRemoteRows } from './key-index';
@@ -374,7 +376,7 @@ function sqlNeClause(col: string, literalSql: string): string {
  * as a float, read text without an offset as local time in the column's zone, and overflow when it
  * converts far dates.
  */
-function typedSql(col: string, { op, value }: StructuredFilterSpec, node: SchemaTree | undefined) {
+function typedSql(col: string, { op, value }: { op: Exclude<StructuredFilterOp, 'contains'>; value: unknown }, node: SchemaTree | undefined) {
   const element = node?.element;
   if (!element) return undefined;
   const unit = timestampUnit(element);
@@ -454,7 +456,12 @@ function buildLocalStructuredReadSql(options: {
       continue;
     }
     const node = options.schema?.children.find(({ element }) => element.name === flt.column);
-    const typed = typedSql(col, flt, node);
+    if (flt.op === 'contains') {
+      if (node && !isTextColumn(node)) fail('invalid_filter', `${flt.column} does not hold text.`, 400);
+      whereClauses.push(`strpos(lower(${col}), ${toSqlLiteral(String(flt.value).toLowerCase())}) > 0`);
+      continue;
+    }
+    const typed = typedSql(col, { ...flt, op: flt.op }, node);
     if (typed) {
       whereClauses.push(typed);
       continue;

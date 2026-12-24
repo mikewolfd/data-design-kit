@@ -247,6 +247,32 @@ test('a phone keeps the charts in the headings, and names the ones in use', asyn
   await expect(find).toBeVisible();
 });
 
+test('a chart fits beside the first column on a phone, with bars made for a finger', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await largeTable(page);
+  await page.goto(`/table?${observations}`);
+  const chart = page.getByRole('group', { name: 'Filter by Day' });
+  const sheet = (await page.getByRole('region', { name: 'Rows, scrolls sideways' }).boundingBox())!;
+  const bars = chart.getByRole('button');
+  const last = (await bars.last().boundingBox())!;
+  expect(last.x + last.width).toBeLessThanOrEqual(sheet.x + sheet.width);
+  expect(last.width).toBeGreaterThanOrEqual(26);
+  expect(last.height).toBeGreaterThanOrEqual(44);
+  /* A range can't be asked of the whole table, and the page says how far it reaches. */
+  await bars.last().click();
+  await expect(page.getByText('That covers only the rows opened here')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Look through the whole table' })).toBeHidden();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await page
+    .getByRole('group', { name: 'Filter by State' })
+    .getByRole('button', { name: /Open/ })
+    .click();
+  await expect(page.getByRole('button', { name: 'Look through the whole table' })).toBeVisible();
+  await expect(page.getByText('That covers only the rows opened here')).toBeHidden();
+});
+
 test('a table of three rows has no charts, and its long codes are one press away', async ({
   page,
 }) => {
@@ -948,6 +974,63 @@ test('a model is marked in the results, and records of collecting wait below the
   await expect(page.getByRole('link', { name: 'Download log' })).toBeVisible();
 });
 
+test('a state leads to tables that can be narrowed to it, and a subject no table has leads to titles', async ({
+  page,
+}) => {
+  const entry = (id: string, title: string, more: object) => ({
+    id,
+    publisher: 'SpicyGov',
+    title,
+    row: 'One record.',
+    columns: ['title'],
+    joins: 0,
+    rows: true,
+    kept: false,
+    leads: false,
+    ...more,
+  });
+  const entries = [
+    entry('spicygov/leases', 'Office space the government rents', {
+      columns: ['state'],
+      states: [{ column: 'state', holds: 'abbr' }],
+    }),
+    entry('spicygov/congress-bills', 'Bills and resolutions in Congress', {}),
+    entry('spicygov/roll-call-votes', 'House and Senate roll-call votes', {}),
+  ];
+  await page.route('**/api/catalogs/*/entries', (route) =>
+    route.fulfill({
+      json: {
+        publisher: 'Any',
+        searchable: false,
+        entries: route.request().url().includes('/watershed/') ? entries : [],
+      },
+    }),
+  );
+  await page.goto('/find?q=new+mexico');
+  await expect(h1(page)).toHaveText(
+    'No dataset is only about New Mexico, but 1 can be narrowed to it',
+  );
+  await expect(page.getByText('We have not checked which of them have rows')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Look for New Mexico rows' })).toHaveAttribute(
+    'href',
+    '/table?catalog=spicygov&dataset=leases&find=state&is=NM',
+  );
+
+  await page.goto('/find?q=rents+in+new+mexico');
+  await expect(h1(page)).toHaveText('1 dataset for “rents in new mexico”');
+  await expect(page.getByRole('link', { name: 'Look for New Mexico rows' })).toBeVisible();
+
+  await page.goto('/find?q=evictions');
+  await expect(h1(page)).toHaveText('No dataset matches “evictions”');
+  await expect(
+    page.getByRole('link', { name: 'Bills in Congress with “eviction” in the title' }),
+  ).toHaveAttribute('href', /^\/ask\?.*dataset=congress-bills.*q=mention.*with\.text=eviction/);
+
+  await page.goto('/find?q=housing');
+  await expect(h1(page)).toHaveText('No dataset matches “housing”');
+  await expect(page.getByRole('link', { name: /roll-call votes/ })).toHaveCount(0);
+});
+
 test('sources a whole group shares are never said to have built one dataset', async ({ page }) => {
   await page.goto('/sources?catalog=hard-cases&dataset=core-eia860-scd-generators');
   await expect(
@@ -1130,6 +1213,9 @@ test('a typed value is looked up in the whole table, and the address keeps it', 
   const find = page.getByRole('form', { name: 'Look up one value' });
   await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
   await expect(find.getByRole('textbox')).not.toHaveValue('');
+  const how = find.getByRole('combobox', { name: 'How to match' });
+  await expect(how).toHaveValue('contains');
+  await how.selectOption('is exactly');
   await find.getByRole('textbox').fill('');
   await find.getByRole('button', { name: 'Find these rows' }).click();
   await expect(find.getByRole('alert')).toHaveText('Type the value to look for.');
@@ -1143,6 +1229,38 @@ test('a typed value is looked up in the whole table, and the address keeps it', 
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await expect(page.getByText('Showing the first 100 rows')).toBeVisible();
   await expect(page).not.toHaveURL(/find=/);
+});
+
+test('part of a value is looked up, said and linked as such, and offered when a whole one isn’t found', async ({
+  page,
+}) => {
+  const asked: Record<string, any>[] = [];
+  await answers(page, (body) => {
+    asked.push(body);
+    const [filter] = body.filters ?? [];
+    if (!filter) return { continuation: 'more', hasMore: true, nextCursor: 'next' };
+    return filter.op === 'eq' || filter.value === 'nowhere'
+      ? { rows: [], columns: [], returned: 0, total: 0, continuation: 'complete' }
+      : { continuation: 'complete' };
+  });
+  await page.goto(`/table?${observations}&find=state&is=pen`);
+  await expect(page.getByText('No row in the whole table matches')).toBeVisible();
+  expect(asked.at(-1)!.filters).toEqual([{ column: 'state', op: 'eq', value: 'pen' }]);
+  const find = page.getByRole('form', { name: 'Look up one value' });
+  await expect(find.getByRole('textbox')).toHaveValue('pen');
+  await page.getByRole('button', { name: 'Look for “pen” anywhere in State' }).click();
+  await expect(page.getByText('Where State contains “pen”')).toBeVisible();
+  expect(asked.at(-1)!.filters).toEqual([{ column: 'state', op: 'contains', value: 'pen' }]);
+  await expect(page).toHaveURL(/find=state&has=pen/);
+  await expect(page).toHaveTitle(/where State contains “pen”/);
+  await page.reload();
+  await expect(page.getByText('Where State contains “pen”')).toBeVisible();
+  expect(asked.at(-1)!.filters[0].op).toBe('contains');
+  await page.goto(`/table?${observations}&find=state&has=nowhere`);
+  await expect(page.getByText('Capital letters don’t count here')).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Look for/ })).toHaveCount(0);
+  await page.goto(`/table?${observations}&find=state&has=p`);
+  await expect(page.getByText('Type at least two letters.')).toBeVisible();
 });
 
 test('no match, not finished and not possible are three different answers', async ({ page }) => {
@@ -1194,7 +1312,7 @@ test('the keyboard keeps its place while a value is looked up', async ({ page })
     await route.fallback();
   });
   for (const [next, says] of [
-    [{ continuation: 'complete' }, 'Where State is exactly'],
+    [{ continuation: 'complete' }, 'Where State contains'],
     [
       { status: 'refused', reason: 'No.', rows: [], returned: 0 },
       'This catalog can’t look that up',

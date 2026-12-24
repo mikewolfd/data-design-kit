@@ -2,6 +2,7 @@
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { exactEqual } from '../../domain/exact';
 import { apart, columnWords } from './names';
+import { sortedRows } from './sorting';
 import type { Linked } from './named';
 import { few } from '../../../style-guide/src/data/opening';
 import {
@@ -392,7 +393,7 @@ export async function openNewest(
 }
 
 /** How long a search waits for its matches to be put in order. */
-const search = 8000;
+const search = 10_000;
 
 /**
  * The rows that match a search, newest first where they have a date. The first ones found in the file can be years
@@ -411,6 +412,13 @@ export async function openFound(
   if (result.outcome === 'incomplete') return found;
   const date = newestColumn(columnsIn(result, table.known), result.rows);
   if (!date || (endOf(result) === 'whole' && !manyDays(result.rows, date.name))) return found;
+  /* Every match is here with all of its columns, so nothing has to be read again to put them in order. */
+  if (endOf(result) === 'whole' && !asked) {
+    const rows = sortedRows(result.rows, { column: date, kind: 'date', down: true });
+    return beginsNewest(rows, date.name)
+      ? { ...found, result: { ...result, rows, rowOrder: 'query-result' }, newest: date }
+      : found;
+  }
   const sorted = readRows(
     ask,
     { ...newestFirst(request, date), ...(asked ? { columns: asked } : {}) },

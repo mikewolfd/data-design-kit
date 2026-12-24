@@ -152,3 +152,16 @@ export const homeTables: { id: string; holds: string }[] = [
     holds: 'Where the U.S. Code keeps a law known by a popular name',
   },
 ];
+
+/** Tables that take in every subject, for a search that no table is about. `column` holds a title in plain words. */
+export const everySubject: { id: string; column: string; holds: string }[] = [
+  { id: 'spicygov/congress-bills', column: 'title', holds: 'Bills in Congress' },
+  { id: 'spicygov/federal-register', column: 'title', holds: 'Federal rules and notices' },
+  { id: 'spicygov/gao-reports', column: 'title', holds: 'Government audits' },
+  { id: 'spicygov/crs-reports', column: 'title', holds: 'Research reports for Congress' },
+  {
+    id: 'spicygov/grants-opportunity-observations',
+    column: 'title',
+    holds: 'Federal grants on offer',
+  },
+];

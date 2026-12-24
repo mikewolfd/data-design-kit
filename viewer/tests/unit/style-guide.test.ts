@@ -8,7 +8,8 @@ import { compare, mentioned } from '../../style-guide/src/data/changes';
 import { branches, reach, trail } from '../../style-guide/src/data/graph';
 import { drawMap, mapOf, nameGroups } from '../../style-guide/src/data/map';
 import { palettes } from '../../style-guide/src/data/palettes';
-import { marked, named, sameFamily, search, typedWords } from '../../style-guide/src/data/search';
+import { addressStates, states, statesIn } from '../../style-guide/src/data/places';
+import { marked, named, sameFamily, search, topicOf, triedAlone, typedWords } from '../../style-guide/src/data/search';
 import { heard, senators, voteId } from '../../style-guide/src/data/senate';
 import { contrast, planeTheme } from '../../style-guide/src/data/theme';
 import { columnWords, firstSentence, looksLikeName, lower, sharedThing, splitTitle } from '../../style-guide/src/data/words';
@@ -302,6 +303,61 @@ test('forms of one word match, and words that only look alike do not', () => {
   }
   for (const [one, other] of [['count', 'county'], ['general', 'generation'], ['state', 'station'], ['treaty', 'treated'], ['public', 'publication'], ['community', 'communication'], ['part', 'party']] as const)
     assert.ok(!sameFamily(one, other), `${one} and ${other}`);
+});
+
+test('a word that only looks like another finds nothing, and an unfinished one still does', () => {
+  const titles = ['House and Senate votes', 'Bankruptcy court dockets', 'Population and median income', 'Comments by county', 'Appropriations bills', 'Federal regulations'];
+  const found = (query: string) => search(titles.map((title) => ({ id: `p/${titles.indexOf(title)}`, title, publisher: 'P', columns: [], joins: 0 })), query).map((match) => match.entry.title);
+  for (const query of ['housing', 'bank', 'media', 'count', 'post']) assert.deepEqual(found(query), [], query);
+  assert.deepEqual(found('house'), ['House and Senate votes']);
+  assert.deepEqual(found('approp'), ['Appropriations bills']);
+  assert.deepEqual(found('regulatory'), ['Federal regulations']);
+  assert.deepEqual(marked('House and Senate votes', 'housing'), ['House and Senate votes']);
+});
+
+test('a phrase finds the table that says it another way, before tables with only half of it', () => {
+  const entry = (title: string, about = '') => ({ id: `p/${title}`, title, about, publisher: 'P', columns: [], joins: 0 });
+  const list = [entry('Popular names of federal laws', 'Names of public laws.'), entry('Laws passed by Congress')];
+  assert.equal(search(list, 'public laws')[0]?.entry.title, 'Laws passed by Congress');
+  assert.equal(search(list, 'public laws')[0]?.why, 'Uses words with the same meaning');
+  assert.deepEqual(search([entry('Campaign money received'), entry('Campaign offices')], 'campaign finance').map((match) => match.entry.title), ['Campaign money received']);
+});
+
+test('the words that only ask a question are not looked for', () => {
+  assert.deepEqual(foundFor('Which bills are there?')[0], foundFor('bills')[0]);
+  assert.deepEqual(foundFor('Which bills are there?'), foundFor('bills'));
+  assert.equal(topicOf('How many evictions are there in New Mexico?'), 'evictions');
+  assert.equal(topicOf('new mexico'), undefined);
+  assert.deepEqual(triedAlone('hospitals in New Mexico'), ['hospitals', 'New Mexico']);
+});
+
+test('a state is found where it is named, then in tables with a column of states, and never in another state’s table', () => {
+  const state = (column: string, holds: 'abbr' | 'fips' = 'abbr') => ({ columns: [column], states: [{ column, holds }] });
+  const entry = (title: string, more = {}) => ({ id: `p/${title}`, title, publisher: 'P', columns: [] as string[], joins: 0, ...more });
+  const list = [
+    entry('Office leases', state('state')),
+    entry('Population by county', state('state_code', 'fips')),
+    entry('Polling places', { ...state('State'), row: 'One polling place in North Carolina.' }),
+    entry('Awards', { ...state('state'), about: 'Awards for Alaska.' }),
+    entry('Households', { ...state('state'), about: 'Every county in the 50 states and Puerto Rico.' }),
+    entry('New rules on mail'),
+    entry('Water in New Mexico'),
+  ];
+  const found = search(list, 'New Mexico');
+  assert.deepEqual(found.map(({ entry: { title } }) => title), ['Water in New Mexico', 'Population by county', 'Households', 'Office leases']);
+  assert.equal(found[0]?.within, undefined);
+  assert.deepEqual([found[1]?.within?.state.fips, found[1]?.within?.column.column], ['35', 'state_code']);
+  assert.deepEqual(search(list, 'leases in new mexico').map(({ entry: { title } }) => title), ['Office leases']);
+  assert.deepEqual(search(list, 'zebras in new mexico'), []);
+  assert.equal(search(list, 'north carolina')[0]?.entry.title, 'Polling places');
+  assert.deepEqual(marked('New rules on mail', 'new mexico'), ['New rules on mail']);
+  assert.deepEqual(statesIn('West Virginia and Washington, D.C.').map(({ abbr }) => abbr), ['WV', 'DC']);
+  assert.equal(states.length, 56);
+});
+
+test('a "state" beside a city or a district is a place, and one alone is how far a step got', () => {
+  assert.deepEqual(addressStates(['state', 'detail_state', 'title']), []);
+  assert.deepEqual(addressStates(['State', 'City', 'payee_state', 'payee_zip', 'conduit_state']), [{ column: 'State' }, { column: 'payee_state' }]);
 });
 
 test('a dataset is asked for by name through its title or its whole stored name', () => {

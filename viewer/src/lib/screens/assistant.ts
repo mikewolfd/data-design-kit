@@ -5,6 +5,9 @@ import { factsText } from './facts';
 import { rowHref, whereOf } from './follow';
 import { keyOf, placeOf, screenHref, type Place } from './links';
 import type { CompactCatalog, Entry } from './compact';
+import { lookoutSql, type Lookout } from './subjects';
+import { stateValue } from '../../../style-guide/src/data/places';
+import type { Match } from '../../../style-guide/src/data/search';
 import type { DatasetView } from './dataset-view';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { safeLink } from '../display';
@@ -259,28 +262,36 @@ function rowHitsText(found: RowsFound, origin: string, titles: Map<string, strin
 
 export const rowHitsOnPage = 20;
 export const matchesOnPage = 30;
+const statesOnPage = 10;
 export function searchText(
   origin: string,
   query: string,
-  found: Entry[],
+  matches: Match[],
   {
     looked,
     silent,
     rows,
     titles,
+    elsewhere = [],
   }: {
     looked: number;
     silent: { title: string }[];
     rows: RowsFound;
     /** What each catalog and dataset is called. */
     titles: Map<string, string>;
+    /** Tables that take in every subject, for when none is about this one. */
+    elsewhere?: Lookout[];
   },
 ): string {
+  const found = matches.flatMap(({ entry, within }) => (within ? [] : [entry as Entry]));
+  const inState = matches.flatMap(({ entry, within }) =>
+    within ? [{ entry: entry as Entry, ...within }] : [],
+  );
   const inRows = rows.outcome === 'looked' && rows.hits.length > 0;
   const partly = rows.outcome === 'failed' || (rows.outcome === 'looked' && rows.unread.length > 0);
   const nothing = partly ? 'nothing found, but not everything was searched' : 'nothing found';
   return [
-    `Search for "${query}": ${found.length ? count(found.length, 'dataset') : inRows ? 'no dataset is about it, but rows mention it' : nothing}`,
+    `Search for "${query}": ${found.length ? count(found.length, 'dataset') : inState.length ? `no dataset is only about it, but ${inState.length} can be narrowed to the state` : inRows ? 'no dataset is about it, but rows mention it' : nothing}`,
     `Looked at the title, stored name, description and column names of ${count(looked, 'dataset')}.`,
     ...missing(silent),
     ...(found.length
@@ -290,7 +301,30 @@ export function searchText(
             .map((entry) => oneLine(entry, origin))
             .join('\n')}`,
         ]
-      : ['For a dataset to match, every word has to. Fewer words find more.']),
+      : inState.length
+        ? []
+        : ['For a dataset to match, every word has to. Fewer words find more.']),
+    ...(inState.length
+      ? [
+          `${count(inState.length, 'dataset')} with a column for the state${inState.length > statesOnPage ? `, the first ${statesOnPage} here` : ''}. None was checked for rows of ${[...new Set(inState.map(({ state }) => state.name))].join(' or ')}. A second address looks for them, where the catalog says how the column writes a state:\n${inState
+            .slice(0, statesOnPage)
+            .map(({ entry, state, column }) => {
+              const value = entry.rows && stateValue(state, column);
+              return `${oneLine(entry, origin)}\n  ${value ? textHref(origin, placeOf(entry.id), { column: column.column, value }) : `Its column: ${column.column}`}`;
+            })
+            .join('\n')}`,
+        ]
+      : []),
+    ...(elsewhere.length
+      ? [
+          `These tables take in every subject. Each address looks for the words in their titles:\n${elsewhere
+            .map(
+              (item) =>
+                `- ${item.holds}: ${textHref(origin, { catalog: placeOf(item.entry.id).catalog }, { sql: lookoutSql(item) })}`,
+            )
+            .join('\n')}`,
+        ]
+      : []),
     ...rowHitsText(rows, origin, titles),
     `Every catalog: ${textHref(origin)}`,
   ].join('\n\n');
@@ -331,10 +365,13 @@ export type RowsRead =
       total?: number;
     }
   | { problem: string };
-export type Asked = { column: string; value: string };
+/** `part` looks for the value anywhere in the column's text. */
+export type Asked = { column: string; value: string; part?: boolean };
+const askedWords = ({ column, value, part }: Asked) =>
+  `${column} ${part ? 'contains' : 'is exactly'} "${value}"`;
 
 function readText(read: RowsRead, asked?: Asked): string {
-  const where = asked ? ` where ${asked.column} is exactly "${asked.value}"` : '';
+  const where = asked ? ` where ${askedWords(asked)}` : '';
   if ('problem' in read) return `Rows${where}: ${read.problem}`;
   const { rows, columns, left, all, stopped, total } = read;
   if (!rows.length)
@@ -370,13 +407,13 @@ export function rowPages(
 }
 
 /** The page that shows a person what was looked up. One match opens in full. */
-function askedPage(origin: string, view: DatasetView, { column, value }: Asked, rows: Row[]) {
+function askedPage(origin: string, view: DatasetView, { column, value, part }: Asked, rows: Row[]) {
   /* The value as the rows hold it says whether it is text or a number, which its letters can't. */
-  const held = rows[0] && ({ [column]: cell(rows[0], column) } as Row);
+  const held = !part && rows[0] && ({ [column]: cell(rows[0], column) } as Row);
   const where = held && whereOf(held, [column]);
   const page = where
     ? rowHref(view.place, where)
-    : screenHref('table', view.place, { find: column, is: value });
+    : screenHref('table', view.place, { find: column, [part ? 'has' : 'is']: value });
   const shows =
     rows.length === 1 ? 'the row found' : rows.length ? 'the rows found' : 'the same look-up';
   return `Page for people, showing ${shows}: ${origin}${page}`;
@@ -453,12 +490,15 @@ export function datasetText(
     read,
     asked,
     sample,
+    looser,
     sql,
     own,
   }: {
     read?: RowsRead;
     asked?: Asked;
     sample?: Asked;
+    /** The whole value wasn't found, and the column is one where part of it can be looked for. */
+    looser?: boolean;
     /** This site can run SQL for an assistant. */
     sql?: boolean;
     own: Pick<CompactCatalog, 'joins' | 'entries'>;
@@ -492,12 +532,17 @@ export function datasetText(
     ...(asked && read
       ? [readText(read, asked), ...(readsOne(read) ? [] : pagesText(origin, view, read))]
       : []),
+    ...(looser && asked
+      ? [
+          `Only a value that is exactly the same matches. To find it anywhere in the column’s text, whatever its capital letters:\n${textHref(origin, view.place, { column: asked.column, contains: asked.value })}`,
+        ]
+      : []),
     ...described(view),
     ...(!asked && read ? [readText(read), ...pagesText(origin, view, read)] : []),
     ...(view.read ? [] : [view.noRows]),
     ...(sample
       ? [
-          `To look up a value in the whole dataset, name a column and the exact value, such as\n${textHref(origin, view.place, sample)}\n${handOver}`,
+          `To look up a value in the whole dataset, name a column and the exact value, such as\n${textHref(origin, view.place, { column: sample.column, value: sample.value })}${view.sortsAll ? '\nFor part of a text value, such as a surname, write contains= in place of value=. Capital letters don’t count then.' : ''}\n${handOver}`,
         ]
       : []),
     ...(sql && view.read ? [sqlWords(origin, view.place)] : []),

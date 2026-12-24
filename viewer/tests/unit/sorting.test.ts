@@ -22,6 +22,7 @@ import {
   type Order,
 } from '../../src/lib/screens/sorting';
 import { fittingSorted, rowsBudget } from '../../src/server/shared';
+import { holdsText, startsInside, typedPart } from '../../src/lib/screens/find';
 import { askInTurn, type Ask } from '../../src/lib/screens/read';
 import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
 
@@ -471,4 +472,103 @@ test('a sorted page too large to send keeps the rows that fit, so nothing is sor
   assert.throws(() => rowsBudget({ rows: fittingSorted(page(200_000)), columns: ['id', 'note'] }), {
     code: 'result_budget',
   });
+});
+
+test('part of a value is found wherever it stands, newest first, and the download finds the same rows', async () => {
+  const names = [
+    'Moreno (R-OH)',
+    'Grassley (R-IA)',
+    'de la Cruz MORENO',
+    '',
+    null,
+    'Marino (D-PA)',
+  ];
+  const rows = Array.from({ length: 900 }, (_, i) => ({
+    id: String(i),
+    /* Only the middle row groups hold a name with "marino", and their bounds say nothing about it. */
+    who: i % 6 === 5 && (i < 300 || i > 500) ? 'zz' : names[i % 6]!,
+    day: `${String((i % 28) + 1).padStart(2, '0')}-Mar-${2000 + ((i * 7) % 20)}`,
+    size: String(i),
+  }));
+  await withFile(
+    `
+import json, sys, pyarrow as pa, pyarrow.parquet as pq
+rows = json.load(sys.stdin)
+for row in rows: row["size"] = int(row["size"])
+pq.write_table(pa.Table.from_pylist(rows), sys.argv[1], row_group_size=100, write_page_index=True)
+`,
+    async (read) => {
+      const inside = (value: string) => [{ column: 'who', op: 'contains' as const, value }];
+      const has = (value: string) =>
+        rows.filter(({ who }) => who?.toLowerCase().includes(value.toLowerCase()));
+      for (const value of ['moreno', 'marino', 'e', '(R-', '%', '_']) {
+        const wanted = has(value);
+        const plain = await read({ limit: 1000, findFirst: true, filters: inside(value) });
+        assert.deepEqual(
+          plain.rows.map(({ id }) => id),
+          wanted.map(({ id }) => id),
+          value,
+        );
+        assert.equal(plain.hasMore, false);
+        const sort = [{ column: 'day', direction: 'desc' as const, as: 'date' as const }];
+        const sorted = await read({ limit: 1000, sort, filters: inside(value) });
+        const newest = sortedRows(wanted as unknown as Row[], {
+          column: column('day'),
+          kind: 'date',
+          down: true,
+        });
+        assert.deepEqual(
+          sorted.rows.map(({ id }) => id),
+          newest.map((row) => row.id),
+          `${value}, newest first`,
+        );
+      }
+      const none = await read({ limit: 5, findFirst: true, filters: inside('nobody') });
+      assert.deepEqual([none.rows.length, none.outcome], [0, 'exhausted_empty']);
+      assert.equal(none.telemetry.rowGroupsScanned, 9, 'every row group was looked through');
+      await assert.rejects(
+        read({ limit: 5, filters: [{ column: 'size', op: 'contains', value: '12' }] }),
+        { code: 'invalid_filter' },
+      );
+    },
+    JSON.stringify(rows),
+  );
+  assert.equal(
+    rowsSql('rows', [{ column: 'who', value: "O'Hare", part: true }]),
+    `SELECT * FROM "rows" WHERE contains(lower("who"), lower('O''Hare'))`,
+  );
+});
+
+test('a column with too much text to look through is turned down before it is read', async () => {
+  await withFile(
+    `
+import sys, os, pyarrow as pa, pyarrow.parquet as pq
+pq.write_table(pa.table({"id": list(range(60)), "note": [os.urandom(500000).hex() for _ in range(60)]}), sys.argv[1], row_group_size=10, compression="NONE", use_dictionary=False)
+`,
+    async (read) => {
+      const filters = [{ column: 'note', op: 'contains' as const, value: 'abc' }];
+      const refused = await read({ limit: 5, findFirst: true, filters });
+      assert.equal(refused.errorCode, 'remote_budget');
+      assert.ok(refused.telemetry.bytesFetched < 200_000);
+    },
+  );
+});
+
+test('a column of names starts with part of a value, and one of numbers and codes with all of it', () => {
+  const start = (name: string, ...values: (string | null)[]) =>
+    startsInside(
+      { name, label: name, type: 'string' },
+      values.map((value) => ({ [name]: value })) as Row[],
+    );
+  assert.equal(start('county', 'Maricopa County', null), true);
+  assert.equal(start('member_name', 'Moreno (R-OH)', 'Grassley (R-IA)'), true);
+  assert.equal(start('docket', 'ACF-2007-0125', 'EPA-2020-0001'), false);
+  assert.equal(start('member_id', 'Smith'), false);
+  assert.equal(start('county', null), false);
+  assert.deepEqual(typedPart(' Mari '), { value: 'Mari' });
+  assert.ok('wrong' in typedPart(' M '));
+  assert.equal(
+    holdsText({ name: 'day', label: 'Day', type: 'date' }, [{ day: '2026-01-02' }]),
+    false,
+  );
 });

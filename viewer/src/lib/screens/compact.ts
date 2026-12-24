@@ -6,6 +6,7 @@ import { datasetIntroduction, datasetRecordAccess } from '../content';
 import { columnsOf, firstSentence, plainTitle, thingOf } from './names';
 import { mayHoldAmountsOverTime, type Told } from './rows';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
+import { addressStates, type StateColumn } from '../../../style-guide/src/data/places';
 import { questionsOf } from './ask';
 import { builtFromOf } from './built';
 import { guidesOf } from './guides';
@@ -21,6 +22,8 @@ export type Entry = {
   /** The publisher's description, which search reads and no list shows. */
   about?: string;
   columns: string[];
+  /** The columns that hold U.S. states, so that one state's rows can be found. */
+  states?: StateColumn[];
   joins: number;
   /** Rows can be opened on this site. */
   rows: boolean;
@@ -91,6 +94,41 @@ function measuredShare(
   return floor === undefined
     ? undefined
     : `The publisher expects at least ${floor}% of rows to match`;
+}
+
+const stateIdeas = /:geography:concept:state-(abbr|fips)$/;
+/** The columns each dataset has for U.S. states, as the catalog's own list of shared ideas states them. */
+function statedColumns({ catalog }: CatalogSnapshot): Map<string, StateColumn[]> {
+  const found = new Map<string, StateColumn[]>();
+  for (const { concept, fields } of catalog.concepts ?? []) {
+    const holds = stateIdeas.exec(concept)?.[1] as StateColumn['holds'] | undefined;
+    if (!holds) continue;
+    for (const { catalog: elsewhere, dataset, path } of fields) {
+      const [step] = path;
+      if (elsewhere || path.length !== 1 || !step || !('field' in step)) continue;
+      found.set(dataset, [...(found.get(dataset) ?? []), { column: step.field, holds }]);
+    }
+  }
+  return found;
+}
+
+/** Finds a dataset's columns of states among the ones shown. What the publisher states comes before what an address shows, and the table's own state before a payee's. */
+export function stateColumnsOf(
+  snapshot: CatalogSnapshot,
+): (alias: string, columns: string[]) => StateColumn[] {
+  const stated = statedColumns(snapshot);
+  return (alias, columns) => {
+    const own = (stated.get(alias) ?? []).filter(({ column }) => columns.includes(column));
+    const rest = addressStates(columns).filter(({ column }) =>
+      own.every((item) => item.column !== column),
+    );
+    const order = ['abbr', 'fips', undefined];
+    return [...own, ...rest].sort(
+      (a, b) =>
+        order.indexOf(a.holds) - order.indexOf(b.holds) ||
+        Number(/^state/i.test(b.column)) - Number(/^state/i.test(a.column)),
+    );
+  };
 }
 
 const listKey = (id: string, columns: string[]) => `${id}|${columns.join()}`;
@@ -185,6 +223,7 @@ export function compactCatalog(
       [...from].map((alias) => keyOf(snapshot.id, alias)),
     ]);
   const asks = questionsOf(snapshot);
+  const states = stateColumnsOf(snapshot);
   return {
     id: snapshot.id,
     catalogId: catalog.id,
@@ -198,6 +237,10 @@ export function compactCatalog(
       const rows = datasetRecordAccess(snapshot, dataset).state === 'available';
       const made = madeBy(dataset);
       const { madeFrom } = titles.get(dataset.alias)!;
+      const inStates = states(
+        dataset.alias,
+        columns.map(({ name }) => name),
+      );
       return {
         id: keyOf(snapshot.id, dataset.alias),
         publisher: snapshot.title,
@@ -206,6 +249,7 @@ export function compactCatalog(
         ...(row ? { row } : {}),
         ...(intro.purpose && intro.purpose !== row ? { about: intro.purpose } : {}),
         columns: columns.map((column) => column.name),
+        ...(inStates.length ? { states: inStates } : {}),
         joins: 0,
         rows,
         ...(dataset.origin ? { origin: dataset.origin } : {}),
