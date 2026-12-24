@@ -14,6 +14,8 @@ type Props = {
   narrow?: string[];
   wide?: boolean;
   head?: (column: RowColumn) => ReactNode;
+  /** What a column holds, drawn under its heading. */
+  shape?: ((column: RowColumn) => ReactNode) | undefined;
   /** Makes each heading a button that sorts by its column, except for columns that have no order. */
   sort?:
     | {
@@ -62,6 +64,7 @@ export function RowsTable({
   narrow,
   wide,
   head,
+  shape,
   sort,
   named,
   raw,
@@ -136,6 +139,13 @@ export function RowsTable({
             </th>
           ))}
         </tr>
+        {shape && (
+          <tr className="shapes">
+            {columns.map((column) => (
+              <td key={column.name}>{shape(column)}</td>
+            ))}
+          </tr>
+        )}
       </thead>
       <tbody>
         {rows.map((row, at) => (

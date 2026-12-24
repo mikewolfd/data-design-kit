@@ -25,6 +25,7 @@ import {
   blankWords,
   cell,
   cellText,
+  columnSays,
   filtersOf,
   frontOf,
   pictureOf,
@@ -658,4 +659,17 @@ test('a vote on the home page names its bill and the two thirds it needed', () =
   const plain = { ...vote, vote_desc: '', legis_num: 'ADJOURN', question: 'On Motion to Adjourn' };
   assert.equal(toldTitle(plain, told), 'On Motion to Adjourn');
   assert.deepEqual(toldOf(plain, told), ['Result: Failed']);
+});
+
+test('a heading says in words what no chart can show', () => {
+  const rows = [
+    { id: 'a1', one: 'x', some: 'x', none: null },
+    { id: 'a2', one: 'x', some: null, none: null },
+    { id: 'a3', one: 'x', some: 'y', none: '' },
+    { id: 'a4', one: 'x', some: 'y', none: null },
+  ] as unknown as Row[];
+  assert.equal(columnSays(rows, 'id'), 'All different');
+  assert.equal(columnSays(rows, 'one'), 'All the same');
+  assert.equal(columnSays(rows, 'some'), '2 different, 1 blank');
+  assert.equal(columnSays(rows, 'none'), 'All blank');
 });

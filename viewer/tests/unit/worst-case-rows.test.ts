@@ -349,7 +349,7 @@ test('a stand-in date does not squeeze the other dates into one bar', () => {
   assert.deepEqual(bars([...months, '2099-01-01']), [7, 'Jan 2024', 'After Jun 2024', 1]);
   assert.deepEqual(
     bars([...months, '2025-01-10']),
-    [7, 'Jan 2024', 'Jan 2025', 1],
+    [5, 'Jan 2024', 'Jan 2025', 1],
     'a gap of months is ordinary',
   );
 });

@@ -36,6 +36,7 @@ export function ColumnPicker({
   open,
   onOpen,
   onChoose,
+  also,
   children,
 }: {
   columns: Label[];
@@ -45,6 +46,8 @@ export function ColumnPicker({
   open: boolean;
   onOpen: (open: boolean) => void;
   onChoose: (names: string[]) => void;
+  /** Another tool for the whole table, beside the choice of columns. */
+  also?: ReactNode;
   /** What the line says about the rows. */
   children: ReactNode;
 }) {
@@ -71,20 +74,25 @@ export function ColumnPicker({
     <>
       <div className="status columns-line">
         <div>{children}</div>
-        {columns.length > 1 && (
-          <p>
-            <span role="status">
-              <b>{chosen.length}</b> of {columns.length} columns
-            </span>{' '}
-            <button
-              ref={opener}
-              type="button"
-              className="link strong"
-              aria-expanded={open}
-              onClick={() => (open ? close() : onOpen(true))}
-            >
-              Choose columns
-            </button>
+        {(columns.length > 1 || also) && (
+          <p className="tools">
+            {also}
+            {columns.length > 1 && (
+              <>
+                <span role="status" className="wide">
+                  <b>{chosen.length}</b> of {columns.length} columns
+                </span>{' '}
+                <button
+                  ref={opener}
+                  type="button"
+                  className="link strong"
+                  aria-expanded={open}
+                  onClick={() => (open ? close() : onOpen(true))}
+                >
+                  Choose columns
+                </button>
+              </>
+            )}
           </p>
         )}
       </div>
