@@ -290,6 +290,8 @@
 
 **Changed December 24, 2026: these rules are standard SQL checks.** The first version used `type: custom` with `engine: ddk`, which only DDK could run. A rule that lists rows is now a `type: sql` check that counts them, and the DDK part is a `customProperties` entry that other tools ignore. The custom form is removed, because only dad_data used it. DDK also follows every ODCS comparison and `percent` in SQL and library rules. Before this, some were read as "must be 0" without a warning.
 
+**Changed December 24, 2026: refuse what a rule can't judge.** An outside review found rules that passed on wrong data because of how a number was stored, not because of the rule. A run now stops on NaN in a column of floats, and on a finished table whose decimals or 32-bit floats differ from the type its contract declares. This can stop a project that ran before: a sum of decimals has more digits than its column, so its SQL file needs a cast. Letting such a table pass would put "checked" on a rule that had compared other numbers. DuckDB 2.0 is now the lowest version, because the runner's memory limits need it.
+
 **Evidence so far.** dad_data builds three real sources this way (a CSV, an Excel file and a data service) with 116 contract rules checked in DocSpec. The CDC table matches its Python version on every value, and the two Pennsylvania tables match except for an intended change to county names.
 
 **Requirement links:** [DDK-CATALOG-012](specification.md#DDK-CATALOG-012), [DDK-CATALOG-016](specification.md#DDK-CATALOG-016), [DDK-CONF-005](specification.md#DDK-CONF-005).

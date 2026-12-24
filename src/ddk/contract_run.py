@@ -294,7 +294,7 @@ def _check_output(table: Table, path: Path) -> None:
         for name, declared, found in _leaves(declared_type(column), written.field(column["name"]).type, column["name"]):
             if declared not in (None, found) and any(types.is_decimal(kind) or types.is_float32(kind) for kind in (declared, found)):
                 raise CodedError("CATALOG-RUN-TYPE", f"{table.name}.{name} is written as {found}, and its contract says "
-                                 f"{declared}. Cast it in the SQL file.")
+                                 f"{declared}. Cast it in the SQL file, or give the column's physicalType in the contract.")
 
 
 def read_files(
