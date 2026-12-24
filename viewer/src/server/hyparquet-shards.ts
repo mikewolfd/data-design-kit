@@ -2054,7 +2054,9 @@ const LOOK_ON_TIME = 1 / 3;
  * must answer. A browser gives up at the same moment as the reader, so an answer at the very end would be lost.
  */
 const INSIDE_LOOK_TIME = 3 / 5;
-const INSIDE_ANSWER_TIME = 4 / 5;
+const INSIDE_ANSWER_TIME = 11 / 15;
+/** With no row found there is nothing to fill in, so it can look for longer. */
+const INSIDE_NOTHING_TIME = 4 / 5;
 /** Row groups whose rows are filled in together after such a search, and the most that is unpacked for them at once. */
 const FILL_GROUPS = 4;
 const FILL_UNPACKED_BYTES = 12 * 1024 * 1024;
@@ -2141,6 +2143,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const insideStarted = Date.now();
   const insideLookUntil = insideStarted + lookTime * INSIDE_LOOK_TIME;
   const insideAnswerBy = insideStarted + lookTime * INSIDE_ANSWER_TIME;
+  const insideNothingBy = insideStarted + lookTime * INSIDE_NOTHING_TIME;
   /** Why a search for part of a text stopped before the end of the table. */
   let lookedShort: ViewerError | undefined;
   /** How many of the rows found have their columns. */
@@ -2302,7 +2305,10 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         const items = wanted.filter(({ rowIdx }) => rowIdx >= first && rowIdx < groupStart);
         return items.length ? [{ rg, first, items }] : [];
       });
+      // The next row groups take about as long as the ones before them.
+      let took = 0;
       while (groups.length) {
+        const batchStarted = Date.now();
         stillSorting();
         let together = 1;
         if (foundFirst) {
@@ -2311,7 +2317,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           while (together < sizes.length && (unpacked += sizes[together]!.unpacked) <= FILL_UNPACKED_BYTES)
             packed += sizes[together++]!.packed;
           const requestsLeft = maxReq - telemetry.rangeRequests - session.rangeRequests;
-          const spent = Date.now() >= insideAnswerBy || packed > bytesLeft() ||
+          const spent = batchStarted + took >= insideAnswerBy || packed > bytesLeft() ||
             requestsLeft < together * physicalCols.length * 3;
           if (filledIn && spent) break;
         } else {
@@ -2344,6 +2350,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             await fillGroup(group);
             windowBudget.releasePages();
           }
+        took = Date.now() - batchStarted;
         filledIn += batch.reduce((sum, { items }) => sum + items.length, 0);
         windowBudget.releasePages();
         session.clearDataSpans(footerStart);
@@ -2473,7 +2480,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           return ok;
         };
         while (candIdx < candidates.length && !stopAfterPage) {
-          if (foundFirst && Date.now() >= (matched.length ? insideLookUntil : insideAnswerBy)) {
+          if (foundFirst && Date.now() >= (matched.length ? insideLookUntil : insideNothingBy)) {
             lookedShort = new ViewerError(
               'read_interrupted', `Looked in ${candIdx} of ${candidates.length} parts of the file.`, 408);
             stopAfterPage = true;
