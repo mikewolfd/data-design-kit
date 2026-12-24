@@ -10,7 +10,7 @@ import { publisherMetadata } from '../../features/publisher-metadata';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { search } from '../../../style-guide/src/data/search';
-import { rowPages } from '../../lib/screens/assistant';
+import { markWords, rowPages } from '../../lib/screens/assistant';
 import { datasetView } from '../../lib/screens/dataset-view';
 import { rowHref, whereOf } from '../../lib/screens/follow';
 import { screenHref } from '../../lib/screens/links';
@@ -79,7 +79,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_read',
     description:
-      'Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row.',
+      `Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row. ${markWords}`,
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -105,7 +105,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_query',
     description:
-      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. After SQL, pagesForPeople leads to where a person can run and check it.',
+      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. After SQL, pagesForPeople leads to where a person can see the answer and check the SQL.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],

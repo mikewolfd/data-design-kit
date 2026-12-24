@@ -8,7 +8,7 @@ import { nearOf } from '../../lib/screens/tables';
 import { screenHref } from '../../lib/screens/links';
 import type { DatasetPage } from '../../server/page';
 import { compactById } from '../../server/screens';
-import { askTitle, ownSql } from '../../lib/screens/titles';
+import { askTitle, linkedSql } from '../../lib/screens/titles';
 import { Ask, openingQuestion } from './Ask';
 import AskForm from './AskForm.astro';
 import AskFound from './AskFound.astro';
@@ -21,8 +21,11 @@ const { view, container, snapshot, dataset } = page;
 const questions = questionsOf(snapshot, dataset.alias);
 const plain = plainQuestions(snapshot, view);
 const opening = openingQuestion(questions, plain, Astro.url.searchParams.get('q'));
-const changed = snapshot.capabilities.sql === true || snapshot.capabilities.inBrowser === true ? Astro.url.searchParams.get('sql') : null;
-const open = opening && changed !== null ? ownSql : opening?.words;
+const { sql, inBrowser, assistantSql } = snapshot.capabilities;
+/* SQL in the address is answered first, so the page is about it and not about a question of its own. */
+const linked = opening && !typed && (sql === true || inBrowser === true) ? Astro.url.searchParams.get('sql')?.trim() || undefined : undefined;
+const open = linked ? linkedSql : opening?.words;
+const form = { place: view.place, label: `Your question about ${view.title}, in your own words` };
 const guides = guidesOf(snapshot, dataset.alias);
 const near = nearOf(await compactById(container, snapshot.id), view.key);
 const labels = Object.fromEntries(view.columns.map(({ name, label }) => [name, label]));
@@ -35,18 +38,19 @@ const all = more > 0 ? { href: `/ask?${new URLSearchParams({ catalog: snapshot.i
   <div class="wrap last" style="padding-top:clamp(20px,3vw,44px)">
     {view.example && <p class="note" style="margin-bottom:12px"><b>{view.example}</b></p>}
     {typed && <h1 class="sr">Ask {view.title} a question</h1>}
-    <AskForm place={view.place} label={`Your question about ${view.title}, in your own words`} start={typed} />
+    {!linked && <AskForm {...form} start={typed} />}
     {typed && <>
       <AskFound typed={typed} place={view.place} ready={plain ? readyOf(typed, plain) : []} questions={likeQuestions(typed, questions)} />
       <p class="actions" style="margin-top:32px">{(questions.length > 0 || plain) && <a class="link strong" href={screenHref('ask', view.place)}>Choose from the ready-made questions</a>}<a class="link strong" href={`/ask?${new URLSearchParams({ ask: typed })}`}>Look in every table</a></p>
     </>}
-    {!typed && <div style="margin-top:clamp(40px,4vw,56px)">{questions.length || plain
-      ? <Ask client:load dataset={view.title} catalog={snapshot.id} sha256={snapshot.identity.catalogSha256} questions={questions} {...(plain ? { plain } : {})} sql={snapshot.capabilities.sql === true} inBrowser={snapshot.capabilities.inBrowser === true} labels={labels} guides={guides} near={near} about={view.key} {...(all ? { all } : {})} />
+    {!typed && <div style={linked ? undefined : 'margin-top:clamp(40px,4vw,56px)'}>{questions.length || plain
+      ? <Ask client:load dataset={view.title} catalog={snapshot.id} sha256={snapshot.identity.catalogSha256} questions={questions} {...(plain ? { plain } : {})} sql={sql === true} inBrowser={inBrowser === true} assistant={assistantSql === true} {...(linked ? { linked } : {})} labels={labels} guides={guides} near={near} about={view.key} {...(all ? { all } : {})} />
       : <>
         <h1 class="long">{guides.length ? 'How the publisher uses this data' : 'This publisher has no questions for this dataset yet'}</h1>
         <p class="lead" style="margin:16px 0 24px;max-width:54ch">{view.read ? 'This site can’t run questions on it. You can still filter its rows.' : `${view.noRows} You can still see what its columns hold.`}</p>
         <p class="actions"><a class="main" href={screenHref(view.read ? 'table' : 'dataset', view.place)}>{view.read ? 'Browse the rows' : 'See what is known about it'}</a>{all && <a class="link" href={all.href}>{all.says}</a>}</p>
         {guides.length > 0 && <div class="section">{guides.map((guide) => <GuideNote guide={guide} />)}</div>}
       </>}</div>}
+    {linked && <div class="section"><AskForm {...form} /></div>}
   </div>
 </Screen>

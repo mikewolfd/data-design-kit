@@ -1255,11 +1255,15 @@ test('a reader’s SQL can use another table, and an old answer says it is old',
   expect(Object.keys(asked[0]!.bindings)).toEqual(['records', 'stations']);
   await expect(page).toHaveURL(/table=stations/);
   await page.reload();
-  await expect(answer).toContainText('This link came with its own SQL');
+  /* The link opens on its answer, with the same tables, under a heading that is about the SQL. */
+  await expect(answer).toContainText('Alder Creek');
+  await expect(
+    page.getByRole('heading', { level: 1, name: 'The answer to the SQL in this link' }),
+  ).toBeVisible();
   await expect(page.getByRole('button', { name: /^Remove/ })).toBeVisible();
-  /* The tab names the SQL that is open, not the question it started from. */
-  await expect(page).toHaveTitle(/^Your own SQL · /);
-  expect(asked).toHaveLength(1);
+  await expect(page).toHaveTitle(/^The answer to the SQL in this link · /);
+  expect(asked).toHaveLength(2);
+  expect(asked[1]).toEqual(asked[0]);
 });
 
 test('a value in a link that can’t fit is named, not called missing', async ({ page }) => {
@@ -1323,6 +1327,84 @@ test('a question the server can’t run waits for the reader, then runs in their
   expect(sent).not.toContain('/api/sql');
   const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze();
   expect(violations.map((item) => item.id)).toEqual([]);
+});
+
+test('SQL in a link shows its answer on opening, and a browser is only asked when the server can’t', async ({
+  page,
+}) => {
+  const long = `${'Words before. '.repeat(20)}about 220,000 comments`;
+  let busy = false;
+  const asked: Record<string, any>[] = [];
+  const sent: string[] = [];
+  page.on('request', (request) => sent.push(new URL(request.url()).pathname));
+  await allowHere(
+    page,
+    'return { rows: [{ id: "from the browser" }], columns: ["id"], types: ["VARCHAR"], more: false };',
+  );
+  await page.route('**/ask?**', async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text())
+      .replace('&quot;inBrowser&quot;:[0,false]', '&quot;inBrowser&quot;:[0,true]')
+      .replace('&quot;assistant&quot;:[0,false]', '&quot;assistant&quot;:[0,true]');
+    await route.fulfill({ response, body });
+  });
+  await page.route('**/api/sql', async (route) => {
+    asked.push(route.request().postDataJSON());
+    if (busy)
+      return route.fulfill({
+        status: 503,
+        json: { error: { code: 'server_busy', message: 'Try again shortly.' } },
+      });
+    return route.fulfill({
+      json: {
+        status: 'ok',
+        transport: 'ddk-exact-json-v1',
+        columns: ['says'],
+        rows: [{ says: long }],
+        returned: 1,
+        hasMore: false,
+      },
+    });
+  });
+  const sql = 'SELECT note AS says FROM records LIMIT 1';
+  await page.goto(`/ask?${observations}&${new URLSearchParams({ sql })}`);
+  const answer = page.getByRole('region', { name: 'Answer', exact: true });
+  /* The end of a long text is on the page, not cut off as it would be in a table. */
+  await expect(answer.getByText('about 220,000 comments')).toBeVisible();
+  await expect(answer.getByRole('table')).toHaveCount(0);
+  await expect(page.getByText('On this site’s server, from the publisher’s files')).toBeVisible();
+  expect(asked).toHaveLength(1);
+  expect(asked[0]!.sql).toBe(sql);
+  expect(sent.filter((path) => /engine|api\/files/.test(path))).toEqual([]);
+  const { violations } = await new AxeBuilder({ page }).withTags(rules).analyze();
+  expect(violations.map((item) => item.id)).toEqual([]);
+
+  /* A download never starts by itself. */
+  busy = true;
+  await page.reload();
+  await expect(answer).toContainText('Your browser can work this out');
+  expect(sent.filter((path) => /engine|api\/files/.test(path))).toEqual([]);
+  await answer.getByRole('button', { name: 'Show the answer' }).click();
+  await expect(answer).toContainText('from the browser');
+  expect(asked).toHaveLength(2);
+});
+
+test('a link to a row opens at the words it points to in a long text', async ({ page }) => {
+  await page.route('**/api/read', async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    for (const row of body.rows)
+      row.note = `${'A line of the notice.\n'.repeat(400)}We got about\n220,000 comments.${'\nMore.'.repeat(400)}`;
+    await route.fulfill({ response, json: body });
+  });
+  const row = `/table?${new URLSearchParams({ catalog: 'watershed', dataset: 'observations', row: '{"id":9007199254740999}' })}`;
+  await page.goto(`${row}&mark=About+220,000+comments`);
+  await expect(page.locator('mark')).toHaveText(/about\s220,000 comments/);
+  await expect(page.locator('mark')).toBeInViewport();
+  await page.getByRole('button', { name: /^Show all \d+ lines/ }).click();
+  await expect(page.locator('mark')).toHaveCount(1);
+  await page.goto(`${row}&mark=zebra`);
+  await expect(page.getByText('they aren’t in this row now')).toBeVisible();
 });
 
 test('a question that reads a lot asks before it goes on, and says when to give up', async ({
