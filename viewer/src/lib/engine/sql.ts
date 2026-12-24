@@ -30,9 +30,32 @@ export const lockSql = (tables: OpenTable[]): string[] => [
   'SET lock_configuration = true',
 ];
 
+/** Names that lead only to the engine itself: its settings, secrets, logs and lists of what it holds. */
+const ownNames =
+  /\b(?:duckdb_\w+|pragma_\w+|sqlite_(?:temp_)?(?:master|schema)|information_schema|pg_(?!typeof\b|size_pretty\b|timezone_names\b)[a-z]\w*)/i;
+/** Functions that read a setting, change the engine, or run SQL that is hidden inside a value. */
+const ownCalls =
+  /\b(?:current_setting|which_secret|query|query_table|json_execute_serialized_sql|sql_auto_complete|check_peg_parser|write_log|truncate_duckdb_logs|(?:force_)?checkpoint|(?:enable|disable)_(?:logging|profiling)|(?:add|remove)_grammar_extension|(?:create|destroy|register|deregister)_external_resource(?:_type)?)"?[\s\u200b-\u200f\u2060]*(?:\(|\/\*|--)/i;
+/** "SHOW threads" tells a setting. It can stand where a question can: first, in brackets, after UNION and its like, or after a comment. */
+const shows =
+  /(?:^|\(|\*\/|--[^\n\r]*[\n\r]|\b(?:union|intersect|except|all|distinct|name)\b)[\s\u200b-\u200f\u2060]*show\b/i;
+
+/**
+ * Refuses SQL about the engine instead of the data. No question needs it. The whole text is searched, comments and
+ * quoted values too, so there is no way of writing a name that this reads differently from the engine.
+ */
+function aboutData(sql: string): string {
+  const found = (ownNames.exec(sql) ?? ownCalls.exec(sql) ?? shows.exec(sql))?.[0];
+  if (found === undefined) return sql;
+  const word = /\w+/.exec(found.replace(/^[^]*(?=show$)/i, ''))![0];
+  throw new Error(
+    `Permission Error: SQL here can read the tables of this catalog, not the query engine’s own settings and lists. Take out “${word}”.`,
+  );
+}
+
 export type Typed = { name: string; type: string };
 /** The reader's SQL becomes a table inside ours, so only a question can run, never a command. Prepare the result: that refuses a second statement. */
-export const inner = (sql: string) => `(\n${sql.trim().replace(/;+\s*$/, '')}\n)`;
+export const inner = (sql: string) => `(\n${aboutData(sql.trim()).replace(/;+\s*$/, '')}\n)`;
 const plainNumber = /^(U?(TINY|SMALL)INT|U?INTEGER|FLOAT|DOUBLE|BOOLEAN|VARCHAR)$/;
 const longNumber = /^(DECIMAL|U?BIGINT|U?HUGEINT)(\(|$)/;
 const nested = /^STRUCT|^MAP|\[\d*\]$/;
