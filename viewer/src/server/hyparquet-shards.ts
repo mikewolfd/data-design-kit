@@ -1647,10 +1647,12 @@ export function newReadTelemetry(): RemoteReadTelemetry {
   };
 }
 
+const isUnfinished = (err: unknown): err is ViewerError =>
+  err instanceof ViewerError && ['read_interrupted', 'remote_incomplete', 'remote_budget'].includes(err.code);
+
 /** Report a bounded or interrupted read. Anything else is a real error and is rethrown. */
 export function unfinishedRead(err: unknown, columns: string[], telemetry: RemoteReadTelemetry): RemoteReadOutput {
-  if (!(err instanceof ViewerError) || !['read_interrupted', 'remote_incomplete', 'remote_budget'].includes(err.code))
-    throw err;
+  if (!isUnfinished(err)) throw err;
   return {
     outcome: err.code === 'read_interrupted' ? 'interrupted' : 'incomplete',
     rows: [],
@@ -2354,7 +2356,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     }
   };
 
-  try {
+  /** Look through the files for rows. A page in the order of the files stops as soon as it is full. */
+  const look = async () => {
     for (let shardIdx = 0; shardIdx < options.shards.length; shardIdx++) {
       if (findFirst && shardIdx === likelyFiles) lookingOnSince = Date.now();
       if (findFirst && matched.length) {
@@ -2386,6 +2389,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       const { footer: cachedFooter, tailBuf } = opened;
       const { metadata, rawMetadata, rawSchemaTree } = cachedFooter;
       const { colByName, partitionMap, projCols } = shardColumns(cachedFooter, shard, options);
+      if (keysFirst)
+        openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart: cachedFooter.footerStart });
       if (!outputColumns) outputColumns = projCols;
       if (options.refuseLarge && (unfilteredSliceMode || (keysFirst && !filters.length)))
         refuseLargePage(metadata, projCols, options.limit);
@@ -2714,8 +2719,6 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         telemetry.rangeRequests += session.rangeRequests;
         telemetry.bytesFetched += session.bytesFetched;
         activeSession = undefined;
-        if (keysFirst)
-          openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart: cachedFooter.footerStart });
         if (stopAfterPage) break;
         continue;
       }
@@ -2926,9 +2929,23 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       activeSession = undefined;
       if (keysFirst) {
         session.clearDataSpans(cachedFooter.footerStart);
-        openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart: cachedFooter.footerStart });
       }
       if (stopAfterPage) break;
+    }
+  };
+
+  try {
+    try {
+      await look();
+    } catch (err) {
+      // Rows found before a search for part of a text failed are still filled in and shown, and then the failure is told.
+      if (!foundFirst || !matched.length || options.signal?.aborted || !isUnfinished(err)) throw err;
+      if (activeSession) {
+        telemetry.rangeRequests += activeSession.rangeRequests;
+        telemetry.bytesFetched += activeSession.bytesFetched;
+        activeSession = undefined;
+      }
+      lookedShort = err;
     }
     if (keysFirst) {
       matched.sort((a, b) => compareMatchedRows(sort, a, b));

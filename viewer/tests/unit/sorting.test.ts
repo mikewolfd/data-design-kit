@@ -24,7 +24,10 @@ import {
 import { fittingSorted, rowsBudget } from '../../src/server/shared';
 import { holdsText, startsInside, typedPart } from '../../src/lib/screens/find';
 import { askInTurn, type Ask } from '../../src/lib/screens/read';
-import { queryRemoteParquetShards } from '../../src/server/hyparquet-shards';
+import {
+  queryRemoteParquetShards,
+  type RemoteParquetShardInput,
+} from '../../src/server/hyparquet-shards';
 
 const column = (name: string, type = '') => ({ name, label: name, type });
 const n = (value: number) => ({ $number: String(value) });
@@ -116,7 +119,9 @@ async function withFile(
   use: (
     read: (
       rest: { limit: number } & Partial<Parameters<typeof queryRemoteParquetShards>[0]>,
+      before?: RemoteParquetShardInput[],
     ) => ReturnType<typeof queryRemoteParquetShards>,
+    shard: RemoteParquetShardInput,
   ) => Promise<void>,
   input = '',
 ) {
@@ -143,13 +148,16 @@ async function withFile(
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   const { port } = server.address() as AddressInfo;
   try {
-    await use((rest) =>
-      queryRemoteParquetShards({
-        shards: [{ url: `http://127.0.0.1:${port}/a.parquet`, byteSize: size }],
-        deadline: Date.now() + 20_000,
-        allowInsecureHttp: true,
-        ...rest,
-      }),
+    const shard = { url: `http://127.0.0.1:${port}/a.parquet`, byteSize: size };
+    await use(
+      (rest, before = []) =>
+        queryRemoteParquetShards({
+          shards: [...before, shard],
+          deadline: Date.now() + 20_000,
+          allowInsecureHttp: true,
+          ...rest,
+        }),
+      shard,
     );
   } finally {
     server.closeAllConnections();
@@ -648,6 +656,60 @@ pq.write_table(pa.table({"id": list(range(n)), "who": ["Posner" if i % 10 == 3 e
       }
     },
   );
+});
+
+test('rows found before a search for part of a value fails are filled in and shown as unfinished', async () => {
+  const filters = [{ column: 'who', op: 'contains' as const, value: 'posner' }];
+  const whole = (rows: Awaited<ReturnType<typeof queryRemoteParquetShards>>['rows']) =>
+    rows.forEach(({ id, who, note }) =>
+      assert.deepEqual([who, note], ['Posner', `note ${(id as { $number: string }).$number}`]),
+    );
+  const small = `
+import sys, os, pyarrow as pa, pyarrow.parquet as pq
+n = 200
+pq.write_table(pa.table({"id": list(range(n)), "who": ["Posner" if i % 10 == 3 else "Judge" for i in range(n)], "gap": ['x' * 60000 for i in range(n)], "note": [f"note {i}" for i in range(n)]}), sys.argv[1], row_group_size=10, compression="NONE", use_dictionary=False)
+`;
+  const large = `
+import sys, os, pyarrow as pa, pyarrow.parquet as pq
+pq.write_table(pa.table({"id": list(range(60)), "who": [os.urandom(500000).hex() for _ in range(60)], "gap": [""] * 60, "note": [""] * 60}), sys.argv[1], row_group_size=10, compression="NONE", use_dictionary=False)
+`;
+  await withFile(small, async (read, shard) => {
+    /* The second file has too much text to look through. */
+    await withFile(large, async (readLarge) => {
+      const out = await readLarge({ limit: 100, findFirst: true, filters }, [shard]);
+      assert.deepEqual(
+        [out.outcome, out.errorCode, out.rows.length],
+        ['incomplete', 'remote_budget', 20],
+      );
+      whole(out.rows);
+    });
+
+    /* A request fails halfway through the file, and those after it work again. */
+    const real = globalThis.fetch;
+    let asked = 0;
+    globalThis.fetch = async (...args) => {
+      if (++asked === 16) throw new TypeError('connection lost');
+      return real(...args);
+    };
+    try {
+      const out = await read({ limit: 100, findFirst: true, filters });
+      assert.deepEqual([out.outcome, out.errorCode], ['interrupted', 'read_interrupted']);
+      assert.equal(out.rows.length, 12, 'the twelve row groups looked through before it');
+      whole(out.rows);
+
+      /* Someone who left gets nothing more read for them. */
+      const left = new AbortController();
+      asked = 0;
+      globalThis.fetch = async (...args) => {
+        if (++asked === 16) left.abort();
+        return real(...args);
+      };
+      const gone = await read({ limit: 100, findFirst: true, filters, signal: left.signal });
+      assert.deepEqual([gone.outcome, gone.rows.length], ['interrupted', 0]);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
 });
 
 test('a column of names starts with part of a value, and one of numbers and codes with all of it', () => {
