@@ -1685,7 +1685,8 @@ export function readBudget(options: RemoteReadOptions): { maxReq: number; maxByt
   const inside = looksInside(options.filters);
   return {
     // Cloudflare allows a paid Worker 10,000 requests for each one it answers.
-    maxReq: options.maxRequests ?? (plainSlice || inside || options.sort?.length || options.pointLookup ? 512 : 256),
+    // The part of a column in each row group takes a request of its own, and large files have many hundreds of them.
+    maxReq: options.maxRequests ?? (inside ? 1536 : plainSlice || options.sort?.length || options.pointLookup ? 512 : 256),
     maxBytes: options.maxBytesFetched ??
       (options.pointLookup ? 48 : wholeSort || inside ? 96 : 32) * 1024 * 1024,
   };
@@ -2136,12 +2137,15 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   let sortFileBytes = 0;
   /** Turn down a column with too much text to look inside, before any more of it is read. */
   let insideBytes = 0;
+  let insideParts = 0;
   const admitInside = (metadata: FileMetaData, columns: ReadonlySet<string>) => {
     for (const { columns: chunks } of metadata.row_groups)
       for (const { meta_data: meta } of chunks) {
         if (!meta || !columns.has(meta.path_in_schema[0]!)) continue;
         const size = Number(meta.total_compressed_size);
         insideBytes += size;
+        if (++insideParts > maxReq)
+          fail('remote_budget', `${meta.path_in_schema[0]} is in too many pieces to look for part of a value in all of it.`, 413);
         if (insideBytes > SORT_COLUMN_BYTES || size > SORT_GROUP_BYTES || Number(meta.total_uncompressed_size) > INSIDE_GROUP_TEXT)
           fail('remote_budget', `${meta.path_in_schema[0]} holds too much text to look for part of a value in all of it.`, 413);
       }
@@ -2373,7 +2377,7 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
         // Scan candidate row groups in bounded parallel batches.
         // For non-pointLookup reads, probe the first RG solo so limit=1 hits in RG 0 incur zero wasted reads.
-        const FILTER_RG_CONCURRENCY = options.pointLookup ? 6 : 4;
+        const FILTER_RG_CONCURRENCY = options.pointLookup || insideCols.size ? 6 : 4;
         let candIdx = 0;
         let batchIdx = 0;
         // Where the columns of a sorted search are small, reading them whole takes far fewer requests than finding

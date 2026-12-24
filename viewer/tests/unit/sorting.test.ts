@@ -554,6 +554,30 @@ pq.write_table(pa.table({"id": list(range(60)), "note": [os.urandom(500000).hex(
   );
 });
 
+test('part of a value is looked for to the end of a file with many hundreds of row groups', async () => {
+  await withFile(
+    `
+import sys, pyarrow as pa, pyarrow.parquet as pq
+n = 700
+pq.write_table(pa.table({"id": list(range(n)), "who": [f"Judge {i}" for i in range(n)], "filler": [str(i) * 30000 for i in range(n)]}), sys.argv[1], row_group_size=1, compression="NONE", use_dictionary=False)
+`,
+    async (read) => {
+      const inside = (value: string) =>
+        read({
+          limit: 5,
+          findFirst: true,
+          columns: ['id', 'who'],
+          filters: [{ column: 'who', op: 'contains', value }],
+        });
+      const last = await inside('dge 699');
+      assert.deepEqual([last.outcome, last.rows.map(({ id }) => id)], ['complete', [n(699)]]);
+      const none = await inside('nobody');
+      assert.deepEqual([none.outcome, none.telemetry.rowGroupsScanned], ['exhausted_empty', 700]);
+      assert.ok(none.telemetry.rangeRequests > 512, 'each row group took a request');
+    },
+  );
+});
+
 test('a column of names starts with part of a value, and one of numbers and codes with all of it', () => {
   const start = (name: string, ...values: (string | null)[]) =>
     startsInside(
