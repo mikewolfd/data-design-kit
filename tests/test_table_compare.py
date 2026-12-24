@@ -59,23 +59,24 @@ def test_a_lost_state_and_year_is_found_when_every_other_row_is_right(tmp_path: 
     assert _found(result) == [("IMPACT-DATA-GROUP-LOST", None, PA_2024)]
 
 
-@pytest.mark.parametrize(("change", "rule", "column"), [
-    ({"ballots": None}, "IMPACT-DATA-BLANK", "ballots"),
-    ({"note": ""}, "IMPACT-DATA-BLANK", "note"),
-    ({"ballots": 0}, "IMPACT-DATA-ZERO", "ballots"),
-    ({"open": False}, "IMPACT-DATA-ZERO", "open"),
-    ({"rate": 50.0}, "IMPACT-DATA-SHIFT", "rate"),
-    ({"rate": -0.5}, "IMPACT-DATA-SHIFT", "rate"),
+@pytest.mark.parametrize(("change", "rules", "column"), [
+    ({"ballots": None}, ["IMPACT-DATA-BLANK"], "ballots"),
+    ({"note": ""}, ["IMPACT-DATA-BLANK"], "note"),
+    ({"ballots": 0}, ["IMPACT-DATA-ZERO", "IMPACT-DATA-SHIFT"], "ballots"),
+    ({"open": False}, ["IMPACT-DATA-ZERO", "IMPACT-DATA-SHIFT"], "open"),
+    ({"rate": 50.0}, ["IMPACT-DATA-SHIFT"], "rate"),
+    ({"rate": -0.5}, ["IMPACT-DATA-SHIFT"], "rate"),
 ])
-def test_one_changed_column_in_one_group(tmp_path: Path, change: dict[str, Any], rule: str, column: str) -> None:
+def test_one_changed_column_in_one_group(tmp_path: Path, change: dict[str, Any], rules: list[str], column: str) -> None:
     result = _compare(tmp_path, [{**row, **change} if _in(row, "PA", 2024) else row for row in _rows()])
-    assert _found(result) == [(rule, column, PA_2024)]
+    assert _found(result) == [(rule, column, PA_2024) for rule in rules]
 
 
 def test_blanks_stored_as_zero_are_found(tmp_path: Path) -> None:
     result = _compare(tmp_path, [{**row, "drop_boxes": row["drop_boxes"] or 0} for row in _rows()])
-    assert {(item.rule, item.column) for item in result.findings} == {("IMPACT-DATA-ZERO", "drop_boxes")}
-    assert len(result.findings) == 4
+    assert {(item.rule, item.column) for item in result.findings} == {
+        (f"IMPACT-DATA-{rule}", "drop_boxes") for rule in ("ZERO", "FILLED", "SHIFT")}
+    assert len(result.findings) == 12
 
 
 def test_blanks_that_were_filled_in_are_found(tmp_path: Path) -> None:
@@ -126,6 +127,50 @@ def test_nan_is_blank_in_values_and_in_groups(tmp_path: Path) -> None:
     blank = _write(tmp_path / "blank.parquet", [{"year": nan, "rate": 0.5}, {"year": 2024.0, "rate": nan}], schema)
     assert compare_tables(old, same, groups=["year"]).findings == ()
     assert [item.rule for item in compare_tables(old, blank, groups=["year"]).findings] == ["IMPACT-DATA-BLANK"]
+
+
+KEYS = ("place", "year")
+LOOSE = table_compare.Tolerance(rows=0.5, filled=0.5, values=0.5)
+A_ROW = {"place": "PA3", "year": 2024}
+
+
+def _with(change: dict[str, Any]) -> list[dict[str, Any]]:
+    """The rows with one of them changed."""
+    return [{**row, **change} if A_ROW.items() <= row.items() else row for row in _rows()]
+
+
+@pytest.mark.parametrize(("change", "message"), [
+    ({"ballots": 131}, "130 is now 131"),
+    ({"ballots": None}, "130 is now None"),
+    ({"drop_boxes": 0}, "None is now 0"),
+    ({"rate": 0.500001}, "0.5 is now 0.500001"),
+    ({"open": False}, "True is now False"),
+    ({"note": "OK"}, "'ok' is now 'OK'"),
+])
+def test_with_a_key_one_changed_value_is_found(tmp_path: Path, change: dict[str, Any], message: str) -> None:
+    assert _compare(tmp_path, _with(change), limits=LOOSE).findings == ()
+    [found] = _compare(tmp_path, _with(change)[::-1], keys=KEYS, limits=LOOSE).findings
+    assert (found.rule, found.column, found.group) == ("IMPACT-DATA-CHANGED", *change, PA_2024)
+    assert found.message == f"has 1 changed values, such as place PA3: {message}"
+
+
+@pytest.mark.parametrize("change", [{"rate": 0.5 + 1e-16}, {"rate": 0.5 + 4e-10}, {}])
+def test_with_a_key_the_order_of_a_sum_is_not_a_change(tmp_path: Path, change: dict[str, Any]) -> None:
+    assert _compare(tmp_path, _with(change)[::-1], keys=KEYS).findings == ()
+
+
+def test_with_a_key_a_replaced_row_is_found(tmp_path: Path) -> None:
+    result = _compare(tmp_path, _with({"place": "PA99"}), keys=KEYS)
+    assert _found(result) == [("IMPACT-DATA-KEY-LOST", None, PA_2024), ("IMPACT-DATA-KEY-NEW", None, PA_2024)]
+    assert [item.message for item in result.findings] == [
+        "has 1 rows that are gone, such as place PA3", "has 1 rows that are new, such as place PA99"]
+
+
+@pytest.mark.parametrize("keys", [["county"], ["place"], ["drop_boxes"]])
+def test_a_key_must_exist_and_be_filled_and_unique(tmp_path: Path, keys: list[str]) -> None:
+    with pytest.raises(DocumentError) as refused:
+        _compare(tmp_path, _rows(), keys=keys)
+    assert refused.value.code == "IMPACT-DATA-KEY"
 
 
 def _accept(tmp_path: Path, *items: dict[str, Any]) -> dict[str, Any]:

@@ -71,6 +71,8 @@ ddk compare released/turnout.parquet built/turnout.parquet --group state --group
 
 The command exits with 1 if a group of rows or a column is gone, a column went blank or turned to zeros, blanks were filled in, or an average moved by more than 20%. `--row-tolerance`, `--filled-tolerance` and `--value-tolerance` change the limits. Always pass `--group`: without it, a lost state is only a small change in a large table.
 
+These limits let one wrong number through. If two builds from the same sources give the same table, add `--key county --key year`, the columns that identify a row. Every changed value and every row that came or went then needs a reason.
+
 When a difference is right, say so in the file passed to `--accept`. The report repeats the reason. `base` is the SHA-256 of the older file, so the list stops working once the new table is released:
 
 ```json

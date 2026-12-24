@@ -24,6 +24,7 @@ MAX_ROWS = 50_000_000
 MAX_GROUPS = 100_000
 MAX_FINDINGS = 1_000
 SHOWN_GROUPS = 5
+SAME_NUMBER = 1e-9  # a share of the number: adding the same values in another order moves less than this
 
 Key = tuple[Any, ...]
 
@@ -192,22 +193,22 @@ def _share(part: int, whole: int) -> float:
     return part / whole if whole else 0.0
 
 
-def _column_change(before: _Stats, rows_before: int, after: _Stats, rows_after: int,
-                   limits: Tolerance) -> tuple[str, str] | None:
-    """The most serious change to one column in one group, or None."""
+def _column_changes(before: _Stats, rows_before: int, after: _Stats, rows_after: int,
+                    limits: Tolerance) -> Iterator[tuple[str, str]]:
+    """Every change to one column in one group, so that accepting one never hides another."""
     if before.filled and not after.filled:
-        return "IMPACT-DATA-BLANK", f"had {before.filled:,} values and now has none"
+        yield "IMPACT-DATA-BLANK", f"had {before.filled:,} values and now has none"
+        return
     filled_before, filled_after = _share(before.filled, rows_before), _share(after.filled, rows_after)
     if filled_before - filled_after > limits.filled:
-        return "IMPACT-DATA-BLANK", f"was filled in {filled_before:.0%} of rows and now {filled_after:.0%}"
+        yield "IMPACT-DATA-BLANK", f"was filled in {filled_before:.0%} of rows and now {filled_after:.0%}"
     zeros_before, zeros_after = _share(before.zeros, rows_before), _share(after.zeros, rows_after)
     if zeros_after - zeros_before > limits.filled:
-        return "IMPACT-DATA-ZERO", f"was zero in {zeros_before:.0%} of rows and now {zeros_after:.0%}"
+        yield "IMPACT-DATA-ZERO", f"was zero in {zeros_before:.0%} of rows and now {zeros_after:.0%}"
     if filled_after - filled_before > limits.filled:
-        return "IMPACT-DATA-FILLED", f"was filled in {filled_before:.0%} of rows and now {filled_after:.0%}"
+        yield "IMPACT-DATA-FILLED", f"was filled in {filled_before:.0%} of rows and now {filled_after:.0%}"
     if before.filled and abs(after.total - before.total) > limits.values * before.size:
-        return "IMPACT-DATA-SHIFT", f"averaged {before.total:,.4g} and now averages {after.total:,.4g}"
-    return None
+        yield "IMPACT-DATA-SHIFT", f"averaged {before.total:,.4g} and now averages {after.total:,.4g}"
 
 
 def _findings(base: _Side, candidate: _Side, groups: Sequence[str], limits: Tolerance) -> Iterator[Finding]:
@@ -237,8 +238,84 @@ def _findings(base: _Side, candidate: _Side, groups: Sequence[str], limits: Tole
             continue
         old, new = base.stats(column), candidate.stats(column)
         for key in shared:
-            if change := _column_change(old[key], base.rows[key], new[key], candidate.rows[key], limits):
-                yield Finding(change[0], change[1], column=column, group=named(key))
+            for rule, message in _column_changes(old[key], base.rows[key], new[key], candidate.rows[key], limits):
+                yield Finding(rule, message, column=column, group=named(key))
+
+
+def _keyed(side: _Side, keys: Sequence[str], path: Path, place: str) -> pa.Table:
+    """The key of every row, and where the row is."""
+    if missing := [name for name in keys if name not in side.columns]:
+        raise DocumentError("IMPACT-DATA-KEY", f"{path} has no column {', '.join(missing)} to find a row by.")
+    read = side.file.read(columns=list(keys))
+    table = pa.table({f"key{i}": _group_values(read.column(name)) for i, name in enumerate(keys)})
+    if any(column.null_count for column in table.columns):
+        raise DocumentError("IMPACT-DATA-KEY", f"{path} has rows with a blank in {', '.join(keys)}.")
+    if table.group_by(table.column_names).aggregate([]).num_rows != table.num_rows:
+        raise DocumentError("IMPACT-DATA-KEY", f"{path} has several rows with the same {', '.join(keys)}.")
+    return table.append_column(place, pa.array(range(table.num_rows), pa.int64()))
+
+
+def _different(old: pa.ChunkedArray, new: pa.ChunkedArray) -> pa.ChunkedArray:
+    """Which rows hold another value. Empty text and NaN count as blank."""
+    old, new = _group_values(old), _group_values(new)
+    if _family(old.type) == "number":
+        if pa.types.is_integer(old.type) and pa.types.is_integer(new.type):
+            changed = pc.not_equal(old, new)
+        else:
+            old, new = (values.cast(pa.float64(), safe=False) for values in (old, new))
+            size = pc.max_element_wise(pc.abs(old), pc.abs(new))
+            changed = pc.and_(pc.not_equal(old, new),
+                              pc.invert(pc.less_equal(pc.abs(pc.subtract(old, new)), pc.multiply(size, SAME_NUMBER))))
+    else:
+        if _family(old.type) == "text":
+            old, new = (pc.if_else(pc.equal(values, ""), None, values.cast(pa.large_string())) for values in (old, new))
+        changed = pc.not_equal(old, new)
+    return pc.if_else(pc.xor(pc.is_null(old), pc.is_null(new)), True, pc.fill_null(changed, False))
+
+
+def _row_findings(base: _Side, candidate: _Side, keys: Sequence[str], groups: Sequence[str],
+                  paths: tuple[Path, Path]) -> Iterator[Finding]:
+    """Rows that came or went, and every value that is not the same, for each group."""
+    before, after = _keyed(base, keys, paths[0], "old"), _keyed(candidate, keys, paths[1], "new")
+    names = before.column_names[:-1]
+    try:
+        after = after.cast(pa.schema([*(before.schema.field(name) for name in names), after.schema.field("new")]))
+        joined = before.join(after, names, join_type="full outer").combine_chunks()
+    except pa.ArrowException:
+        return  # The key's type changed, which is a finding of its own.
+    shown = [*groups, *(name for name in keys if name not in groups)]
+
+    def grouped(side: _Side, rows: pa.ChunkedArray) -> Iterator[tuple[dict[str, Any], int, dict[str, Any], int]]:
+        """Each group with how many of ``rows`` it has, and the key and position in ``rows`` of the first one."""
+        if not len(rows):
+            return
+        read = side.file.read(columns=shown).take(rows)
+        places = pa.table({f"g{i}": _group_values(read.column(name)) for i, name in enumerate(groups)} | {
+            "all": pa.array([0] * len(rows)), "at": pa.array(range(len(rows)))})
+        found = places.group_by([*places.column_names[:-1]], use_threads=False).aggregate([("at", "count"), ("at", "min")])
+        for row in found.to_pylist():
+            first = {name: read.column(name)[row["at_min"]].as_py() for name in keys if name not in groups}
+            yield {name: row[f"g{i}"] for i, name in enumerate(groups)}, row["at_count"], first, row["at_min"]
+
+    def such_as(first: Mapping[str, Any]) -> str:
+        return f", such as {_place(first)}" if first else ""
+
+    for side, here, other, rule, what in (
+        (base, "old", "new", "IMPACT-DATA-KEY-LOST", "gone"), (candidate, "new", "old", "IMPACT-DATA-KEY-NEW", "new")):
+        rows = joined.filter(pc.is_null(joined.column(other))).column(here).sort()
+        for group, count, first, _ in grouped(side, rows):
+            yield Finding(rule, f"has {count:,} rows that are {what}{such_as(first)}", group=group)
+    both = joined.filter(pc.and_(pc.is_valid(joined.column("old")), pc.is_valid(joined.column("new")))).sort_by("old")
+    for column, kind in base.columns.items():
+        if column in keys or column not in candidate.columns or _family(kind) != _family(candidate.columns[column]):
+            continue
+        old = base.file.read(columns=[column]).column(column).take(both.column("old"))
+        new = candidate.file.read(columns=[column]).column(column).take(both.column("new"))
+        changed = pc.indices_nonzero(_different(old, new))
+        for group, count, first, at in grouped(base, both.column("old").take(changed)):
+            was, now = (values[changed[at].as_py()].as_py() for values in (old, new))
+            yield Finding("IMPACT-DATA-CHANGED", f"has {count:,} changed values{such_as(first)}: {was!r} is now {now!r}",
+                          column=column, group=group)
 
 
 def read_acceptances(document: Any) -> tuple[str, tuple[Accepted, ...]]:
@@ -268,13 +345,15 @@ def compare_tables(
     candidate: Path | str,
     *,
     groups: Sequence[str] = (),
+    keys: Sequence[str] = (),
     limits: Tolerance = Tolerance(),
     acceptances: Any = None,
 ) -> Comparison:
     """Compare ``candidate`` with ``base``, the version that readers have now.
 
     ``groups`` names the columns whose every value must survive, such as a state and a year. Without them the
-    table is compared as a whole, which hides the loss of one group in a large table.
+    table is compared as a whole, which hides the loss of one group in a large table. ``keys`` names the columns
+    that identify a row. With them, every row that came or went and every changed value is a finding too.
     """
     for name in ("rows", "filled", "values"):
         if not 0 <= getattr(limits, name) < 1:
@@ -285,7 +364,10 @@ def compare_tables(
     expired = expected_base != base_sha
     old, new = _Side(base, groups), _Side(candidate, groups)
     kept, accepted, used = [], [], set()
-    for finding in _findings(old, new, groups, limits):
+    found = list(_findings(old, new, groups, limits))
+    if keys and any(new.rows.values()):
+        found.extend(_row_findings(old, new, keys, groups, (base, candidate)))
+    for finding in found:
         rule = None if expired else next((item for item in rules if item.covers(finding)), None)
         if rule is None:
             kept.append(finding)
