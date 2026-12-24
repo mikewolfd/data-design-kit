@@ -483,9 +483,6 @@ Every line of text the public pages can show, taken from the source. Do not edit
 
 | Text | Verdict |
 | --- | --- |
-| Show fewer | Keep |
-| … more | Keep |
-| Filter by … | Keep |
 | Leads to … | Keep |
 | What it counts | Keep |
 
@@ -521,6 +518,14 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | matching row | Keep |
 | . This is the first. | Keep |
 | Follow this row from dataset to dataset | Keep |
+
+### `style-guide/src/components/HeadingChart.tsx`
+
+| Text | Verdict |
+| --- | --- |
+| Show fewer | Keep |
+| … more | Keep |
+| Filter by … | Keep |
 
 ## Ask (`/ask`)
 
