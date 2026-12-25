@@ -12,7 +12,7 @@ import {
 import { stateValue, statesIn } from '../../../style-guide/src/data/places';
 import { opening } from '../../../style-guide/src/data/brand';
 import { madeBy } from '../../../style-guide/src/data/made';
-import { linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
+import { counted, linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
 import { datasetHref, valueHref } from '../../lib/screens/links';
 import { columnWords, count, namedForComputers } from '../../lib/screens/names';
 import { eachRow } from '../../lib/screens/plainly';
@@ -184,6 +184,12 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   const [only, setOnly] = useState(startOnly ?? '');
   const [rowsOnly, setRowsOnly] = useState(false);
   const [found, setFound] = useState<Record<string, Answer | 'failed'>>({});
+  /* Publishers answer a moment apart, and each answer reorders the list. It waits this long for all of them, so it doesn't jump under a finger. */
+  const [patient, setPatient] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setPatient(false), 1500);
+    return () => clearTimeout(timer);
+  }, []);
 
   const ask = useCallback(async (shelf: Shelf) => {
     setFound((now) => {
@@ -235,9 +241,10 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   };
 
   const asked = shelves.filter((shelf) => !only || shelf.id === only);
+  const held = patient && asked.some((shelf) => found[shelf.id] === undefined);
   const answers = asked.flatMap((shelf) => {
     const answer = found[shelf.id];
-    return answer && answer !== 'failed' ? [answer] : [];
+    return answer && answer !== 'failed' && !held ? [answer] : [];
   });
   const looks: Look[] = asked.map((shelf) => {
     const answer = found[shelf.id];
@@ -245,7 +252,11 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       ? { publisher: shelf.title, state: 'looking' }
       : answer === 'failed'
         ? { publisher: shelf.title, state: 'failed' }
-        : { publisher: shelf.title, state: 'done', datasets: answer.entries.length };
+        : {
+            publisher: shelf.title,
+            state: 'done',
+            datasets: answer.entries.filter(counted).length,
+          };
   });
   /* Counted over every catalog, even when only one is searched, so this agrees with the Connections page. */
   const linked = useMemo(

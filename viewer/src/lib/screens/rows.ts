@@ -196,8 +196,10 @@ export function cellText(value: unknown): string {
 }
 
 const dayShort = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' });
-/** Dates are easier to read as words. The open row keeps the exact value. */
+/** Dates are easier to read as words, and zeros that only fill a file's fixed width say nothing. The open row keeps the exact value. */
 export function shownText(value: unknown): string {
+  const padded = isExactNumber(value) && /^(-?\d+\.\d\d(?:\d*[1-9])?)0+$/.exec(value.$number);
+  if (padded) return padded[1]!;
   const text = momentText(value) ?? value;
   /* A moment written out in full, as most publishers send it. One in another time zone stays exact. */
   const full =

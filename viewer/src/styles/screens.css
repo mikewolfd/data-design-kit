@@ -533,3 +533,14 @@ textarea.code {
   min-height: 7em;
   max-height: 70vh;
 }
+/* On a phone the page's own tab already says "Rows", so the rows start sooner. The words stay for screen readers. */
+@media (max-width: 600px) {
+  .wide-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

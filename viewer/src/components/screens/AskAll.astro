@@ -13,7 +13,8 @@ import { GuideNote } from './GuideNote';
 import type { Opened } from '../../server/screens';
 interface Props { opened: Opened[]; silent?: string[]; unlisted?: boolean | undefined; /** The question someone typed. */ typed?: string }
 const { opened, silent = [], unlisted, typed } = Astro.props;
-const lists = opened.map(({ snapshot }) => ({ snapshot, questions: questionsOf(snapshot), guides: guidesOf(snapshot) })).filter(({ questions, guides }) => questions.length || guides.length);
+const lists = opened.map(({ snapshot }) => ({ snapshot, questions: questionsOf(snapshot), guides: guidesOf(snapshot) })).filter(({ questions, guides }) => questions.length || guides.length)
+  .sort((a, b) => Number(b.questions.length > 0) - Number(a.questions.length > 0));
 const total = lists.reduce((sum, { questions }) => sum + questions.length, 0);
 const explained = lists.reduce((sum, { guides }) => sum + guides.length, 0);
 const one = opened.length === 1 ? opened[0]!.snapshot : undefined;
@@ -59,7 +60,8 @@ const idle = lists.every(({ questions }) => questions.every((question) => !quest
       ))}
       {guides.length > 0 && <div style={questions.length ? 'margin-top:40px' : undefined}>
         {questions.length > 0 && <h3 style="margin-bottom:8px">Explained in words</h3>}
-        {guides.map((guide) => <GuideNote guide={guide} level={questions.length ? 4 : 3} />)}
+        {/* The titles alone fit on a screen. A link to one guide opens it. */}
+        {guides.map((guide) => <details class="more" open={explained === 1}><summary>{guide.title}</summary><GuideNote guide={guide} level={questions.length ? 4 : 3} /></details>)}
       </div>}
     </section>
   ))}

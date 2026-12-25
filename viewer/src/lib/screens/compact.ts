@@ -488,6 +488,10 @@ const inside =
 const mostFirst = (a: Thing, b: Thing) =>
   b.datasets.length - a.datasets.length || a.name.localeCompare(b.name);
 
+/** What a count of datasets counts on every page: not earlier copies, nor tables that only link others. */
+export const counted = (entry: Pick<Entry, 'kept' | 'linking'>): boolean =>
+  !entry.kept && !entry.linking;
+
 /**
  * Shared things and the datasets that carry each, most carried first. A thing newcomers know, such as a county, is
  * listed once however many lists it has. Any other name counts as one thing only where publishers linked the lists.
