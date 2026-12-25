@@ -7,50 +7,16 @@ import { recordRoutes } from '../../src/server/record-links';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
-import { federationForList, federationForSnapshot, viewerLinks } from '../../deployments/spicygov';
-import type { CatalogSnapshot } from '../../src/domain/types';
+import { publishedList } from '../../src/lib/catalog-pin';
+import { GET as catalogsGet } from '../../src/pages/api/catalogs';
+import { setTestPlatformContainer } from '../../src/server/container';
 
-test('the deployment advertises its public federation and checks loaded locks', () => {
-  const entries = Object.entries(profile.catalogs).map(([id, member]) => ({
-    id,
-    catalogId: member.id,
-    audience: 'public' as const,
-  }));
-  assert.equal(federationForList(entries)?.url, profile.id + 'current.json');
-  assert.equal(federationForList(entries.slice(1)), undefined);
-  assert.equal(federationForList(entries.map((c) => ({ ...c, audience: 'local' }))), undefined);
-  for (const [id, member] of Object.entries(profile.catalogs)) {
-    const snapshot = {
-      id,
-      catalog: { id: member.id, audience: 'public' },
-      identity: { lockSha256: member.lockSha256 },
-      audience: 'public',
-    } as CatalogSnapshot;
-    assert.equal(federationForSnapshot(snapshot)?.url, profile.id + 'current.json');
-    snapshot.identity.lockSha256 = '0'.repeat(64);
-    assert.equal(federationForSnapshot(snapshot), undefined);
-  }
-  for (const link of profile.relationships) {
-    const mapped = viewerLinks.find(({ id }) => id === link.id)!;
-    for (const side of ['source', 'target'] as const) {
-      assert.equal(mapped[side].pin.registration, link[side].catalog);
-      assert.deepEqual(
-        mapped[side].paths,
-        link[side].fields.map((field) => [{ field }]),
-      );
-      assert.deepEqual(mapped[side].when, 'when' in link[side] ? link[side].when : undefined);
-    }
-  }
-});
+type Spec = { id: string; current: string; title?: string };
+type Settings = ConstructorParameters<typeof CloudflareEdgeCatalogService>[1];
 
-function remoteFederation() {
+/** A made-up host with a published list on it. The site is told the list's address, and `settings` if given. */
+function remoteFederation(settings: Settings = []) {
   const files = new Map<string, string>();
-  const configs = Object.entries(profile.catalogs).map(([id, member]) => ({
-    id,
-    prefix: '',
-    publicBaseUrl: new URL(member.current).origin,
-    pointerKey: new URL(member.current).pathname.slice(1),
-  }));
   const fetcher: typeof fetch = async (url) => {
     const text = files.get(String(url));
     assert.ok(text, 'Unregistered request or mutable member pointer ' + url);
@@ -64,10 +30,14 @@ function remoteFederation() {
     return { url, sha256, size: Buffer.byteLength(text) };
   }
   const iri = 'urn:reviewed:agency';
-  function release(revision: number, invalid?: 'origin' | 'graph') {
+  function release(
+    revision: number,
+    invalid?: 'origin' | 'graph',
+    listed: Record<string, Spec> = profile.catalogs,
+  ) {
     const catalogs: Record<string, any> = {};
     const nodes = [];
-    for (const [name, spec] of Object.entries(profile.catalogs)) {
+    for (const [name, spec] of Object.entries(listed)) {
       const releaseId = 'urn:release:' + (name === 'spicygov' ? revision : 1);
       const prefix = new URL(
         'releases/' + createHash('sha256').update(releaseId).digest('hex') + '/catalog/',
@@ -118,6 +88,7 @@ function remoteFederation() {
       );
       catalogs[name] = {
         id: spec.id,
+        ...(spec.title && { title: spec.title }),
         current: spec.current,
         url: catalog.url,
         lockUrl: lock.url,
@@ -132,26 +103,37 @@ function remoteFederation() {
       {
         schema_version: 'ddk-record-graph-v1',
         nodes,
-        edges: [
-          {
-            id: iri,
-            origin: 'federation',
-            nulls: 'skip',
-            source: { node: nodes.findIndex((n) => n.catalogId === 'refspec'), fields: ['code'] },
-            target: {
-              node: nodes.findIndex((n) => n.catalogId === 'spicygov'),
-              fields: ['key'],
-              when: { field: 'kind', equals: 'agency' },
-              select: ['title'],
-            },
-          },
-        ],
+        edges: !(listed.refspec && listed.spicygov)
+          ? []
+          : [
+              {
+                id: iri,
+                origin: 'federation',
+                nulls: 'skip',
+                source: {
+                  node: nodes.findIndex((n) => n.catalogId === 'refspec'),
+                  fields: ['code'],
+                },
+                target: {
+                  node: nodes.findIndex((n) => n.catalogId === 'spicygov'),
+                  fields: ['key'],
+                  when: { field: 'kind', equals: 'agency' },
+                  select: ['title'],
+                },
+              },
+            ],
       },
       (hash) => profile.id + 'objects/' + hash + '/record-graph.json',
     );
     if (invalid === 'graph') files.set(graph.url, '{}');
     const federation = store(
-      { schema_version: 'ddk-federation-v1', '@id': profile.id, catalogs, graph },
+      {
+        schema_version: 'ddk-federation-v1',
+        '@id': profile.id,
+        title: profile.title,
+        catalogs,
+        graph,
+      },
       (hash) => profile.id + 'releases/' + hash + '/federation.json',
     );
     store(
@@ -166,10 +148,14 @@ function remoteFederation() {
   }
   const service = new CloudflareEdgeCatalogService(
     new CloudflareR2ObjectStore({ fetchImpl: fetcher }),
-    configs,
+    settings,
     'public',
     true,
     fetcher,
+    0,
+    undefined,
+    undefined,
+    profile.id + 'current.json',
   );
   return { service, release, iri };
 }
@@ -185,7 +171,7 @@ test('requests share one federation while a peer rolls and a reviewed link works
   const gov = await second.snapshot('spicygov');
   assert.equal(original.identity.lockSha256, ref.identity.lockSha256);
   assert.notEqual((await first.snapshot('spicygov')).identity.lockSha256, gov.identity.lockSha256);
-  assert.equal(federationForSnapshot(gov)?.url, profile.id + 'current.json');
+  assert.equal(publishedList(gov)?.url, profile.id + 'current.json');
   for (const [current, alias, peer, direction] of [
     [ref, 'agency', gov, 'forward'],
     [gov, 'totals', ref, 'reverse'],
@@ -210,4 +196,122 @@ test('an unverified graph or relocated catalog cannot seed a new viewer', async 
     release(1, fault);
     await assert.rejects(service.forRequest(), /federation failed verification/);
   }
+});
+
+const seventh: Spec = {
+  id: 'urn:example:catalog:tides',
+  title: 'Tide tables',
+  current: 'https://tides.example/ddk-catalogs/tides/current.json',
+};
+
+test('the published list decides which catalogs there are and what they are called', async () => {
+  const { service, release } = remoteFederation();
+  const { spicygov, refspec } = profile.catalogs;
+  release(1, undefined, { spicygov, refspec });
+  const two = await (await service.forRequest()).list();
+  assert.deepEqual(
+    two.catalogs.map(({ id, title }) => [id, title]),
+    [
+      ['spicygov', 'SpicyGov'],
+      ['refspec', 'RefSpec'],
+    ],
+  );
+  // A seventh catalog, on a host this viewer never heard of, opens without any change to the viewer.
+  release(1, undefined, { ...profile.catalogs, tides: seventh });
+  const all = await service.forRequest();
+  assert.equal((await all.list()).catalogs.length, 7);
+  const tides = await all.snapshot('tides');
+  assert.equal(tides.title, 'Tide tables');
+  assert.equal(tides.catalog.id, seventh.id);
+  assert.deepEqual(publishedList(tides), {
+    title: profile.title,
+    url: profile.id + 'current.json',
+  });
+  tides.identity.lockSha256 = '0'.repeat(64);
+  assert.equal(publishedList(tides), undefined);
+  // A catalog taken off the list is gone with the next look, and a new server starts just as well.
+  release(1, undefined, { spicygov, refspec });
+  await assert.rejects((await service.forRequest()).snapshot('tides'), { code: 'unknown_catalog' });
+});
+
+test('the catalog list names the published list it came from', async () => {
+  const { service, release } = remoteFederation();
+  release(1);
+  setTestPlatformContainer({ catalogService: await service.forRequest() } as never);
+  try {
+    const response = await catalogsGet({ locals: {} } as never);
+    const body = (await response.json()) as any;
+    assert.equal(body.federation.url, profile.id + 'current.json');
+    assert.equal(body.catalogs.length, Object.keys(profile.catalogs).length);
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+});
+
+test('settings add row search to a listed catalog and never move or rename it', async () => {
+  const other = {
+    prefix: 'elsewhere',
+    lockSha256: '0'.repeat(64),
+    publicBaseUrl: 'https://other.example',
+    navigationLabel: 'Another name',
+    searchCollection: 'rows',
+  };
+  const { service, release } = remoteFederation([
+    { ...other, id: 'spicygov', catalogId: profile.catalogs.spicygov.id },
+    { ...other, id: 'refspec', catalogId: 'urn:example:another-catalog' },
+    { ...other, id: 'own' },
+  ]);
+  release(1);
+  const listed = await service.forRequest();
+  const { catalogs } = await listed.list();
+  const named = (id: string) => catalogs.find((catalog) => catalog.id === id);
+  assert.equal(named('spicygov').title, 'SpicyGov');
+  assert.equal(named('spicygov').searchCollection, 'rows');
+  assert.equal((await listed.snapshot('spicygov')).title, 'SpicyGov');
+  assert.equal(named('refspec').searchCollection, undefined, 'the setting is for another catalog');
+  assert.equal(named('own').title, 'Another name', 'a catalog of this site alone is kept');
+});
+
+test('a list with a broken, repeated or insecure entry is refused as a whole', async () => {
+  const { service, release } = remoteFederation();
+  const { spicygov } = profile.catalogs;
+  const many = Object.fromEntries(
+    Array.from({ length: 33 }, (_, at) => [
+      'c' + at,
+      { id: 'urn:c:' + at, current: `https://tides.example/c${at}/current.json` },
+    ]),
+  );
+  for (const listed of [
+    {},
+    many,
+    { spicygov, again: { ...seventh, id: spicygov.id } },
+    { '..': seventh },
+    { 'a/b': seventh },
+    { tides: { ...seventh, current: 'http://tides.example/current.json' } },
+    { tides: { ...seventh, current: 'https://tides.example/latest.json' } },
+    { tides: { ...seventh, current: 'https://user@tides.example/current.json' } },
+    { tides: { ...seventh, current: 'https://tides.example/current.json?a=/current.json' } },
+  ]) {
+    release(1, undefined, listed as Record<string, Spec>);
+    await assert.rejects(service.forRequest(), { code: 'invalid_federation' });
+  }
+});
+
+test('the address of the list is checked when the site starts', () => {
+  const start = (address: string) =>
+    new CloudflareEdgeCatalogService(
+      new CloudflareR2ObjectStore({}),
+      [],
+      'public',
+      false,
+      undefined,
+      0,
+      undefined,
+      undefined,
+      address,
+    );
+  for (const address of ['current.json', 'http://a.example/current.json', 'https://a.example/list'])
+    assert.throws(() => start(address), { code: 'invalid_config' });
+  assert.equal(start('https://a.example/current.json').isFederated(), true);
+  assert.equal(start('').isFederated(), false);
 });

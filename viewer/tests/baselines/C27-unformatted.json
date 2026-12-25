@@ -47,7 +47,6 @@
   "src/server/read-trace.ts",
   "src/server/registry.ts",
   "src/server/row-action-read.ts",
-  "src/server/selected-federation.ts",
   "src/server/serenedb-policy.ts",
   "src/server/serenedb-search.ts",
   "src/server/shared.ts",
@@ -108,6 +107,5 @@
   "tests/unit/source-gaps-and-row-actions.test.ts",
   "tests/unit/standards-cutover.test.ts",
   "tests/unit/style-guide.test.ts",
-  "tests/unit/use-in-ai.test.ts",
-  "tests/unit/viewer-links.test.ts"
+  "tests/unit/use-in-ai.test.ts"
 ]

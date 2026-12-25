@@ -159,6 +159,7 @@ export function createPlatformContainer(
       isLiveCloudflareEdge ? 30_000 : 0,
       undefined,
       env.QUERY_SERVER,
+      typeof env.DDK_FEDERATION_URL === 'string' ? env.DDK_FEDERATION_URL.trim() : undefined,
     );
 
   return {
@@ -181,6 +182,7 @@ const cachedCloudflareByBucket = new WeakMap<object, Map<string, ViewerPlatformC
 
 function cloudflareCacheKey(env: CloudflareWorkerEnv): string {
   return [
+    typeof env.DDK_FEDERATION_URL === 'string' ? env.DDK_FEDERATION_URL : '',
     typeof env.DDK_CATALOG_REGISTRATIONS === 'string' ? env.DDK_CATALOG_REGISTRATIONS : '',
     typeof env.DDK_R2_PUBLIC_URL === 'string' ? env.DDK_R2_PUBLIC_URL : '',
     typeof env.DDK_SERENEDB_URL === 'string' ? env.DDK_SERENEDB_URL : (typeof env.SERENEDB_URL === 'string' ? env.SERENEDB_URL : ''),

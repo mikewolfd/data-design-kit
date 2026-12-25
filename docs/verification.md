@@ -2,6 +2,17 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 25, 2026 catalogs from the published list
+
+The public viewer takes its catalogs, their names and the links between them from the published federation (`DDK_FEDERATION_URL`). Node 22 on Linux, without a DocSpec program or access to live data.
+
+| Check | Result |
+| --- | --- |
+| `viewer/tests/unit/federation.test.ts`: a list with two, six and seven catalogs, one of them on a new host; a catalog removed; settings for a listed and an unlisted catalog; nine broken lists; bad addresses | 7 passed |
+| Whole viewer unit suite, in three parts | The failures left need a DocSpec program and fail the same way without this change |
+| `npm run build` with the Worker started locally, and `npm run build:node` | Both built, 0 type errors. The Worker test passed with no list set |
+| The live list, and browser tests | `not_run` |
+
 ## December 24, 2026 other names, stated dates and an Ossie file
 
 Publishers can give other names, name the date that counts and mark numbers that must not be added up. `ddk ossie` writes a catalog as an Apache Ossie 0.3.0.dev0 draft file. Python and Node on Linux, without a DocSpec program.

@@ -495,6 +495,10 @@ function makeSlicedFederation(options?: {
     'public',
     false,
     fetcher,
+    0,
+    undefined,
+    undefined,
+    profile.id + 'current.json',
   );
   return { service, fetchedUrls, shard0, shard1, ontIndex };
 }
@@ -981,6 +985,12 @@ test('ddk-wpvl: federated Cloudflare deployments refuse full-catalog ontology fa
     new CloudflareR2ObjectStore({ fetchImpl: async () => new Response('', { status: 404 }) }),
     fedRegs,
     'local',
+    false,
+    undefined,
+    0,
+    undefined,
+    undefined,
+    profile.id + 'current.json',
   );
   assert.equal(localAudService.isFederated(), false);
   assert.equal(await localAudService.forRequest(), localAudService);

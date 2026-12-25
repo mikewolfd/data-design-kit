@@ -1,4 +1,4 @@
-import { federationForSnapshot } from '../../deployments/spicygov';
+import { publishedList } from '../lib/catalog-pin';
 import type { CatalogSnapshot } from '../domain/types';
 import { openIndex, rangePage } from './indexed-view';
 import type { CatalogServicePort, ObjectByteStorePort } from './ports';
@@ -18,7 +18,7 @@ export async function offersFilings(
   if (
     !store ||
     !catalogs.includes(snapshot.id) ||
-    !federationForSnapshot(snapshot) ||
+    !publishedList(snapshot) ||
     !snapshot.catalog.datasets.some((d) => d.id === datasetId && d.alias === 'fcc-proceedings')
   )
     return false;
@@ -60,7 +60,7 @@ export async function readFilings(
         snapshot.id !== id ||
         snapshot.mode !== 'application' ||
         !snapshot.capabilities.read ||
-        !federationForSnapshot(snapshot)
+        !publishedList(snapshot)
       )
         stale();
       await Promise.all(

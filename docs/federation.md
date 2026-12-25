@@ -101,7 +101,7 @@ The check fetches only the key and condition columns, by HTTP range, so a link c
 
 Before fetching a column, the check reads its size from the file's footer. It stops above 1 GiB of compressed key columns or 8,192 planned requests in total. A partition column that exists only in the path costs no column bytes. [Indexed reads](#declare-a-join-once) are separate: they still read and hash whole files.
 
-Register a new publisher by stable ID, title and `current` URL. Configure its trusted viewer registration. Declare any additional HTTPS Parquet origins in `parquetOrigins` and list publishers that must advertise discovery in `requiredDiscovery`. Review a new relationship once. Routine member updates need no new viewer build or repinning of other publishers.
+Register a new publisher by stable ID, title and `current` URL. A viewer that reads this list (`DDK_FEDERATION_URL`) shows the publisher with the next published selection, under the title given here, without a deployment. Titles and `current` addresses are therefore reviewed here. To add row search, register the same ID in the viewer's settings. Declare any additional HTTPS Parquet origins in `parquetOrigins` and list publishers that must advertise discovery in `requiredDiscovery`. Review a new relationship once. Routine member updates need no new viewer build or repinning of other publishers.
 
 ## Declare a join once
 

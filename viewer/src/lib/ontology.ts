@@ -1,7 +1,12 @@
-import { viewerLinks } from '../../deployments/spicygov';
 import { whenClauses } from '../domain/row-actions';
 import { matchesCatalogPin } from './catalog-pin';
-import type { CatalogImport, CatalogSnapshot, FieldPath, FieldStep } from '../domain/types';
+import type {
+  CatalogImport,
+  CatalogSnapshot,
+  FederationEndpoint,
+  FieldPath,
+  FieldStep,
+} from '../domain/types';
 import { pathLabel, titleOf } from './display';
 import { datasetLayer, type LayerId } from './dataset-layer';
 
@@ -217,7 +222,7 @@ export function buildCrossStackOntology(
   const grants = new Map(snapshots.filter((snap) => snap.audience === 'public').map((snap) => [snap, grantedPaths(snap, check)]));
 
   // A viewer link does not change the publisher's list of catalog imports.
-  function endpoint({ pin, dataset, paths, when }: (typeof viewerLinks)[number]['source']) {
+  function endpoint({ pin, dataset, paths, when }: FederationEndpoint) {
     const snap = snapshots.find((candidate) => matchesCatalogPin(pin, candidate));
     if (!snap) return;
     const ds = datasets.get(snap)?.get(dataset);
@@ -236,7 +241,7 @@ export function buildCrossStackOntology(
     };
   }
   const selected = snapshots.find((s) => s.federation)?.federation;
-  const links: CrossStackViewerLink[] = (selected?.links ?? viewerLinks).flatMap((link) => {
+  const links: CrossStackViewerLink[] = (selected?.links ?? []).flatMap((link) => {
     check();
     const source = endpoint(link.source);
     const target = endpoint(link.target);

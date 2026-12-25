@@ -1,5 +1,4 @@
 import { isLinking, linkingUse } from '../../lib/linking';
-import { federationForList, federationForSnapshot } from '../../../deployments/spicygov';
 import { discoverRecordLinks } from '../../server/record-links';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
 import { findDatasetByAliasOrId, inferSqlDatasetBindings, resolveCatalogDatasetBinding } from '../../server/read-binding';
@@ -7,6 +6,7 @@ import { isBinaryField } from '../../domain/exact';
 import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
 import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
 import { publisherMetadata } from '../../features/publisher-metadata';
+import { publishedList } from '../../lib/catalog-pin';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { stateValue } from '../../../style-guide/src/data/places';
@@ -56,7 +56,8 @@ export interface McpDeps {
     sourceGaps?: CatalogAccess['sourceGaps'];
     availabilitySummary?: CatalogAccess['availabilitySummary'];
   };
-  store: Pick<CatalogStore, 'list' | 'snapshot'> &
+  store: Pick<CatalogStore, 'snapshot'> &
+    Pick<CatalogServicePort, 'list'> &
     Partial<Pick<CatalogServicePort, 'verifiedCatalogId' | 'ontologySlices' | 'isFederated'>>;
   searchEngine?: SearchEnginePort;
   signal?: AbortSignal;
@@ -1117,7 +1118,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             : [];
           toolOutput = {
             catalogId: snapshot.id,
-            federation: federationForSnapshot(snapshot),
+            federation: publishedList(snapshot),
             audience: catalog.audience,
             ...catalogRouteMetadata(snapshot),
             releases: catalog.releases ?? [],
@@ -1172,8 +1173,8 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               {},
           };
         } else {
-          const catalogs = await deps.store.list();
-          toolOutput = { catalogs, federation: federationForList(catalogs.catalogs) };
+          const { federation, ...catalogs } = await deps.store.list();
+          toolOutput = { catalogs, federation };
         }
       } else if (toolName === 'catalog_read') {
         const readReq = await resolveReadArguments(args, deps);

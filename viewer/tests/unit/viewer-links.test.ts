@@ -1,17 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolve } from 'node:path';
-import { registrations, viewerLinks } from '../../deployments/spicygov';
-import type { FederationLink, FederationPin } from '../../src/domain/types';
+import type { FederationLink } from '../../src/domain/types';
 import { buildCrossStackOntology, projectSnapshotForOntology } from '../../src/lib/ontology';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
 import { fields, recordRoutes } from '../../src/server/record-links';
-
-function pin(registration: keyof typeof registrations): FederationPin {
-  const { id, lockSha256 } = registrations[registration];
-  return { id, lockSha256, registration, audience: 'public' };
-}
+import { list, pin, registrations, writtenLinks } from './published-list';
 
 async function setup() {
   const fixture = fixturePins.find((row) => row.id === 'watershed')!;
@@ -19,7 +14,11 @@ async function setup() {
     { ...fixture, mode: 'fixture', directory: resolve('fixtures/watershed') },
   ]).snapshot(fixture.id);
 
-  function catalog(id: keyof typeof registrations, catalogId: string, datasets: Record<string, string[]>) {
+  function catalog(
+    id: keyof typeof registrations,
+    catalogId: string,
+    datasets: Record<string, string[]>,
+  ) {
     const s = structuredClone(original);
     s.identity.lockSha256 = pin(id).lockSha256;
     s.id = id;
@@ -70,10 +69,22 @@ test('viewer links navigate each public pair in either direction without adding 
   const { regs, gov, ct, entities, store, catalogs } = await setup();
   // Production supplies these routes in the selected graph. Both sort the
   // SpicyRegs endpoint last, so navigation starts in the reverse direction.
-  const links: FederationLink[] = [...viewerLinks];
+  const links: FederationLink[] = [...writtenLinks];
   for (const [owner, dataset, peerDataset, field, concept] of [
-    ['spicygov', 'agency-stats', 'agency-stats', 'agency_code', 'urn:ddk:regulatory:concept:agency-code'],
-    ['congressional-tech', 'bills', 'congress-bills', 'bill_id', 'urn:ddk:legislative:concept:bill-id'],
+    [
+      'spicygov',
+      'agency-stats',
+      'agency-stats',
+      'agency_code',
+      'urn:ddk:regulatory:concept:agency-code',
+    ],
+    [
+      'congressional-tech',
+      'bills',
+      'congress-bills',
+      'bill_id',
+      'urn:ddk:legislative:concept:bill-id',
+    ],
   ] as const) {
     const paths = [[{ field }]];
     links.push({
@@ -87,7 +98,8 @@ test('viewer links navigate each public pair in either direction without adding 
   for (const snapshot of catalogs) {
     snapshot.federation = {
       digest: 'a'.repeat(64),
-      pin: pin(snapshot.id as keyof typeof registrations),
+      list,
+      pin: pin(snapshot.id),
       links,
     };
   }
@@ -135,6 +147,13 @@ test('viewer links navigate each public pair in either direction without adding 
 
 test('both release pins and all key and discriminator grants are required', async () => {
   const { regs, entities, store } = await setup();
+  for (const snapshot of [regs, entities])
+    snapshot.federation = {
+      digest: 'a'.repeat(64),
+      list,
+      pin: pin(snapshot.id),
+      links: writtenLinks,
+    };
   const summary = () =>
     buildCrossStackOntology([regs, entities].map((s) => projectSnapshotForOntology(s)));
   assert.equal(summary().imports.length, 0);

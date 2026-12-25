@@ -41,6 +41,8 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
     config: fileURLToPath(configUrl),
     local: true,
     persist: false,
+    // The site's own published list is on the network, which this test doesn't use.
+    vars: { DDK_FEDERATION_URL: '' },
     logLevel: 'error',
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true, watch: false },
   });

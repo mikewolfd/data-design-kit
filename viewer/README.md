@@ -48,7 +48,8 @@ Each entry pins an `id`, a catalog `directory` and its `lockSha256`. Add `permit
 | `DDK_VIEWER_THEME_CONFIG`, `DDK_VIEWER_THEME_JSON` | [Branding and colors](docs/themes.md), from a file on Node or inline JSON on either platform |
 | `DDK_VIEWER_DOCSPEC_BINARY` | Default DocSpec executable. `DDK_DOCSPEC_BIN` and `DDK_DOCSPEC_BINARY` are also read |
 | `DDK_SERENEDB_URL` | Full-text search service. Without it, record search is not configured |
-| `DDK_CATALOG_REGISTRATIONS` | Catalog list for the Cloudflare build |
+| `DDK_FEDERATION_URL` | Address of the published list of catalogs the Cloudflare build shows, ending in `/current.json`. Catalogs, their names and the links between them come from it, so adding one needs no deployment. `wrangler.jsonc` sets the SpicyGov list |
+| `DDK_CATALOG_REGISTRATIONS` | Catalogs shown beside that list on the Cloudflare build. An entry with the ID of a listed catalog only adds what the list leaves out: its row search and a description |
 
 The bundled `spicy-regs` and `congress` entries are captured metadata from November 2026 with no data files. `hard-cases` is real metadata chosen because it is hard to display, such as 700 columns or a 431-character title; its [guide](../examples/hard-cases/README.md) lists which dataset shows each case, and how to open it with messy rows, including 3 million in one table. `commerce-native` and `congress-authored` are saved examples that need extra local files; see the [Commerce](docs/owner-commerce.md) and [Congress](docs/owner-congress.md) guides.
 
@@ -89,11 +90,13 @@ SpicyRegs agency stats and follow an agency code to SpicyGov agency totals or
 to SpicyEntities. Congressional Tech members use Bioguide IDs. Identifier
 lookups check the entity kind and source system in both directions.
 
-The public SpicyGov viewer loads the [selected federation](../docs/federation.md#refresh-an-existing-federation)
-at runtime. It checks the manifest and graph digests, registered locations, catalog identities and locks.
+A public Cloudflare viewer with `DDK_FEDERATION_URL` loads the [selected federation](../docs/federation.md#refresh-an-existing-federation)
+at runtime. The federation says which catalogs there are, what they are called and where they are, for up to 32 catalogs.
+The viewer checks the manifest and graph digests, that each catalog lies below its own HTTPS address, and catalog identities and locks.
+One entry that fails refuses the whole list. To pin a listed catalog to one release, leave `DDK_FEDERATION_URL` unset and register each catalog.
 Every read in one request uses the same selection. A warm Worker checks the pointer again after
 30 seconds. If verification fails, it retains its last verified selection. A cold Worker requires a
-verified selection before serving these catalogs. Routine publications need no viewer deployment.
+verified selection before serving these catalogs. Routine publications, new catalogs and changed links need no viewer deployment.
 
 The viewer lists federation connections under `viewerLinks` in `/api/ontology`.
 Original imports retain their publisher pins. Independent deployments and local snapshots
@@ -124,7 +127,7 @@ accept the values a read returns and ISO text. Text without an offset is UTC. A 
 its column's unit or scale equals no row.
 
 The [public federation index](https://data.spicygov.ai/ddk-catalogs/federation/current.json) covers every catalog in the federation.
-`GET /api/catalogs` and MCP `catalog_browse` advertise `federation.url` for this deployment.
+`GET /api/catalogs` and MCP `catalog_browse` advertise `federation.url` when the site reads one.
 A single-catalog response includes the link only when the public catalog identity and lock match.
 See [offline discovery and DuckDB queries](../docs/federation.md) for use outside the viewer.
 

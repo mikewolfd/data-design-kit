@@ -9,6 +9,7 @@ import type { ObjectByteStorePort } from '../../src/server/ports';
 import { prepareRowAction, readRowAction } from '../../src/server/row-action-read';
 import { RowActionOutcome } from '../../src/domain/row-actions';
 import { ASSEMBLY, ViewerError } from '../../src/server/shared';
+import { list, pin as publishedPin } from './published-list';
 
 const digest = 'a'.repeat(64);
 const signal = new AbortController().signal;
@@ -95,7 +96,8 @@ function fixture() {
       identity: { catalogSha256: digest, lockSha256: pin.lockSha256 },
       capabilities: { read: true },
       catalog,
-    } as CatalogSnapshot;
+      federation: { digest, list, pin: publishedPin(id), links: [] },
+    } as unknown as CatalogSnapshot;
   }
 
   // Exercise the Python writer and the actual Parquet range reader together.

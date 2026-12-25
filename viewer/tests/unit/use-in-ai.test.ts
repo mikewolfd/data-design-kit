@@ -31,6 +31,7 @@ function sampleSnapshot() {
     definitions: {},
     federation: {
       digest: 'd'.repeat(64),
+      list: { title: 'Test list', url: 'https://viewer.example/federation/current.json' },
       pin: { id: 'watershed', audience: 'public' as const, lockSha256: 'c'.repeat(64), registration: 'watershed' },
       links: [{ id: 'fed-link-1', source: { dataset: 'observations', paths: [[{ field: 'station_code' }]], pin: { id: 'watershed', audience: 'public' as const, lockSha256: 'c'.repeat(64), registration: 'watershed' } }, target: { dataset: 'stations', paths: [[{ field: 'code' }]], pin: { id: 'watershed', audience: 'public' as const, lockSha256: 'c'.repeat(64), registration: 'watershed' } } }],
     },

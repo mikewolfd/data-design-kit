@@ -15,7 +15,7 @@ import { GET as searchGet, POST as searchPost } from '../../src/pages/api/search
 import {
   CloudflareEdgeCatalogService,
   CloudflareR2ObjectStore,
-  createSpicyEntitiesRegistration,
+  type CloudflareCatalogRegistrationConfig,
   EdgeViewerError,
   parseCloudflareRegistrations,
   sha256HexWeb,
@@ -39,6 +39,48 @@ import {
   SearchServiceError,
   SereneDbSearchClient,
 } from '../../src/server/serenedb-search';
+
+/** Canonical SpicyEntities remote-pointer registration shape for multi-collection DDK deployments. */
+function createSpicyEntitiesRegistration(
+  overrides: Partial<CloudflareCatalogRegistrationConfig> = {},
+): CloudflareCatalogRegistrationConfig {
+  return {
+    id: 'spicyentities',
+    catalogId: 'urn:spicyentities:catalog:public',
+    prefix: '',
+    publicBaseUrl: 'https://data.spicygov.ai',
+    pointerKey: 'ddk-catalogs/spicyentities/current.json',
+    navigationLabel: 'SpicyEntities',
+    navigationDescription:
+      'Publishable federal officials, agencies, contractors, SEC issuers, FEC committees, and institutional relationships.',
+    audience: 'public',
+    searchCollection: 'spicy_entities',
+    searchSourceMap: {
+      organizations: {
+        dataset: 'organizations',
+        keyFields: ['org_id'],
+        keyEncoding: 'raw',
+        directTextFields: ['canonical_name'],
+        snippetSourceFields: { title: ['canonical_name'] },
+      },
+      entity_labels: {
+        dataset: 'entity-labels',
+        keyFields: ['entity_id', 'label_kind', 'label', 'tenure'],
+        keyEncoding: 'at',
+        directTextFields: ['label'],
+        snippetSourceFields: { title: ['label'] },
+      },
+      people: {
+        dataset: 'people',
+        keyFields: ['person_id'],
+        keyEncoding: 'raw',
+        directTextFields: ['canonical_name'],
+        snippetSourceFields: { title: ['canonical_name'] },
+      },
+    },
+    ...overrides,
+  };
+}
 
 const VIEWER_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
