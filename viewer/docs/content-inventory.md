@@ -74,7 +74,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 
 | Text | Verdict |
 | --- | --- |
-| Start with the table “…”, at …. Which tables does it connect to, and what could I find out by following those links? Show me real rows, with the page for each. | Keep |
+| Start with the table “…”, at …. Which tables does it connect to, and what could I find out by following those links? Show me real rows, with a link to each. | Keep |
 | connects | Keep |
 | connect | Keep |
 | … of … to another | Keep |
@@ -1579,7 +1579,7 @@ Used by: every page.
 | How the data connects | Keep |
 | Tables from different places often mention the same thing…. Those shared things link them. Start at one table, follow a link to the next, and answer questions that no single table can. | Keep |
 | , such as … | Keep |
-| Your own AI assistant can use the same links. It can find the right tables, read their real rows and give you the page for each one, so you can check what it says. | Keep |
+| Your own AI assistant can use the same links. It can find the right tables, answer from their real rows and link you to the data behind each answer, so you can check it yourself. | Keep |
 | Copies a prompt so your own AI assistant can open these tables too | Keep |
 
 ### `src/lib/screens/counts.ts`

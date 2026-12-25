@@ -12,7 +12,7 @@ const start = connectedStart(atlas);
 const tied = new Set(atlas.joins.flatMap(({ from, to }) => [from, to]));
 const all = [...atlas.entries.values()].filter(counted);
 const linked = all.filter(({ id }) => tied.has(id)).length;
-const question = start && `Start with the table “${start.title}”, at ${textHref(Astro.url.origin, placeOf(start.id))}. Which tables does it connect to, and what could I find out by following those links? Show me real rows, with the page for each.`;
+const question = start && `Start with the table “${start.title}”, at ${textHref(Astro.url.origin, placeOf(start.id))}. Which tables does it connect to, and what could I find out by following those links? Show me real rows, with a link to each.`;
 const names = [...new Set(everydayThings(shared).filter(({ datasets }) => datasets.length > 1).map(({ name }) => name))].slice(0, 3);
 ---
 {start && (

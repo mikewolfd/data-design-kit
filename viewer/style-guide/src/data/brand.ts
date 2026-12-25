@@ -18,7 +18,7 @@ export const connecting = {
   title: 'How the data connects',
   says: (names: string[]) =>
     `Tables from different places often mention the same thing${names.length ? `, such as ${either.format(names.map((name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`))}` : ''}. Those shared things link them. Start at one table, follow a link to the next, and answer questions that no single table can.`,
-  ai: 'Your own AI assistant can use the same links. It can find the right tables, read their real rows and give you the page for each one, so you can check what it says.',
+  ai: 'Your own AI assistant can use the same links. It can find the right tables, answer from their real rows and link you to the data behind each answer, so you can check it yourself.',
 };
 /** What the Explore with AI button does, in the words beside it. */
 export const aiNote = 'Copies a prompt so your own AI assistant can open these tables too';
