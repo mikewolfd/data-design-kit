@@ -292,7 +292,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         looked: entries.length,
         silent: atlas.silent,
         rows,
-        elsewhere: lookouts(query, entries),
+        elsewhere: lookouts(query, entries, atlas.picks.subjects),
         ...(found.length ? {} : { close: closest(entries, query, meant) }),
         titles: new Map([
           ...atlas.catalogs.map(({ id, title }) => [id, title] as const),

@@ -16,7 +16,8 @@ import {
   type Entry,
 } from '../../src/lib/screens/compact';
 import { datasetHref, oldLinkTarget, placeOf } from '../../src/lib/screens/links';
-import { homeLeads } from '../../deployments/spicygov';
+import { readPicks } from '../../src/lib/screens/picks';
+import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
 import { columnsOf, dayWords, sizeWords, thingOf } from '../../src/lib/screens/names';
 import { endOf, readFront, readRows } from '../../src/lib/screens/read';
 import { setTestPlatformContainer } from '../../src/server/container';
@@ -641,7 +642,9 @@ test('row bookkeeping is never drawn, and two parties face each other', () => {
 });
 
 test('a vote on the home page names its bill and the two thirds it needed', () => {
-  const { told } = homeLeads.find(({ id }) => id === 'spicygov/roll-call-votes')!;
+  const { told } = readPicks(profile.picks).charts.find(
+    ({ id }) => id === 'spicygov/roll-call-votes',
+  )!;
   const vote = {
     question: 'On Motion to Suspend the Rules and Pass',
     result: 'Failed',

@@ -532,7 +532,10 @@ test('a state and a subject no table is about both lead somewhere, and say what 
       silent: [],
       rows: { outcome: 'closed' },
       titles: new Map(),
-      elsewhere: lookouts(query, entries),
+      elsewhere: lookouts(query, entries, [
+        { id: 'spicygov/congress-bills', column: 'title', holds: 'Bills in Congress' },
+        { id: 'spicygov/gone', column: 'title', holds: 'A table that left' },
+      ]),
     });
   const state = asked('new mexico');
   assert.match(state, /no dataset is only about it, but 1 can be narrowed to the state/);

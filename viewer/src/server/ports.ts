@@ -1,4 +1,5 @@
 import type { CatalogAudience, CatalogSnapshot, PublishedList } from '../domain/types';
+import type { Picks } from '../lib/screens/picks';
 import type { FederationOntologyLoader } from './selected-federation';
 
 /** Minimal Cloudflare Workers R2Bucket structural interface (zero @cloudflare/workers-types runtime dependency). */
@@ -163,6 +164,8 @@ export interface CatalogServicePort {
   verifiedCatalogId?(id: string): string | undefined;
   ontologySlices?(): FederationOntologyLoader | undefined;
   isFederated?(): boolean;
+  /** The tables the published list shows first. */
+  picks?(): Picks | undefined;
   list(
     signal?: AbortSignal,
   ): Promise<{ catalogs: any[]; unavailable: any[]; federation?: PublishedList }>;

@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
+import { noPicks, readPicks } from '../../src/lib/screens/picks';
+
+test('every pick in the reviewed file can be read', () => {
+  const { charts, tables, subjects } = readPicks(profile.picks);
+  assert.deepEqual(
+    [charts.length, tables.length, subjects.length],
+    [
+      profile.picks.openingCharts.length,
+      profile.picks.tablesToOpen.length,
+      profile.picks.everySubject.length,
+    ],
+  );
+  assert.deepEqual(charts[0]!.only, { column: 'chamber', value: 'house' });
+  assert.equal(charts[0]!.told.explain?.length, 2);
+  assert.deepEqual(charts[0]!.told.also[1], {
+    column: 'legis_num',
+    label: 'Measure',
+    numbered: true,
+  });
+});
+
+test('a list without picks, or with ones that make no sense, still gives a page', () => {
+  assert.deepEqual(readPicks(undefined), noPicks);
+  assert.deepEqual(readPicks([]), noPicks);
+  const good = { catalog: 'a', dataset: 'b', holds: 'Things' };
+  const [chart] = profile.picks.openingCharts;
+  assert.deepEqual(
+    readPicks({
+      openingCharts: [
+        null,
+        { ...chart, newest: 1 },
+        { ...chart, only: 'x' },
+        { ...chart, told: {} },
+      ],
+      tablesToOpen: [good, { ...good, holds: 5 }, { ...good, catalog: '' }, 'x'],
+      everySubject: { 0: good },
+      later: [good],
+    }),
+    { charts: [], tables: [{ id: 'a/b', holds: 'Things' }], subjects: [] },
+  );
+  assert.equal(readPicks({ tablesToOpen: Array(500).fill(good) }).tables.length, 24);
+});

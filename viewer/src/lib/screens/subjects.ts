@@ -1,8 +1,8 @@
 /** Where to look for a subject that no table is about: in the titles of tables that take in every subject. */
-import { everySubject } from '../../../deployments/spicygov';
 import { search, topicOf } from '../../../style-guide/src/data/search';
 import type { Entry } from './compact';
 import { placeOf, screenHref } from './links';
+import type { SubjectPick } from './picks';
 
 export type Lookout = {
   entry: Entry;
@@ -16,11 +16,11 @@ export type Lookout = {
 const singular = (text: string) => (/[^aeious]s$/i.test(text) ? text.slice(0, -1) : text);
 
 /** The tables of every subject that are here and still have the column to look in. None when a table is about the subject. */
-export function lookouts(query: string, entries: Entry[]): Lookout[] {
+export function lookouts(query: string, entries: Entry[], subjects: SubjectPick[]): Lookout[] {
   const topic = topicOf(query);
   if (!topic || search(entries, topic).some((match) => !match.passing)) return [];
   const here = new Map(entries.map((entry) => [entry.id, entry]));
-  return everySubject.flatMap(({ id, column, holds }) => {
+  return subjects.flatMap(({ id, column, holds }) => {
     const entry = here.get(id);
     return entry?.rows && entry.columns.includes(column)
       ? [{ entry, holds, column, text: singular(topic) }]

@@ -11,6 +11,7 @@ import { questionsOf } from './ask';
 import { builtFromOf } from './built';
 import { guidesOf } from './guides';
 import { keyOf } from './links';
+import { noPicks, type Picks } from './picks';
 import { openingOf, sortWords } from './plainly';
 import { openingTotal } from './size';
 
@@ -316,6 +317,7 @@ export function compactCatalog(
 export type Silent = { id: string; title: string };
 /** Every catalog that answered, joined up, plus the ones that did not. */
 export type Atlas = {
+  picks: Picks;
   catalogs: CompactCatalog[];
   silent: Silent[];
   /** The list of catalogs itself did not open, so nobody knows what is missing. */
@@ -430,7 +432,11 @@ function towardsLists(joins: StatedJoin[], keys: Set<string>, entries: Map<strin
   return [...once.values()];
 }
 
-export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atlas {
+export function atlasOf(
+  catalogs: CompactCatalog[],
+  silent: Silent[] = [],
+  picks: Picks = noPicks,
+): Atlas {
   const entries = new Map<string, Entry>(
     catalogs.flatMap((catalog) =>
       catalog.entries.map((entry) => [entry.id, { ...entry }] as const),
@@ -457,6 +463,7 @@ export function atlasOf(catalogs: CompactCatalog[], silent: Silent[] = []): Atla
   const near = neighbours(joins.map(({ from, to }) => [from, to] as const));
   for (const entry of entries.values()) entry.joins = near.get(entry.id)?.size ?? 0;
   return {
+    picks,
     catalogs,
     silent,
     entries,

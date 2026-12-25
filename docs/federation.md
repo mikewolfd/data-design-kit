@@ -203,6 +203,20 @@ Without an index it uses the ordinary relationship reader. If a selected
 file changes, the viewer asks for a rebuild. It never starts a build in a
 web request.
 
+## Choose what a site shows first
+
+A profile can say which tables a viewer of this federation leads with. The names belong here because the viewer's code knows no catalog. `picks` may hold three lists of at most 24 entries, and every entry names a `catalog` and `dataset`:
+
+- `openingCharts`: tables the front page may open on, best first. `columns` are read, `newest` is the date to sort by, `only` narrows to one value, `told` says each row in words, and `labels` gives columns plainer names. `told` and `labels` may use only the columns listed.
+- `tablesToOpen`: tables to offer on the front page. `holds` says in a few words what is in it.
+- `everySubject`: tables that take in every subject, for a search no table is about. `column` holds a title in plain words.
+
+The manifest repeats the picks under `picks`. A viewer reads them there, so a changed pick needs a published federation and no viewer deployment. Open a table's rows on live data before you pick it.
+
+A build or a refresh from a profile file stops when a pick names a table or column that isn't public. The routine refresh of a published federation can't stop there, or one publisher's change would hold back every catalog. It leaves the pick out of the manifest, names it under `droppedPicks` in `checks.json`, and brings it back when the table returns.
+
+A DDK version older than this feature drops `picks` when it refreshes a federation. Update the job that refreshes yours before you publish the first ones.
+
 ## Look up FCC filings by proceeding
 
 A filing can name several proceedings. SpicyGov stores them as nested records.
