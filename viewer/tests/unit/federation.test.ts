@@ -130,7 +130,7 @@ function remoteFederation(settings: Settings = []) {
       {
         schema_version: 'ddk-federation-v1',
         '@id': profile.id,
-        title: profile.title,
+        'dct:title': profile.title,
         picks: profile.picks,
         catalogs,
         graph,
