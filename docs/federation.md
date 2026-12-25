@@ -207,7 +207,7 @@ web request.
 
 A profile can say which tables a viewer of this federation leads with. The names belong here because the viewer's code knows no catalog. `picks` may hold three lists of at most 24 entries, and every entry names a `catalog` and `dataset`:
 
-- `openingCharts`: tables the front page may open on, best first. `columns` are read, `newest` is the date to sort by, `only` narrows to one value, `told` says each row in words, and `labels` gives columns plainer names. `told` and `labels` may use only the columns listed.
+- `openingCharts`: tables the front page may show as its example, best first. `columns` are read, `newest` is the date to sort by, `only` narrows to one value, `told` says each row in words, and `labels` gives columns plainer names. `told` and `labels` may use only the columns listed.
 - `tablesToOpen`: tables to offer on the front page. `holds` says in a few words what is in it.
 - `everySubject`: tables that take in every subject, for a search no table is about. `column` holds a title in plain words.
 
@@ -232,7 +232,7 @@ A catalog often has a website of its own beside its data. `websites` names it by
 }
 ```
 
-- `url` and `title` are needed. `description` (at most 300 characters) and `logo` are optional. Copy the site's own title and description where they are plain.
+- `url` and `title` are needed. `description` (at most 300 characters) and `logo` are optional. Copy the site's own title and description where they are plain. To link a name in the description to its own site, write `[name](https://…)`. DCAT gets the words without the address.
 - `logo` is the address of a square image. A visitor's browser loads it from there, so use an address the publisher controls.
 - Addresses use HTTPS, with no query or fragment. Two catalogs can't state the same website.
 

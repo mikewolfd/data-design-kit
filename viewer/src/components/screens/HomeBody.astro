@@ -27,7 +27,6 @@ const logos = publishers.some(({ website }) => website?.logo);
 const total = publishers.reduce((sum, { n }) => sum + n, 0);
 const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
 ---
-<HomeFront atlas={atlas} />
 {tables.length > 0 && (
   <section class="wrap section">
     <div class="head"><h2>Tables to open first</h2><p class="quiet">Read one yourself, or hand it to your AI</p></div>
@@ -54,6 +53,7 @@ const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
     <p style="margin-top:12px"><a class="link strong" href="/connections">See how it all connects</a></p>
   </section>
 )}
+<HomeFront atlas={atlas} />
 <section class="wrap section last">
   <div class="head"><h2>Who publishes here</h2>{publishers.length > 0 && <p class="quiet">{count(total, 'dataset')} from {count(publishers.length, 'publisher')}</p>}</div>
   {publishers.length > 0 && (

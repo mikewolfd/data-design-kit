@@ -4,15 +4,12 @@ export const product = {
   maker: { name: 'TealWolf Consulting', site: 'https://tealwolf.consulting' },
 };
 
-/** What the front page says first: every table is here, any of them can be used, and they connect. */
+/** What the front page says first: how to find a table, and what it means that tables connect. */
 export const opening = {
   title: 'Open any table and see how it connects',
   says: 'Every table in the warehouse in one place. See what a row means, filter the rows, ask a question and follow it to related tables, by yourself or with your own AI assistant.',
   headline: 'Open any table and see how it connects',
-  lead: 'Every table in the warehouse is here. See what a row means, filter the rows, ask a question, and follow it into the tables it connects to.',
-  /** Used in place of `lead` when the publishers are named right below it. */
-  leadNamed:
-    'Every table from these publishers is here. Filter the rows, ask a question, and follow a table into the ones it connects to.',
+  lead: 'Search for a table, or let your own AI assistant look for you. When two tables cover the same thing, such as a state, you can go from one to the other.',
   example: 'Table, subject or column',
 };
 /** What the Explore with AI button does, in the words beside it. */

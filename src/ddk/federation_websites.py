@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 from typing import Any
 
@@ -10,6 +11,8 @@ from .publication import _validate_external_http_url
 
 _LONGEST = {"title": 100, "description": 300}
 _ADDRESSES = ("url", "logo")
+# A name in a description that leads to its own site: [name](https://…).
+_LINKED = re.compile(r"\[([^\[\]]+)\]\(([^()\s]+)\)")
 
 
 def _require(condition, message):
@@ -38,6 +41,8 @@ def check_websites(websites: Any, catalogs: Collection[str]) -> dict[str, dict[s
                 text = site[field]
                 _require(isinstance(text, str) and text.strip() and len(text) <= longest,
                          f"{name}.{field} must be text of at most {longest} characters")
+        for linked, address in _LINKED.findall(site.get("description", "")):
+            _address(address, f"{name}.description, at {linked},")
         # A foaf:homepage identifies one thing, so two catalogs can't share it.
         first = owners.setdefault(site["url"], name)
         _require(first == name, f"{first} and {name} state the same website")
@@ -48,7 +53,7 @@ def homepage(site: dict[str, str]) -> dict[str, Any]:
     """The website in the terms DCAT 3 uses for a catalog's homepage."""
     page: dict[str, Any] = {"@id": site["url"], "@type": "foaf:Document", "dct:title": site["title"]}
     if "description" in site:
-        page["dct:description"] = site["description"]
+        page["dct:description"] = _LINKED.sub(r"\1", site["description"])
     if "logo" in site:
         page["foaf:logo"] = {"@id": site["logo"]}
     return page
