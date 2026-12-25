@@ -1,0 +1,9 @@
+---
+import Screen from '../layouts/Screen.astro';
+import HowItWorks from '../../style-guide/src/components/HowItWorks.astro';
+import { configuredViewerTheme } from '../server/theme';
+const { brand } = await configuredViewerTheme(Astro.locals);
+---
+<Screen title="How it works" here="start" says="Who this site is for, how to look something up yourself, and how to use an AI assistant with it, step by step.">
+  <HowItWorks name={brand.name} />
+</Screen>
