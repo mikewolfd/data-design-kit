@@ -1599,7 +1599,7 @@ export async function prefetchRowGroupSpans(
       const colEnd = Math.min(fileSize, colStart + colSize);
       const colLen = colEnd - colStart;
       // Preserve offset-index page skipping for indexed large columns, while allowing
-      // coalesced chunk prefetch of un-indexed large columns (e.g. uscode_edition_sections.body_text)
+      // coalesced chunk prefetch of un-indexed large columns (such as one holding whole documents)
       // on a single matched row group to avoid sequential per-page-header Range RTTs.
       const colCap = !hasOffsetIndex && maxUnindexedDataColBytes !== undefined
         ? Math.max(maxDataColBytes ?? 0, maxUnindexedDataColBytes)
