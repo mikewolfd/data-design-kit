@@ -1218,10 +1218,10 @@
   ],
   "websites": {
     "congressional-tech": {
-      "url": "https://civictechdc.github.io/congressional-tech/",
-      "title": "Congressional Tech",
-      "description": "Open-source tools and proposals that make Congress more transparent, efficient, and accountable. A [Civic Tech DC](https://www.civictechdc.org/) initiative in partnership with the [American Governance Institute](https://americalabs.org/).",
-      "logo": "https://civictechdc.github.io/congressional-tech/favicon.svg"
+      "url": "https://congress.spicygov.ai/",
+      "title": "SpicyGov Congress",
+      "description": "Follow a bill to the hearings behind it, or a hearing to the bill that came next. Its hearings come from Congressional Tech, a [Civic Tech DC](https://www.civictechdc.org/) initiative in partnership with the [American Governance Institute](https://americalabs.org/).",
+      "logo": "https://congress.spicygov.ai/icon.svg"
     },
     "eavs-clc": {
       "url": "https://vote.civictechdc.org/",
