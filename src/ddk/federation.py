@@ -18,6 +18,7 @@ from .federation_derive import derive_cross_catalog_joins
 from .federation_offers import resolve_feeds, resolve_views
 from .federation_ontology import build_ontology_slices
 from .federation_picks import resolve_picks
+from .federation_websites import check_websites, homepage
 from .publication import _validate_external_http_url
 
 
@@ -416,17 +417,21 @@ ORDER BY depth LIMIT 1;
 """.encode()
 
 
-def _discovery(base, title, members, graph, ref):
+def _discovery(base, title, members, graph, ref, websites):
     """DCAT 3 membership and download, with VoID source and target dataset IRIs."""
+    foaf = {"foaf": "http://xmlns.com/foaf/0.1/"} if websites else {}
+
     def dataset(endpoint):
         return {"@id": graph["nodes"][endpoint["node"]]["binding"]["datasetId"]}
 
     return {
         "@context": {"dcat": "http://www.w3.org/ns/dcat#", "dct": "http://purl.org/dc/terms/",
-                     "void": "http://rdfs.org/ns/void#"},
+                     "void": "http://rdfs.org/ns/void#", **foaf},
         "@id": base, "@type": "dcat:Catalog", "dct:title": title,
         "dcat:catalog": [{"@id": m["id"], "@type": "dcat:Catalog", "dct:title": m["title"],
-                          "dcat:landingPage": {"@id": m["url"]}} for m in members.values()],
+                          "dcat:landingPage": {"@id": m["url"]},
+                          **({"foaf:homepage": homepage(websites[name])} if name in websites else {})}
+                         for name, m in members.items()],
         "dcat:dataset": [{"@id": base + "#record-graph", "@type": "dcat:Dataset",
                           "dct:title": "Record relationships", "dcat:distribution": [{
                               "@type": "dcat:Distribution", "dcat:downloadURL": {"@id": ref["url"]},
@@ -454,6 +459,7 @@ _POLICY_FIELDS = (
     "picks",
     "combinedViews",
     "feeds",
+    "websites",
 )
 
 _FEDERATION_ASSET_REL_RE = re.compile(
@@ -596,11 +602,12 @@ def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_de
         files[path] = data
         return {"url": base + path, "sha256": digest, "size": len(data)}
 
+    websites = check_websites(profile.get("websites", {}), specs)
     ref = asset("record-graph.json", _bytes(graph))
     ontology_ref = build_ontology_slices(catalogs, members, graph, asset)
     profile_ref = asset("profile.json", _bytes(_canonical_profile(base, profile, specs)))
     federation = {
-        **_discovery(base, profile["title"], members, graph, ref),
+        **_discovery(base, profile["title"], members, graph, ref, websites),
         "schema_version": "ddk-federation-v1", "catalogs": members, "graph": ref,
         "ontology": ontology_ref, "profile": profile_ref,
         "usage": "Verify SHA-256 before use. Each member url pins a catalog release. current is for discovery only. "
@@ -624,6 +631,8 @@ def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_de
         federation["derivation"] = {"candidateSha256": cand_sha}
     else:
         _require(derivation_candidate_sha256 is None, "derivation_candidate_sha256 requires deriveJoins=True")
+    if websites:
+        federation["websites"] = websites
     offers = (("picks", resolve_picks), ("combinedViews", resolve_views), ("feeds", resolve_feeds))
     for field, resolve in offers:
         if field in profile:

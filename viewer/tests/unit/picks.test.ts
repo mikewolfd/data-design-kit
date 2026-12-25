@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
 import { noPicks, readPicks } from '../../src/lib/screens/picks';
-import { profilePicks } from '../../src/server/node-platform';
+import { profileChoices } from '../../src/server/node-platform';
 
 test('every pick in the reviewed file can be read', () => {
   const { charts, tables, subjects } = readPicks(profile.picks);
@@ -46,7 +46,10 @@ test('a list without picks, or with ones that make no sense, still gives a page'
 });
 
 test('the Node server reads picks from a named profile, and stops on one it can’t read', () => {
-  assert.deepEqual(profilePicks(undefined), noPicks);
-  assert.deepEqual(profilePicks('../deploy/spicygov/federation.json'), readPicks(profile.picks));
-  assert.throws(() => profilePicks('../deploy/spicygov/absent.json'));
+  assert.deepEqual(profileChoices(undefined).picks, noPicks);
+  assert.deepEqual(
+    profileChoices('../deploy/spicygov/federation.json').picks,
+    readPicks(profile.picks),
+  );
+  assert.throws(() => profileChoices('../deploy/spicygov/absent.json'));
 });

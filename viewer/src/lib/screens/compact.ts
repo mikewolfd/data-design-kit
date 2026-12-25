@@ -1,5 +1,5 @@
 /** The little that home, search and connections need from a catalog, so a phone never downloads the whole thing. */
-import type { CatalogSnapshot, FieldPath } from '../../domain/types';
+import type { CatalogSnapshot, FieldPath, Website } from '../../domain/types';
 import { isLinking } from '../linking';
 import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
@@ -75,6 +75,7 @@ export type CompactCatalog = {
   id: string;
   catalogId: string;
   title: string;
+  website?: Website;
   example: boolean;
   searchable: boolean;
   entries: Entry[];
@@ -242,6 +243,7 @@ export function compactCatalog(
     id: snapshot.id,
     catalogId: catalog.id,
     title: snapshot.title,
+    ...(snapshot.website ? { website: snapshot.website } : {}),
     example: snapshot.mode === 'fixture' || Boolean(snapshot.exampleData),
     searchable: snapshot.capabilities.search === true,
     entries: datasets.map((dataset) => {

@@ -217,6 +217,29 @@ A build or a refresh from a profile file stops when a pick names a table or colu
 
 A DDK version older than this feature drops `picks` when it refreshes a federation. Update the job that refreshes yours before you publish the first ones.
 
+## State each catalog's public website
+
+A catalog often has a website of its own beside its data. `websites` names it by registration, so that a viewer can send readers there and an assistant can tell them about it:
+
+```json
+"websites": {
+  "example": {
+    "url": "https://example.org/",
+    "title": "Example",
+    "description": "What the site offers, in its own words.",
+    "logo": "https://example.org/favicon.svg"
+  }
+}
+```
+
+- `url` and `title` are needed. `description` (at most 300 characters) and `logo` are optional. Copy the site's own title and description where they are plain.
+- `logo` is the address of a square image. A visitor's browser loads it from there, so use an address the publisher controls.
+- Addresses use HTTPS, with no query or fragment. Two catalogs can't state the same website.
+
+The manifest repeats the entries under `websites`, and gives each as the catalog's `foaf:homepage`, which is where DCAT 3 puts it. `dcat:landingPage` stays the address of the catalog file. DDK never opens the website, so a build doesn't show that it works.
+
+A DDK version older than this feature drops `websites` when it refreshes a federation. Update the job that refreshes yours before you publish the first ones.
+
 ## Let another site read a table
 
 A profile can let one other website read chosen tables from its visitors' browsers. Each entry of `feeds` names a `catalog`, the `origin` of that site, such as `https://example.org`, and its `tables`. Each table has its `dataset` and the `location` of its file. A viewer answers only that origin, and only while the catalog still points at that exact file, so a publisher who moves a file closes the feed until someone reviews the new address. [The viewer guide](../viewer/docs/adapters.md#reference-tables-for-another-site) describes the requests.

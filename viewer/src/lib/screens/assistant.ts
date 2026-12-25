@@ -11,6 +11,7 @@ import { lookoutSql, type Lookout } from './subjects';
 import { stateValue } from '../../../style-guide/src/data/places';
 import type { Match } from '../../../style-guide/src/data/search';
 import type { DatasetView } from './dataset-view';
+import type { Website } from '../../domain/types';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { safeLink } from '../display';
 import { columnWords, count, firstSentence, sizeWords, typeWords } from './names';
@@ -224,6 +225,9 @@ const missing = (silent: { title: string }[]) =>
       ]
     : [];
 
+const siteText = ({ url, title, description }: Website) =>
+  `Its public website: ${title}, ${url}${description ? `. What it offers: ${description}` : ''}`;
+
 /** Where an assistant starts. */
 export function startText(
   origin: string,
@@ -237,7 +241,7 @@ export function startText(
     `Catalogs:\n${catalogs
       .map(
         (item) =>
-          `- ${item.title} (${count(item.entries.length, 'dataset')}${item.example ? ', made-up example data' : ''})\n  ${textHref(origin, { catalog: item.id })}`,
+          `- ${item.title} (${count(item.entries.length, 'dataset')}${item.example ? ', made-up example data' : ''})\n  ${textHref(origin, { catalog: item.id })}${item.website ? `\n  ${siteText(item.website)}` : ''}`,
       )
       .join('\n')}`,
     ...missing(silent),
@@ -254,6 +258,7 @@ export function catalogText(origin: string, catalog: CompactCatalog, from: numbe
   const next = from + shown.length;
   return [
     `${catalog.title}: ${count(all.length, 'dataset')}${catalog.example ? ', made-up example data' : ''}`,
+    ...(catalog.website ? [siteText(catalog.website)] : []),
     shown.length
       ? `Datasets ${from + 1} to ${next} of ${all.length}:\n${shown.map((entry) => oneLine(entry, origin)).join('\n')}`
       : 'No datasets on this page.',

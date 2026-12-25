@@ -420,11 +420,21 @@ export type CatalogLock = {
   extensions?: Record<string, unknown>;
   catalogOptions?: { audience: 'public' | 'local'; exports: string[]; [key: string]: unknown };
 };
+/** A publisher's public website. */
+export type Website = {
+  url: string;
+  title: string;
+  description?: string;
+  /** The address of a square image. */
+  logo?: string;
+};
 export type CatalogSummary = {
   id: string;
   catalogId?: string;
   title: string;
   description: string;
+  /** The publisher's own website, when the published list states one. */
+  website?: Website;
   mode: 'fixture' | 'application';
   exampleData?: 'synthetic' | 'authored';
   audience: 'public' | 'local';
