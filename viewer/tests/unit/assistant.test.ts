@@ -5,12 +5,14 @@ import type { APIRoute } from 'astro';
 import {
   datasetPrompt,
   datasetText,
+  moreColumnsText,
   rowPages,
   rowsText,
   searchText,
   sitePrompt,
   type RowsRead,
 } from '../../src/lib/screens/assistant';
+import { readyMade } from '../../src/lib/screens/ask';
 import type { DatasetView } from '../../src/lib/screens/dataset-view';
 import { rowAsked } from '../../src/lib/screens/follow';
 import { answerPages } from '../../src/server/answer-page';
@@ -272,6 +274,36 @@ test('column notes arrive whole, and a page that shortens them says so', () => {
   ).text;
   assert.match(long, /only the first sentence of each note\. The full notes are at/);
   assert.doesNotMatch(long, /Leaves out written/);
+});
+
+test('a wide dataset lists its other columns at the next address', () => {
+  const wide = {
+    ...view,
+    columns: Array.from({ length: 320 }, (_, at) => ({ name: `c${at}`, label: '', type: '' })),
+  } as unknown as DatasetView;
+  const next = / at (\S+from=150)/.exec(datasetPrompt(wide, site).text)?.[1];
+  assert.ok(next);
+  const second = moreColumnsText(site, wide, 150);
+  assert.match(second, /^- c150$/m);
+  assert.doesNotMatch(second, /^- c(149|300)$/m);
+  assert.match(second, /20 more columns, at \S+from=300/);
+  assert.match(moreColumnsText(site, wide, 300), /^- c319$/m);
+});
+
+test('a ranking is offered only for an amount with a name beside it', () => {
+  const column = (name: string) => ({ name, label: name, type: 'string' });
+  const made = (amounts: string[], texts: string[]) =>
+    readyMade({
+      table: 't',
+      counts: [],
+      amounts: amounts.map(column),
+      texts: texts.map(column),
+    } as never).map(({ sql }) => sql);
+  assert.deepEqual(made(['panel_order', 'total_usd'], ['code', 'brand_name']), [
+    'SELECT "brand_name", "total_usd" FROM "t" ORDER BY 2 DESC LIMIT 20',
+  ]);
+  assert.deepEqual(made(['panel_order'], ['brand_name']), []);
+  assert.deepEqual(made(['total_usd'], ['State_Abbr']), []);
 });
 
 test('an answer from SQL leads to the page where a person can run the same SQL', async () => {

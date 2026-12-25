@@ -11,6 +11,9 @@ const fenced = (sql: string) => `\`\`\`sql\n${sql}\n\`\`\``;
 export const catalogHref = (origin: string, id: string) =>
   `${origin}/api/catalogs/${encodeURIComponent(id)}?compact=1`;
 
+/** What the reader's assistant puts a word of the question in place of. */
+const someWord = 'WORD';
+
 /**
  * Lists every table of the catalogs at these addresses, with its files. A table's version ties it to its files,
  * and one made of several files keeps their addresses apart from its own.
@@ -31,7 +34,10 @@ SELECT d.id AS catalog, d->>'$.alias' AS alias, d->>'$.title' AS title,
     WHEN r->>'$.location' IS NOT NULL THEN [r->>'$.location'] END AS files
 FROM d
 LEFT JOIN v ON v.id = d.id AND v->>'$.dataset' = d->>'$.alias'
-LEFT JOIN r ON r.id = d.id AND r->>'$.version' = v->>'$.id';`);
+LEFT JOIN r ON r.id = d.id AND r->>'$.version' = v->>'$.id';
+
+SELECT catalog, alias, title, layer FROM tables
+WHERE concat_ws(' ', alias, title, one_row) ILIKE '%${someWord}%';`);
 
 /** Reads one table that `tablesSql` listed. */
 export const oneTableSql = (catalog = 'CATALOG', alias = 'ALIAS'): string =>
