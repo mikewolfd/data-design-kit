@@ -13,6 +13,7 @@ import {
   type Asked,
   type RowsRead,
 } from '../../lib/screens/assistant';
+import { plainQuestions, readyMade } from '../../lib/screens/ask';
 import { closest } from '../../lib/screens/closest';
 import { countedIn } from '../../lib/screens/counts';
 import type { DatasetView } from '../../lib/screens/dataset-view';
@@ -244,10 +245,14 @@ export const GET: APIRoute = ({ url, request, locals }) =>
               return text && text.length <= 40 ? [{ column: name, value: text }] : [];
             })
           : [];
-      const { capabilities } = await service.snapshot(view.place.catalog);
+      const { capabilities } = page.snapshot;
+      const sqlHere = capabilities.sql === true || capabilities.assistantSql === true;
+      const plainly = sqlHere ? plainQuestions(page.snapshot, view) : undefined;
       return plain(
         datasetText(url.origin, view, {
-          sql: capabilities.sql === true || capabilities.assistantSql === true,
+          sql: sqlHere,
+          /* The SQL page knows a table only by the name in its address. */
+          ...(plainly && plainly.table === view.place.dataset ? { ready: readyMade(plainly) } : {}),
           own: await compactById(container, view.place.catalog),
           ...(read ? { read } : {}),
           ...(asked ? { asked } : {}),

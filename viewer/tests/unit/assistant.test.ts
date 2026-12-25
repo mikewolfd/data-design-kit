@@ -16,6 +16,7 @@ import { rowAsked } from '../../src/lib/screens/follow';
 import { answerPages } from '../../src/server/answer-page';
 import { inferSqlDatasetBindings } from '../../src/server/read-binding';
 import { GET as textGet } from '../../src/pages/api/ai';
+import { GET as catalogGet } from '../../src/pages/api/catalogs/[id]';
 import { search } from '../../style-guide/src/data/search';
 import { lookouts } from '../../src/lib/screens/subjects';
 import { rowsMentioning } from '../../src/server/cross-catalog';
@@ -59,6 +60,81 @@ test('an assistant can go from the first address to the rows by following links'
   assert.match(dataset.text, /First rows \(14 rows, as CSV\)\. Every row is shown\./);
   assert.match(dataset.text, /^9007199254740993,ALDER,0\.200000000000000001,/m);
   assert.ok(dataset.text.includes(`${site}/api/ai?catalog=watershed&dataset=stations`));
+});
+
+test('every address in the prompt for code opens, and the SQL finds each table’s files by its version', async () => {
+  const container = await resolveRequestContainer();
+  const { catalogs } = await container.catalogService.list();
+  const { text, about } = sitePrompt(site, 'Sample Warehouse', catalogs);
+  assert.equal(about, undefined);
+  const addresses = [...text.matchAll(/'(https\S+compact=1)'/g)].map(([, address]) => address!);
+  assert.equal(addresses.length, catalogs.length);
+  for (const address of addresses) {
+    const { pathname, search } = new URL(address);
+    const id = pathname.split('/').at(-1)!;
+    const response = (await catalogGet({
+      url: new URL(address),
+      request: new Request(address),
+      locals: {},
+      params: { id },
+    } as never)) as Response;
+    assert.equal(response.status, 200, search);
+    /* The SQL in the prompt reads these names. */
+    const { id: said, catalog } = JSON.parse(await response.text());
+    assert.equal(said, id);
+    const versions = new Map(
+      catalog.versions.map((item: { id: string; dataset: string }) => [item.id, item.dataset]),
+    );
+    const aliases = new Set(catalog.datasets.map((item: { alias: string }) => item.alias));
+    for (const { version } of catalog.representations)
+      assert.ok(aliases.has(versions.get(version)), `${id}: ${version}`);
+  }
+  assert.ok(text.indexOf('/api/mcp') > text.indexOf('How to answer'));
+  assert.match(text, /My question: $/);
+});
+
+test('a prompt can be about one catalog, and still helps when the list did not open', () => {
+  const shelves = [
+    { id: 'a', title: 'Alpha' },
+    { id: 'b', title: 'Beta' },
+  ];
+  const one = sitePrompt(site, 'Sample Warehouse', shelves, 'b');
+  assert.equal(one.about, 'Beta');
+  assert.match(one.text, /catalogs\/b\?compact=1/);
+  assert.doesNotMatch(one.text, /catalogs\/a|CATALOG/);
+  const none = sitePrompt(site, 'Sample Warehouse').text;
+  assert.doesNotMatch(none, /```sql|CATALOG'/);
+  assert.match(none, /1\. If you can only open web pages/);
+});
+
+test('a dataset’s prompt reads its own files, and asks the catalog for a long list of them', () => {
+  const files = (n: number) => ({
+    urls: Array.from({ length: n }, (_, at) => `https://files.example/${at}.parquet`),
+    resource: 'urn:rep',
+  });
+  const text = (n: number) =>
+    datasetPrompt({ ...view, facts: view.facts, files: files(n) } as never, site).text;
+  assert.match(text(1), /read_parquet\('https:\/\/files\.example\/0\.parquet'\)/);
+  assert.match(text(2), /0\.parquet',\s+'https:\/\/files\.example\/1\.parquet'/);
+  const many = text(51);
+  assert.doesNotMatch(many, /files\.example/);
+  assert.match(many, /51 Parquet files/);
+  assert.match(many, /= 'urn:rep'/);
+  assert.doesNotMatch(datasetPrompt(view, site).text, /```sql/);
+});
+
+test('a dataset’s page has short addresses that count and rank, ready to open', () => {
+  const page = (ready: { says: string; sql: string }[]) =>
+    datasetText(site, view, { sql: true, ready, own: { joins: [], entries: [] } });
+  const sql = 'SELECT "party", count(*) AS n FROM "votes" GROUP BY 1 ORDER BY 2 DESC LIMIT 20';
+  const text = page([
+    { says: 'Rows for each party', sql },
+    { says: 'Too long', sql: `SELECT ${'x'.repeat(250)}` },
+  ]);
+  const href = /Rows for each party:\n {2}(\S+)/.exec(text)?.[1];
+  assert.equal(new URL(href!).searchParams.get('sql'), sql);
+  assert.doesNotMatch(text, /Too long/);
+  assert.match(text, /check that the page you get repeats your SQL/);
 });
 
 test('a value is looked up in the whole dataset, and none is told apart from not looked', async () => {

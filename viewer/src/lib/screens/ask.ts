@@ -319,6 +319,28 @@ export function plainSql(plain: Plain, id: PlainId, pick: Choices): string {
   return `SELECT ${shown}\nFROM ${table}\nWHERE strpos(lower(${column}), ${text}) > 0`;
 }
 
+/** Short SQL that counts and ranks one table, for an address that an assistant opens as it is. */
+export function readyMade(plain: Plain): { says: string; sql: string }[] {
+  const table = named(plain.table);
+  const [group] = plain.counts;
+  const [name] = plain.texts;
+  const top = 'LIMIT 20';
+  return [
+    ...(group
+      ? [
+          {
+            says: `Rows for each ${group.name}`,
+            sql: `SELECT ${named(group.name)}, count(*) AS n FROM ${table} GROUP BY 1 ORDER BY 2 DESC ${top}`,
+          },
+        ]
+      : []),
+    ...plain.amounts.slice(0, 2).map(({ name: amount }) => ({
+      says: `Rows with the highest ${amount}`,
+      sql: `SELECT ${[...(name ? [named(name.name)] : []), named(amount)].join(', ')} FROM ${table} ORDER BY ${name ? 2 : 1} DESC ${top}`,
+    })),
+  ];
+}
+
 /** The value a blank stands for, or nothing when what was typed is not that kind of value. */
 export function valueOf(blank: Blank, typed: string): ExactValue | undefined {
   try {
