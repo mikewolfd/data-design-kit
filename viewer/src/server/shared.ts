@@ -59,6 +59,8 @@ export const LIMITS = Object.freeze({
   meaningQuery: 300,
   meaningTables: 2000,
   meaningMs: 30_000,
+  /** How long a catalog's own row search may take. */
+  rowSearchMs: 15_000,
 });
 
 export class ViewerError extends Error {

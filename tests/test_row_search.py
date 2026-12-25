@@ -1,0 +1,171 @@
+"""The indexes behind row search, on small made-up tables. A stand-in for the search engine keeps the documents it is given."""
+
+from hashlib import sha256
+from io import BytesIO
+import json
+import sys
+from types import ModuleType
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from ddk import row_search
+from ddk.documents import CodedError
+from ddk.federation import build_federation
+from ddk.federation_offers import resolve_row_search
+from test_federation import federation  # noqa: F401
+
+SHIPS = {"dataset": "ships", "title": "name", "text": ["port", "note"], "date": "seen", "link": "page"}
+PORTS = {"dataset": "ports", "title": "name", "text": []}
+ENTRY = {"catalog": "sea", "url": "https://rows.example/sea", "tables": [SHIPS, PORTS]}
+
+
+def _parquet(**columns):
+    out = pa.BufferOutputStream()
+    pq.write_table(pa.table(columns), out)
+    return out.getvalue().to_pybytes()
+
+
+class Files:
+    def __init__(self):
+        self.data = {
+            "ships": _parquet(code=["IMO-9074729", "B2"], name=["Élan  Vital", "Swift"], port=["Brest", None],
+                              note=["", "x" * 9000], seen=["2026-01-02", None], page=[None, "https://ships.example/B2"]),
+            "ports": _parquet(id=[7], name=["Brest"]),
+        }
+
+    def head(self, url):
+        return dict(etag='"a"', size=len(self.data[url]))
+
+    def open(self, source):
+        body = BytesIO(self.data[source["location"]])
+        body.status, body.headers = 200, {"ETag": '"a"'}
+        return body
+
+
+@pytest.fixture
+def sea(monkeypatch, tmp_path):
+    """Builds the catalog's indexes and returns what the command prints. `packed` holds each index that was made."""
+    files, packed = Files(), []
+    keys = {"ships": ["code"], "ports": ["id"]}
+    release = {"catalog": "a"}
+
+    def index(*_):
+        identities = [{"dataset": d, "kind": "key", "scope": "dataset_version",
+                       "fields": [{"path": [{"field": f}]} for f in fields]} for d, fields in keys.items()]
+        tables = {("sea", d): ({"alias": d, "location": d, "sha256": sha256(data).hexdigest(),
+                                "byteSize": len(data), "catalogSha256": release["catalog"],
+                                "binding": {"datasetId": f"urn:{d}", "versionId": sha256(data).hexdigest()[:8]}},
+                               dict.fromkeys(pq.read_schema(BytesIO(data)).names))
+                  for d, data in files.data.items()}
+        return {"sea": {"id": "urn:sea", "identities": identities}}, None, tables
+
+    def pack(documents, output):
+        output.mkdir()
+        (output / "documents.json").write_text(json.dumps(documents))
+        packed.append([json.loads(d) for d in documents])
+
+    monkeypatch.setattr(row_search, "_catalog_index", index)
+
+    def build(entry=ENTRY, **options):
+        profile = {"catalogs": {}, "rowSearch": [entry]}
+        return row_search.build_row_search(profile, {"sea": tmp_path}, "sea", tmp_path / "out",
+                                           files=files, pack=pack, **options)
+
+    build.files, build.packed, build.keys, build.release, build.out = files, packed, keys, release, tmp_path / "out/sea"
+    return build
+
+
+def test_a_row_keeps_its_key_and_what_a_reader_may_type(sea):
+    doc = sea()
+    ships, ports = sea.packed
+    assert ships[0] == [["IMO-9074729"], "Élan Vital", "Brest", "2026-01-02", "", "imo9074729 elan"]
+    assert ports == [[[7], "Brest", "", "", "", ""]]
+    assert ships[1][4] == "https://ships.example/B2"
+    assert len(ships[1][1]) + len(ships[1][2]) == 8000
+    assert [(t["dataset"], t["key"], t["rows"], t["long"]) for t in doc["tables"]] == [
+        ("ships", ["code"], 2, 1), ("ports", ["id"], 1, 0)]
+    saved = json.loads((sea.out / "current.json").read_bytes())
+    assert {**saved, "rebuilt": ["ships", "ports"]} == doc
+    assert all((sea.out / t["index"] / "documents.json").is_file() for t in saved["tables"])
+
+
+def test_only_a_table_that_changed_is_built_again(sea):
+    first = sea()
+    sea.release["catalog"] = "b"
+    assert sea()["rebuilt"] == [] and len(sea.packed) == 2
+    sea.files.data["ports"] = _parquet(id=[7, 8], name=["Brest", "Lorient"])
+    after = sea()
+    assert after["rebuilt"] == ["ports"]
+    assert after["tables"][0] == first["tables"][0]
+    assert after["tables"][1]["index"] != first["tables"][1]["index"]
+    assert (sea.out / first["tables"][1]["index"]).is_dir()
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda sea: sea.keys.pop("ships"), "no public key"),
+    (lambda sea: sea.files.data.update(ports=_parquet(id=[1.5], name=["Brest"])), "needs keys that are"),
+    (lambda sea: sea.files.data.update(ports=_parquet(id=[1], name=[["Brest"]])), "reads text, numbers and dates"),
+    (lambda sea: sea.files.data.update(ports=_parquet(id=pa.array([], pa.int64()), name=pa.array([], pa.string()))),
+     "ports has no rows"),
+    (lambda sea: sea.files.data.pop("ports"), "no public table sea/ports"),
+])
+def test_a_table_that_cannot_be_searched_is_refused_and_the_old_index_stays(sea, change, message):
+    sea()
+    before = (sea.out / "current.json").read_bytes()
+    change(sea)
+    with pytest.raises(CodedError, match=message) as refused:
+        sea()
+    assert refused.value.code == "CATALOG-ROW-SEARCH"
+    assert (sea.out / "current.json").read_bytes() == before
+    assert not list(sea.out.glob(".building-*"))
+
+
+def test_too_many_rows_are_refused(sea):
+    with pytest.raises(CodedError, match="more than 1 rows"):
+        sea(max_rows=1)
+    assert not (sea.out / "current.json").exists()
+
+
+def test_an_engine_is_a_module_with_pack(monkeypatch):
+    engine = ModuleType("made_up_engine")
+    monkeypatch.setitem(sys.modules, "made_up_engine", engine)
+    with pytest.raises(CodedError, match="has no pack") as refused:
+        row_search.load_engine("made_up_engine")
+    assert refused.value.code == "DDK-ROW-SEARCH-ENGINE"
+    engine.pack = lambda documents, folder: None
+    assert row_search.load_engine("made_up_engine") is engine.pack
+    with pytest.raises(CodedError, match="PYTHONPATH") as refused:
+        row_search.load_engine("no_such_engine")
+    assert refused.value.code == "DDK-ROW-SEARCH-ENGINE"
+
+
+@pytest.mark.parametrize("change", [
+    {"url": "http://rows.example/sea"}, {"url": "https://rows.example"}, {"url": "https://rows.example/sea?key=1"},
+    {"tables": []}, {"tables": [PORTS, PORTS]}, {"tables": [{**PORTS, "dataset": str(n)} for n in range(13)]},
+    {"tables": [{**PORTS, "text": "name"}]}, {"tables": [{**PORTS, "rank": 1}]}, {"any": 1},
+])
+def test_a_misshapen_row_search_is_refused(change):
+    with pytest.raises(ValueError):
+        resolve_row_search([{**ENTRY, **change}], {})
+
+
+def test_a_row_search_loses_only_the_tables_that_are_not_public():
+    tables = {("sea", "ships"): ({"alias": "ships"}, dict.fromkeys(["name", "port", "seen", "page"])),
+              ("sea", "ports"): ({"alias": "ports"}, {"name": {}})}
+    kept, missing = resolve_row_search([ENTRY], tables)
+    assert kept == [{**ENTRY, "tables": [PORTS]}]
+    assert missing == ["row search: sea/ships has no public column note"]
+    with pytest.raises(ValueError, match="Repeated"):
+        resolve_row_search([ENTRY, ENTRY], tables)
+
+
+def test_a_published_list_carries_the_row_search(federation):  # noqa: F811
+    profile, peers, _ = federation
+    entry = {"catalog": "works", "url": "https://rows.example/works",
+             "tables": [{"dataset": "works", "title": "code", "text": ["kind"]}]}
+    for given in ({}, {"rowSearch": [entry]}):
+        files = build_federation({**profile, **given}, peers)
+        manifest = json.loads(next(v for k, v in files.items() if k.endswith("/federation.json")))
+        assert manifest.get("rowSearch") == given.get("rowSearch")

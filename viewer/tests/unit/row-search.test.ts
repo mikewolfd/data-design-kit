@@ -1,0 +1,243 @@
+/** Row search from the reader's request to the stored rows. Only the search engine and the bucket are stand-ins. */
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { limits, lookup, type RowTable } from '../../search-server/rows';
+import { rowSearchWorker } from '../../search-server/serve';
+import type { CatalogSnapshot } from '../../src/domain/types';
+import type { SearchEnginePort, SereneDbSearchRequestInput } from '../../src/server/ports';
+import { RowSearch } from '../../src/server/row-search';
+import { ASSEMBLY } from '../../src/server/shared';
+
+type Row = [key: (string | number)[], title: string, body?: string, date?: string, link?: string];
+type Shelf = Record<string, { rows: Row[]; table?: Partial<RowTable> }>;
+
+const ships: Row[] = [
+  [['S-1'], 'Swift Current', 'Brest harbour'],
+  [['S-2'], 'Swift', 'Élan vital, seen near Brest', '2026-01-02', 'https://ships.example/2'],
+  [['S-3'], 'Current Affairs', 'Lorient'],
+];
+const shelf: Shelf = { ships: { rows: ships }, ports: { rows: [[[7], 'Brest', 'Swift water']] } };
+
+const describe = (dataset: string, more: Partial<RowTable> = {}): RowTable => ({
+  dataset,
+  datasetId: `urn:${dataset}`,
+  versionId: 'v1',
+  key: ['id'],
+  title: 'name',
+  text: ['note'],
+  index: `${dataset}-index`,
+  rows: 3,
+  long: 0,
+  ...more,
+});
+
+/** A catalog that holds the shelf's tables. `hides` names a column of each table that is not public. */
+function snapshot(id: string, names = ['ships', 'ports'], own = true, hides?: string) {
+  const datasets = names.map((alias) => ({
+    alias,
+    id: `urn:${alias}`,
+    ...(hides && { withheldColumns: [hides] }),
+  }));
+  const disclosedDefinitionPaths = Object.fromEntries(
+    names.map((alias) => [alias, ['id', 'name', 'note'].map((field) => [{ field }])]),
+  );
+  return {
+    id,
+    title: id.toUpperCase(),
+    audience: 'public',
+    definitions: Object.fromEntries(
+      names.map((alias) => [
+        alias,
+        { properties: ['id', 'name', 'note'].map((name) => ({ name, logicalType: 'string' })) },
+      ]),
+    ),
+    catalog: {
+      id: `urn:${id}`,
+      extensions: { [ASSEMBLY]: { disclosedDefinitionPaths } },
+      datasets,
+      releases: [],
+      versions: names.map((dataset) => ({ id: 'v1', dataset, retention: 'present' })),
+      representations: names.map((dataset) => ({
+        id: `${dataset}-file`,
+        version: 'v1',
+        availability: 'available',
+      })),
+    },
+    ...(own && { rowSearchUrl: `https://rows.example/${id}` }),
+  } as unknown as CatalogSnapshot;
+}
+
+/** The search server with one catalog in its bucket. `asked` keeps what the search engine was sent. */
+function server(tables = shelf, id = 'sea') {
+  const asked: { query: string; folder: string }[] = [];
+  const current = {
+    schema_version: 'ddk-row-search-v1',
+    catalog: `urn:${id}`,
+    tables: Object.entries(tables).map(([name, { table }]) => describe(name, table)),
+  };
+  const worker = rowSearchWorker(async (_bucket, folder, query, limit) => {
+    asked.push({ query, folder });
+    const name = /\/(\w+)-index$/.exec(folder)![1]!;
+    return tables[name]!.rows.slice(0, limit).map(([key, title, body = '', date = '', link = '']) =>
+      JSON.stringify([key, title, body, date, link, title === 'Swift' ? 'elan' : '']),
+    );
+  });
+  const bucket = {
+    get: async (key: string) =>
+      key === `${id}/current.json` ? { json: async () => current } : null,
+  };
+  const fetcher = (async (url: string, init: RequestInit) =>
+    worker.fetch(new Request(url, init), { ROW_SEARCH_BUCKET: bucket }, {})) as typeof fetch;
+  return { fetcher, asked };
+}
+
+const none = {
+  isConfigured: () => false,
+  search: async () => ({ results: ['other'] }),
+  searchAll: async () => ({ results: ['other'], hasMore: false }),
+} as unknown as SearchEnginePort;
+
+type Answer = {
+  results: { title: string; locator: Record<string, unknown> }[];
+  hasMore: boolean;
+  skippedCatalogs?: { catalogId: string; reason: string }[];
+};
+const ask = async (
+  request: SereneDbSearchRequestInput,
+  sea = snapshot('sea'),
+  { fetcher } = server(),
+) => (await new RowSearch(none, undefined, fetcher).search(request, { snapshot: sea })) as Answer;
+const titles = ({ results }: Answer) => results.map(({ title }) => title);
+
+test('an exact name comes first, and each hit names the row it opens', async () => {
+  const found = await ask({ query: 'swift' });
+  assert.deepEqual(titles(found), ['Swift', 'Swift Current', 'Brest']);
+  assert.deepEqual(found.results[0], {
+    title: 'Swift',
+    publication_date: '2026-01-02',
+    source_url: 'https://ships.example/2',
+    snippet: { text: 'Élan vital, seen near Brest', spans: [] },
+    locator: {
+      catalogId: 'sea',
+      catalogTitle: 'SEA',
+      dataset: 'ships',
+      datasetId: 'urn:ships',
+      primaryKey: { id: 'S-2' },
+      versionId: 'v1',
+    },
+  });
+  assert.deepEqual([found.hasMore, found.skippedCatalogs], [false, undefined]);
+});
+
+test('a row needs every word unless any will do, and accents and case do not matter', async () => {
+  assert.deepEqual(titles(await ask({ query: 'BREST élan' })), ['Swift']);
+  assert.deepEqual(titles(await ask({ query: 'elan' })), ['Swift']);
+  assert.equal(titles(await ask({ query: 'brest elan', matching: 'any' })).length, 4);
+  assert.deepEqual(titles(await ask({ query: 's-3' })), ['Current Affairs']);
+});
+
+test('a code is looked up in its parts and in one piece', () => {
+  assert.equal(lookup('106-hr-3244'), '106 hr 3244 106hr3244');
+  assert.equal(lookup('Jean-Luc Élan'), 'jean luc elan');
+});
+
+test('one table is searched on its own, and pages follow each other', async () => {
+  const sea = server();
+  const found = await ask({ query: 'brest', dataset: 'ports' }, undefined, sea);
+  assert.deepEqual(titles(found), ['Brest']);
+  assert.deepEqual(
+    sea.asked.map(({ folder }) => folder),
+    ['sea/ports-index'],
+  );
+  const pages = await Promise.all([1, 2, 3].map((page) => ask({ query: 'swift', limit: 1, page })));
+  assert.deepEqual(pages.map(titles), [['Swift'], ['Swift Current'], ['Brest']]);
+  assert.deepEqual(
+    pages.map(({ hasMore }) => hasMore),
+    [true, true, false],
+  );
+});
+
+test('a full list of candidates without a match is never told as none', async () => {
+  const many = Array.from({ length: limits.candidates }, (_, at): Row => [[at], 'Swift boat']);
+  const crowded = server({ ships: { rows: many } });
+  const missed = await ask({ query: 'swift otter' }, undefined, crowded);
+  assert.deepEqual(missed.results, []);
+  assert.deepEqual(missed.skippedCatalogs, [{ catalogId: 'sea', reason: 'similar_rows_unread' }]);
+  assert.equal((await ask({ query: 'boat', limit: 50 }, undefined, crowded)).hasMore, true);
+});
+
+test('a table that changed since its index is named, and one that hides a column is not shown', async () => {
+  const reasons = async (table: Partial<RowTable>, hides?: string) => {
+    const found = await ask(
+      { query: 'swift' },
+      snapshot('sea', ['ships'], true, hides),
+      server({ ships: { rows: ships, table } }),
+    );
+    return [found.results.length, found.skippedCatalogs?.map(({ reason }) => reason)];
+  };
+  assert.deepEqual(await reasons({ versionId: 'v0' }), [2, ['ships:older_index']]);
+  assert.deepEqual(await reasons({ live: true }), [2, ['ships:older_index']]);
+  assert.deepEqual(await reasons({ long: 1 }), [2, ['ships:long_rows']]);
+  assert.deepEqual(await reasons({}, 'note'), [0, ['ships:hidden_columns']]);
+  assert.deepEqual(await reasons({ datasetId: 'urn:other' }), [0, ['ships:hidden_columns']]);
+});
+
+test('what the row search cannot do is refused, never left out', async () => {
+  for (const extra of [
+    { date_from: '2026-01-01' },
+    { filters: { port: ['Brest'] } },
+    { must: ['Brest'] },
+    { resultMode: 'by_collection' as const },
+    { limit: 51 },
+    { page: 0 },
+    { query: 'x'.repeat(limits.query + 1) },
+    { query: ' ' },
+    { query: '?!' },
+  ])
+    await assert.rejects(ask({ query: 'swift', ...extra }), { code: 'invalid_search_request' });
+  await assert.rejects(ask({ query: 'swift', dataset: 'whales' }), { code: 'search_not_indexed' });
+  await assert.rejects(ask({ query: 'swift' }, snapshot('lake')), { code: 'search_not_indexed' });
+  const engine = new RowSearch(none, undefined, server().fetcher);
+  await assert.rejects(engine.facets({ query: 'x' }, { snapshot: snapshot('sea') }), {
+    code: 'search_not_supported',
+  });
+});
+
+test('a server that fails, or answers for another catalog, is an error', async () => {
+  const answers: (() => Promise<Response>)[] = [
+    async () => Promise.reject(new Error('down')),
+    async () => new Response('<html>', { status: 502 }),
+    async () => Response.json({ problem: 'broken' }, { status: 503 }),
+    async () => Response.json({ catalog: 'urn:other', tables: [], rows: [], more: false }),
+    async () => new Response('x'.repeat(limits.answerBytes + 1)),
+  ];
+  for (const fetcher of answers)
+    await assert.rejects(ask({ query: 'swift' }, undefined, { fetcher, asked: [] }), {
+      code: 'search_unavailable',
+    });
+});
+
+test('catalogs with and without their own row search are searched together', async () => {
+  const [sea, lake] = [snapshot('sea'), snapshot('lake', ['ships'], false)];
+  const request = { query: 'swift', catalogIds: 'all' as const };
+  const all = async (others: SearchEnginePort, snapshots = [sea, lake]) =>
+    (await new RowSearch(others, undefined, server().fetcher).searchAll(request, {
+      snapshots,
+    })) as unknown as { results: unknown[]; skippedCatalogs?: unknown[] };
+  const without = await all(none);
+  assert.equal(without.results.length, 3);
+  assert.deepEqual(without.skippedCatalogs, [{ catalogId: 'lake', reason: 'search_not_indexed' }]);
+  const both = await all({ ...none, isConfigured: () => true });
+  assert.equal(both.results.length, 4);
+  assert.equal(both.results[1], 'other');
+  assert.equal(both.skippedCatalogs, undefined);
+  assert.deepEqual(await all(none, [lake]), { results: ['other'], hasMore: false });
+});
+
+test('a service binding is used in place of the public address', async () => {
+  const { fetcher } = server();
+  const closed = (async () => assert.fail('The public address was asked.')) as typeof fetch;
+  const engine = new RowSearch(none, { fetch: fetcher as never }, closed);
+  const found = (await engine.search({ query: 'swift' }, { snapshot: snapshot('sea') })) as Answer;
+  assert.equal(found.results.length, 3);
+});

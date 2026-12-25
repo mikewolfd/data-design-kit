@@ -1,4 +1,4 @@
-/** What a published list offers beyond links: views that combine two catalogs, and tables another site may read. */
+/** What a published list offers beyond links: views that combine two catalogs, tables another site may read, and row search. */
 import { isObject } from '../domain/exact';
 
 type Directory = { dataset: string; name: string; id: string };
@@ -30,9 +30,11 @@ export type Feed = {
   origin: string;
   tables: { dataset: string; location: string }[];
 };
-export type Offers = { views: CombinedView[]; feeds: Feed[] };
+/** Where the rows of one catalog can be searched. */
+export type RowSearchOffer = { catalog: string; url: string };
+export type Offers = { views: CombinedView[]; feeds: Feed[]; rowSearch: RowSearchOffer[] };
 
-export const noOffers: Offers = { views: [], feeds: [] };
+export const noOffers: Offers = { views: [], feeds: [], rowSearch: [] };
 
 const most = 24;
 const text = (value: unknown): value is string =>
@@ -94,8 +96,23 @@ function feed(raw: unknown): Feed | undefined {
   return tables.length ? { ...own, tables } : undefined;
 }
 
+/** An address that may answer row searches. A plain `http` one only on this computer. */
+export const isRowSearchUrl = (url: string): boolean =>
+  /^(https:\/\/[a-z0-9.-]+(:\d{1,5})?|http:\/\/(localhost|127\.0\.0\.1):\d{1,5})(\/[\w.~-]+)+$/.test(
+    url,
+  );
+
+function rowSearch(raw: unknown): RowSearchOffer | undefined {
+  const own = texts(raw, 'catalog', 'url');
+  return own && isRowSearchUrl(own.url) ? own : undefined;
+}
+
 /** Reads the offers of a published list. One that can't be read is left out. Each is checked again where it is used. */
 export function readOffers(manifest: unknown): Offers {
   if (!isObject(manifest)) return noOffers;
-  return { views: listOf(manifest.combinedViews, view), feeds: listOf(manifest.feeds, feed) };
+  return {
+    views: listOf(manifest.combinedViews, view),
+    feeds: listOf(manifest.feeds, feed),
+    rowSearch: listOf(manifest.rowSearch, rowSearch),
+  };
 }

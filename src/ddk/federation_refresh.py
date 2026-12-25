@@ -539,7 +539,7 @@ def _refresh(
         left_out = [f"{kind}: {pick['catalog']}/{pick['dataset']}"
                     for kind, chosen in profile.get("picks", {}).items()
                     for pick in chosen if pick not in shown["picks"][kind]]
-        left_out += [f"{field}: {offer.get('id') or offer['catalog']}" for field in ("combinedViews", "feeds")
+        left_out += [f"{field}: {offer.get('id') or offer['catalog']}" for field in ("combinedViews", "feeds", "rowSearch")
                      for offer in profile.get(field, ()) if offer not in shown[field]]
         receipt = {
             "checkVersion": CHECK_VERSION,
