@@ -149,6 +149,9 @@ with tempfile.TemporaryDirectory() as tmp:
     (etag = '"live"', status = 200): typeof fetch =>
     async (_, init) => {
       assert.equal(init?.method, 'HEAD');
+      // Cloudflare throws on this value and Node doesn't, so the live site once hid every list.
+      assert.notEqual(init?.redirect, 'error');
+      if (status === 302) assert.equal(init?.redirect, 'manual');
       return new Response(null, { status, headers: { etag, 'content-length': '42' } });
     };
   const read = (etag?: string, status?: number) =>
@@ -186,6 +189,7 @@ test('pages of a combined view stop at the next group and refuse stale, withheld
   assert.equal(last.nextOffset, null);
   await assert.rejects(read('"replaced"'), /files changed/);
   await assert.rejects(read('"live"', 503), { code: 'index_unavailable', status: 503 });
+  await assert.rejects(read('"live"', 302), { code: 'index_unavailable', status: 503 });
   params.set('offset', '0');
   params.set('key', 'absent');
   assert.equal((await read()).total, 0);

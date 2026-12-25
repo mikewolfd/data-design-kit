@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { ReadRequest } from '../../domain/types';
+import type { ExactBinding } from '../../domain/types';
 import { request } from '../../lib/client';
 import type { ViewOffer } from '../../lib/offers';
 import { count, dayWords } from '../../lib/screens/names';
@@ -16,7 +16,8 @@ export function CombinedRows({
   group,
 }: {
   view: ViewOffer;
-  read: ReadRequest;
+  /** The table this row is in, exactly as it was opened. */
+  read: ExactBinding & { catalogId: string; catalogSha256: string };
   group: string;
 }) {
   const [page, setPage] = useState<Page>();

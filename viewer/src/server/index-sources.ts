@@ -1,7 +1,11 @@
 import { isObject } from '../domain/exact';
 import type { CatalogSnapshot } from '../domain/types';
 import type { IndexedFile, IndexedSource } from './indexed-view';
-import { activeCatalogReleaseId, representationFiles, resolveCatalogDatasetBinding } from './read-binding';
+import {
+  activeCatalogReleaseId,
+  representationFiles,
+  resolveCatalogDatasetBinding,
+} from './read-binding';
 import { enforceReadDisclosure } from './read-disclosure';
 import { checkedReadBinding, fail, LIMITS } from './shared';
 
@@ -17,7 +21,8 @@ async function verifyLiveFile(
 ) {
   const head = await fetchHead(url, {
     method: 'HEAD',
-    redirect: 'error',
+    // Cloudflare refuses 'error'. A redirect answers with its own status, which is not 200.
+    redirect: 'manual',
     headers: { 'User-Agent': 'ddk-viewer/0.1' },
     signal,
   }).catch(() => undefined);

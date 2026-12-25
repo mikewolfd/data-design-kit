@@ -34,7 +34,6 @@
   "src/server/http.ts",
   "src/server/hyparquet-shards.ts",
   "src/server/impact-pin.ts",
-  "src/server/index-sources.ts",
   "src/server/key-index.ts",
   "src/server/local-shard-pinning.ts",
   "src/server/node-platform.ts",

@@ -7,6 +7,7 @@ import {
   isObject,
   parseRequest,
 } from '../../domain/exact';
+import type { ViewOffer } from '../offers';
 import { easyTexts } from './easy';
 import { screenHref, type Place } from './links';
 import { blankWords, cell, firstColumns, nameColumn, type Row, type RowColumn } from './rows';
@@ -45,6 +46,13 @@ export function whereOf(row: Row, keys: string[]): Row | undefined {
 
 export const holds = (row: Row, where: Row): boolean =>
   exactObjectEntries(where).every(([name, value]) => exactEqual(cell(row, name), value));
+
+/** The lists of records from two catalogs that this row starts, each with the group the row names. */
+export const listsFrom = (views: ViewOffer[] | undefined, row: Row) =>
+  (views ?? []).flatMap((view) => {
+    const group = cell(row, view.from);
+    return typeof group === 'string' && group ? [{ view, group }] : [];
+  });
 
 export const stopKey = (stop: Stop): string => written(stop);
 const written = ({ place, where }: Stop) =>

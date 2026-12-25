@@ -5,6 +5,7 @@ import { request } from '../../lib/client';
 import { available, lookup, withNextMatches, type RecordPage } from '../../lib/record-navigation';
 import {
   holds,
+  listsFrom,
   sayRows,
   stopKey,
   trailHref,
@@ -399,11 +400,10 @@ function Pane({
 
   const row = ready?.row;
   const read = ready?.source.read;
-  const views = (links && links !== 'failed' && links.views) || [];
-  const lists = views.flatMap((view) => {
-    const group = row && cell(row, view.from);
-    return read && typeof group === 'string' && group ? [{ view, group, read }] : [];
-  });
+  const lists =
+    row && read && links && links !== 'failed'
+      ? listsFrom(links.views, row).map((list) => ({ ...list, read }))
+      : [];
   const title =
     name?.title ??
     (opened === 'failed'

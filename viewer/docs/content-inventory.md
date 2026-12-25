@@ -10,10 +10,10 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Home (`/`) | 33 | 39 |
 | Find data (`/find`) | 83 | 31 |
 | About a dataset (`/dataset`) | 104 | 46 |
-| Rows (`/table`) | 163 | 42 |
+| Rows (`/table`) | 163 | 43 |
 | Ask (`/ask`) | 186 | 43 |
 | Connections (`/connections`) | 79 | 41 |
-| Follow a row (`/follow`) | 60 | 36 |
+| Follow a row (`/follow`) | 55 | 37 |
 | Changes (`/changes`) | 68 | 33 |
 | Sources (`/sources`) | 105 | 34 |
 | How it works (`/how-it-works`) | 28 | 28 |
@@ -949,16 +949,6 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | They are | Keep |
 | their | Keep |
 | … linked to this data, but this site can’t read … rows, so we don’t know. | Keep |
-
-### `src/components/screens/CombinedRows.tsx`
-
-| Text | Verdict |
-| --- | --- |
-| Looking for … | Keep |
-| We couldn’t finish looking for …. | Keep |
-| Try again | Keep |
-| Searched. No … is listed for this …. | Keep |
-| Show more | Keep |
 
 ## Changes (`/changes`)
 
@@ -2348,6 +2338,18 @@ Used by: table, ask, follow.
 | Try again | Keep |
 | Opening … | Keep |
 | Close this row | Keep |
+
+### `src/components/screens/CombinedRows.tsx`
+
+Used by: table, follow.
+
+| Text | Verdict |
+| --- | --- |
+| Looking for … | Keep |
+| We couldn’t finish looking for …. | Keep |
+| Try again | Keep |
+| Searched. No … is listed for this …. | Keep |
+| Show more | Keep |
 
 ### `src/components/screens/Nested.tsx`
 

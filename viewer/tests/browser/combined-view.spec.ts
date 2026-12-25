@@ -1,7 +1,7 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 
-test('a list from a combined view keeps its group and version when paging', async ({ page }) => {
-  // One example station renamed as a proceeding, with three pages of made-up filings.
+/** One example station renamed as a proceeding, with three pages of made-up filings. */
+async function withFilings(page: Page) {
   const calls: URLSearchParams[] = [];
   await page.route('**/api/read', async (route) => {
     const response = await route.fetch();
@@ -48,6 +48,11 @@ test('a list from a combined view keeps its group and version when paging', asyn
       },
     });
   });
+  return calls;
+}
+
+test('a list from a combined view keeps its group and version when paging', async ({ page }) => {
+  const calls = await withFilings(page);
   const row = encodeURIComponent('{"code":"ALDER"}');
   await page.goto(`/follow?catalog=watershed&dataset=stations&row=${row}`);
   await expect(page.getByRole('heading', { name: '21 filings at the FCC' })).toBeVisible();
@@ -66,4 +71,15 @@ test('a list from a combined view keeps its group and version when paging', asyn
   expect(calls.map((call) => call.get('offset'))).toEqual(['0', '10', '20']);
   expect(new Set(calls.map((call) => call.get('key')))).toEqual(new Set(['26-131']));
   expect(calls.slice(1).map((call) => call.get('version'))).toEqual(['same', 'same']);
+});
+
+test('the page of one row shows the list from a combined view too', async ({ page }) => {
+  const calls = await withFilings(page);
+  const row = encodeURIComponent('{"code":"ALDER"}');
+  await page.goto(`/table?catalog=watershed&dataset=stations&row=${row}`);
+  await expect(page.getByRole('heading', { name: '21 filings at the FCC' })).toBeVisible();
+  await expect(page.getByText('No stated link leads from this row')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Show more' }).click();
+  await expect(page.getByRole('link', { name: /^COMMENT,/ })).toHaveCount(20);
+  expect(calls.map((call) => call.get('offset'))).toEqual(['0', '10']);
 });
