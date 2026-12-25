@@ -1220,7 +1220,7 @@
     "congressional-tech": {
       "url": "https://congress.spicygov.ai/",
       "title": "SpicyGov Congress",
-      "description": "Follow a bill to the hearings behind it, or a hearing to the bill that came next. Every record links to its source.",
+      "description": "Follow a bill to the hearings behind it, or a hearing to the bill that came next. Its hearings come from Congressional Tech, a [Civic Tech DC](https://www.civictechdc.org/) initiative in partnership with the [American Governance Institute](https://americalabs.org/).",
       "logo": "https://congress.spicygov.ai/icon.svg"
     },
     "eavs-clc": {
