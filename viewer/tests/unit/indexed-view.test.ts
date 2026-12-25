@@ -145,20 +145,25 @@ with tempfile.TemporaryDirectory() as tmp:
     versionId: 'fcc-proceedings-v',
     representationId: 'fcc-proceedings-file',
   });
-  const read = (etag = '"live"', status = 200) =>
-    readCombinedView(service, store, params, signal, async (_, init) => {
+  const live =
+    (etag = '"live"', status = 200): typeof fetch =>
+    async (_, init) => {
       assert.equal(init?.method, 'HEAD');
       return new Response(null, { status, headers: { etag, 'content-length': '42' } });
-    });
-  return { read, params, service, store, file, manifest, snapshots };
+    };
+  const read = (etag?: string, status?: number) =>
+    readCombinedView(service, store, params, signal, live(etag, status));
+  return { live, read, params, service, store, file, manifest, snapshots };
 }
 
 test('pages of a combined view stop at the next group and refuse stale, withheld and damaged inputs', async () => {
-  const { read, params, service, store, file, manifest, snapshots } = fixture();
-  const offered = (id: string, from = service) => offeredViews(from, store, snapshots.spicygov, id);
+  const { live, read, params, service, store, file, manifest, snapshots } = fixture();
+  const offered = (id: string, from = service, etag?: string) =>
+    offeredViews(from, store, snapshots.spicygov, id, signal, live(etag));
   const [view] = await offered('fcc-proceedings');
   assert.deepEqual([view.id, view.from, view.words.records], ['fcc-filings', 'name', 'filings']);
   assert.deepEqual(await offered('fcc-filings'), []);
+  assert.deepEqual(await offered('fcc-proceedings', service, '"replaced"'), []);
   assert.deepEqual(
     await offered('fcc-proceedings', { ...service, offers: () => readOffers({}) }),
     [],

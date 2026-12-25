@@ -5,30 +5,35 @@ import { checkSource, stale } from './index-sources';
 import { openIndex, rangePage } from './indexed-view';
 import type { CatalogServicePort, ObjectByteStorePort } from './ports';
 import { disclosedDatasetFieldPaths } from './read-disclosure';
-import { boundedText, fail } from './shared';
+import { boundedText, fail, LIMITS } from './shared';
 
 const viewsOf = (service: Pick<CatalogServicePort, 'offers'>) => service.offers?.()?.views ?? [];
 
-/** The combined views that start from this table and have an index to read. */
+/** The combined views that start from this table and have an index made from the files selected now. */
 export async function offeredViews(
-  service: Pick<CatalogServicePort, 'offers'>,
+  service: Pick<CatalogServicePort, 'snapshot' | 'offers'>,
   store: ObjectByteStorePort | undefined,
   snapshot: CatalogSnapshot,
   datasetId: string,
+  signal: AbortSignal,
+  fetchHead: typeof fetch = fetch,
 ): Promise<ViewOffer[]> {
   if (!store || !publishedList(snapshot)) return [];
   const alias = snapshot.catalog.datasets.find(({ id }) => id === datasetId)?.alias;
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(LIMITS.deadlineMs)]);
   const found = await Promise.all(
-    viewsOf(service).map(async ({ id, words, columns, link, sources }) => {
+    viewsOf(service).map(async (view) => {
+      const { id, words, columns, link, sources } = view;
       const from = sources.find(
         ({ catalog, directory }) => catalog === snapshot.id && directory.dataset === alias,
       )?.directory.name;
       if (!from) return [];
       try {
-        const { size } = await store.head(`ddk-indexes/${id}/current.json`);
-        return size ? [{ id, words, columns, ...(link ? { link } : {}), from }] : [];
+        const { index } = await openIndex(store, id, view.recipe, bounded);
+        await checkView(view, service, index, bounded, fetchHead);
+        return [{ id, words, columns, ...(link ? { link } : {}), from }];
       } catch {
-        // An optional index must not block ordinary relationship discovery.
+        // An index that is missing, or made from older files, must not block ordinary relationship discovery.
         return [];
       }
     }),

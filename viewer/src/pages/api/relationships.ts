@@ -19,7 +19,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     const releaseId = url.searchParams.get('releaseId') ?? undefined;
     const [result, views] = await Promise.all([
       discoverRecordLinks(catalogService, snapshot, datasetId, releaseId, request.signal),
-      offeredViews(catalogService, objectStore, snapshot, datasetId),
+      offeredViews(catalogService, objectStore, snapshot, datasetId, request.signal),
     ]);
     return json(resultBudget(views.length ? { ...result, views } : result));
   });

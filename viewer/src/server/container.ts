@@ -162,10 +162,20 @@ export function createPlatformContainer(
       typeof env.DDK_FEDERATION_URL === 'string' ? env.DDK_FEDERATION_URL.trim() : undefined,
     );
 
+  // Without storage of its own, the site reads prepared indexes from the host that publishes its list of catalogs.
+  const listUrl = typeof env.DDK_FEDERATION_URL === 'string' ? env.DDK_FEDERATION_URL.trim() : '';
+  const indexStore =
+    options.objectStore || env.DDK_R2_BUCKET || env.DDK_R2_PUBLIC_URL || !listUrl
+      ? objectStore
+      : new CloudflareR2ObjectStore({
+          publicBaseUrl: new URL(listUrl).origin,
+          fetchImpl: options.fetchImpl,
+        });
+
   return {
     provider: 'cloudflare',
     searchHostProvider: searchHost.provider,
-    objectStore,
+    objectStore: indexStore,
     searchHost,
     catalogService,
     searchEngine,
