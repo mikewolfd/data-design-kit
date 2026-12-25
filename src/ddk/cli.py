@@ -229,7 +229,7 @@ def _parser():
     indexed = commands.add_parser("indexed-read", help="Build or reuse a range index from public Parquet sources")
     indexed.add_argument("profile")
     selector = indexed.add_mutually_exclusive_group(required=True)
-    selector.add_argument("--view", choices=("fcc-filings",))
+    selector.add_argument("--view", metavar="ID", help="One of the profile's combinedViews")
     selector.add_argument("--relationship", metavar="ID", help="Join a declared pair of public tables")
     selector.add_argument("--all", action="store_true", help="Prepare this profile's relationships in order, stopping at the first one refused")
     indexed.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
@@ -822,10 +822,10 @@ def _indexed_read(args):
     profile, peers = read_json(args.profile).value, _peer_catalogs(args)
     page = dict(offset=args.offset, limit=args.limit, version=args.version)
     if args.view:
-        from . import fcc_filings
+        from .combined_view import combined_view
         if args.key == "":
-            raise UsageError("Expected a nonempty proceeding name")
-        doc, rebuilt = prepare_index(profile, peers, fcc_filings, args.output, max_bytes=args.max_file_bytes)
+            raise UsageError("Expected a nonempty key")
+        doc, rebuilt = prepare_index(profile, peers, combined_view(profile, args.view), args.output, max_bytes=args.max_file_bytes)
         result = {"version": doc["version"], "rebuilt": rebuilt, "indexedRows": doc["index"]["rows"]}
         if query:
             result.update(read_index(args.output, doc, args.key, **page))

@@ -3,7 +3,8 @@ import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
 import type { CatalogSnapshot } from '../../src/domain/types';
-import { offersFilings, readFilings } from '../../src/server/fcc-filings';
+import { readOffers } from '../../src/lib/offers';
+import { offeredViews, readCombinedView } from '../../src/server/combined-view';
 import { openIndex, type IndexedSource } from '../../src/server/indexed-view';
 import type { ObjectByteStorePort } from '../../src/server/ports';
 import { prepareRowAction, readRowAction } from '../../src/server/row-action-read';
@@ -131,6 +132,7 @@ with tempfile.TemporaryDirectory() as tmp:
   ).split('\n');
   const { store, file, manifest } = rangeStore(data);
   const service = {
+    offers: () => readOffers(profile),
     async snapshot(id: string) {
       return snapshots[id];
     },
@@ -138,22 +140,32 @@ with tempfile.TemporaryDirectory() as tmp:
   const params = new URLSearchParams({
     catalogId: 'spicygov',
     catalogSha256: digest,
-    proceeding: '00-1',
+    view: 'fcc-filings',
+    key: '00-1',
     versionId: 'fcc-proceedings-v',
     representationId: 'fcc-proceedings-file',
   });
   const read = (etag = '"live"', status = 200) =>
-    readFilings(service, store, params, signal, async (_, init) => {
+    readCombinedView(service, store, params, signal, async (_, init) => {
       assert.equal(init?.method, 'HEAD');
       return new Response(null, { status, headers: { etag, 'content-length': '42' } });
     });
-  return { read, params, store, file, manifest, snapshots };
+  return { read, params, service, store, file, manifest, snapshots };
 }
 
-test('FCC pages stop at the next proceeding and refuse stale, withheld and damaged inputs', async () => {
-  const { read, params, store, file, manifest, snapshots } = fixture();
-  assert.equal(await offersFilings(store, snapshots.spicygov, 'fcc-proceedings'), true);
-  assert.equal(await offersFilings(store, snapshots.spicygov, 'fcc-filings'), false);
+test('pages of a combined view stop at the next group and refuse stale, withheld and damaged inputs', async () => {
+  const { read, params, service, store, file, manifest, snapshots } = fixture();
+  const offered = (id: string, from = service) => offeredViews(from, store, snapshots.spicygov, id);
+  const [view] = await offered('fcc-proceedings');
+  assert.deepEqual([view.id, view.from, view.words.records], ['fcc-filings', 'name', 'filings']);
+  assert.deepEqual(await offered('fcc-filings'), []);
+  assert.deepEqual(
+    await offered('fcc-proceedings', { ...service, offers: () => readOffers({}) }),
+    [],
+  );
+  params.set('view', 'other');
+  await assert.rejects(read(), { code: 'invalid_request' });
+  params.set('view', 'fcc-filings');
   const first = await read();
   assert.equal(first.total, 11);
   assert.equal(first.nextOffset, 10);
@@ -170,9 +182,9 @@ test('FCC pages stop at the next proceeding and refuse stale, withheld and damag
   await assert.rejects(read('"replaced"'), /files changed/);
   await assert.rejects(read('"live"', 503), { code: 'index_unavailable', status: 503 });
   params.set('offset', '0');
-  params.set('proceeding', 'absent');
+  params.set('key', 'absent');
   assert.equal((await read()).total, 0);
-  params.set('proceeding', '00-1');
+  params.set('key', '00-1');
   file[8] ^= 1;
   await assert.rejects(read(), /could not be read|verified/);
   const assembly = snapshots.spicygov.catalog.extensions![ASSEMBLY] as any;

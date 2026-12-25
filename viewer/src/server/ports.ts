@@ -1,4 +1,5 @@
 import type { CatalogAudience, CatalogSnapshot, PublishedList } from '../domain/types';
+import type { Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
 import type { FederationOntologyLoader } from './selected-federation';
 
@@ -166,6 +167,8 @@ export interface CatalogServicePort {
   isFederated?(): boolean;
   /** The tables the published list shows first. */
   picks?(): Picks | undefined;
+  /** The combined views and feeds of the published list. */
+  offers?(): Offers | undefined;
   list(
     signal?: AbortSignal,
   ): Promise<{ catalogs: any[]; unavailable: any[]; federation?: PublishedList }>;

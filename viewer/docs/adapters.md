@@ -34,7 +34,8 @@ The generic startup-pinned `DocSpecCatalogOwner` (`src/server/docspec-owner.ts` 
 | --- | --- |
 | `GET /api/catalogs` | Configured catalog choices and scoped unavailable-source diagnostics |
 | `GET /api/catalogs/:id` | One exact admitted snapshot with definitions, report, lock and explicit reader capabilities |
-| `GET /api/catalogs/spicyregs/reference?datasetId=urn:ddk:dataset:agency-stats` | Up to ten disclosed records from a reviewed live Civic Tech DC table in the selected public release |
+| `GET /api/catalogs/:id/reference?datasetId=…` | Up to ten disclosed records from a reviewed live table, for the one site a [feed](#reference-tables-for-another-site) names |
+| `GET /api/combined-view?view=…&key=…` | One page of the records two catalogs list for one group, from an index prepared ahead. See [combined views](../../docs/federation.md#list-records-of-two-catalogs-together) |
 | `GET /api/names` | For one dataset, each stated link from a column to another table's key: the exact table to read, the columns that name its rows, and whether it is small enough to look names up. It returns no names itself |
 | `POST /api/read` | Bounded page for exact catalog/dataset/version/representation and optional release/filter/cursor |
 | `POST /api/query` | Explicit recipe, exact execution inputs, parameter values and optional complete release |
@@ -48,11 +49,14 @@ POST input/output types are exported from `src/domain/types.ts`. Numeric paramet
 
 Selection records are not sorted by time to choose “latest.” Only one applicable authority/purpose selection and one dataset version permit an automatic default. Explicit historical versions retain their original release context. Same-release relationships and queries resolve complete exact membership before use. Disjoint selections under one selector are valid; competing selections for the same dataset are ambiguous.
 
-## SpicyGov reference tables
+## Reference tables for another site
 
-The Cloudflare viewer serves the [reviewed SpicyRegs files](../deployments/spicygov.ts)
-to `https://spicygov.ai` through a credential-free GET. Send only the exact
-`datasetId` on the first request. Successful pages include `catalogId`,
+A published federation can let one other site read chosen live tables of a
+catalog from the browser. Its [`feeds`](../../docs/federation.md#let-another-site-read-a-table)
+name the catalog, the site and each reviewed file. The Cloudflare viewer
+serves them at `/api/catalogs/:id/reference` through a credential-free GET,
+and answers no other origin. Send only the exact `datasetId`, such as
+`urn:ddk:dataset:agency-stats`, on the first request. Successful pages include `catalogId`,
 `catalogSha256` and `fileVersion` alongside the usual `ReadResult`. Display rows only when
 `status` is `ok`. Keep `refused` and `unknown` distinct from an empty result.
 

@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { CatalogSnapshot } from '../../src/domain/types';
-import { GET as referenceGet } from '../../src/pages/api/catalogs/spicyregs/reference';
+import { GET as referenceGet } from '../../src/pages/api/catalogs/[id]/reference';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { discoverRecordLinks } from '../../src/server/record-links';
 import {
@@ -18,6 +18,9 @@ import {
   parseCloudflareRegistrations,
   sha256HexWeb,
 } from '../../src/server/cloudflare-platform';
+import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
+import { readOffers } from '../../src/lib/offers';
+import { list, pin } from './published-list';
 import { createPlatformContainer, resolveRequestContainer, setTestPlatformContainer } from '../../src/server/container';
 import {
   clearParquetFooterCache,
@@ -558,19 +561,31 @@ const referenceQuery = 'datasetId=urn%3Addk%3Adataset%3Aagency-stats';
 async function referenceRequest(query: string, origin = referenceOrigin, signal?: AbortSignal) {
   const url = new URL('https://ddk.example/api/catalogs/spicyregs/reference?' + query);
   const request = new Request(url, { headers: origin ? { origin } : {}, signal });
-  const response = await referenceGet({ url, request } as Parameters<typeof referenceGet>[0]);
+  const response = await referenceGet({ params: { id: 'spicyregs' }, url, request } as unknown as Parameters<typeof referenceGet>[0]);
   assert.equal(response.headers.get('vary'), 'Origin');
   assert.equal(response.headers.get('access-control-allow-origin'), origin === referenceOrigin ? origin : null);
   assert.equal(response.headers.get('access-control-allow-credentials'), null);
   return { status: response.status, body: await response.json() };
 }
 
-test('SpicyRegs reference rejects other origins, extra inputs and incomplete page pins before reading', async () => {
+test('a reference feed rejects other origins, extra inputs and incomplete page pins before reading', async (t) => {
+  const container = createPlatformContainer({
+    registrations: [{ id: 'spicyregs', prefix: 'test/catalog', lockSha256: 'a'.repeat(64) }],
+    objectStore: {
+      head: async () => assert.fail('Unexpected object lookup'),
+      getBytes: async () => assert.fail('Unexpected read'),
+    },
+  });
+  setTestPlatformContainer(container);
+  t.after(() => setTestPlatformContainer(undefined));
+  const closed = await referenceRequest(referenceQuery, '');
+  assert.equal(closed.status, 404, 'a list without feeds opens none');
+  container.catalogService.offers = () => readOffers(profile);
   const pins = '&catalogSha256=' + 'a'.repeat(64) + '&fileVersion=' + 'b'.repeat(64);
   for (const origin of ['https://spicygov.ai.example', 'http://spicygov.ai', 'null'])
     assert.equal((await referenceRequest(referenceQuery, origin)).status, 403);
   for (const query of [
-    '', 'datasetId=agency-stats', 'datasetId=urn:ddk:dataset:comments',
+    '',
     referenceQuery + '&' + referenceQuery, referenceQuery + '&limit=1',
     referenceQuery + '&url=https://other.example', referenceQuery + '&catalogId=spicygov',
     referenceQuery + '&cursor=abc', referenceQuery + '&catalogSha256=' + 'a'.repeat(64),
@@ -583,7 +598,7 @@ test('SpicyRegs reference rejects other origins, extra inputs and incomplete pag
   ]) assert.equal((await referenceRequest(query)).status, 400, query);
 });
 
-test('SpicyRegs reference reads only the reviewed public file in the selected release and pins each page', async (t) => {
+test('a reference feed reads only the reviewed public file in the selected release and pins each page', async (t) => {
   const datasetId = 'urn:ddk:dataset:agency-stats';
   const location = 'https://data.spicy-regs.dev/agency_stats.parquet';
   const fixture = await buildPointerBundleFixtures('test', 'SpicyRegs', 'reference', 0, (catalog) => {
@@ -610,6 +625,21 @@ test('SpicyRegs reference reads only the reviewed public file in the selected re
       getBytes: async (key) => fixture.files.get(key)!,
     },
   });
+  const published = await container.catalogService.snapshot('spicyregs');
+  const [stats, signals] = published.catalog.datasets;
+  container.catalogService.offers = () => readOffers({
+    feeds: [{
+      catalog: 'spicyregs', origin: referenceOrigin,
+      tables: [
+        { dataset: stats!.alias, location },
+        { dataset: signals!.alias, location: 'https://data.spicy-regs.dev/discovery_signals.parquet' },
+      ],
+    }],
+  });
+  published.federation = {
+    digest: 'a'.repeat(64), list, links: [],
+    pin: { ...pin('spicyregs'), lockSha256: published.identity.lockSha256 },
+  };
   setTestPlatformContainer(container);
   t.after(() => setTestPlatformContainer(undefined));
   const bytes = buildWideParquetFixture(2, 12);
@@ -632,6 +662,8 @@ test('SpicyRegs reference reads only the reviewed public file in the selected re
       },
     });
   });
+  for (const other of ['datasetId=agency-stats', 'datasetId=urn:ddk:dataset:comments'])
+    assert.equal((await referenceRequest(other)).status, 400, other);
   const { body: first } = await referenceRequest(referenceQuery);
   assert.equal(first.status, 'ok');
   assert.equal(first.catalogId, 'spicyregs');
@@ -718,7 +750,7 @@ test('SpicyRegs reference reads only the reviewed public file in the selected re
   for (const [target, change] of [
     [snapshot, { mode: 'fixture' }], [snapshot, { audience: 'local' }],
     [snapshot.catalog, { audience: 'local' }], [snapshot.catalog, { id: 'urn:other' }],
-    [snapshot.catalog, { currentSelection: undefined }], [selected, { sourceMode: 'pinned' }],
+    [snapshot, { federation: undefined }], [snapshot.catalog, { currentSelection: undefined }], [selected, { sourceMode: 'pinned' }],
     [selected, { location: 'file:///private' }], [selected, { members: [{ path: 'private' }] }],
   ] as const) {
     const original = { ...target };
