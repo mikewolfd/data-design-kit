@@ -17,6 +17,8 @@ const someWord = 'WORD';
 /**
  * Lists every table of the catalogs at these addresses, with its files. A table's version ties it to its files,
  * and one made of several files keeps their addresses apart from its own.
+ *
+ * DuckDB 1.x reads AND, = and IS before ->>, so every ->> that is compared stands in brackets.
  */
 export const tablesSql = (addresses: string[]): string =>
   fenced(`CREATE OR REPLACE TEMP TABLE tables AS
@@ -31,10 +33,10 @@ SELECT d.id AS catalog, d->>'$.alias' AS alias, d->>'$.title' AS title,
   d->>'$.rowMeaning' AS one_row, d->>'$.layer' AS layer, d->>'$.origin' AS origin,
   d->>'$.contract.description.limitations' AS limitations,
   CASE WHEN len(r->>'$.members[*].path') > 0 THEN r->>'$.members[*].path'
-    WHEN r->>'$.location' IS NOT NULL THEN [r->>'$.location'] END AS files
+    WHEN (r->>'$.location') IS NOT NULL THEN [r->>'$.location'] END AS files
 FROM d
-LEFT JOIN v ON v.id = d.id AND v->>'$.dataset' = d->>'$.alias'
-LEFT JOIN r ON r.id = d.id AND r->>'$.version' = v->>'$.id';
+LEFT JOIN v ON v.id = d.id AND (v->>'$.dataset') = (d->>'$.alias')
+LEFT JOIN r ON r.id = d.id AND (r->>'$.version') = (v->>'$.id');
 
 SELECT catalog, alias, title, layer FROM tables
 WHERE concat_ws(' ', alias, title, one_row) ILIKE '%${someWord}%';`);
@@ -56,7 +58,7 @@ export function filesSql(files: string[], catalogAddress: string, representation
   return fenced(`SET VARIABLE files = (
   SELECT r->>'$.members[*].path'
   FROM (SELECT unnest(catalog->'$.representations[*]') AS r FROM read_json(${quoted(catalogAddress)}, columns = {catalog: 'JSON'}))
-  WHERE r->>'$.id' = ${quoted(representation)}
+  WHERE (r->>'$.id') = ${quoted(representation)}
 );
 ${count}getvariable('files'));`);
 }
