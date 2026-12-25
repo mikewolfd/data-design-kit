@@ -17,13 +17,13 @@ const names = [...new Set(everydayThings(shared).filter(({ datasets }) => datase
 ---
 {start && (
   <section class="wrap section">
-    <div class="head"><h2>{connecting.title}</h2><p class="quiet">{linked} of {count(all.length, 'dataset')} {linked === 1 ? 'connects' : 'connect'} to another</p></div>
+    <div class="head"><h2>{connecting.title}</h2><p class="quiet">{linked} of {count(all.length, 'dataset')} {linked === 1 ? 'connects' : 'connect'} to at least one other</p></div>
     <div class="connects-says">
       <p class="read">{connecting.says(names)}</p>
       <div><p class="read">{connecting.ai}</p><button type="button" class="link strong" data-explore-ai data-question={question} aria-label={`Explore with AI: what ${start.title} connects to`}>Explore with AI</button></div>
     </div>
     <p class="read" style="margin:24px 0">For example, here is what <a href={datasetHref(start.id)}>{start.title}</a> connects to.</p>
     <Map atlas={atlas} id={start.id} />
-    <p style="margin-top:12px;display:flex;flex-wrap:wrap;gap:0 24px"><a class="link strong" href={screenHref('connections', placeOf(start.id))}>See every connection to this table</a><a class="link strong" href="/connections">See how it all connects</a></p>
+    <p style="margin-top:12px;display:flex;flex-wrap:wrap;gap:0 24px"><a class="link strong" href={screenHref('connections', placeOf(start.id))}>See every connection to this table</a><a class="link strong" href="/connections">See how all the data connects</a></p>
   </section>
 )}

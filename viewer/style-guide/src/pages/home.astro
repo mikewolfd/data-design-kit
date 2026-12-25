@@ -31,7 +31,7 @@ const publishers = [...Object.entries(Object.groupBy(datasets, (item) => item.pu
     </div>
     <p class="read" style="margin:24px 0">For example, here is what <a href="dataset.html">Roll-call votes</a> connects to.</p>
     <Map id="spicy-regs/current-roll-call-votes" name="Roll-call votes" from={['Clerk of the House', 'U.S. Senate', 'Congress.gov']} />
-    <p style="margin-top:12px"><a class="link strong" href="connections.html">See how it all connects</a></p>
+    <p style="margin-top:12px"><a class="link strong" href="connections.html">See how all the data connects</a></p>
   </section>
   <section class="wrap section">
     <div class="head"><h2>Questions this data can answer</h2><p class="quiet">Pick one and fill in your own words</p></div>
@@ -42,11 +42,11 @@ const publishers = [...Object.entries(Object.groupBy(datasets, (item) => item.pu
     </ul>
   </section>
   <section class="wrap section">
-    <div class="head"><h2>Start from something you know</h2><p class="quiet">Datasets that mention each one</p></div>
+    <div class="head"><h2>Start from something you know</h2><p class="quiet">Choose one to see the datasets that mention it</p></div>
     <Things show={8} />
   </section>
   <section class="wrap section">
-    <div class="head"><h2>An example: one table, opened</h2><p class="quiet">The Senate’s newest votes</p></div>
+    <div class="head"><h2>An example of what’s in a table</h2><p class="quiet">The Senate’s newest votes</p></div>
     <div class="picture"><VoteFront client:load votes={votes} tall="clamp(220px,23vw,330px)" /></div>
   </section>
   <section class="wrap section last">

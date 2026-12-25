@@ -9,7 +9,7 @@ export const opening = {
   title: 'Open any table and see how it connects',
   says: 'Every table in the warehouse in one place. See what a row means, filter the rows, ask a question and follow it to related tables, by yourself or with your own AI assistant.',
   headline: 'Open any table and see how it connects',
-  lead: 'Search for a table, or let your own AI assistant look for you.',
+  lead: 'Search for a table, or have your own AI assistant find one.',
   example: 'Table, subject or column',
 };
 const either = new Intl.ListFormat('en-GB', { type: 'disjunction' });
@@ -17,7 +17,7 @@ const either = new Intl.ListFormat('en-GB', { type: 'disjunction' });
 export const connecting = {
   title: 'How the data connects',
   says: (names: string[]) =>
-    `Tables from different places often mention the same thing${names.length ? `, such as ${either.format(names.map((name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`))}` : ''}. Those shared things link them. Start at one table, follow a link to the next, and answer questions that no single table can.`,
+    `Different tables often mention the same thing${names.length ? `, such as ${either.format(names.map((name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`))}` : ''}. That is what links them. Start with one table, follow a link to the next, and answer questions that no single table can.`,
   ai: 'Your own AI assistant can use the same links. It can find the right tables, answer from their real rows and link you to the data behind each answer, so you can check it yourself.',
 };
 /** What the Explore with AI button does, in the words beside it. */

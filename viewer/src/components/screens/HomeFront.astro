@@ -66,7 +66,7 @@ const table = shown && screenHref('table', shown.view.place);
 ---
 {shown && (
   <section class="wrap section">
-    <div class="head"><h2>An example: one table, opened</h2><p class="quiet"><a href={datasetHref(shown.id)}>{shown.view.title}</a>, from {shown.view.publisher}{shown.view.rows && `, ${count(Number(shown.view.rows.replaceAll(',', '')), 'row')}`}</p></div>
+    <div class="head"><h2>An example of what’s in a table</h2><p class="quiet"><a href={datasetHref(shown.id)}>{shown.view.title}</a>, from {shown.view.publisher}{shown.view.rows && `, ${count(Number(shown.view.rows.replaceAll(',', '')), 'row')}`}</p></div>
     <div class="picture home-picture">
       <RowsFront client:load read={shown.read} known={shown.known} structured={shown.view.structured} sortable={shown.view.sortable} front={shown.front} tableHref={table!} from={shown.told ? { told: shown.told } : {}} tall="clamp(220px,23vw,330px)" />
       {shown.view.example && <p class="note" style="margin-top:8px">{shown.view.example}</p>}
