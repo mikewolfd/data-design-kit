@@ -293,7 +293,11 @@ a proceeding, while the index matches both catalogs and the live source files.
 An older index is not offered until it is built again. Each page repeats that
 check, then reads only the required parts of the index. Each record opens at the view's `link`, here the FCC website.
 
-Publication is a separate release step. In the viewer's object store, place
+The viewer reads the index from its own storage (`DDK_R2_BUCKET` or
+`DDK_R2_PUBLIC_URL`). A viewer without either reads it from the host in
+`DDK_FEDERATION_URL`.
+
+Publication is a separate release step. In that storage, place
 the generated `<sha256>.parquet` under `ddk-indexes/<view>/`, verify
 its SHA-256, then select the matching `current.json` in that directory.
 Keep earlier files available for in-flight reads. If a live file changes,

@@ -9,7 +9,7 @@ import test from 'node:test';
 import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
 import { publishedList } from '../../src/lib/catalog-pin';
 import { GET as catalogsGet } from '../../src/pages/api/catalogs';
-import { setTestPlatformContainer } from '../../src/server/container';
+import { createPlatformContainer, setTestPlatformContainer } from '../../src/server/container';
 
 type Spec = { id: string; current: string; title?: string };
 type Settings = ConstructorParameters<typeof CloudflareEdgeCatalogService>[1];
@@ -316,4 +316,24 @@ test('the address of the list is checked when the site starts', () => {
     assert.throws(() => start(address), { code: 'invalid_config' });
   assert.equal(start('https://a.example/current.json').isFederated(), true);
   assert.equal(start('').isFederated(), false);
+});
+
+test('prepared indexes come from the host of the list, unless the site has storage of its own', async () => {
+  const asked = async (env: Record<string, string>) => {
+    const urls: string[] = [];
+    const { objectStore } = createPlatformContainer({
+      env: { DDK_FEDERATION_URL: 'https://data.example/lists/current.json', ...env },
+      registrations: [],
+      fetchImpl: async (url) => {
+        urls.push(String(url));
+        return new Response('{}');
+      },
+    });
+    await objectStore!.getBytes('ddk-indexes/filings/current.json');
+    return urls;
+  };
+  assert.deepEqual(await asked({}), ['https://data.example/ddk-indexes/filings/current.json']);
+  assert.deepEqual(await asked({ DDK_R2_PUBLIC_URL: 'https://own.example' }), [
+    'https://own.example/ddk-indexes/filings/current.json',
+  ]);
 });
