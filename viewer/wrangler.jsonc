@@ -21,6 +21,9 @@
   // Let AI assistants run SQL, once query-server/ is deployed (docs/adapters.md says what it costs):
   // "services": [{ "binding": "QUERY_SERVER", "service": "ddk-query-server" }]
   //
+  // Search inside rows, when search-server/ runs on this account (docs/adapters.md says what it costs):
+  // "services": [{ "binding": "ROW_SEARCH", "service": "ddk-row-search" }]
+  //
   // Find tables by meaning when no table has the words (docs/adapters.md says what it costs):
   // "ai": { "binding": "AI" }
   //

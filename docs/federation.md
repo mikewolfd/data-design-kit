@@ -223,6 +223,22 @@ A profile can let one other website read chosen tables from its visitors' browse
 
 Building from the profile stops when a table is not a public live file at its `location`. A routine refresh leaves the feed out and names it under `leftOut` in `checks.json`.
 
+## Let readers search inside rows
+
+An entry of `rowSearch` lets a viewer look for words inside the rows of one catalog. It costs storage and a small server, so [the viewer guide](../viewer/docs/adapters.md#search-inside-a-catalogs-rows) says what to run and what it costs. Without an entry nothing changes.
+
+```json
+"rowSearch": [{
+  "catalog": "library",
+  "url": "https://ddk-row-search.example.workers.dev/library",
+  "tables": [{"dataset": "books", "title": "name", "text": ["author", "subject"], "date": "published", "link": "page_url"}]
+}]
+```
+
+`title` is the column a hit is called by, and `text` lists other columns to search. `date` and `link` are optional and only shown. Every column must be public, and at most 12 tables can be named.
+
+A build or refresh treats a row search with a missing table or column the way it treats a pick. A DDK version older than this feature drops `rowSearch` when it refreshes a federation.
+
 ## List records of two catalogs together
 
 Two catalogs can hold the same records and name the groups they belong to in different ways. An entry of `combinedViews` lists those records once per group, newest first:

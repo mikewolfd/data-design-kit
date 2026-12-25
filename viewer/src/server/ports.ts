@@ -52,6 +52,8 @@ export interface CloudflareWorkerEnv {
   SERENEDB?: CloudflareServiceFetcherLike;
   /** The small server that runs SQL for assistants (query-server/). Without it, this site refuses SQL. */
   QUERY_SERVER?: CloudflareServiceFetcherLike;
+  /** The Worker that searches catalogs' rows (search-server/), where it has no public address or shares this site's account. */
+  ROW_SEARCH?: CloudflareServiceFetcherLike;
   /** Finds tables by meaning when no table has the words. Without it or DDK_MEANING_URL, this site only looks for words. */
   AI?: CloudflareAiLike;
   DDK_MEANING_URL?: string;
@@ -167,8 +169,10 @@ export interface CatalogServicePort {
   isFederated?(): boolean;
   /** The tables the published list shows first. */
   picks?(): Picks | undefined;
-  /** The combined views and feeds of the published list. */
+  /** The combined views, feeds and row searches of the published list. */
   offers?(): Offers | undefined;
+  /** Whether any catalog has a row search of its own. */
+  hasRowSearch?(): boolean;
   list(
     signal?: AbortSignal,
   ): Promise<{ catalogs: any[]; unavailable: any[]; federation?: PublishedList }>;
@@ -200,6 +204,8 @@ export interface ViewerPlatformContainer {
   readonly searchHost: SearchHostPort;
   readonly catalogService: CatalogServicePort;
   readonly searchEngine: SearchEnginePort;
+  /** Takes the place of `searchEngine` when a catalog has a row search of its own. */
+  readonly rowSearch?: SearchEnginePort;
   /** Absent when the site was given no model. */
   readonly meaning?: MeaningPort;
 }

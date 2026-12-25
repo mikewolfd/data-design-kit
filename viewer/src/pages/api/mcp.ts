@@ -770,7 +770,7 @@ export const MCP_SEARCH_TOOLS = [
   {
     name: 'catalog_search',
     description:
-      'Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators. pageForPeople on a hit shows that row to a person: link to it in your answer. Make one request per question. Pass the named collection IDs together when the question specifies sources. Leave collections unset for broad or ambiguous questions. Return separate lists only when requested. The first page defaults to five hits.',
+      'Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators. pageForPeople on a hit shows that row to a person: link to it in your answer. Make one request per question. Pass the named collection IDs together when the question specifies sources. Leave collections unset for broad or ambiguous questions. Return separate lists only when requested. The first page defaults to five hits. Some catalogs have a row search of their own, which takes only the words, a dataset and a page, and says so when it is given more.',
     inputSchema: {
       type: 'object' as const,
       properties: {

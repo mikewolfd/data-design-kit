@@ -2,6 +2,18 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 24, 2026 search inside a catalog's rows
+
+A `rowSearch` entry in the federation profile lets the viewer search a catalog's rows through `viewer/search-server/`, a Cloudflare Worker that uses a search engine the operator supplies. Python 3.13 and Node 22 on macOS, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_row_search.py`, `viewer/tests/unit/row-search.test.ts` and additions to the federation and offers tests, with made-up rows and a stand-in for the engine | Passed. `astro check` found 0 errors, with no engine in place |
+| `ddk row-search-index`, the Worker and the viewer together, started locally with a real engine on 4 public tables of a live catalog | Names and keys were found, and `/api/search` returned a bill by its number |
+| All Python and viewer unit tests | The failures left need a DocSpec program or fail the same way without this change |
+| A Worker with a public address, and a list with `rowSearch` on the live site | `not_run` |
+| `npm run test:browser` | `not_run` |
+
 ## December 25, 2026 combined views and feeds from the published list
 
 The FCC filings list and the tables spicygov.ai reads moved from code to `combinedViews` and `feeds` in the federation profile. Python and Node on Linux, without a DocSpec program.

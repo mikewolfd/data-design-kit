@@ -14,6 +14,7 @@ import type {
   ViewerPlatformContainer,
 } from './ports';
 import { createMeaningFromEnv } from './meaning';
+import { RowSearch } from './row-search';
 import { getCloudflareWorkerEnv, loadNodeCatalogService } from './runtime-target';
 import { SereneDbSearchClient } from './serenedb-search';
 
@@ -179,6 +180,7 @@ export function createPlatformContainer(
     searchHost,
     catalogService,
     searchEngine,
+    rowSearch: new RowSearch(searchEngine, env.ROW_SEARCH, options.fetchImpl),
     ...(meaning ? { meaning } : {}),
   };
 }
@@ -198,6 +200,7 @@ function cloudflareCacheKey(env: CloudflareWorkerEnv): string {
     typeof env.DDK_SERENEDB_URL === 'string' ? env.DDK_SERENEDB_URL : (typeof env.SERENEDB_URL === 'string' ? env.SERENEDB_URL : ''),
     typeof env.DDK_VIEWER_AUDIENCE === 'string' ? env.DDK_VIEWER_AUDIENCE : '',
     env.QUERY_SERVER ? 'query-server' : '',
+    env.ROW_SEARCH ? 'row-search' : '',
     env.AI ? 'ai' : (env.DDK_MEANING_URL ?? ''),
     typeof env.DO_DROPLET_ID === 'string' ? env.DO_DROPLET_ID : '',
     typeof env.DO_DROPLET_TAG === 'string' ? env.DO_DROPLET_TAG : '',
@@ -221,7 +224,12 @@ async function forRequest(container: ViewerPlatformContainer) {
   const service = container.catalogService;
   if (!(service instanceof CloudflareEdgeCatalogService)) return container;
   const catalogService = await service.forRequest();
-  return catalogService === service ? container : { ...container, catalogService };
+  /* Only a catalog with a row search of its own changes how the site searches. */
+  const searchEngine =
+    (catalogService.hasRowSearch() && container.rowSearch) || container.searchEngine;
+  return catalogService === service && searchEngine === container.searchEngine
+    ? container
+    : { ...container, catalogService, searchEngine };
 }
 
 /**

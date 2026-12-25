@@ -15,7 +15,7 @@ from .catalog_graph import child_iri
 from .catalog_query import defined_column_kind, disclosed_dataset_columns
 from .documents import CodedError, json_dumps
 from .federation_derive import derive_cross_catalog_joins
-from .federation_offers import resolve_feeds, resolve_views
+from .federation_offers import resolve_feeds, resolve_row_search, resolve_views
 from .federation_ontology import build_ontology_slices
 from .federation_picks import resolve_picks
 from .publication import _validate_external_http_url
@@ -454,6 +454,7 @@ _POLICY_FIELDS = (
     "picks",
     "combinedViews",
     "feeds",
+    "rowSearch",
 )
 
 _FEDERATION_ASSET_REL_RE = re.compile(
@@ -533,7 +534,7 @@ def build_federation(
 ) -> dict[str, Any]:
     """Return the exact relative keys and bytes to stage. No data reads or network access.
 
-    A pick, combined view or feed whose table is gone stops the build, unless `drop_missing_offers` leaves it out.
+    A pick, combined view, feed or row search whose table is gone stops the build, unless `drop_missing_offers` leaves it out.
     """
     try:
         return _build(
@@ -624,7 +625,8 @@ def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_de
         federation["derivation"] = {"candidateSha256": cand_sha}
     else:
         _require(derivation_candidate_sha256 is None, "derivation_candidate_sha256 requires deriveJoins=True")
-    offers = (("picks", resolve_picks), ("combinedViews", resolve_views), ("feeds", resolve_feeds))
+    offers = (("picks", resolve_picks), ("combinedViews", resolve_views), ("feeds", resolve_feeds),
+              ("rowSearch", resolve_row_search))
     for field, resolve in offers:
         if field in profile:
             federation[field], missing = resolve(profile[field], index)

@@ -35,3 +35,19 @@ test('an offer that can’t be trusted is left out, and the rest stay', () => {
   const read = readOffers({ combinedViews: views, feeds });
   assert.deepEqual([read.views.length, read.feeds.length], [1, 1]);
 });
+
+test('a row search is asked only at an https address with a path, or on this computer', () => {
+  const at = (url: unknown) =>
+    readOffers({ rowSearch: [{ catalog: 'a', url, tables: [] }] }).rowSearch;
+  for (const url of ['https://rows.example/a', 'http://localhost:8787/a'])
+    assert.deepEqual(at(url), [{ catalog: 'a', url }]);
+  for (const url of [
+    undefined,
+    'https://rows.example',
+    'http://rows.example/a',
+    'http://localhost.rows.example/a',
+    'https://user@rows.example/a',
+    'https://rows.example/a?b=c',
+  ])
+    assert.deepEqual(at(url), []);
+});
