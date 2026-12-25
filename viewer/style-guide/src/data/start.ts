@@ -66,7 +66,7 @@ export const tries: [question: string, needs: string][] = [
 export const withAi: [title: string, says: string][] = [
   [
     'Press “Explore with AI”',
-    'It is at the top of every page. It copies a long message, called a prompt, that tells an assistant where these tables are and how to read them. You don’t have to read it.',
+    'It is at the top of every page. It copies a long message, called a prompt, that tells an assistant where these tables are and how to read them. Some of it is code. That part is for the assistant, so you don’t have to read it.',
   ],
   [
     'Open your assistant and paste',
@@ -94,6 +94,10 @@ export const troubles: [problem: string, does: string][] = [
   [
     'It says it can’t open the site',
     'Some assistants need web search turned on first. If yours still can’t, try another one, or find the table here and read it yourself.',
+  ],
+  [
+    'It gives you a link and asks you to open it',
+    'It couldn’t open that page itself. Open the link, copy what the page says and paste it into the chat.',
   ],
   [
     'It answers without naming a table',
