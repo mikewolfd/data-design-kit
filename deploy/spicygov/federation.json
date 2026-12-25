@@ -1088,12 +1088,12 @@
       {
         "catalog": "spicygov",
         "dataset": "cms-part-d-drug-spending",
-        "holds": "What Medicare’s drug plans spent, by drug, maker and year"
+        "holds": "What Medicare’s drug plans spent on each drug, by maker"
       },
       {
         "catalog": "spicyregs",
-        "dataset": "rulemaking-lifecycles",
-        "holds": "The days between a proposed rule and the final one"
+        "dataset": "lobbying-filings",
+        "holds": "Who paid lobbyists, how much, and which parts of government they lobbied"
       },
       {
         "catalog": "eavs-clc",

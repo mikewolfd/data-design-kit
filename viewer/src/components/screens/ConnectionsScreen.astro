@@ -8,7 +8,7 @@ import type { DatasetPage } from '../../server/page';
 import { loadAtlas } from '../../server/screens';
 import DatasetBar from './DatasetBar.astro';
 import { Both } from '../../../style-guide/src/components/Both';
-import { sharedThings } from '../../lib/screens/compact';
+import { counted, sharedThings } from '../../lib/screens/compact';
 import LinkedThrough from './LinkedThrough.astro';
 import Things from './Things.astro';
 import { TrailFinder } from './TrailFinder';
@@ -23,6 +23,7 @@ const oneStep = [...near.values()].filter((steps) => steps === 1).length;
 const made = atlas.builtFrom.get(id)?.length ?? 0;
 const listed = atlas.groupInputs.get(id)?.length ?? 0;
 const tied = new Set(atlas.joins.flatMap((join) => [join.from, join.to]));
+const counts = [...atlas.entries.values()].filter(counted);
 const names = [...atlas.entries.values()].filter((entry) => tied.has(entry.id) || entry.id === id).map(({ id, title, publisher }) => ({ id, title, publisher })).sort((a, b) => a.title.localeCompare(b.title));
 /* Open the finder on a pair that has something to show: the farthest dataset this one can reach. */
 const plainly = (key: string) => { const entry = atlas.entries.get(key); return entry && !namedForComputers(entry) ? 0 : 1; };
@@ -32,7 +33,8 @@ const far = [...reach(atlas.joins, from)].filter(([, steps]) => steps <= 3).sort
 /* The few results shown first are the ones whose titles say what they hold. */
 const plainFirst = [...names].sort((a, b) => plainly(a.id) - plainly(b.id));
 const silent = atlas.silent.map(({ title }) => title);
-const total = atlas.entries.size;
+const total = counts.length;
+const linked = counts.filter((entry) => tied.has(entry.id)).length;
 /* The checklist opens on two things that some dataset carries together. On a dataset's own page they are things it carries, and one of them where no other dataset carries both. */
 const shared = sharedThings(atlas).filter((thing) => thing.datasets.length > 1);
 const own = here ? shared.filter((thing) => thing.datasets.includes(id)) : shared;
@@ -49,7 +51,7 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
     <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">{here ? (oneStep ? `${count(oneStep, 'dataset')} ${oneStep === 1 ? 'connects' : 'connect'} directly to this one` : made ? 'Built from other data here' : listed ? `Its group of datasets lists ${count(listed, 'source')}` : 'No stated links yet') : atlas.unlisted ? 'We couldn’t open the list of catalogs' : 'The same things turn up across the data'}</h1>
     <p class="lead" style="margin:16px 0 clamp(28px,4vw,56px);max-width:52ch">
       {atlas.unlisted ? <>The links between datasets can’t be shown just now. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></> : here ? (near.size > oneStep ? `${count(near.size - oneStep, 'more dataset')} ${near.size - oneStep === 1 ? 'connects' : 'connect'} through other datasets.` : oneStep ? 'No other datasets connect through these.' : made || listed ? 'No publisher has linked its rows to another dataset.' : 'No publisher here lists a link to this dataset. There may be links they haven’t listed.')
-        : tied.size ? `${tied.size} of ${count(total, 'dataset')} are linked to another by something they both mention. Open one to see which datasets include it.` : total ? `None of the ${count(total, 'dataset')} here has a stated link to another.` : 'No dataset could be read just now.'}
+        : linked ? `${linked} of ${count(total, 'dataset')} are linked to another by something they both mention. Open one to see which datasets include it.` : total ? `None of the ${count(total, 'dataset')} here has a stated link to another.` : 'No dataset could be read just now.'}
     </p>
     {here && (oneStep > 0 || made + listed > 0) && <Web atlas={atlas} id={id} />}
     {!here && atlas.joins.length > 0 && <Things atlas={atlas} show={12} />}

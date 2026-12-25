@@ -84,7 +84,6 @@
   "tests/unit/citj-serving.test.ts",
   "tests/unit/cloudflare-di-serenedb.test.ts",
   "tests/unit/cloudflare-pointer-bridge.test.ts",
-  "tests/unit/cloudflare-worker-smoke.test.ts",
   "tests/unit/core-sync-federation.test.ts",
   "tests/unit/cross-catalog-follow.test.ts",
   "tests/unit/docspec-owner.test.ts",

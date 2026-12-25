@@ -2055,3 +2055,15 @@ test('linking tables fold below the rest and are left out of the count, but turn
   await expect(link).toBeVisible();
   await expect(page.getByText('1 linking table')).toHaveCount(0);
 });
+
+test('a shared link shows its own title and a picture that opens', async ({ page, request }) => {
+  await page.goto(`/dataset?${observations}&utm_source=linkedin`);
+  const said = (name: string) =>
+    page.locator(`meta[property="og:${name}"]`).getAttribute('content');
+  expect(await said('title')).toBe(await page.title());
+  expect(await said('description')).toBeTruthy();
+  expect(await said('url')).toMatch(new RegExp(`/dataset\\?${observations}$`));
+  const picture = await request.get((await said('image'))!);
+  expect(picture.headers()['content-type']).toBe('image/png');
+  expect((await request.get('/apple-touch-icon.png')).ok()).toBe(true);
+});

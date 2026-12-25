@@ -597,3 +597,12 @@ test('a later page never goes on in another order, which would repeat and miss r
     isTooLarge,
   );
 });
+
+test('zeros that only pad a number are left out, and no other digit is', () => {
+  const said = (text: string) => shownText({ $number: text });
+  assert.equal(said('10454.600000000000'), '10454.60');
+  assert.equal(said('5.000000'), '5.00');
+  assert.equal(said('-0.001200'), '-0.0012');
+  for (const kept of ['36000.00', '0.10', '1.2345', '100', '0.100000000000000001'])
+    assert.equal(said(kept), kept);
+});

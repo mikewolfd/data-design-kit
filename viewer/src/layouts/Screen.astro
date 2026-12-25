@@ -6,10 +6,12 @@ import '../../style-guide/src/styles/additions.css';
 import '../styles/screens.css';
 import ExploreAi from '../../style-guide/src/components/ExploreAi.astro';
 import logo from '../../style-guide/src/assets/octopus.svg';
+import picture from '../assets/share.png';
 import MadeBy from '../../style-guide/src/components/MadeBy.astro';
 import ModePick from '../../style-guide/src/components/ModePick.astro';
 import { paletteCss } from '../../style-guide/src/data/palettes';
 import { sitePrompt, type Prompt } from '../lib/screens/assistant';
+import { sharedAddress } from '../lib/screens/links';
 import { tabTitle } from '../lib/screens/titles';
 import { hasLogo, paletteOf } from '../lib/theme';
 import { configuredViewerTheme } from '../server/theme';
@@ -29,6 +31,20 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
     <meta name="application-name" content={theme.brand.name} />
     <meta name="description" content={short} />
     {hidden && <meta name="robots" content="noindex" />}
+    {/* What LinkedIn, Slack and messages show beside a shared link. The picture carries the product's name, so a site with its own name goes without it. */}
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={theme.brand.name} />
+    <meta property="og:title" content={tabTitle(title, theme.brand.name)} />
+    <meta property="og:description" content={short} />
+    <meta property="og:url" content={sharedAddress(Astro.url)} />
+    {hasLogo(theme) && <>
+      <meta property="og:image" content={new URL(picture.src, Astro.url).href} />
+      <meta property="og:image:width" content={String(picture.width)} />
+      <meta property="og:image:height" content={String(picture.height)} />
+      <meta property="og:image:alt" content={`${theme.brand.name}, with its octopus logo`} />
+      <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    </>}
+    <meta name="twitter:card" content={hasLogo(theme) ? 'summary_large_image' : 'summary'} />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preload" href="/fonts/newsreader-display-latin.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/libre-franklin-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
