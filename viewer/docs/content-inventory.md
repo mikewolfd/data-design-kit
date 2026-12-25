@@ -37,11 +37,11 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Explore with AI | Keep |
 | …. New here? See how it works | Keep |
 
-### `src/components/screens/FrontLead.astro`
+### `src/components/screens/FrontPublishers.astro`
 
 | Text | Verdict |
 | --- | --- |
-| See one publisher’s tables | Keep |
+| Or see one publisher’s tables | Keep |
 
 ### `src/components/screens/HomeBody.astro`
 
@@ -75,7 +75,9 @@ Every line of text the public pages can show, taken from the source. Do not edit
 
 | Text | Verdict |
 | --- | --- |
-| One table from … | Keep |
+| An example: one table and what it connects to | Keep |
+| An example: one table, opened | Keep |
+| …, from … | Keep |
 | See every connection | Keep |
 | Browse the rows… | Keep |
 
@@ -1554,8 +1556,7 @@ Used by: every page.
 | TealWolf Consulting | Keep |
 | Open any table and see how it connects | Keep |
 | Every table in the warehouse in one place. See what a row means, filter the rows, ask a question and follow it to related tables, by yourself or with your own AI assistant. | Keep |
-| Every table in the warehouse is here. See what a row means, filter the rows, ask a question, and follow it into the tables it connects to. | Keep |
-| Every table from these publishers is here. Filter the rows, ask a question, and follow a table into the ones it connects to. | Keep |
+| Search for a table, or let your own AI assistant look for you. When two tables cover the same thing, such as a state, you can go straight from one to the other. | Keep |
 | Table, subject or column | Keep |
 | Copies a prompt so your own AI assistant can open these tables too | Keep |
 

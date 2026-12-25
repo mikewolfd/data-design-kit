@@ -3,7 +3,7 @@ import test from 'node:test';
 import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
 import { catalogText, startText } from '../../src/lib/screens/assistant';
 import type { CompactCatalog } from '../../src/lib/screens/compact';
-import { readWebsites, siteName } from '../../src/lib/websites';
+import { describedBy, readWebsites, siteName } from '../../src/lib/websites';
 
 const url = 'https://tides.example/';
 
@@ -22,6 +22,22 @@ test('a website that can’t be trusted is left out, and a bad logo only loses t
     tides: { url, title: 'Tides', description: 1, logo: 'data:image/svg+xml,x', other: 'x' },
   });
   assert.deepEqual(Object.fromEntries(read), { tides: { url, title: 'Tides' } });
+});
+
+test('a name in a description links to its own site, and only to a safe address', () => {
+  assert.deepEqual(
+    describedBy('By [Harbor Club](https://harbor.example/) and [x](javascript:y).'),
+    [
+      { text: 'By ' },
+      { text: 'Harbor Club', href: 'https://harbor.example/' },
+      { text: ' and ' },
+      { text: 'x' },
+      { text: '.' },
+    ],
+  );
+  assert.deepEqual(describedBy('When the sea [mostly] comes in.'), [
+    { text: 'When the sea [mostly] comes in.' },
+  ]);
 });
 
 test('a website goes by its short name', () => {

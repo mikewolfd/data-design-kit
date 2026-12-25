@@ -1,5 +1,5 @@
 ---
-/* One table, opened: what it connects to, then its real rows. When none is, the page opens on its questions, with no picture. */
+/* One table, opened: what it connects to, then its real rows. It is an example, so it comes after the ways to find a table. When none is worth showing, the page goes without. */
 import type { ReadRequest } from '../../domain/types';
 import { leadsHere, openers, type Atlas } from '../../lib/screens/compact';
 import { datasetHref, placeOf, screenHref } from '../../lib/screens/links';
@@ -68,7 +68,7 @@ const connects = shown && atlas.joins.some(({ from, to }) => from === shown.id |
 ---
 {shown && (
   <section class="wrap section">
-    <div class="head"><h2><a href={datasetHref(shown.id)}>{shown.view.title}</a></h2><p class="quiet">One table from {shown.view.publisher}{shown.view.rows && `, ${count(Number(shown.view.rows.replaceAll(',', '')), 'row')}`}</p></div>
+    <div class="head"><h2>{connects ? 'An example: one table and what it connects to' : 'An example: one table, opened'}</h2><p class="quiet"><a href={datasetHref(shown.id)}>{shown.view.title}</a>, from {shown.view.publisher}{shown.view.rows && `, ${count(Number(shown.view.rows.replaceAll(',', '')), 'row')}`}</p></div>
     {connects && <Map atlas={atlas} id={shown.id} />}
     <div class="picture home-picture">
       <RowsFront client:load read={shown.read} known={shown.known} structured={shown.view.structured} sortable={shown.view.sortable} front={shown.front} tableHref={table!} from={shown.told ? { told: shown.told } : {}} tall="clamp(220px,23vw,330px)" />

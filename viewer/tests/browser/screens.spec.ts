@@ -108,7 +108,7 @@ test('publisher tags take the typed words along, and filter the search in place'
   await page.goto('/');
   await page.getByRole('searchbox', { name: 'Find data' }).fill('watershed');
   await page
-    .getByRole('list', { name: 'See one publisher’s tables' })
+    .getByRole('list', { name: 'Or see one publisher’s tables' })
     .getByRole('link', { name: 'Public-service grants' })
     .click();
   await expect(page).toHaveURL(/\/find\?catalog=grants&q=watershed/);

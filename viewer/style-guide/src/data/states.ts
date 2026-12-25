@@ -73,9 +73,9 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         offers: 'Try again',
       },
       {
-        where: 'No dataset is fit to lead',
+        where: 'No table is fit to be the example',
         ending: 'cant',
-        says: 'The page opens on its questions, with no picture',
+        says: 'The page goes without an example',
         more: 'Never draw a list of codes just because its rows are easy to open.',
       },
       {

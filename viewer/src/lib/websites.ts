@@ -35,6 +35,21 @@ export function readWebsites(value: unknown): Map<string, Website> {
   );
 }
 
+const LINKED = /\[([^[\]]+)\]\(([^()\s]+)\)/g;
+
+/** A description in parts: plain words, and the names in it written as `[name](https://…)`. A bad address leaves the name as plain words. */
+export function describedBy(description: string): { text: string; href?: string }[] {
+  const parts: { text: string; href?: string }[] = [];
+  let at = 0;
+  for (const match of description.matchAll(LINKED)) {
+    if (match.index > at) parts.push({ text: description.slice(at, match.index) });
+    parts.push({ text: match[1]!, ...(address(match[2]) ? { href: match[2] } : {}) });
+    at = match.index + match[0].length;
+  }
+  if (at < description.length) parts.push({ text: description.slice(at) });
+  return parts;
+}
+
 /** The short name people know a site by, such as `example.org/project`. */
 export function siteName({ url }: Website): string {
   const { host, pathname } = new URL(url);

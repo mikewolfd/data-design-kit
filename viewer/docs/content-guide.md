@@ -184,11 +184,11 @@ The site is the **DDK Data Warehouse**, by TealWolf Consulting. Use the full nam
 
 The name, and leading with tables instead of how the site is built, were decided by the product's owner. The exact headline is a working choice.
 
-**First, say what the visitor can do:** open any table in the warehouse, make sense of it, and see which other tables it connects to, by yourself or with an AI assistant. The front page opens with this, then shows one real table doing it.
+**First, say what the visitor can do:** open any table in the warehouse, make sense of it, and see which other tables it connects to, by yourself or with an AI assistant. The front page opens with this, then gives the ways to find a table. One real table comes after them, labeled as an example. Say what "connects" means where it first appears: both tables cover the same thing, such as a state.
 
 DDK is the viewer for the tables. It isn't a search engine for government records, and other kinds of data can join. Don't name a subject in the headline. Examples can come from any table here, named as a table.
 
-**Don't open with how the site is built.** "Federated", "many publishers" and "the data stays where it is" answer a publisher's question, not a visitor's. Keep them for [Add your data](../src/pages/add-data.astro), where they are the reason to join. Do name the publishers under the first line, as tags that open their tables: "every table" needs a "whose".
+**Don't open with how the site is built.** "Federated", "many publishers" and "the data stays where it is" answer a publisher's question, not a visitor's. Keep them for [Add your data](../src/pages/add-data.astro), where they are the reason to join. Do name the publishers under the search box, as tags that open their tables: "every table" needs a "whose".
 
 **Then why to rely on it:** DDK shows what a public dataset covers, what it leaves out and where it came from.
 
