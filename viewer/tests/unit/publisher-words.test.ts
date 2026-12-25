@@ -32,6 +32,13 @@ test('a column carries its other names and its stated use', () => {
   assert.deepEqual([date.also, date.time], [['filing date'], true]);
   assert.equal(year.notAmount, true);
   assert.deepEqual(synonymsOf(undefined), []);
+  const synonyms = [
+    { synonym: 'Vote' },
+    { synonym: 'Old name', status: 'retired' },
+    { synonym: 'vote', status: 'deprecated' },
+    { synonym: ' Vote ' },
+  ];
+  assert.deepEqual(synonymsOf({ name: 'a', synonyms }), ['Vote']);
 });
 
 const rows = [1, 2, 3, 4].map((day) => ({
