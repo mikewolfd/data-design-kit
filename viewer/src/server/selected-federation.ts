@@ -1,6 +1,11 @@
-import { federation, registrations } from '../../deployments/spicygov';
 import { isObject, parseMetadata } from '../domain/exact';
-import type { FederationEndpoint, FederationLink, FederationPin, FieldPath } from '../domain/types';
+import type {
+  FederationEndpoint,
+  FederationLink,
+  FederationPin,
+  FieldPath,
+  PublishedList,
+} from '../domain/types';
 import { isLayerId } from '../lib/dataset-layer';
 import type {
   CrossStackConcept,
@@ -10,12 +15,13 @@ import type {
   ImportedCatalogLink,
   ViewerLinkEndpoint,
 } from '../lib/ontology';
-import type { CloudflareCatalogRegistrationConfig } from './cloudflare-platform';
 import type { ObjectByteStorePort } from './ports';
 import { fail, LIMITS, ONTOLOGY_LOAD_DEADLINE_MS, sha256HexWeb } from './shared';
 
 type Member = {
   pin: FederationPin;
+  title: string;
+  current: URL;
   prefix: string;
   catalogSha256: string;
   releaseId: string;
@@ -62,6 +68,8 @@ export type FederationOntologyLoader = {
 
 export type Selection = {
   digest: string;
+  /** The public list these catalogs came from. */
+  list: PublishedList;
   members: Map<string, Member>;
   links: FederationLink[];
   ontology?: FederationOntologyLoader;
@@ -70,7 +78,6 @@ export type Selection = {
 const digest = /^[a-f0-9]{64}$/;
 const shardIdRe = /^concepts-\d{3,}$/;
 const safeRegRe = /^[A-Za-z0-9._-]+$/;
-const base = new URL('.', federation.url);
 const MAX_INDEX_CONCEPTS = LIMITS.files * 16;
 const MAX_SLICE_OCCURRENCES = 65_536;
 export const MAX_SHARD_CACHE_BYTES = 4 * 1024 * 1024;
@@ -84,7 +91,27 @@ function requireValid(condition: unknown): asserts condition {
   if (!condition) fail('invalid_federation', 'The public federation failed verification.', 409);
 }
 
-function validateAssetRef(ref: any, folder: string, file: string): ValidatedAssetRef {
+/** The folder of a published list. Its address is a setting, so a mistake there is named as one. */
+export function federationBase(address: string): URL {
+  const url = URL.canParse(address) ? new URL(address) : undefined;
+  if (
+    !url ||
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    !url.pathname.endsWith('/current.json')
+  )
+    fail(
+      'invalid_config',
+      'DDK_FEDERATION_URL must be an HTTPS address of a current.json file.',
+      500,
+    );
+  return new URL('.', url);
+}
+
+function validateAssetRef(base: URL, ref: any, folder: string, file: string): ValidatedAssetRef {
   requireValid(
     isObject(ref) &&
       typeof ref.sha256 === 'string' &&
@@ -111,7 +138,10 @@ function parseFederationJsonBytes(bytes: Uint8Array): any {
   }
 }
 
-function validateViewerEndpoint(raw: any, members: ReadonlyMap<string, Member>): ViewerLinkEndpoint {
+function validateViewerEndpoint(
+  raw: any,
+  members: ReadonlyMap<string, Member>,
+): ViewerLinkEndpoint {
   requireValid(
     isObject(raw) &&
       nonEmptyString(raw.catalogId) &&
@@ -155,8 +185,10 @@ function validateOccurrence(raw: any): CrossStackConceptOccurrence {
       (raw.datasetId === undefined || nonEmptyString(raw.datasetId)) &&
       (raw.datasetTitle === undefined || typeof raw.datasetTitle === 'string') &&
       (raw.layer === undefined || (typeof raw.layer === 'string' && isLayerId(raw.layer))) &&
-      (raw.lockSha256 === undefined || (typeof raw.lockSha256 === 'string' && digest.test(raw.lockSha256))) &&
-      (raw.catalogSha256 === undefined || (typeof raw.catalogSha256 === 'string' && digest.test(raw.catalogSha256))),
+      (raw.lockSha256 === undefined ||
+        (typeof raw.lockSha256 === 'string' && digest.test(raw.lockSha256))) &&
+      (raw.catalogSha256 === undefined ||
+        (typeof raw.catalogSha256 === 'string' && digest.test(raw.catalogSha256))),
   );
   const path = validateFieldPath(raw.path);
   return {
@@ -210,6 +242,7 @@ function validateConceptFields(raw: any) {
 
 function createOntologyLoader(
   store: ObjectByteStorePort,
+  base: URL,
   federationDigest: string,
   indexRef: ValidatedAssetRef,
   members: ReadonlyMap<string, Member>,
@@ -259,7 +292,7 @@ function createOntologyLoader(
     requireValid(shardEntries.length <= LIMITS.files);
     for (const [shardId, rawRef] of shardEntries) {
       requireValid(shardIdRe.test(shardId));
-      const validated = validateAssetRef(rawRef, 'objects', `ontology-${shardId}.json`);
+      const validated = validateAssetRef(base, rawRef, 'objects', `ontology-${shardId}.json`);
       shardRefs.set(shardId, validated);
       shardsOut[shardId] = {
         url: validated.url,
@@ -328,7 +361,9 @@ function createOntologyLoader(
         requireValid(
           isObject(link) &&
             nonEmptyString(link.id) &&
-            (link.origin === undefined || link.origin === 'federation' || link.origin === 'derived'),
+            (link.origin === undefined ||
+              link.origin === 'federation' ||
+              link.origin === 'derived'),
         );
         if (link.origin === 'derived') {
           requireValid(typeof link.concept === 'string' && link.concept.trim().length > 0);
@@ -469,24 +504,56 @@ function createOntologyLoader(
   };
 }
 
-// Other deployments and individually pinned registrations remain independent.
-export function usesFederation(config: ReadonlyMap<string, CloudflareCatalogRegistrationConfig>) {
-  return Object.entries(registrations).every(([name, spec]) => {
-    const reg = config.get(name);
-    return (
-      reg &&
-      reg.audience !== 'local' &&
-      !reg.lockSha256 &&
-      (!reg.catalogId || spec.id === reg.catalogId) &&
-      reg.publicBaseUrl + '/' + reg.pointerKey === spec.current
-    );
-  });
+/** Where one listed catalog publishes. Only a location below its own pointer is accepted. */
+function listedMember(registration: string, m: unknown): Member {
+  requireValid(
+    safeRegRe.test(registration) &&
+      registration !== '.' &&
+      registration !== '..' &&
+      isObject(m) &&
+      nonEmptyString(m.id) &&
+      (m.title === undefined || nonEmptyString(m.title)) &&
+      typeof m.current === 'string' &&
+      URL.canParse(m.current),
+  );
+  const current = new URL(m.current);
+  requireValid(
+    current.protocol === 'https:' &&
+      !current.username &&
+      !current.password &&
+      current.href === m.current &&
+      m.current.endsWith('/current.json') &&
+      !current.search &&
+      !current.hash,
+  );
+  const root = new URL('releases/', current);
+  requireValid(
+    typeof m.lockSha256 === 'string' &&
+      digest.test(m.lockSha256) &&
+      typeof m.catalogSha256 === 'string' &&
+      digest.test(m.catalogSha256) &&
+      nonEmptyString(m.releaseId) &&
+      typeof m.url === 'string' &&
+      m.url.startsWith(root.href) &&
+      /^[0-9a-f]{64}\/catalog\/catalog\.ddk\.json$/.test(m.url.slice(root.href.length)) &&
+      m.lockUrl === new URL('catalog.lock.json', m.url).href,
+  );
+  return {
+    pin: { registration, id: m.id, lockSha256: m.lockSha256, audience: 'public' },
+    title: m.title ?? registration,
+    current,
+    prefix: new URL('.', m.url).pathname.slice(1, -1),
+    catalogSha256: m.catalogSha256,
+    releaseId: m.releaseId,
+  };
 }
 
 export async function selectFederation(
   store: ObjectByteStorePort,
+  address: string,
   previous?: Selection,
 ): Promise<Selection> {
+  const base = federationBase(address);
   const signal = AbortSignal.timeout(LIMITS.deadlineMs);
   const pointer = parseFederationJsonBytes(
     await store.getBytes(base.pathname.slice(1) + 'current.json', {
@@ -495,7 +562,7 @@ export async function selectFederation(
     }),
   );
   function key(ref: any, folder: string, file: string) {
-    return validateAssetRef(ref, folder, file).objectKey;
+    return validateAssetRef(base, ref, folder, file).objectKey;
   }
   async function verified(ref: any, path: string) {
     const bytes = await store.getBytes(path, { maxBytes: ref.size, signal });
@@ -513,38 +580,18 @@ export async function selectFederation(
   requireValid(
     manifest?.schema_version === 'ddk-federation-v1' &&
       manifest['@id'] === base.href &&
-      isObject(manifest.catalogs) &&
-      Object.keys(manifest.catalogs).length === Object.keys(registrations).length,
+      (manifest.title === undefined || nonEmptyString(manifest.title)) &&
+      isObject(manifest.catalogs),
   );
-  const members = new Map<string, Member>();
-  for (const [registration, spec] of Object.entries(registrations)) {
-    const m = manifest.catalogs[registration];
-    const root = new URL('releases/', spec.current);
-    requireValid(
-      m?.id === spec.id &&
-        m.current === spec.current &&
-        typeof m.lockSha256 === 'string' &&
-        digest.test(m.lockSha256) &&
-        typeof m.catalogSha256 === 'string' &&
-        digest.test(m.catalogSha256) &&
-        typeof m.releaseId === 'string' &&
-        !!m.releaseId &&
-        typeof m.url === 'string' &&
-        m.url.startsWith(root.href) &&
-        /^[0-9a-f]{64}\/catalog\/catalog\.ddk\.json$/.test(m.url.slice(root.href.length)) &&
-        m.lockUrl === new URL('catalog.lock.json', m.url).href,
-    );
-    members.set(registration, {
-      pin: { registration, id: spec.id, lockSha256: m.lockSha256, audience: 'public' },
-      prefix: new URL('.', m.url).pathname.slice(1, -1),
-      catalogSha256: m.catalogSha256,
-      releaseId: m.releaseId,
-    });
-  }
+  // The list says which catalogs there are, so one can be added without a viewer deployment.
+  const listed = Object.entries(manifest.catalogs);
+  requireValid(listed.length > 0 && listed.length <= LIMITS.catalogs);
+  const members = new Map(listed.map(([name, m]) => [name, listedMember(name, m)] as const));
+  requireValid(new Set([...members.values()].map(({ pin }) => pin.id)).size === members.size);
   let ontology: FederationOntologyLoader | undefined;
   if (manifest.ontology !== undefined) {
-    const ontologyRef = validateAssetRef(manifest.ontology, 'objects', 'ontology-index.json');
-    ontology = createOntologyLoader(store, pointer.release_id, ontologyRef, members);
+    const ontologyRef = validateAssetRef(base, manifest.ontology, 'objects', 'ontology-index.json');
+    ontology = createOntologyLoader(store, base, pointer.release_id, ontologyRef, members);
   }
   const graph = await verified(manifest.graph, key(manifest.graph, 'objects', 'record-graph.json'));
   requireValid(
@@ -614,6 +661,7 @@ export async function selectFederation(
   }
   return {
     digest: pointer.release_id,
+    list: { title: manifest.title ?? base.href, url: base.href + 'current.json' },
     members,
     links,
     ...(ontology ? { ontology } : {}),

@@ -1,4 +1,3 @@
-import { viewerLinks } from '../../deployments/spicygov';
 import { matchesCatalogPin } from '../lib/catalog-pin';
 import { plainTitle } from '../lib/screens/names';
 import { whenClauses } from '../domain/row-actions';
@@ -57,7 +56,7 @@ export function* declarations(
   owner: CatalogSnapshot,
   relationshipId?: string,
 ): Generator<Declaration> {
-  const links = owner.federation?.links ?? viewerLinks;
+  const links = owner.federation?.links ?? [];
   for (const r of owner.catalog.relationships) {
     if (
       (relationshipId && r.id !== relationshipId) ||
@@ -163,7 +162,7 @@ export async function recordRoutes(
   const local = current.catalog.relationships.find((r) => r.id === relationshipId);
   const viewer =
     relationshipId &&
-    (current.federation?.links ?? viewerLinks).find(
+    (current.federation?.links ?? []).find(
       (link) =>
         link.id === relationshipId &&
         matchesCatalogPin(link.source.pin, current) &&

@@ -1,4 +1,4 @@
-import type { CatalogAudience, CatalogSnapshot } from '../domain/types';
+import type { CatalogAudience, CatalogSnapshot, PublishedList } from '../domain/types';
 import type { FederationOntologyLoader } from './selected-federation';
 
 /** Minimal Cloudflare Workers R2Bucket structural interface (zero @cloudflare/workers-types runtime dependency). */
@@ -42,6 +42,8 @@ export interface CloudflareWorkerEnv {
   DDK_VIEWER_AUDIENCE?: string;
   DDK_VIEWER_INCLUDE_EXAMPLES?: string;
   DDK_VIEWER_THEME_JSON?: string;
+  /** The published list of public catalogs, as the address of its current.json. */
+  DDK_FEDERATION_URL?: string;
   DDK_CATALOG_REGISTRATIONS?: string;
   DDK_R2_PUBLIC_URL?: string;
   DDK_R2_BUCKET?: CloudflareR2BucketLike;
@@ -161,7 +163,9 @@ export interface CatalogServicePort {
   verifiedCatalogId?(id: string): string | undefined;
   ontologySlices?(): FederationOntologyLoader | undefined;
   isFederated?(): boolean;
-  list(signal?: AbortSignal): Promise<{ catalogs: any[]; unavailable: any[] }>;
+  list(
+    signal?: AbortSignal,
+  ): Promise<{ catalogs: any[]; unavailable: any[]; federation?: PublishedList }>;
   snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot>;
   companion(id: string, catalogSha256: string, path: string): Promise<Uint8Array>;
   read(body: unknown, options?: CatalogReadOptions): Promise<unknown>;

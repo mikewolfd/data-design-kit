@@ -5,7 +5,10 @@
   "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
   "vars": {
     "DDK_PLATFORM": "cloudflare",
-    "DDK_VIEWER_AUDIENCE": "public"
+    "DDK_VIEWER_AUDIENCE": "public",
+    // The published list of catalogs this site shows, with their names and the links between them.
+    // Give your own list's address here, or remove the line to show only DDK_CATALOG_REGISTRATIONS.
+    "DDK_FEDERATION_URL": "https://data.spicygov.ai/ddk-catalogs/federation/current.json"
     // Point DDK_SERENEDB_URL at your remote SereneDB (spicyengine) VM / DigitalOcean Droplet
     // over HTTPS or a Cloudflare Zero Trust Tunnel (reads Parquet/Iceberg from R2 at $0 egress):
     // "DDK_SERENEDB_URL": "https://search.example.org"

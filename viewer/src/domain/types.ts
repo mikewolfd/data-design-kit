@@ -462,6 +462,8 @@ export type SearchSourceMapTarget = {
   snippetSourceFields?: Record<string, string[]>;
   derivedFieldSources?: Record<string, string[]>;
 };
+/** The public list of catalogs a site was given, for others to read too. */
+export type PublishedList = { title: string; url: string };
 export type FederationPin = CatalogImport & { registration: string };
 export type FederationEndpoint = CatalogRelationship['source'] & { pin: FederationPin; select?: string[] };
 export type FederationLink = {
@@ -472,7 +474,7 @@ export type FederationLink = {
   concept?: string;
 };
 export type CatalogSnapshot = CatalogSummary & {
-  federation?: { digest: string; pin: FederationPin; links: FederationLink[] };
+  federation?: { digest: string; pin: FederationPin; links: FederationLink[]; list: PublishedList };
   catalog: Catalog;
   report: CatalogReport;
   lock: CatalogLock;

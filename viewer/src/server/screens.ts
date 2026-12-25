@@ -1,4 +1,3 @@
-import { viewerLinks } from '../../deployments/spicygov';
 import type { CatalogSnapshot, ReadRequest, ReadResult } from '../domain/types';
 import { matchesCatalogPin } from '../lib/catalog-pin';
 import {
@@ -20,7 +19,7 @@ const kept = new WeakMap<object, Map<string, Kept>>();
 const edgeLifeMs = 60_000;
 
 function compact(snapshot: CatalogSnapshot): CompactCatalog {
-  const links = (snapshot.federation?.links ?? viewerLinks).filter((link) =>
+  const links = (snapshot.federation?.links ?? []).filter((link) =>
     matchesCatalogPin(link.source.pin, snapshot),
   );
   return compactCatalog(snapshot, links);

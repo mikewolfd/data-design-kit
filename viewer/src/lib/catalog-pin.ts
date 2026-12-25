@@ -1,4 +1,4 @@
-import type { CatalogImport, CatalogSnapshot } from '../domain/types';
+import type { CatalogImport, CatalogSnapshot, PublishedList } from '../domain/types';
 
 export function matchesCatalogPin(
   pin: CatalogImport & { registration?: string },
@@ -14,3 +14,9 @@ export function matchesCatalogPin(
     snapshot.audience === pin.audience
   );
 }
+
+/** The public list this exact catalog was read from. Undefined when it came from anywhere else. */
+export const publishedList = (snapshot: CatalogSnapshot): PublishedList | undefined =>
+  snapshot.federation && matchesCatalogPin(snapshot.federation.pin, snapshot)
+    ? snapshot.federation.list
+    : undefined;

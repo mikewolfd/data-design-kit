@@ -1,8 +1,7 @@
-import { federation } from '../../deployments/spicygov';
 import { activeCatalogReleaseId, representationFiles } from './read-binding';
 import {
+  federationBase,
   selectFederation,
-  usesFederation,
   type FederationOntologyLoader,
   type Selection,
 } from './selected-federation';
@@ -27,6 +26,7 @@ import type {
   CatalogSnapshot,
   ExactBinding,
   ExactObject,
+  PublishedList,
   ReadResult,
   SearchSourceMapTarget,
 } from '../domain/types';
@@ -64,8 +64,8 @@ const ASSEMBLY_EXT = 'urn:ddk:catalog:assembly';
 const OUTPUT_MANIFEST_EXT = 'urn:ddk:catalog:output-set';
 const DDK_VIEWER_USER_AGENT = 'ddk-viewer/0.1';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
-// Keep 4+ live registrations resident (CT, SpicyGov, CivicTechDC, SpicyEntities, plus headroom)
-// so /api/ontology and cross-catalog search avoid thrash-evicting active catalogs.
+// Every catalog of a published list stays resident, and at least this many others, so that
+// /api/ontology and cross-catalog search avoid thrash-evicting active catalogs. The byte limit still holds.
 const EDGE_PARSED_CATALOGS = 6;
 const EDGE_RETAINED_BYTES = 16 * 1024 * 1024;
 
@@ -375,7 +375,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     private readonly pointerTtlMs: number = 0,
     private readonly selection?: Selection,
     private readonly queryServer?: CloudflareServiceFetcherLike,
+    /** The published list the public catalogs come from. */
+    private readonly federationUrl?: string,
   ) {
+    if (federationUrl) federationBase(federationUrl);
     if (registrations.length > LIMITS.files)
       throw new EdgeViewerError('invalid_config', 'Catalog registrations exceed the discovery budget.', 500);
     for (const rawReg of registrations) {
@@ -387,18 +390,18 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   // Keep a single verified release for the lifetime of a request, including
   // nested row actions. A new selection gets a separate parsed catalog cache.
   async forRequest(): Promise<CloudflareEdgeCatalogService> {
-    if (this.selection || this.defaultAudience !== 'public' || !usesFederation(this.registrations))
-      return this;
+    if (this.selection || this.defaultAudience !== 'public' || !this.federationUrl) return this;
     const last = this.active;
     if (last && Date.now() - last.checked < this.pointerTtlMs) return last.service;
     const store = new CloudflareR2ObjectStore({
-      publicBaseUrl: new URL(federation.url).origin, fetchImpl: this.fetchImpl,
+      publicBaseUrl: new URL(this.federationUrl).origin, fetchImpl: this.fetchImpl,
     });
     try {
-      const selected = await selectFederation(store, last?.service.selection);
+      const selected = await selectFederation(store, this.federationUrl, last?.service.selection);
       const service = last?.service.selection === selected ? last.service :
-        new CloudflareEdgeCatalogService(this.store, [...this.registrations.values()],
-          this.defaultAudience, this.searchConfigured, this.fetchImpl, this.pointerTtlMs, selected, this.queryServer);
+        new CloudflareEdgeCatalogService(this.store, this.registrationsWith(selected),
+          this.defaultAudience, this.searchConfigured, this.fetchImpl, this.pointerTtlMs, selected,
+          this.queryServer, this.federationUrl);
       if (this.active === last) this.active = { service, checked: Date.now() };
       return service;
     } catch (error) {
@@ -406,6 +409,30 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       console.warn('DDK federation refresh failed, retaining verified release', last.service.selection?.digest);
       return last.service;
     }
+  }
+
+  /**
+   * Every catalog on the published list, then the ones only this site was given. The list decides what a catalog is
+   * called and where it is. A setting for a listed catalog adds what the list doesn't say: its row search and a description.
+   */
+  private registrationsWith({ members }: Selection): CloudflareCatalogRegistrationConfig[] {
+    const listed = [...members].map(([id, { pin, title, current }]) => {
+      const own = this.registrations.get(id);
+      const here = own && (!own.catalogId || own.catalogId === pin.id) ? own : undefined;
+      return {
+        id,
+        catalogId: pin.id,
+        prefix: '',
+        publicBaseUrl: current.origin,
+        pointerKey: current.pathname.slice(1),
+        audience: 'public' as const,
+        navigationLabel: title,
+        ...(here?.navigationDescription ? { navigationDescription: here.navigationDescription } : {}),
+        ...(here?.searchCollection ? { searchCollection: here.searchCollection } : {}),
+        ...(here?.searchSourceMap ? { searchSourceMap: here.searchSourceMap } : {}),
+      };
+    });
+    return [...listed, ...[...this.registrations.values()].filter(({ id }) => !members.has(id))];
   }
 
   private storeFor(reg: CloudflareCatalogRegistrationConfig): ObjectByteStorePort {
@@ -436,12 +463,12 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   }
 
   isFederated(): boolean {
-    return Boolean(
-      this.selection || (this.defaultAudience === 'public' && usesFederation(this.registrations)),
-    );
+    return Boolean(this.selection || (this.defaultAudience === 'public' && this.federationUrl));
   }
 
-  async list(signal?: AbortSignal): Promise<{ catalogs: any[]; unavailable: any[] }> {
+  async list(
+    signal?: AbortSignal,
+  ): Promise<{ catalogs: any[]; unavailable: any[]; federation?: PublishedList }> {
     signal?.throwIfAborted();
     const catalogs = [...this.registrations.values()]
       .filter((reg) => !(this.defaultAudience === 'public' && reg.audience === 'local'))
@@ -472,7 +499,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
               : {}),
         };
       });
-    return { catalogs, unavailable: [] };
+    return {
+      catalogs,
+      unavailable: [],
+      ...(this.selection ? { federation: this.selection.list } : {}),
+    };
   }
 
   private async loadPinnedKey<T>(
@@ -755,6 +786,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         throw new EdgeViewerError('catalog_mismatch', 'The selected federation member differs from its catalog.', 409);
       snapshot.federation = {
         digest: this.selection.digest, pin: member.pin, links: this.selection.links,
+        list: this.selection.list,
       };
     }
     const bundle: CachedCloudflareBundle = {
@@ -769,7 +801,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     let retainedBytes = bundle.sourceBytes;
     for (const cached of this.cache.values()) retainedBytes += cached.sourceBytes;
     for (const [oldestKey, oldest] of this.cache) {
-      if (this.cache.size < EDGE_PARSED_CATALOGS && retainedBytes <= EDGE_RETAINED_BYTES) break;
+      if (this.cache.size < Math.max(EDGE_PARSED_CATALOGS, this.selection?.members.size ?? 0) && retainedBytes <= EDGE_RETAINED_BYTES) break;
       this.cache.delete(oldestKey);
       retainedBytes -= oldest.sourceBytes;
     }
@@ -1193,46 +1225,4 @@ export function parseCloudflareRegistrations(env?: CloudflareWorkerEnv): Cloudfl
       ...(item?.allowInsecureRemoteHttp === true ? { allowInsecureRemoteHttp: true } : {}),
     }),
   );
-}
-
-/** Canonical SpicyEntities remote-pointer registration shape for multi-collection DDK deployments. */
-export function createSpicyEntitiesRegistration(
-  overrides: Partial<CloudflareCatalogRegistrationConfig> = {},
-): CloudflareCatalogRegistrationConfig {
-  return validateRegistrationConfig({
-    id: 'spicyentities',
-    catalogId: 'urn:spicyentities:catalog:public',
-    prefix: '',
-    publicBaseUrl: 'https://data.spicygov.ai',
-    pointerKey: 'ddk-catalogs/spicyentities/current.json',
-    navigationLabel: 'SpicyEntities',
-    navigationDescription:
-      'Publishable federal officials, agencies, contractors, SEC issuers, FEC committees, and institutional relationships.',
-    audience: 'public',
-    searchCollection: 'spicy_entities',
-    searchSourceMap: {
-      organizations: {
-        dataset: 'organizations',
-        keyFields: ['org_id'],
-        keyEncoding: 'raw',
-        directTextFields: ['canonical_name'],
-        snippetSourceFields: { title: ['canonical_name'] },
-      },
-      entity_labels: {
-        dataset: 'entity-labels',
-        keyFields: ['entity_id', 'label_kind', 'label', 'tenure'],
-        keyEncoding: 'at',
-        directTextFields: ['label'],
-        snippetSourceFields: { title: ['label'] },
-      },
-      people: {
-        dataset: 'people',
-        keyFields: ['person_id'],
-        keyEncoding: 'raw',
-        directTextFields: ['canonical_name'],
-        snippetSourceFields: { title: ['canonical_name'] },
-      },
-    },
-    ...overrides,
-  });
 }
