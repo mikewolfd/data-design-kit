@@ -584,7 +584,7 @@ export async function selectFederation(
   requireValid(
     manifest?.schema_version === 'ddk-federation-v1' &&
       manifest['@id'] === base.href &&
-      (manifest.title === undefined || nonEmptyString(manifest.title)) &&
+      (manifest['dct:title'] === undefined || nonEmptyString(manifest['dct:title'])) &&
       isObject(manifest.catalogs),
   );
   // The list says which catalogs there are, so one can be added without a viewer deployment.
@@ -665,7 +665,7 @@ export async function selectFederation(
   }
   return {
     digest: pointer.release_id,
-    list: { title: manifest.title ?? base.href, url: base.href + 'current.json' },
+    list: { title: manifest['dct:title'] ?? base.href, url: base.href + 'current.json' },
     members,
     links,
     picks: readPicks(manifest.picks),

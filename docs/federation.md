@@ -227,7 +227,7 @@ Building from the profile stops when a table is not a public live file at its `l
 
 Two catalogs can hold the same records and name the groups they belong to in different ways. An entry of `combinedViews` lists those records once per group, newest first:
 
-- `id` names the view and its index. `recipe` is the version of the definition: change it whenever you change `columns` or `sources`, and the index is built again.
+- `id` names the view and its index. `recipe` is the version of the definition: change it whenever you change `columns`, `sources` or the word for a `group`, which names a column of the index. The index is then built again.
 - `words` holds what people call a `group` and a `record`, with their plurals `groups` and `records`. The optional `at` follows the count in a heading, as in "21 filings at the FCC".
 - `columns` names the record's `id`, `date` and `kind`. Both catalogs use the same names.
 - `link` is optional: the HTTPS address of one record, with `{id}` in its path.
@@ -289,11 +289,15 @@ means neither source listed that exact name.
 ### Use the viewer
 
 `/follow` offers a combined view on a row of either `directory` table, here
-a proceeding, when the index is available. It checks both
-catalogs and live source versions, then reads only the required parts of the
-index. Each record opens at the view's `link`, here the FCC website.
+a proceeding, while the index matches both catalogs and the live source files.
+An older index is not offered until it is built again. Each page repeats that
+check, then reads only the required parts of the index. Each record opens at the view's `link`, here the FCC website.
 
-Publication is a separate release step. In the viewer's object store, place
+The viewer reads the index from its own storage (`DDK_R2_BUCKET` or
+`DDK_R2_PUBLIC_URL`). A viewer without either reads it from the host in
+`DDK_FEDERATION_URL`.
+
+Publication is a separate release step. In that storage, place
 the generated `<sha256>.parquet` under `ddk-indexes/<view>/`, verify
 its SHA-256, then select the matching `current.json` in that directory.
 Keep earlier files available for in-flight reads. If a live file changes,
