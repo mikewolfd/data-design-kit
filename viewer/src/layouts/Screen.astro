@@ -11,7 +11,7 @@ import MadeBy from '../../style-guide/src/components/MadeBy.astro';
 import ModePick from '../../style-guide/src/components/ModePick.astro';
 import { startPage } from '../../style-guide/src/data/start';
 import { paletteCss } from '../../style-guide/src/data/palettes';
-import { sitePrompt, type Prompt } from '../lib/screens/assistant';
+import { sitePrompt, skillHref, type Prompt } from '../lib/screens/assistant';
 import { sharedAddress } from '../lib/screens/links';
 import { tabTitle } from '../lib/screens/titles';
 import { hasLogo, paletteOf } from '../lib/theme';
@@ -81,7 +81,7 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
       </nav>
     </header>
     <main id="content"><slot /></main>
-    <ExploreAi {...prompt} origin={Astro.url.origin} connect={`${Astro.url.origin}/api/mcp`} />
+    <ExploreAi {...prompt} origin={Astro.url.origin} connect={`${Astro.url.origin}/api/mcp`} skill={skillHref(Astro.url.origin, Astro.props.catalog)} />
     <footer class="wrap foot">
       <MadeBy />
       <a href={startPage}>How it works</a>

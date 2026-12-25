@@ -1,7 +1,7 @@
 ---
 /* Any button marked data-explore-ai copies the prompt and opens this, so people see what they copied. One with data-question puts that question at the end. */
-interface Props { text: string; /** The dataset the prompt is about. Without one it is about the whole site. */ about?: string; /** The site's address as the server knows it. */ origin?: string; /** Where an assistant can connect. */ connect?: string }
-const { text, about, origin, connect } = Astro.props;
+interface Props { text: string; /** The dataset the prompt is about. Without one it is about the whole site. */ about?: string; /** The site's address as the server knows it. */ origin?: string; /** Where an assistant can connect. */ connect?: string; /** The same instructions as a skill, a file an assistant can load. */ skill?: string }
+const { text, about, origin, connect, skill } = Astro.props;
 ---
 <dialog class="explore-ai" aria-labelledby="explore-ai-title" data-origin={origin}>
   <div class="explore-head"><h2 id="explore-ai-title">Explore with AI</h2><form method="dialog"><button class="link">Close</button></form></div>
@@ -13,6 +13,11 @@ const { text, about, origin, connect } = Astro.props;
     <p class="read">Some assistants can add a connection, often called a connector or MCP server. It lets them search and look up rows directly. Add this address. It needs no sign-in.</p>
     <p class="explore-address"><code data-explore-connect>{connect}</code></p>
     <div class="actions"><button type="button" class="link strong" data-copy="[data-explore-connect]">Copy address</button><span role="status" class="quiet"></span></div>
+  </details>}
+  {skill && <details class="more"><summary>Ask often? Give your assistant the skill</summary>
+    <p class="read">A skill is a file of instructions that some assistants can load, so you don’t have to paste a prompt each time. Send yours this message. If it starts using other websites, ask it to load the skill again.</p>
+    <p class="explore-address"><code data-explore-skill>Load the skill at {skill} and use it to answer my questions. Install it if you can.</code></p>
+    <div class="actions"><button type="button" class="link strong" data-copy="[data-explore-skill]">Copy message</button><span role="status" class="quiet"></span></div>
   </details>}
 </dialog>
 <script>

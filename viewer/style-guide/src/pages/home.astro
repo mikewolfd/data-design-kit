@@ -48,5 +48,5 @@ const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([na
     </ul>
   </section>
   <Invite page="add-data.html" />
-  <ExploreAi connect="https://data.example/api/mcp" text={`Help me explore the public data in ${product.name}, at https://data.example.\n\nIf you can open web pages, open https://data.example/api/ai. If you can’t, tell me that first.\n\nMy question: `} />
+  <ExploreAi connect="https://data.example/api/mcp" skill="https://data.example/skill.md" text={`Help me explore the public data in ${product.name}, at https://data.example.\n\nIf you can open web pages, open https://data.example/api/ai. If you can’t, tell me that first.\n\nMy question: `} />
 </Page>
