@@ -25,7 +25,7 @@ const everything = `/ask${one ? `?${new URLSearchParams({ catalog: one.id })}` :
 const stuck = lists.some(({ questions }) => questions.some((question) => !question.run));
 const idle = lists.every(({ questions }) => questions.every((question) => !question.run));
 ---
-<Screen title={typed ? `${typed}: ask` : one ? `Ask ${one.title} a question` : 'Ask a question'} says="Type a question, or open one that a publisher wrote to go with its data, change it and read the answer.">
+<Screen {...(one ? { catalog: one.id } : {})} title={typed ? `${typed}: ask` : one ? `Ask ${one.title} a question` : 'Ask a question'} says="Type a question, or open one that a publisher wrote to go with its data, change it and read the answer.">
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 class="long">{one ? `Ask ${one.title} a question` : 'Ask a question'}</h1>
     <div style="margin-top:20px;max-width:58rem"><AskForm place={place} label="Your question, in your own words" start={typed} /></div>

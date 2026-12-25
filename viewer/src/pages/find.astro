@@ -22,7 +22,7 @@ if (shelves && only && !known) Astro.response.status = 404;
 {!shelves ? <Trouble title="We couldn’t start the search" says="The list of catalogs did not open. Nothing was searched." again />
   : only && !known ? <Trouble title="This site has no catalog by that name" says="You can search everything that is here instead." again={false} />
   : (
-    <Screen title={searchTitle(query, shelves.find((shelf) => shelf.id === only)?.title)} here="find" says="Search public datasets by title, by what one row holds, or by column name.">
+    <Screen title={searchTitle(query, shelves.find((shelf) => shelf.id === only)?.title)} here="find" {...(only ? { catalog: only } : {})} says="Search public datasets by title, by what one row holds, or by column name.">
       <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load shelves={shelves} subjects={subjects} start={query} {...(only ? { only } : {})} /></div>
       <noscript><p class="wrap">Search needs JavaScript. You can still <a href="/">browse from the front page</a>.</p></noscript>
     </Screen>

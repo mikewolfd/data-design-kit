@@ -5,6 +5,7 @@ import type { QueryResult, ReadRequest, ReadResult } from '../../domain/types';
 import {
   catalogText,
   datasetText,
+  moreColumnsText,
   rowHitsOnPage,
   searchText,
   sqlRowsOnPage,
@@ -13,6 +14,7 @@ import {
   type Asked,
   type RowsRead,
 } from '../../lib/screens/assistant';
+import { plainQuestions, readyMade } from '../../lib/screens/ask';
 import { closest } from '../../lib/screens/closest';
 import { countedIn } from '../../lib/screens/counts';
 import type { DatasetView } from '../../lib/screens/dataset-view';
@@ -186,6 +188,14 @@ async function workOut(
   return { sql, rows, columns, more: hasMore === true, counted, ...pages };
 }
 
+/** How many to skip in a list too long for one page. */
+function startOf(from = '0'): number {
+  const start = Number(from);
+  if (!Number.isSafeInteger(start) || start < 0)
+    fail('invalid_request', 'from must be a whole number, 0 or more.');
+  return start;
+}
+
 /** The site as plain text, for assistants that can open a link but not run a page's scripts or call an API. */
 export const GET: APIRoute = ({ url, request, locals }) =>
   withApi(async () => {
@@ -209,6 +219,8 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           page.status,
         );
       const { view } = page;
+      const start = startOf(get('from'));
+      if (start) return plain(moreColumnsText(url.origin, view, start));
       const column = get('column');
       const inside = url.searchParams.get('contains')?.trim() || undefined;
       const value = url.searchParams.get('value') ?? inside;
@@ -244,10 +256,14 @@ export const GET: APIRoute = ({ url, request, locals }) =>
               return text && text.length <= 40 ? [{ column: name, value: text }] : [];
             })
           : [];
-      const { capabilities } = await service.snapshot(view.place.catalog);
+      const { capabilities } = page.snapshot;
+      const sqlHere = capabilities.sql === true || capabilities.assistantSql === true;
+      const plainly = sqlHere ? plainQuestions(page.snapshot, view) : undefined;
       return plain(
         datasetText(url.origin, view, {
-          sql: capabilities.sql === true || capabilities.assistantSql === true,
+          sql: sqlHere,
+          /* The SQL page knows a table only by the name in its address. */
+          ...(plainly && plainly.table === view.place.dataset ? { ready: readyMade(plainly) } : {}),
           own: await compactById(container, view.place.catalog),
           ...(read ? { read } : {}),
           ...(asked ? { asked } : {}),
@@ -257,9 +273,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       );
     }
     if (catalog && !query) {
-      const from = Number(get('from') ?? '0');
-      if (!Number.isSafeInteger(from) || from < 0)
-        fail('invalid_request', 'from must be a whole number, 0 or more.');
+      const from = startOf(get('from'));
       return plain(catalogText(url.origin, await compactById(container, catalog), from));
     }
     const atlas = await loadAtlas(locals);

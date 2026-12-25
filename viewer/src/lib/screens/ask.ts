@@ -319,6 +319,36 @@ export function plainSql(plain: Plain, id: PlainId, pick: Choices): string {
   return `SELECT ${shown}\nFROM ${table}\nWHERE strpos(lower(${column}), ${text}) > 0`;
 }
 
+const summed = /(^|_)(total|amount|usd|dollars|cost|days)(_|$)/i;
+
+/** Short SQL that counts and ranks one table, for an address that an assistant opens as it is. */
+export function readyMade(plain: Plain): { says: string; sql: string }[] {
+  const table = named(plain.table);
+  const [group] = plain.counts;
+  /* A ranking helps only when it is of something worth ranking, with a name beside it. */
+  const name = plain.texts.find((column) => naming.test(column.name));
+  const amount = name && plain.amounts.find((column) => summed.test(column.name));
+  const top = 'LIMIT 20';
+  return [
+    ...(group
+      ? [
+          {
+            says: `Rows for each ${group.name}`,
+            sql: `SELECT ${named(group.name)}, count(*) AS n FROM ${table} GROUP BY 1 ORDER BY 2 DESC ${top}`,
+          },
+        ]
+      : []),
+    ...(name && amount
+      ? [
+          {
+            says: `Rows with the highest ${amount.name}`,
+            sql: `SELECT ${named(name.name)}, ${named(amount.name)} FROM ${table} ORDER BY 2 DESC ${top}`,
+          },
+        ]
+      : []),
+  ];
+}
+
 /** The value a blank stands for, or nothing when what was typed is not that kind of value. */
 export function valueOf(blank: Blank, typed: string): ExactValue | undefined {
   try {
