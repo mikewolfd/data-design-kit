@@ -33,6 +33,16 @@ export const datasetHref = (key: string) => screenHref('dataset', placeOf(key));
 export const valueHref = (key: string, column: string, value: string) =>
   screenHref('table', placeOf(key), { find: column, is: value });
 
+/** The address to share: what the page shows, without the marks that sites add to follow a click. */
+export function sharedAddress(address: URL): string {
+  const shared = new URL(address);
+  for (const name of [...shared.searchParams.keys()])
+    if (/^(utm_.*|trk|trackingId|lipi|li_fat_id|fbclid|gclid)$/.test(name))
+      shared.searchParams.delete(name);
+  shared.hash = '';
+  return shared.href;
+}
+
 /** Where each tab of the old viewer went. */
 const newScreens: Record<string, Screen | 'find'> = {
   Overview: 'dataset',

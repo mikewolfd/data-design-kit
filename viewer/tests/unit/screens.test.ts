@@ -15,7 +15,7 @@ import {
   type CompactCatalog,
   type Entry,
 } from '../../src/lib/screens/compact';
-import { datasetHref, oldLinkTarget, placeOf } from '../../src/lib/screens/links';
+import { datasetHref, oldLinkTarget, placeOf, sharedAddress } from '../../src/lib/screens/links';
 import { readPicks } from '../../src/lib/screens/picks';
 import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
 import { columnsOf, dayWords, sizeWords, thingOf } from '../../src/lib/screens/names';
@@ -675,4 +675,15 @@ test('a heading says in words what no chart can show', () => {
   assert.equal(columnSays(rows, 'one'), 'All the same');
   assert.equal(columnSays(rows, 'some'), '2 different, 1 blank');
   assert.equal(columnSays(rows, 'none'), 'All blank');
+});
+
+test('a shared address keeps what the page shows and drops what a site added to follow the click', () => {
+  assert.equal(
+    sharedAddress(
+      new URL(
+        'https://ddk.example/table?catalog=a&dataset=b&utm_source=linkedin&trk=feed&is=x%20y#rows',
+      ),
+    ),
+    'https://ddk.example/table?catalog=a&dataset=b&is=x+y',
+  );
 });
