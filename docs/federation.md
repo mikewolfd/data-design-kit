@@ -227,7 +227,7 @@ Building from the profile stops when a table is not a public live file at its `l
 
 Two catalogs can hold the same records and name the groups they belong to in different ways. An entry of `combinedViews` lists those records once per group, newest first:
 
-- `id` names the view and its index. `recipe` is the version of the definition: change it whenever you change `columns` or `sources`, and the index is built again.
+- `id` names the view and its index. `recipe` is the version of the definition: change it whenever you change `columns`, `sources` or the word for a `group`, which names a column of the index. The index is then built again.
 - `words` holds what people call a `group` and a `record`, with their plurals `groups` and `records`. The optional `at` follows the count in a heading, as in "21 filings at the FCC".
 - `columns` names the record's `id`, `date` and `kind`. Both catalogs use the same names.
 - `link` is optional: the HTTPS address of one record, with `{id}` in its path.
