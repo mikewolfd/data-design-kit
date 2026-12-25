@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { unstable_dev } from 'wrangler';
@@ -38,9 +38,17 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
   }
 
   const configUrl = new URL('dist/server/wrangler.json', viewer);
-  const config = JSON.parse(readFileSync(configUrl, 'utf8'));
+  const { services, ...config } = JSON.parse(readFileSync(configUrl, 'utf8'));
+  assert.deepEqual(
+    services,
+    [{ binding: 'QUERY_SERVER', service: 'ddk-query-server' }],
+    'A deploy without this turns off SQL for assistants',
+  );
+  /* The query server is a Worker of its own that isn't running here, and Wrangler would wait for it. */
+  const aloneUrl = new URL('dist/server/wrangler.alone.json', viewer);
+  writeFileSync(aloneUrl, JSON.stringify(config));
   const worker = await unstable_dev(fileURLToPath(new URL(config.main, configUrl)), {
-    config: fileURLToPath(configUrl),
+    config: fileURLToPath(aloneUrl),
     local: true,
     persist: false,
     // The site's own published list is on the network, which this test doesn't use.
