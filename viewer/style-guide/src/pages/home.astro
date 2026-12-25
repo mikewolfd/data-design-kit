@@ -5,12 +5,13 @@ import { SearchBox } from '../components/SearchBox';
 import { datasets } from '../data/catalogs';
 import { count } from '../data/words';
 import { totals } from '../data/screens';
+import Map from '../components/Map.astro';
 import Things from '../components/Things.astro';
 import Invite from '../components/Invite.astro';
 import ExploreAi from '../components/ExploreAi.astro';
-import { aiNote, opening, product } from '../data/brand';
+import { aiNote, connecting, opening, product } from '../data/brand';
 import { votes } from '../data/votes';
-const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([name, items]) => [name, items.length] as const).sort((a, b) => b[1] - a[1]);
+const publishers = [...Object.entries(Object.groupBy(datasets, (item) => item.publisher))].map(([name, items]) => [name, items!.length] as const).sort((a, b) => b[1] - a[1]);
 ---
 <Page title={opening.title} says="Home page of a public data catalog. Search for a dataset, copy a prompt for an AI assistant, open a table and see what it connects to, or start from a bill, a member of Congress or an agency and see which datasets mention it.">
   <div class="wrap front">
@@ -23,6 +24,16 @@ const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([na
     </div>
   </div>
   <section class="wrap section">
+    <div class="head"><h2>{connecting.title}</h2></div>
+    <div class="connects-says">
+      <p class="read">{connecting.says(['bill', 'state', 'committee'])}</p>
+      <div><p class="read">{connecting.ai}</p><button type="button" class="link strong" data-explore-ai>Explore with AI</button></div>
+    </div>
+    <p class="read" style="margin:24px 0">For example, here is what <a href="dataset.html">Roll-call votes</a> connects to.</p>
+    <Map id="spicy-regs/current-roll-call-votes" name="Roll-call votes" from={['Clerk of the House', 'U.S. Senate', 'Congress.gov']} />
+    <p style="margin-top:12px"><a class="link strong" href="connections.html">See how it all connects</a></p>
+  </section>
+  <section class="wrap section">
     <div class="head"><h2>Questions this data can answer</h2><p class="quiet">Pick one and fill in your own words</p></div>
     <ul class="rules begin asks">
       <li><a href="ask.html?q=broke&vote=317">Which senators broke with their party on the farm bill?</a><span class="quiet">Roll-call votes and member positions</span></li>
@@ -33,7 +44,6 @@ const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([na
   <section class="wrap section">
     <div class="head"><h2>Start from something you know</h2><p class="quiet">Datasets that mention each one</p></div>
     <Things show={8} />
-    <p style="margin-top:12px"><a class="link strong" href="connections.html">See how it all connects</a></p>
   </section>
   <section class="wrap section">
     <div class="head"><h2>An example: one table, opened</h2><p class="quiet">The Senate’s newest votes</p></div>

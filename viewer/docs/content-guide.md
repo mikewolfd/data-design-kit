@@ -184,7 +184,7 @@ The site is the **DDK Data Warehouse**, by TealWolf Consulting. Use the full nam
 
 The name, and leading with tables instead of how the site is built, were decided by the product's owner. The exact headline is a working choice.
 
-**First, say what the visitor can do:** open any table in the warehouse, make sense of it, and see which other tables it connects to, by yourself or with an AI assistant. The front page opens with this, then gives the ways to find a table. One real table comes after them, labeled as an example. Say what "connects" means where it first appears: both tables cover the same thing, such as a state.
+**First, say what the visitor can do:** open any table in the warehouse, make sense of it, and see which other tables it connects to, by yourself or with an AI assistant. The front page opens with this and a search box. Next it explains how the data connects, beside a drawing of one real table's links, and says that the visitor's own AI assistant can use the same links to find real rows. That is the main value. Tables to open come after that, and then one table opened on its rows, labeled as an example. Say what "connects" means beside the drawing, not in the opening lines: tables mention the same thing, such as a state.
 
 DDK is the viewer for the tables. It isn't a search engine for government records, and other kinds of data can join. Don't name a subject in the headline. Examples can come from any table here, named as a table.
 
