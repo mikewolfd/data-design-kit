@@ -23,7 +23,9 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
   for (const chunk of allChunks) {
     const source = readFileSync(`${chunksDir}/${chunk}`, 'utf8');
     assert.ok(
-      !/\bAjv\.compileSchema\b|\bnew Ajv\s*\(|from\s+['"]ajv['"]|require\(['"]ajv['"]\)/.test(source),
+      !/\bAjv\.compileSchema\b|\bnew Ajv\s*\(|from\s+['"]ajv['"]|require\(['"]ajv['"]\)/.test(
+        source,
+      ),
       `Cloudflare Worker chunk ${chunk} must not bundle or import Ajv`,
     );
   }
@@ -46,12 +48,18 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
     logLevel: 'error',
     experimental: { disableExperimentalWarning: true, disableDevRegistry: true, watch: false },
   });
+  /* Asked at its own address. worker.fetch() names a made-up http host, which the site sends to https. */
+  const ask = (path: string, init?: RequestInit) =>
+    fetch(`http://${worker.address}:${worker.port}${path}`, init);
   try {
-    const catalogsRes = await worker.fetch('/api/catalogs');
+    const moved = await worker.fetch('/api/catalogs', { redirect: 'manual' });
+    assert.equal(moved.status, 308, 'A visitor over http is sent to https');
+
+    const catalogsRes = await ask('/api/catalogs');
     assert.equal(catalogsRes.status, 200, await catalogsRes.text());
 
     // GET /api/mcp returns HTTP 200 tool discovery without crashing under workerd CSP.
-    const mcpGetRes = await worker.fetch('/api/mcp');
+    const mcpGetRes = await ask('/api/mcp');
     assert.equal(mcpGetRes.status, 200);
     const mcpDiscovery = (await mcpGetRes.json()) as {
       protocol: string;
@@ -62,7 +70,7 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
     assert.ok(mcpDiscovery.tools.some((t) => t.name === 'catalog_ontology'));
 
     const postMcp = async (payload: Record<string, unknown>) => {
-      const res = await worker.fetch('/api/mcp', {
+      const res = await ask('/api/mcp', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
@@ -121,7 +129,7 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
     assert.equal(ontJson.result?.structuredContent?.status, 'ok');
 
     // Malformed JSON POST returns HTTP 400 invalid_json (never HTTP 500).
-    const badJsonRes = await worker.fetch('/api/mcp', {
+    const badJsonRes = await ask('/api/mcp', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: '{not-valid-json',
