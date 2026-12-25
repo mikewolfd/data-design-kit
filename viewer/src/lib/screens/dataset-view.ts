@@ -117,6 +117,8 @@ export type DatasetView = PlainTitle & {
   downloads: Download[];
   /** Whether a browser can open the files behind these rows, so it can make a spreadsheet of all of them. */
   opens: boolean;
+  /** The Parquet files behind these rows, where anyone can open every one of them. */
+  files?: { urls: string[]; bytes?: number; resource: string };
   canQuery: boolean;
   canSearchText: boolean;
   /** An address that opens exactly this copy. */
@@ -298,6 +300,7 @@ export function datasetView(
   const rows = rowTotal(version, resource);
   const ends = joinEnds(snapshot, dataset);
   const canRead = version && resource && readable.includes(resource);
+  const files = canRead ? filesOf(snapshot, resource.id) : undefined;
   const kinds = new Set((version?.coverage ?? []).map((item) => item.kind));
   const empty =
     kinds.has('empty') ||
@@ -526,14 +529,21 @@ export function datasetView(
       ...before,
     ],
     downloads,
-    opens: Boolean(
-      canRead && snapshot.capabilities.inBrowser && resource && filesOf(snapshot, resource.id),
-    ),
+    opens: Boolean(snapshot.capabilities.inBrowser && files),
+    ...(files
+      ? {
+          files: {
+            urls: files.urls,
+            resource: files.file.id,
+            ...(files.bytes ? { bytes: files.bytes } : {}),
+          },
+        }
+      : {}),
     canQuery: Boolean(
       canRead &&
       (snapshot.capabilities.sql ||
         snapshot.capabilities.query ||
-        (snapshot.capabilities.inBrowser && resource && filesOf(snapshot, resource.id))),
+        (snapshot.capabilities.inBrowser && files)),
     ),
     canSearchText: snapshot.capabilities.search === true,
     link: exactLink.href,

@@ -80,6 +80,15 @@ export async function listing(container: ViewerPlatformContainer): Promise<Listi
   };
 }
 
+/** The catalogs a prompt names, or nothing when the list doesn't open soon. The page is worth more than the prompt. */
+export async function shelvesOf(locals: unknown, budgetMs = 1500): Promise<Listed[] | undefined> {
+  const listed = resolveRequestContainer(locals)
+    .then(listing)
+    .then(({ catalogs }) => catalogs)
+    .catch(() => undefined);
+  return Promise.race([listed, wait(budgetMs).then(() => undefined)]);
+}
+
 /** Opens catalogs one after another, within one shared time limit, and says which stayed silent. */
 export async function loadAtlas(locals: unknown, budgetMs = 9000): Promise<Atlas> {
   let container: ViewerPlatformContainer;

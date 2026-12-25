@@ -1184,6 +1184,14 @@ test('Explore with AI copies a prompt about what is on screen', async ({ page, c
   expect(site).toContain(`${origin}/api/ai`);
   expect(site).toContain(`${origin}/api/mcp`);
 
+  await page.goto('/find?catalog=watershed');
+  await press();
+  await expect(box.getByRole('status').first()).toHaveText('Copied');
+  const one = await copied();
+  expect(one).toContain(`${origin}/api/catalogs/watershed?compact=1`);
+  expect(one.match(/\?compact=1'/g)).toHaveLength(1);
+  await page.keyboard.press('Escape');
+
   await page.goto(`/table?${observations}`);
   await press();
   await expect(box.getByRole('status').first()).toHaveText('Copied');

@@ -2,17 +2,20 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
-## December 24, 2026 search inside a catalog's rows
+## December 25, 2026 AI prompt that reads the files
 
-A `rowSearch` entry in the federation profile lets the viewer search a catalog's rows through `viewer/search-server/`, a Cloudflare Worker that uses a search engine the operator supplies. Python 3.13 and Node 22 on macOS, without a DocSpec program.
+The copied prompt leads an assistant that can run code to the catalogs and their Parquet files, with DuckDB SQL. Live checks ran on macOS with DuckDB 2.0.1, from a local copy of the site on the live published list.
 
 | Check | Result |
 | --- | --- |
-| `tests/test_row_search.py`, `viewer/tests/unit/row-search.test.ts` and additions to the federation and offers tests, with made-up rows and a stand-in for the engine | Passed. `astro check` found 0 errors, with no engine in place |
-| `ddk row-search-index`, the Worker and the viewer together, started locally with a real engine on 4 public tables of a live catalog | Names and keys were found, and `/api/search` returned a bill by its number |
-| All Python and viewer unit tests | The failures left need a DocSpec program or fail the same way without this change |
-| A Worker with a public address, and a list with `rowSearch` on the live site | `not_run` |
-| `npm run test:browser` | `not_run` |
+| The SQL that lists tables, on all six live catalogs | 560 tables in 1.1 seconds, none twice. 13 have no files |
+| The SQL for one table, on seven tables of 1 to 181 files | Worked. DuckDB refuses a table with no files, as the prompt says |
+| 54 file addresses, 8 or 9 for each catalog | 53 opened. The other table is made of 8 files, and those opened |
+| Fresh Claude Haiku models with a shell and an earlier draft of the prompt | 2 of 2 answers matched separate queries. Neither ran the listing SQL, so the prompt now says how to install DuckDB and gives each catalog's short name |
+| The same with the changed prompt and two new questions | 2 of 2 answers matched separate queries. One of the two used the listing SQL |
+| 13 ready-made addresses that count and rank, on the live site | All answered in 1 to 3.5 seconds. Five rankings were of no use, so a ranking now needs an amount with a name beside it |
+| `tests/unit/assistant.test.ts` and the prompt's browser tests | Passed |
+| ChatGPT, Gemini, Copilot and claude.ai | `not_run` |
 
 ## December 25, 2026 combined views and feeds from the published list
 
@@ -49,6 +52,18 @@ The public viewer takes its catalogs, their names and the links between them fro
 | Whole viewer unit suite, in three parts | The failures left need a DocSpec program and fail the same way without this change |
 | `npm run build` with the Worker started locally, and `npm run build:node` | Both built, 0 type errors. The Worker test passed with no list set |
 | The live list, and browser tests | `not_run` |
+
+## December 24, 2026 search inside a catalog's rows
+
+A `rowSearch` entry in the federation profile lets the viewer search a catalog's rows through `viewer/search-server/`, a Cloudflare Worker that uses a search engine the operator supplies. Python 3.13 and Node 22 on macOS, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_row_search.py`, `viewer/tests/unit/row-search.test.ts` and additions to the federation and offers tests, with made-up rows and a stand-in for the engine | Passed. `astro check` found 0 errors, with no engine in place |
+| `ddk row-search-index`, the Worker and the viewer together, started locally with a real engine on 4 public tables of a live catalog | Names and keys were found, and `/api/search` returned a bill by its number |
+| All Python and viewer unit tests | The failures left need a DocSpec program or fail the same way without this change |
+| A Worker with a public address, and a list with `rowSearch` on the live site | `not_run` |
+| The browser tests, on GitHub | Passed |
 
 ## December 24, 2026 other names, stated dates and an Ossie file
 
