@@ -70,7 +70,7 @@ test('I12: the main menu holds only what a newcomer needs', async ({ page }) => 
   for (const url of screens) {
     await page.goto(url);
     const menu = page.getByRole('navigation', { name: 'Main' }).getByRole('link');
-    await expect(menu, url).toHaveText(['Find data', 'Connections']);
+    await expect(menu, url).toHaveText(['Find data', 'Connections', 'How it works']);
   }
 });
 

@@ -196,6 +196,7 @@ const names: Record<string, string> = {
   changes: 'Changes (`/changes`)',
   sources: 'Sources (`/sources`)',
   404: 'Not found (any other address)',
+  'how-it-works': 'How it works (`/how-it-works`)',
   'add-data': 'Add your data (`/add-data`)',
 };
 

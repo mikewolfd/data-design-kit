@@ -2,7 +2,7 @@
 
 The viewer helps a reader decide whether an exact dataset is useful for a task, inspect its records when a supported reader exists, and carry its identity and limitations into the next step. These are task hypotheses, not findings from user research. Acceptance uses independent fixtures and task-based browser checks; research with actual users remains future work.
 
-The viewer has nine pages for reading data (front page, search, dataset, table, ask, follow, connections, changes, sources) and one for people who have data to add (`/add-data`). They follow the [style guide](style-guide.md): one focus and one main action each, plain words first, and exact names one step deeper. Together they cover the tasks below. Motion is limited to short focus/hover feedback and progress indication; reduced-motion preferences remove it.
+The viewer has nine pages for reading data (front page, search, dataset, table, ask, follow, connections, changes, sources) one for first-time visitors (`/how-it-works`) and one for people who have data to add (`/add-data`). They follow the [style guide](style-guide.md): one focus and one main action each, plain words first, and exact names one step deeper. Together they cover the tasks below. Motion is limited to short focus/hover feedback and progress indication; reduced-motion preferences remove it.
 
 | Reader task | Working surface | Evidence retained |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ The viewer has nine pages for reading data (front page, search, dataset, table, 
 | Assess suitability | `/sources`, and cautions on `/dataset` | Required check outcomes, evidence level, version/rule/evaluator, unknown and not_run |
 | Understand a change | `/changes` | Exact base/candidate, metadata, requalification and computation distinguished |
 | Inspect work and selection | `/sources` | Owner operation references, input coverage, observed outcome and publisher selections |
+| Learn what this is and how to use it | `/how-it-works`, from the menu and the front page | Fixed text. Its worked example is dated and names the table it was read from |
 | Add my own data | `/add-data`, from the foot of the front page | Nothing is collected here. The request is a public GitHub issue |
 | Share or export | The address of any page, and downloads on `/table`, `/ask` and `/dataset` | Catalog digest, version/representation, query/filter context, explicit sample scope |
 

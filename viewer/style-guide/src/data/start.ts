@@ -1,0 +1,114 @@
+/** What someone who has never been here needs to know. The page and the guide both read it from here. */
+
+export const startPage = '/how-it-works';
+
+/** Who comes here, and what each of them can do. */
+export const people: [who: string, does: string][] = [
+  [
+    'You have a question',
+    'Look up a drug, a bill or your own county. You don’t need to know anything about data or write any code.',
+  ],
+  [
+    'You need a number you can stand behind',
+    'See who counted it, what it leaves out and who to credit, before you put it in a story, a class or a meeting.',
+  ],
+  [
+    'You work with data',
+    'Download any answer as a spreadsheet, write SQL, or copy code for Python and R.',
+  ],
+];
+
+export const byHand: [title: string, says: string][] = [
+  [
+    'Find a table',
+    'A table is like a spreadsheet about one subject. Type the subject in everyday words, such as “medicare prescription drugs”, and open a result.',
+  ],
+  [
+    'See what it holds',
+    'The first page of a table is called About. It says what one row is, where the facts came from and what to watch out for.',
+  ],
+  [
+    'Look at the rows',
+    'Choose Rows. Press a column’s name to sort by it, or “Look up a value” to find a name. You can download what you see and open it in Excel or Google Sheets.',
+  ],
+];
+
+/**
+ * A question and what a good answer to it holds.
+ * The figures were read from the table on the public site on December 25, 2026: the rows for all makers of a drug, highest total first.
+ */
+export const example = {
+  question: 'Which drugs did Medicare spend the most on in 2024?',
+  table: 'Medicare spending on prescription drugs (Part D)',
+  search: 'medicare prescription drugs',
+  read: 'December 2026',
+  answer:
+    'Eliquis, by a wide margin. Medicare’s prescription drug plans recorded about $20.8 billion of spending on it, for 4.4 million people.',
+  /** In billions of dollars. */
+  amounts: [
+    ['Eliquis', 20.8],
+    ['Ozempic', 13.0],
+    ['Jardiance', 11.4],
+    ['Mounjaro', 6.3],
+    ['Xarelto', 6.2],
+  ] as [name: string, billions: number][],
+  limit:
+    'These totals are from before drug makers’ rebates, so they aren’t what the drugs cost in the end.',
+};
+
+/** Questions to try. One that ends in a colon is finished by the person who asks it. */
+export const tries: [question: string, needs: string][] = [
+  [example.question, 'Ready to send'],
+  ['Which bills in Congress are about insulin, and what has happened to each?', 'Ready to send'],
+  ['What voting equipment did my county use in 2024? My county and state:', 'Add your county'],
+];
+
+export const withAi: [title: string, says: string][] = [
+  [
+    'Press “Explore with AI”',
+    'It is at the top of every page. It copies a long message, called a prompt, that tells an assistant where these tables are and how to read them. Some of it is code. That part is for the assistant, so you don’t have to read it.',
+  ],
+  [
+    'Open your assistant and paste',
+    'Click in the box where you would type. On a computer, press Ctrl and V, or ⌘ and V on a Mac. On a phone, hold your finger on the box and choose Paste.',
+  ],
+  [
+    'Type your question at the end, and send it',
+    'Write it the way you would ask a person. Say where you live, which year you mean and what you want it for, if that matters.',
+  ],
+  [
+    'Check the answer',
+    'An assistant can be wrong and still sound sure. Ask which table it used, then open the link it gives you and look for the same number.',
+  ],
+];
+
+/** What to type next, once there is an answer. */
+export const next = [
+  'Say that in simpler words.',
+  'Which table is that from? Give me the link.',
+  'What does this number leave out?',
+  'What else could I ask about this?',
+];
+
+export const troubles: [problem: string, does: string][] = [
+  [
+    'It says it can’t open the site',
+    'Some assistants need web search turned on first. If yours still can’t, try another one, or find the table here and read it yourself.',
+  ],
+  [
+    'It gives you a link and asks you to open it',
+    'It couldn’t open that page itself. Open the link, copy what the page says and paste it into the chat.',
+  ],
+  [
+    'It answers without naming a table',
+    'It may be answering from memory. Reply: “Use the tables at the address I gave you, and name the one you used.”',
+  ],
+  [
+    'It says the data can’t answer',
+    'That is a good sign, because it isn’t guessing. Ask what the tables do have on the subject.',
+  ],
+  [
+    'You would have to share something private',
+    'Leave it out. What you type goes to the company that runs your assistant, not to this site.',
+  ],
+];

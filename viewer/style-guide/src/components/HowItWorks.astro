@@ -1,0 +1,76 @@
+---
+/* For someone who has never been here, and may never have used an AI assistant with data. */
+import { product } from '../data/brand';
+import { byHand, example, next, people, tries, troubles, withAi } from '../data/start';
+interface Props { name?: string; /** Where searches go. */ find?: string; add?: string }
+const { name = product.name, find = '/find', add = '/add-data' } = Astro.props;
+const most = Math.max(...example.amounts.map(([, amount]) => amount));
+const found = `${find}?${new URLSearchParams({ q: example.search })}`;
+---
+<div class="wrap front">
+  <h1>Look it up yourself, or ask your AI</h1>
+  <div class="front-side">
+    <p class="lead">{name} is a free place to look things up in public data, such as what Medicare spent on a drug or what happened to a bill in Congress.</p>
+    <p class="read">You don’t need an account here, and you don’t need to know how to code.</p>
+    <ul class="start-jump" aria-label="On this page">
+      <li><a class="link strong" href="#who">Who it’s for</a></li>
+      <li><a class="link strong" href="#yourself">How to use it</a></li>
+      <li><a class="link strong" href="#ai">How to use AI with it</a></li>
+    </ul>
+  </div>
+</div>
+<section class="wrap picture" aria-labelledby="example">
+  <div class="picture-says"><h2 id="example" class="lesser">What asking looks like</h2><p class="quiet">Real figures, read in {example.read}</p></div>
+  <div class="start-talk">
+    <div class="plane start-asks"><p class="quiet">You ask your assistant</p><p class="start-question">{example.question}</p></div>
+    <div class="start-says">
+      <p class="quiet">A good answer</p>
+      <p class="lead">{example.answer}</p>
+      <ul class="names" aria-label="Spending in 2024, in billions of dollars">
+        {example.amounts.map(([drug, amount]) => <li><b>{drug}</b><i style={`--w:${(100 * amount) / most}%`}></i><span>${amount.toFixed(1)} billion</span></li>)}
+      </ul>
+      <p class="read">{example.limit}</p>
+      <p class="read">From the table <a href={found}>{example.table}</a>.</p>
+    </div>
+  </div>
+  <p class="read quiet start-why">It gives the year, says what the number leaves out, and names the table so you can check it. Expect all three.</p>
+</section>
+<section class="wrap section" id="who">
+  <div class="head"><h2>Who it’s for</h2></div>
+  <div class="three">{people.map(([who, does]) => <div><h3>{who}</h3><p>{does}</p></div>)}</div>
+  <p class="read quiet start-note">This isn’t a government website. Each table names who published it and, where they say so, where the facts came from. If you have data of your own, you can <a href={add}>add it</a>.</p>
+</section>
+<section class="wrap section" id="yourself">
+  <div class="head"><h2>How to use it yourself</h2></div>
+  <ol class="three">{byHand.map(([title, says], at) => <li><h3>{at + 1}. {title}</h3><p>{says}</p></li>)}</ol>
+  <p class="start-note"><a class="link strong" href={found}>Try it with “{example.search}”</a></p>
+</section>
+<section class="wrap section" id="ai">
+  <div class="head"><h2>How to use AI with it</h2></div>
+  <div class="two">
+    <p class="lead start-wide">An AI assistant is an app you talk to by typing. ChatGPT, Claude, Gemini and Copilot are four of them. It can find the right table, read it and explain it to you.</p>
+    <p class="read">This site has no AI of its own. You copy a message here and paste it into the assistant you already use, on your computer or your phone. If you don’t have one yet, you will need to pick one first. Most have a free version.</p>
+  </div>
+  <ol class="join-steps start-steps">
+    {withAi.map(([title, says], at) => (
+      <li>
+        <h3>{at + 1}. {title}</h3>
+        <div>
+          <p class="read">{says}</p>
+          {at === 0 && <p class="actions start-press"><button type="button" class="main" data-explore-ai>Explore with AI</button><span class="quiet small">Copies the message. Nothing is sent.</span></p>}
+          {at === 3 && <><p class="read start-press">Then keep talking. These work after any answer:</p><ul class="start-next">{next.map((words) => <li>“{words}”</li>)}</ul></>}
+        </div>
+      </li>
+    ))}
+  </ol>
+</section>
+<section class="wrap section" id="try">
+  <div class="head"><h2>Try one of these</h2><p class="quiet">Each copies the message with the question already in it</p></div>
+  <ul class="rules begin asks">
+    {tries.map(([question, needs]) => <li><button type="button" class="link start-try" data-explore-ai data-question={question}>{question}</button><span class="quiet">{needs}</span></li>)}
+  </ul>
+</section>
+<section class="wrap section last" id="trouble">
+  <div class="head"><h2>If it doesn’t go to plan</h2></div>
+  <ul class="gaps">{troubles.map(([problem, does]) => <li><div><h3>{problem}</h3></div><div><p>{does}</p></div></li>)}</ul>
+</section>

@@ -19,7 +19,7 @@ const publishers = [...Map.groupBy(datasets, (item) => item.publisher)].map(([na
       <p class="lead">{opening.leadNamed}</p>
       <ul class="tags" aria-label="See one publisher’s tables">{publishers.map(([name]) => <li><a class="tag" href={`search.html?q=${encodeURIComponent(name)}`}>{name}</a></li>)}</ul>
       <SearchBox client:load label="Find data" example="Try “roll call votes”" />
-      <div class="front-ai"><button type="button" class="main second" data-explore-ai>Explore with AI</button><p class="quiet small">{aiNote}</p></div>
+      <div class="front-ai"><button type="button" class="main second" data-explore-ai>Explore with AI</button><p class="quiet small">{aiNote}. <a href="how-it-works.html">New here? See how it works</a></p></div>
     </div>
   </div>
   <section class="wrap picture" aria-label="The Senate’s newest votes"><VoteFront client:load votes={votes} tall="clamp(220px,23vw,330px)" /></section>

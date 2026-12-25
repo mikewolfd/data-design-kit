@@ -10,6 +10,7 @@ const starts = [
   ['Two things that must match', 'Data that has both', 'Connections', 'connections.html#both'],
   ['Code that used to work', 'What broke it', 'Changes', 'changes.html'],
   ['A doubt', 'Who counted, and who checked', 'Sources', 'sources.html'],
+  ['Nothing yet, on a first visit', 'To know if this is for you', 'How it works', 'how-it-works.html'],
   ['Data of your own', 'Other people to find it', 'Add your data', 'add-data.html'],
 ];
 const moved = [
@@ -44,7 +45,7 @@ const needs = [
 <Page title="One design for all of DDK" says="How every screen of a public data catalog fits together: what people arrive with, where each screen takes them, and where the old viewer’s tools now live.">
   <div class="wrap front">
     <h1>One design for all of DDK</h1>
-    <div class="front-side"><p class="lead">Nine screens for reading data, and one for adding your own. Each starts from something you already have, and none of them is called a tool.</p></div>
+    <div class="front-side"><p class="lead">Nine screens for reading data, one for adding your own and one for first-time visitors. Each starts from something you already have, and none of them is called a tool.</p></div>
   </div>
 
   <section class="wrap picture">
@@ -54,7 +55,7 @@ const needs = [
   </section>
 
   <section class="wrap section">
-    <div class="head"><h2>How the screens join up</h2><p class="quiet">The menu stays at two items</p></div>
+    <div class="head"><h2>How the screens join up</h2><p class="quiet">The menu stays at three items</p></div>
     <Strand label="How the screens join up" nodes={[
       { kind: 'Arrive', title: 'Home', href: 'home.html', says: 'One picture, one search box, three questions to open' },
       { tie: 'type a word or a number', kind: 'Look', title: 'Search', href: 'search.html', says: 'Datasets first, then rows that mention it' },
