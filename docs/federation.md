@@ -289,9 +289,9 @@ means neither source listed that exact name.
 ### Use the viewer
 
 `/follow` offers a combined view on a row of either `directory` table, here
-a proceeding, when the index is available. It checks both
-catalogs and live source versions, then reads only the required parts of the
-index. Each record opens at the view's `link`, here the FCC website.
+a proceeding, while the index matches both catalogs and the live source files.
+An older index is not offered until it is built again. Each page repeats that
+check, then reads only the required parts of the index. Each record opens at the view's `link`, here the FCC website.
 
 Publication is a separate release step. In the viewer's object store, place
 the generated `<sha256>.parquet` under `ddk-indexes/<view>/`, verify
