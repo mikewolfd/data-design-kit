@@ -314,6 +314,9 @@ h1.name {
 .pane-says {
   padding: 10px 20px;
 }
+.follow .pane-says {
+  padding-inline: 0;
+}
 .pane-by {
   padding: 0 20px 8px;
   color: var(--quiet);
