@@ -10,7 +10,7 @@ The [specification](../specification.md) says what DDK must do, and [AGENTS.md](
 
 | ID | Rule | Checked by |
 | --- | --- | --- |
-| C1 | Domain code must not know about particular datasets or publishers. Put publisher facts in the catalog. Code for one publisher must sit in its own named adapter or folder. | Review |
+| C1 | Domain code must not know about particular datasets or publishers. Put publisher facts in the catalog. Code for one publisher must sit in its own named adapter or folder. | `tests/test_no_catalog_names.py` for the names in the SpicyGov federation profile, review |
 | C2 | Services must be passed in. Choose concrete adapters only where the application is assembled: `cli.py` and `platform.py` in Python, the container in the viewer. [DDK-ARCH-001][], [ADR-009](../architecture-decisions.md#adr-009--inject-services-at-useful-application-boundaries) | Review |
 | C3 | Add an interface only for a use that exists today. | Review |
 | C4 | Never turn missing evidence into a pass. Keep `passed`, `failed`, `unknown` and `not_run` separate through every layer. [DDK-RESULT-001][] | Conformance cases |

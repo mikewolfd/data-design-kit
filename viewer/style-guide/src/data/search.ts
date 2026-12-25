@@ -136,7 +136,7 @@ export function marked(text: string, query: string): string[] {
   return pieces;
 }
 
-/** The name the publisher stores a dataset under, such as "congress-bills" in "spicygov/congress-bills". */
+/** The name the publisher stores a dataset under, such as "daily-readings" in "weather/daily-readings". */
 const storedName = (entry: Entry) => entry.id.slice(entry.id.indexOf('/') + 1);
 /** Whether a title was only made from a name, because the publisher gave none. */
 const isMade = (entry: Entry) => entry.madeFrom !== undefined && entry.title === columnWords(entry.madeFrom);

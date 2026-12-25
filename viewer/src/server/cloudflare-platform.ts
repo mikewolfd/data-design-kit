@@ -15,6 +15,7 @@ import {
   resolveEffectiveSearchSources,
   SOURCE_ID_RE,
 } from '../domain/search-source';
+import type { Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
 import { isObject, parseMetadata } from '../domain/exact';
 import type {
@@ -465,6 +466,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
 
   picks(): Picks | undefined {
     return this.selection?.picks;
+  }
+
+  offers(): Offers | undefined {
+    return this.selection?.offers;
   }
 
   isFederated(): boolean {

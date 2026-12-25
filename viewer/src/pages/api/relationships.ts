@@ -2,7 +2,7 @@ import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
-import { offersFilings } from '../../server/fcc-filings';
+import { offeredViews } from '../../server/combined-view';
 import { discoverRecordLinks } from '../../server/record-links';
 import { boundedText, fail, resultBudget } from '../../server/shared';
 
@@ -17,11 +17,11 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     if (snapshot.identity.catalogSha256 !== url.searchParams.get('catalogSha256'))
       fail('catalog_mismatch', 'Reopen this catalog before following links.', 409);
     const releaseId = url.searchParams.get('releaseId') ?? undefined;
-    const [result, indexedFilings] = await Promise.all([
+    const [result, views] = await Promise.all([
       discoverRecordLinks(catalogService, snapshot, datasetId, releaseId, request.signal),
-      offersFilings(objectStore, snapshot, datasetId),
+      offeredViews(catalogService, objectStore, snapshot, datasetId),
     ]);
-    return json(resultBudget(indexedFilings ? { ...result, indexedFilings } : result));
+    return json(resultBudget(views.length ? { ...result, views } : result));
   });
 
 // Only the identity of the link and the starting key are supplied by the

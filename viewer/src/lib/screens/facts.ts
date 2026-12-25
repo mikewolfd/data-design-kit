@@ -27,7 +27,7 @@ export type Fact = {
   name: string;
   /** The publisher filled this in. When it is false, a line says that it is blank. */
   stated: boolean;
-  /** What is blank, in words that finish "SpicyGov doesn’t say…". Pages put every blank fact in one such sentence. */
+  /** What is blank, in words that finish "The publisher doesn’t say…". Pages put every blank fact in one such sentence. */
   blank: string;
   lines: FactLine[];
 };

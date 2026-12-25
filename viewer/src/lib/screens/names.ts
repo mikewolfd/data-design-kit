@@ -74,14 +74,16 @@ export type ColumnUse = {
   notAmount?: true;
 };
 
-/** The other names of a table or column. */
-export const synonymsOf = (field: CatalogField | undefined): string[] =>
-  Array.isArray(field?.synonyms)
-    ? field.synonyms.flatMap((item: unknown) => {
-        const name = (item as { synonym?: unknown } | null)?.synonym;
-        return typeof name === 'string' && name.trim() ? [name.trim()] : [];
-      })
-    : [];
+/** The other names of a table or column that are still in use, once each. */
+export const synonymsOf = (field: CatalogField | undefined): string[] => {
+  const all: unknown[] = Array.isArray(field?.synonyms) ? field.synonyms : [];
+  const names = all.flatMap((item) => {
+    const { synonym, status } = (item ?? {}) as { synonym?: unknown; status?: unknown };
+    const used = status !== 'deprecated' && status !== 'retired';
+    return used && typeof synonym === 'string' && synonym.trim() ? [synonym.trim()] : [];
+  });
+  return [...new Set(names)];
+};
 
 function useOf(field: CatalogField): ColumnUse {
   const own = Array.isArray(field.customProperties) ? field.customProperties : [];

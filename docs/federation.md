@@ -213,11 +213,29 @@ A profile can say which tables a viewer of this federation leads with. The names
 
 The manifest repeats the picks under `picks`. A viewer reads them there, so a changed pick needs a published federation and no viewer deployment. Open a table's rows on live data before you pick it.
 
-A build or a refresh from a profile file stops when a pick names a table or column that isn't public. The routine refresh of a published federation can't stop there, or one publisher's change would hold back every catalog. It leaves the pick out of the manifest, names it under `droppedPicks` in `checks.json`, and brings it back when the table returns.
+A build or a refresh from a profile file stops when a pick names a table or column that isn't public. The routine refresh of a published federation can't stop there, or one publisher's change would hold back every catalog. It leaves the pick out of the manifest, names it under `leftOut` in `checks.json`, and brings it back when the table returns.
 
 A DDK version older than this feature drops `picks` when it refreshes a federation. Update the job that refreshes yours before you publish the first ones.
 
-## Look up FCC filings by proceeding
+## Let another site read a table
+
+A profile can let one other website read chosen tables from its visitors' browsers. Each entry of `feeds` names a `catalog`, the `origin` of that site, such as `https://example.org`, and its `tables`. Each table has its `dataset` and the `location` of its file. A viewer answers only that origin, and only while the catalog still points at that exact file, so a publisher who moves a file closes the feed until someone reviews the new address. [The viewer guide](../viewer/docs/adapters.md#reference-tables-for-another-site) describes the requests.
+
+Building from the profile stops when a table is not a public live file at its `location`. A routine refresh leaves the feed out and names it under `leftOut` in `checks.json`.
+
+## List records of two catalogs together
+
+Two catalogs can hold the same records and name the groups they belong to in different ways. An entry of `combinedViews` lists those records once per group, newest first:
+
+- `id` names the view and its index. `recipe` is the version of the definition: change it whenever you change `columns` or `sources`, and the index is built again.
+- `words` holds what people call a `group` and a `record`, with their plurals `groups` and `records`. The optional `at` follows the count in a heading, as in "21 filings at the FCC".
+- `columns` names the record's `id`, `date` and `kind`. Both catalogs use the same names.
+- `link` is optional: the HTTPS address of one record, with `{id}` in its path.
+- `sources` has two entries. Each names a `catalog`, the `dataset` of records, and the `directory` table with a group's `name` and `id`. `groupsIn` says where a record names its groups: `{"json": "column"}` for JSON text, or `{"list": "column", "name": "…", "id": "…"}` for nested records. When both list a record, the first one's date and kind are used.
+
+A build or refresh treats a view with a missing table the way it treats a pick. A DDK version older than this feature drops `feeds` and `combinedViews` when it refreshes a federation.
+
+### An example: FCC filings by proceeding
 
 A filing can name several proceedings. SpicyGov stores them as nested records.
 SpicyRegs stores the names in a JSON string. To list the filings for one
@@ -270,13 +288,13 @@ means neither source listed that exact name.
 
 ### Use the viewer
 
-`/follow` offers FCC filings on a proceeding in
-either selected public catalog when the index is available. It checks both
+`/follow` offers a combined view on a row of either `directory` table, here
+a proceeding, when the index is available. It checks both
 catalogs and live source versions, then reads only the required parts of the
-index. A filing link opens the original submission on the FCC website.
+index. Each record opens at the view's `link`, here the FCC website.
 
 Publication is a separate release step. In the viewer's object store, place
-the generated `<sha256>.parquet` under `ddk-indexes/fcc-filings/`, verify
+the generated `<sha256>.parquet` under `ddk-indexes/<view>/`, verify
 its SHA-256, then select the matching `current.json` in that directory.
 Keep earlier files available for in-flight reads. If a live file changes,
 prepare and publish a fresh index. The web request never runs a build.

@@ -2,6 +2,19 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 25, 2026 combined views and feeds from the published list
+
+The FCC filings list and the tables spicygov.ai reads moved from code to `combinedViews` and `feeds` in the federation profile. Python and Node on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| The general view and the FCC code it replaces, on 60 sets of random filings | The same rows and the same index document, so the published FCC index stays valid |
+| `tests/test_federation*.py` and `tests/test_indexed_view.py`: misshapen views and feeds, a missing table, a file that moved | 149 passed |
+| Viewer: paging, changed, withheld and damaged inputs of a view; another origin, a changed file and a list without feeds | Passed. `astro check` found 0 errors |
+| `tests/browser/combined-view.spec.ts` in Chromium, with made-up filings | Passed |
+| The rest of the viewer's unit tests | Failures only where a DocSpec program is needed |
+| The live FCC index and spicygov.ai's reference tables | `not_run`: the live list has neither entry yet |
+
 ## December 25, 2026 front page and Find picks from the published list
 
 The tables a site shows first moved from the viewer's code to `picks` in the federation profile. Python and Node on Linux, without a DocSpec program.

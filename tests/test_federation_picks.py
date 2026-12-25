@@ -53,7 +53,7 @@ def test_a_pick_that_is_not_published_stops_a_reviewed_build(federation, kind, c
     picks[kind][0].update(change)
     with pytest.raises(ValueError, match=says):
         build_federation({**profile, "picks": picks}, peers)
-    kept = _manifest(build_federation({**profile, "picks": picks}, peers, drop_missing_picks=True))["picks"]
+    kept = _manifest(build_federation({**profile, "picks": picks}, peers, drop_missing_offers=True))["picks"]
     assert kept == {**PICKS, kind: []}
 
 
@@ -96,7 +96,7 @@ def test_a_table_its_publisher_removes_leaves_the_front_page_and_nothing_else(fe
     assert shown() == chosen
     _publish_catalog_to_store(store, tmp_path / "notes-2", "notes", rows={"code": ["A"]}, parquet_filename="2.parquet")
     receipt = refresh("dropped")
-    assert receipt["status"] == "published" and receipt["droppedPicks"] == ["everySubject: notes/notes"]
+    assert receipt["status"] == "published" and receipt["leftOut"] == ["everySubject: notes/notes"]
     assert shown() == {**chosen, "everySubject": []}
     # A person publishing a changed profile is told instead.
     with pytest.raises(ValueError, match="no public column text"):
@@ -104,5 +104,5 @@ def test_a_table_its_publisher_removes_leaves_the_front_page_and_nothing_else(fe
     # The choice itself was kept, so it returns with the column.
     _publish_catalog_to_store(store, tmp_path / "notes-3", "notes", rows={"code": ["A"], "text": ["y"]},
                               parquet_filename="3.parquet")
-    assert "droppedPicks" not in refresh("back")
+    assert "leftOut" not in refresh("back")
     assert shown() == chosen

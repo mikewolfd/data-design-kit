@@ -1,6 +1,6 @@
 import type { APIRoute } from 'astro';
-import { spicyRegsReference as reference } from '../../../../../deployments/spicygov';
 import { isObject } from '../../../../domain/exact';
+import { publishedList } from '../../../../lib/catalog-pin';
 import { resolveRequestContainer } from '../../../../server/container';
 import { json, withApi } from '../../../../server/http';
 import {
@@ -23,8 +23,7 @@ function referencePage(url: URL) {
       fail('invalid_request', 'Unsupported or repeated reference parameter.');
   }
   const datasetId = params.get('datasetId') ?? '';
-  const location = reference.files.get(datasetId);
-  if (!location) fail('invalid_request', 'Choose an available SpicyRegs reference table.');
+  boundedText(datasetId, 'datasetId');
   const cursor = params.get('cursor');
   const pin = params.get('catalogSha256');
   const fileVersion = params.get('fileVersion');
@@ -33,19 +32,23 @@ function referencePage(url: URL) {
       fail('invalid_request', 'Supply both the catalog SHA-256 and file version when paging.');
   }
   if (cursor !== null) boundedText(cursor, 'cursor');
-  return { datasetId, location, cursor, pin, fileVersion };
+  return { datasetId, cursor, pin, fileVersion };
 }
 
-export const GET: APIRoute = async ({ url, request, locals }) => {
+/** Tables another site may read across origins. The published list names the catalog, the one site and each file. */
+export const GET: APIRoute = async ({ params, url, request, locals }) => {
   const origin = request.headers.get('origin');
+  let reader: string | undefined;
   const response = await withApi(async () => {
-    if (origin !== null && origin !== reference.origin)
-      fail('origin_refused', 'This origin cannot read the reference tables.', 403);
-    const { datasetId, location, cursor, pin, fileVersion } = referencePage(url);
     const { provider, catalogService } = await resolveRequestContainer(locals);
-    if (provider !== 'cloudflare')
-      fail('reference_unavailable', 'Public reference tables are unavailable here.', 404);
-    const catalogId = reference.registration;
+    const feed = catalogService.offers?.()?.feeds.find(({ catalog }) => catalog === params.id);
+    reader = feed?.origin;
+    if (provider !== 'cloudflare' || !feed)
+      fail('reference_unavailable', 'No reference tables of this catalog are available here.', 404);
+    if (origin !== null && origin !== reader)
+      fail('origin_refused', 'This origin cannot read the reference tables.', 403);
+    const { datasetId, cursor, pin, fileVersion } = referencePage(url);
+    const catalogId = feed.catalog;
     const snapshot = await catalogService.snapshot(catalogId, request.signal);
     const {
       catalog,
@@ -53,15 +56,19 @@ export const GET: APIRoute = async ({ url, request, locals }) => {
     } = snapshot;
     if (
       snapshot.id !== catalogId ||
-      catalog.id !== reference.catalogId ||
+      !publishedList(snapshot) ||
       snapshot.mode !== 'application' ||
       snapshot.audience !== 'public' ||
       catalog.audience !== 'public' ||
       !snapshot.capabilities.read
     )
-      fail('reference_unavailable', 'The public SpicyRegs catalog is unavailable.', 403);
+      fail('reference_unavailable', 'The public catalog is unavailable.', 403);
     if (pin !== null && pin !== catalogSha256)
       fail('catalog_mismatch', 'The catalog changed. Reopen the table from the first page.', 409);
+
+    const alias = catalog.datasets.find(({ id }) => id === datasetId)?.alias;
+    const location = feed.tables.find(({ dataset }) => dataset === alias)?.location;
+    if (!location) fail('invalid_request', 'Choose an available reference table.');
 
     const releaseId = activeCatalogReleaseId(snapshot);
     const selection = catalog.currentSelection;
@@ -75,7 +82,7 @@ export const GET: APIRoute = async ({ url, request, locals }) => {
           s.release === releaseId,
       )
     )
-      fail('release_mismatch', 'SpicyRegs has no complete selected release.', 409);
+      fail('release_mismatch', 'The catalog has no complete selected release.', 409);
     const binding = resolveCatalogDatasetBinding(snapshot, { datasetRef: datasetId, releaseId });
     const rep = catalog.representations.find((r) => r.id === binding.representationId);
     if (
@@ -84,7 +91,7 @@ export const GET: APIRoute = async ({ url, request, locals }) => {
       rep.location !== location ||
       rep.members?.length
     )
-      fail('reference_unavailable', 'The reviewed live SpicyRegs file is unavailable.', 403);
+      fail('reference_unavailable', 'The reviewed live file is unavailable.', 403);
 
     const result = await catalogService.read(
       { catalogId, catalogSha256, ...binding, limit: 10, ...(cursor !== null ? { cursor } : {}) },
@@ -103,6 +110,7 @@ export const GET: APIRoute = async ({ url, request, locals }) => {
     return json(resultBudget({ ...result, catalogId, catalogSha256 }));
   });
   response.headers.append('Vary', 'Origin');
-  if (origin === reference.origin) response.headers.set('Access-Control-Allow-Origin', origin);
+  if (origin !== null && origin === reader)
+    response.headers.set('Access-Control-Allow-Origin', origin);
   return response;
 };

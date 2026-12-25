@@ -3,13 +3,18 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from io import BytesIO
 import json
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from ddk import fcc_filings as fcc, indexed_view as view
+from ddk import indexed_view as view
 from ddk.cli import main
+from ddk.combined_view import CombinedView, combined_view
+
+PROFILE = json.loads((Path(__file__).parents[1] / "deploy/spicygov/federation.json").read_bytes())
+fcc = combined_view(PROFILE, "fcc-filings")
 
 
 def parquet(**columns):
@@ -99,7 +104,7 @@ def test_membership_keeps_disputes_and_counts_repeats(tmp_path, files, monkeypat
 
 def test_cli_builds_once_and_rejects_old_pages(tmp_path, files, capsys):
     path = tmp_path / "profile.json"
-    path.write_text("{}")
+    path.write_text(json.dumps(PROFILE))
     args = ["indexed-read", str(path), "--view", "fcc-filings", "--peer-catalog", "sample=.",
             "--output", str(tmp_path / "index"), "--key", "00-1", "--limit", "1"]
     assert main(args) == 0
@@ -176,7 +181,7 @@ def test_impossible_calendar_date_is_refused(tmp_path, files):
     files.data["spicyregs/fcc-filings"] = parquet(
         id_submission=["1"], date_received=["2026-02-30T00:00:00.000Z"],
         submission_type=["COMMENT"], proceeding_names_json=['["00-1"]'])
-    with pytest.raises(ValueError, match="Invalid FCC date_received"):
+    with pytest.raises(ValueError, match="Invalid date_received"):
         build(tmp_path)
 
 

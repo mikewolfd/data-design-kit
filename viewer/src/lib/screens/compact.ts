@@ -565,7 +565,7 @@ export function plainPair(things: Thing[]): [Thing, Thing] | undefined {
 
 /** One picture chosen for this site: which rows of which dataset to open with, and what to call them. */
 export type Lead = {
-  /** The dataset's key, such as `spicygov/congress-party-control`. */
+  /** The dataset's key, such as `weather/daily-readings`. */
   id: string;
   /** Only these columns are read, in this order. */
   columns: string[];

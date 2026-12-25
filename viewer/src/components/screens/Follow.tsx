@@ -19,7 +19,8 @@ import { followTitle } from '../../lib/screens/titles';
 import { columnsIn, openRows } from '../../lib/screens/read';
 import type { RowSource } from '../../lib/screens/row-source';
 import { cell, type Row, type RowColumn } from '../../lib/screens/rows';
-import { Filings } from './Filings';
+import type { ViewOffer } from '../../lib/offers';
+import { CombinedRows } from './CombinedRows';
 import { Values } from './OpenRow';
 import { sourceOf } from './rowSources';
 import { useTitle } from './useTitle';
@@ -27,7 +28,8 @@ import { useTitle } from './useTitle';
 type Links = {
   links: RecordLink[];
   incomplete: boolean;
-  indexedFilings?: boolean;
+  /** Lists of records from two catalogs, which this row starts. */
+  views?: ViewOffer[];
   /** Links left out because the values they match on could not be read. */
   unread?: string[];
 };
@@ -396,7 +398,12 @@ function Pane({
   }, [focus]);
 
   const row = ready?.row;
-  const proceeding = row && cell(row, 'name');
+  const read = ready?.source.read;
+  const views = (links && links !== 'failed' && links.views) || [];
+  const lists = views.flatMap((view) => {
+    const group = row && cell(row, view.from);
+    return read && typeof group === 'string' && group ? [{ view, group, read }] : [];
+  });
   const title =
     name?.title ??
     (opened === 'failed'
@@ -495,17 +502,14 @@ function Pane({
                 }}
               />
             ))}
-            {links.indexedFilings && typeof proceeding === 'string' && ready?.source.read && (
-              <Filings read={ready.source.read} proceeding={proceeding} />
+            {lists.map(({ view, group, read }) => (
+              <CombinedRows key={view.id} view={view} group={group} read={read} />
+            ))}
+            {!links.links.length && !lists.length && !links.incomplete && !links.unread?.length && (
+              <p className="pane-none">
+                No stated link leads on from this row. That doesn’t mean nothing else mentions it.
+              </p>
             )}
-            {!links.links.length &&
-              !links.indexedFilings &&
-              !links.incomplete &&
-              !links.unread?.length && (
-                <p className="pane-none">
-                  No stated link leads on from this row. That doesn’t mean nothing else mentions it.
-                </p>
-              )}
             {Boolean(links.unread?.length) && (
               <p className="pane-none">
                 We couldn’t check {links.unread!.slice(0, 3).join(', ')}

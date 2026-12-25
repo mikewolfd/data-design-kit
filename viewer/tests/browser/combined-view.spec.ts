@@ -1,8 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('an indexed list of filings keeps the proceeding and version when paging', async ({
-  page,
-}) => {
+test('a list from a combined view keeps its group and version when paging', async ({ page }) => {
   // One example station renamed as a proceeding, with three pages of made-up filings.
   const calls: URLSearchParams[] = [];
   await page.route('**/api/read', async (route) => {
@@ -13,10 +11,22 @@ test('an indexed list of filings keeps the proceeding and version when paging', 
   });
   await page.route('**/api/relationships?**', (route) =>
     route.fulfill({
-      json: { links: [], incomplete: false, indexedFilings: true },
+      json: {
+        links: [],
+        incomplete: false,
+        views: [
+          {
+            id: 'filings',
+            from: 'name',
+            words: { group: 'proceeding', record: 'filing', records: 'filings', at: 'at the FCC' },
+            columns: { id: 'id_submission', date: 'date_received', kind: 'submission_type' },
+            link: 'https://www.fcc.gov/ecfs/filing/{id}',
+          },
+        ],
+      },
     }),
   );
-  await page.route('**/api/fcc-filings?**', (route) => {
+  await page.route('**/api/combined-view?**', (route) => {
     const params = new URL(route.request().url()).searchParams;
     calls.push(params);
     const offset = Number(params.get('offset'));
@@ -54,6 +64,6 @@ test('an indexed list of filings keeps the proceeding and version when paging', 
   await expect(more).toHaveCount(0);
   await expect(page.getByText('Sources list different proceedings').first()).toBeVisible();
   expect(calls.map((call) => call.get('offset'))).toEqual(['0', '10', '20']);
-  expect(new Set(calls.map((call) => call.get('proceeding')))).toEqual(new Set(['26-131']));
+  expect(new Set(calls.map((call) => call.get('key')))).toEqual(new Set(['26-131']));
   expect(calls.slice(1).map((call) => call.get('version'))).toEqual(['same', 'same']);
 });

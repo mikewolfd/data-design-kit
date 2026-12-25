@@ -1148,5 +1148,72 @@
         "holds": "Federal grants on offer"
       }
     ]
-  }
+  },
+  "combinedViews": [
+    {
+      "id": "fcc-filings",
+      "recipe": "fcc-filings-v2",
+      "words": {
+        "group": "proceeding",
+        "groups": "proceedings",
+        "record": "filing",
+        "records": "filings",
+        "at": "at the FCC"
+      },
+      "columns": {
+        "id": "id_submission",
+        "date": "date_received",
+        "kind": "submission_type"
+      },
+      "link": "https://www.fcc.gov/ecfs/filing/{id}",
+      "sources": [
+        {
+          "catalog": "spicygov",
+          "dataset": "fcc-filings",
+          "directory": {
+            "dataset": "fcc-proceedings",
+            "name": "name",
+            "id": "id_proceeding"
+          },
+          "groupsIn": {
+            "list": "proceedings",
+            "name": "name",
+            "id": "id_proceeding"
+          }
+        },
+        {
+          "catalog": "spicyregs",
+          "dataset": "fcc-filings",
+          "directory": {
+            "dataset": "fcc-proceedings",
+            "name": "name",
+            "id": "id_proceeding"
+          },
+          "groupsIn": {
+            "json": "proceeding_names_json"
+          }
+        }
+      ]
+    }
+  ],
+  "feeds": [
+    {
+      "catalog": "spicyregs",
+      "origin": "https://spicygov.ai",
+      "tables": [
+        {
+          "dataset": "agency-monthly-volume",
+          "location": "https://data.spicy-regs.dev/agency_monthly_volume.parquet"
+        },
+        {
+          "dataset": "agency-stats",
+          "location": "https://data.spicy-regs.dev/agency_stats.parquet"
+        },
+        {
+          "dataset": "discovery-signals",
+          "location": "https://data.spicy-regs.dev/discovery_signals.parquet"
+        }
+      ]
+    }
+  ]
 }
