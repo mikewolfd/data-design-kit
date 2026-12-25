@@ -527,7 +527,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       )}
       {elsewhere.length > 0 && (
         <section className="outcome" style={{ paddingTop: 12 }}>
-          <h2 style={{ fontSize: 'var(--size-record)' }}>These tables take in every subject</h2>
+          <h2 style={{ fontSize: 'var(--size-record)' }}>These tables cover every subject</h2>
           <p>Look for “{topic}” in their titles:</p>
           <ul>
             {elsewhere.map((item) => (

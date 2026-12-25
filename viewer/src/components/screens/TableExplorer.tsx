@@ -650,7 +650,7 @@ export function TableExplorer({
     if (filtered) {
       setPicks(new Map());
       setProblem(
-        'The bar you chose was cleared, because a sort covers the whole table and a range can’t be looked up in it.',
+        'The bar you chose was cleared. A sort covers the whole table, and this site can’t look up a range there.',
       );
     }
     void load(whole?.read ?? read, { order, inOrder: whole ? false : inOrder(), keep: loaded });

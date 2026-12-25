@@ -5,6 +5,7 @@ import { count } from '../../lib/screens/names';
 import { counted, everydayThings, plainPair, sharedThings } from '../../lib/screens/compact';
 import { datasetHref, placeOf, screenHref } from '../../lib/screens/links';
 import { textHref } from '../../lib/screens/assistant';
+import HomeConnects from './HomeConnects.astro';
 import HomeFront from './HomeFront.astro';
 import Things from './Things.astro';
 import { SiteLogo, SiteSays } from './Site';
@@ -27,9 +28,10 @@ const logos = publishers.some(({ website }) => website?.logo);
 const total = publishers.reduce((sum, { n }) => sum + n, 0);
 const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
 ---
+<HomeConnects atlas={atlas} shared={shared} />
 {tables.length > 0 && (
   <section class="wrap section">
-    <div class="head"><h2>Tables to open first</h2><p class="quiet">Read one yourself, or hand it to your AI</p></div>
+    <div class="head"><h2>Tables to open first</h2><p class="quiet">Read one yourself, or ask your AI about it</p></div>
     <ul class="rules begin asks">
       {tables.map(({ id, title, holds, publisher, question }) => <li><div><a href={datasetHref(id)}>{title}</a><p>{holds}</p></div><div><p class="quiet">From {publisher}</p><button type="button" class="link" data-explore-ai data-question={question} aria-label={`Explore with AI: ${title}`}>Explore with AI</button></div></li>)}
     </ul>
@@ -48,9 +50,8 @@ const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
 )}
 {everydayThings(shared).length > 0 && (
   <section class="wrap section">
-    <div class="head"><h2>Start from something you know</h2><p class="quiet">Datasets that mention each one</p></div>
+    <div class="head"><h2>Start from something you know</h2><p class="quiet">Choose one to see the datasets that mention it</p></div>
     <Things atlas={atlas} show={8} everyday />
-    <p style="margin-top:12px"><a class="link strong" href="/connections">See how it all connects</a></p>
   </section>
 )}
 <HomeFront atlas={atlas} />

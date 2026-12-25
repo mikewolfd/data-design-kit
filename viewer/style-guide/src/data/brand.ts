@@ -4,13 +4,21 @@ export const product = {
   maker: { name: 'TealWolf Consulting', site: 'https://tealwolf.consulting' },
 };
 
-/** What the front page says first: how to find a table, and what it means that tables connect. */
+/** What the front page says first: what a visitor can do, and how to find a table. */
 export const opening = {
   title: 'Open any table and see how it connects',
   says: 'Every table in the warehouse in one place. See what a row means, filter the rows, ask a question and follow it to related tables, by yourself or with your own AI assistant.',
   headline: 'Open any table and see how it connects',
-  lead: 'Search for a table, or let your own AI assistant look for you. When two tables cover the same thing, such as a state, you can go from one to the other.',
+  lead: 'Search for a table, or have your own AI assistant find one.',
   example: 'Table, subject or column',
+};
+const either = new Intl.ListFormat('en-GB', { type: 'disjunction' });
+/** Why the connections matter, said beside the picture of them. The names are things that several tables here share. */
+export const connecting = {
+  title: 'How the data connects',
+  says: (names: string[]) =>
+    `Different tables often mention the same thing${names.length ? `, such as ${either.format(names.map((name) => `${/^[aeiou]/i.test(name) ? 'an' : 'a'} ${name}`))}` : ''}. That is what links them. Start with one table, follow a link to the next, and answer questions that no single table can.`,
+  ai: 'Your own AI assistant can use the same links. It can find the right tables, answer from their real rows and link you to the data behind each answer, so you can check it yourself.',
 };
 /** What the Explore with AI button does, in the words beside it. */
 export const aiNote = 'Copies a prompt so your own AI assistant can open these tables too';

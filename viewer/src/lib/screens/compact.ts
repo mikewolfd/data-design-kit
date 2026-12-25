@@ -610,3 +610,16 @@ export function openers(atlas: Atlas): Entry[] {
         a.title.localeCompare(b.title),
     );
 }
+
+/** The table whose connections the front page draws: the first chosen for it that connects to another, or else the best connected. Real data comes before made-up data. */
+export function connectedStart(atlas: Atlas): Entry | undefined {
+  const example = new Set(atlas.catalogs.filter((item) => item.example).map(({ id }) => id));
+  const isExample = ({ id }: Entry) => [...example].some((catalog) => id.startsWith(`${catalog}/`));
+  const known = openers(atlas);
+  const fit = [
+    ...atlas.picks.charts.flatMap(({ id }) => atlas.entries.get(id) ?? []),
+    ...known.filter(({ leads }) => leads),
+    ...known,
+  ].filter((entry) => entry.joins > 0 && !entry.kept && !entry.linking);
+  return fit.find((entry) => !isExample(entry)) ?? fit[0];
+}

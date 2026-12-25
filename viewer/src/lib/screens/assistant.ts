@@ -444,7 +444,7 @@ export function searchText(
       : []),
     ...(elsewhere.length
       ? [
-          `These tables take in every subject. Each address looks for the words in their titles:\n${elsewhere
+          `These tables cover every subject. Each address looks for the words in their titles:\n${elsewhere
             .map(
               (item) =>
                 `- ${item.holds}: ${textHref(origin, { catalog: placeOf(item.entry.id).catalog }, { sql: lookoutSql(item) })}`,
