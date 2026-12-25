@@ -1229,6 +1229,12 @@
       "description": "Not who won, but how the election was run: whether ballots were counted, who stayed on the voter list, and whether polls had enough staff.",
       "logo": "https://vote.civictechdc.org/favicon.svg"
     },
+    "spicyentities": {
+      "url": "https://spicygov.ai/entities",
+      "title": "SpicyGov Entities",
+      "description": "Who owns a company, who runs it and who lobbies for it, from public records, with the filing behind each one.",
+      "logo": "https://spicygov.ai/favicon.svg"
+    },
     "spicygov": {
       "url": "https://spicygov.ai/",
       "title": "SpicyGov",
