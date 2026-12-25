@@ -304,6 +304,7 @@ def refresh_published_federation(
             public_files,
             allow_removed_joins,
             predecessor=(prior, previous, old_graph),
+            drop_missing_picks=True,
             prior_checks=loaded_prior_checks,
         )
     except (KeyError, TypeError, AttributeError, IndexError) as exc:
@@ -338,6 +339,7 @@ def _refresh(
     allow_removed_joins=None,
     predecessor=None,
     prior_checks=None,
+    drop_missing_picks=False,
 ):
     from .federation_probe import CHECK_VERSION, probe_records
     from .indexed_view import PublicFiles
@@ -380,7 +382,7 @@ def _refresh(
         peers = {name: Path(temp) / str(i) for i, name in enumerate(specs)}
         resolved = {name: _resolve(spec, inputs[name], peers[name], fetch) for name, spec in specs.items()}
         pinned = {**profile, "catalogs": resolved}
-        files = build_federation(pinned, peers)
+        files = build_federation(pinned, peers, drop_missing_picks=drop_missing_picks)
         candidate = parse_json(files["current.json"])
         graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
         joins = _joins(graph)
@@ -465,6 +467,7 @@ def _refresh(
                             peers,
                             derivation_candidate_sha256=cand_sha,
                             extra_exclude_derived=skip_excludes,
+                            drop_missing_picks=drop_missing_picks,
                         )
                         if skip_files["current.json"] == prior:
                             files = skip_files
@@ -497,6 +500,7 @@ def _refresh(
                 peers,
                 derivation_candidate_sha256=cand_sha,
                 extra_exclude_derived=dropped_excludes,
+                drop_missing_picks=drop_missing_picks,
             )
             candidate = parse_json(files["current.json"])
             graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
@@ -531,6 +535,10 @@ def _refresh(
                  f"Removed or changed joins need review: {unexpected_removed + modified}")
         _require(allowed <= set(removed),
                  f"allow_removed_joins includes joins that were not removed: {sorted(allowed - set(removed))}")
+        shown = parse_json(files[candidate["federation"]["url"].removeprefix(base)]).get("picks", {})
+        left_out = [f"{kind}: {pick['catalog']}/{pick['dataset']}"
+                    for kind, chosen in profile.get("picks", {}).items()
+                    for pick in chosen if pick not in shown[kind]]
         receipt = {
             "checkVersion": CHECK_VERSION,
             "federationId": base,
@@ -549,6 +557,7 @@ def _refresh(
             "probedCount": records["probedCount"] if records is not None else 0,
             "records": records,
             **({"removedJoins": sorted(removed)} if removed else {}),
+            **({"droppedPicks": left_out} if left_out else {}),
             "status": "unchanged" if unchanged else "checked",
         }
         recheck()

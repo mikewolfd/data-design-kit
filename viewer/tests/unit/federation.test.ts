@@ -131,6 +131,7 @@ function remoteFederation(settings: Settings = []) {
         schema_version: 'ddk-federation-v1',
         '@id': profile.id,
         title: profile.title,
+        picks: profile.picks,
         catalogs,
         graph,
       },
@@ -220,6 +221,7 @@ test('the published list decides which catalogs there are and what they are call
   release(1, undefined, { ...profile.catalogs, tides: seventh });
   const all = await service.forRequest();
   assert.equal((await all.list()).catalogs.length, 7);
+  assert.equal(all.picks()?.tables[0]?.id, 'spicygov/cms-part-d-drug-spending');
   const tides = await all.snapshot('tides');
   assert.equal(tides.title, 'Tide tables');
   assert.equal(tides.catalog.id, seventh.id);

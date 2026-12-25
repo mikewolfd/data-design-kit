@@ -5,12 +5,15 @@ import { SearchScreen, type Shelf } from '../components/screens/SearchScreen';
 import { resolveRequestContainer } from '../server/container';
 import { searchTitle } from '../lib/screens/titles';
 import { listing } from '../server/screens';
+import type { SubjectPick } from '../lib/screens/picks';
 const query = (Astro.url.searchParams.get('q') ?? '').trim().slice(0, 300);
 const only = Astro.url.searchParams.get('catalog') ?? '';
 let shelves: Shelf[] | undefined;
+let subjects: SubjectPick[] = [];
 try {
-  const { catalogs, silent } = await listing(await resolveRequestContainer(Astro.locals));
+  const { catalogs, silent, picks } = await listing(await resolveRequestContainer(Astro.locals));
   shelves = [...catalogs, ...silent];
+  subjects = picks.subjects;
 } catch (error) { console.error('find: catalogs could not be listed', error); }
 if (!shelves) Astro.response.status = 503;
 const known = shelves?.some((shelf) => shelf.id === only);
@@ -20,7 +23,7 @@ if (shelves && only && !known) Astro.response.status = 404;
   : only && !known ? <Trouble title="This site has no catalog by that name" says="You can search everything that is here instead." again={false} />
   : (
     <Screen title={searchTitle(query, shelves.find((shelf) => shelf.id === only)?.title)} here="find" says="Search public datasets by title, by what one row holds, or by column name.">
-      <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load shelves={shelves} start={query} {...(only ? { only } : {})} /></div>
+      <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load shelves={shelves} subjects={subjects} start={query} {...(only ? { only } : {})} /></div>
       <noscript><p class="wrap">Search needs JavaScript. You can still <a href="/">browse from the front page</a>.</p></noscript>
     </Screen>
   )}

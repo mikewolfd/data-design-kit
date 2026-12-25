@@ -2,6 +2,18 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 25, 2026 front page and Find picks from the published list
+
+The tables a site shows first moved from the viewer's code to `picks` in the federation profile. Python and Node on Linux, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| The 13 picks in `deploy/spicygov/federation.json` against the public columns the live site listed on December 24 | All 13 tables and every column they name are there |
+| `tests/test_federation_picks.py`, with real Parquet files: misshapen picks, a missing table or column, and a publisher that removes a column and brings it back | 20 passed |
+| All `tests/test_federation*.py` | 110 passed |
+| Viewer tests for picks, the published list, the front page, Find and the text for assistants | Passed. `astro check` found 0 errors |
+| The front page on the live list | `not_run`: the live list has no picks yet |
+
 ## December 25, 2026 catalogs from the published list
 
 The public viewer takes its catalogs, their names and the links between them from the published federation (`DDK_FEDERATION_URL`). Node 22 on Linux, without a DocSpec program or access to live data.

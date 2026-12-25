@@ -1,6 +1,5 @@
 ---
 /* One table, opened: what it connects to, then its real rows. When none is, the page opens on its questions, with no picture. */
-import { homeLeads } from '../../../deployments/spicygov';
 import type { ReadRequest } from '../../domain/types';
 import { leadsHere, openers, type Atlas } from '../../lib/screens/compact';
 import { datasetHref, placeOf, screenHref } from '../../lib/screens/links';
@@ -28,7 +27,7 @@ const viewOf = async (id: string) => {
 const labelsOf = (view: DatasetView) => view.columns.map(({ name, label, type }) => ({ name, label, type }));
 let shown: { view: DatasetView; read: ReadRequest; known: Label[]; front?: Front | undefined; id: string; told?: Told } | undefined;
 /* A picture chosen for this site stays the same on every visit. Only a table that answered with no rows gives way to the next one. When rows are slow, the browser waits for them instead of the page showing another. */
-for (const lead of leadsHere(atlas, homeLeads)) {
+for (const lead of leadsHere(atlas, atlas.picks.charts)) {
   const led = await viewOf(lead.id);
   if (!led) continue;
   const columns = labelsOf(led.view);

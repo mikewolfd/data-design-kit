@@ -15,6 +15,7 @@ import {
   resolveEffectiveSearchSources,
   SOURCE_ID_RE,
 } from '../domain/search-source';
+import type { Picks } from '../lib/screens/picks';
 import { isObject, parseMetadata } from '../domain/exact';
 import type {
   Catalog,
@@ -460,6 +461,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
 
   ontologySlices(): FederationOntologyLoader | undefined {
     return this.selection?.ontology;
+  }
+
+  picks(): Picks | undefined {
+    return this.selection?.picks;
   }
 
   isFederated(): boolean {

@@ -12,6 +12,8 @@ export default defineConfig({
     ? {
         webServer: {
           command: `HOST=127.0.0.1 PORT=${parsedPort} node dist/server/entry.mjs`,
+          // The reviewed picks, so the pages here read them the way the public site reads its list.
+          env: { DDK_VIEWER_FEDERATION_PROFILE: '../deploy/spicygov/federation.json' },
           url: baseURL,
           reuseExistingServer: false,
           timeout: 15_000,

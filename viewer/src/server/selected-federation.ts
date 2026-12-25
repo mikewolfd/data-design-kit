@@ -7,6 +7,7 @@ import type {
   PublishedList,
 } from '../domain/types';
 import { isLayerId } from '../lib/dataset-layer';
+import { readPicks, type Picks } from '../lib/screens/picks';
 import type {
   CrossStackConcept,
   CrossStackConceptOccurrence,
@@ -72,6 +73,7 @@ export type Selection = {
   list: PublishedList;
   members: Map<string, Member>;
   links: FederationLink[];
+  picks: Picks;
   ontology?: FederationOntologyLoader;
 };
 
@@ -664,6 +666,7 @@ export async function selectFederation(
     list: { title: manifest.title ?? base.href, url: base.href + 'current.json' },
     members,
     links,
+    picks: readPicks(manifest.picks),
     ...(ontology ? { ontology } : {}),
   };
 }

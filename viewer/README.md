@@ -44,6 +44,7 @@ Each entry pins an `id`, a catalog `directory` and its `lockSha256`. Add `permit
 | --- | --- |
 | `DDK_VIEWER_AUDIENCE` | `public` by default. `local` also permits internal catalogs; use it only on a private machine |
 | `DDK_VIEWER_APPLICATIONS` | Comma-separated catalogs to show: IDs from your owner file, or the bundled `spicy-regs`, `congress`, `hard-cases`, `commerce-native` and `congress-authored` |
+| `DDK_VIEWER_FEDERATION_PROFILE` | A federation profile on this computer whose [`picks`](../docs/federation.md#choose-what-a-site-shows-first) say what the front page and Find show first. The Node server only; the public viewer reads them from the published list |
 | `DDK_VIEWER_INCLUDE_EXAMPLES` | `0` hides the two synthetic catalogs |
 | `DDK_VIEWER_THEME_CONFIG`, `DDK_VIEWER_THEME_JSON` | [Branding and colors](docs/themes.md), from a file on Node or inline JSON on either platform |
 | `DDK_VIEWER_DOCSPEC_BINARY` | Default DocSpec executable. `DDK_DOCSPEC_BIN` and `DDK_DOCSPEC_BINARY` are also read |

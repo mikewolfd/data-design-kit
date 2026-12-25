@@ -8,6 +8,7 @@ import {
   type Silent,
 } from '../lib/screens/compact';
 import { readFront, type Table } from '../lib/screens/read';
+import { noPicks, type Picks } from '../lib/screens/picks';
 import type { Front } from '../lib/screens/rows';
 import { resolveRequestContainer } from './container';
 import type { CatalogServicePort, ViewerPlatformContainer } from './ports';
@@ -64,7 +65,7 @@ export async function compactById(
 }
 
 export type Listed = { id: string; title: string };
-export type Listing = { catalogs: Listed[]; silent: Silent[] };
+export type Listing = { catalogs: Listed[]; silent: Silent[]; picks: Picks };
 
 export async function listing(container: ViewerPlatformContainer): Promise<Listing> {
   const { catalogs, unavailable } = await container.catalogService.list();
@@ -75,6 +76,7 @@ export async function listing(container: ViewerPlatformContainer): Promise<Listi
     silent: unavailable
       .filter((entry) => !named.has(entry.id))
       .map(({ id }) => ({ id, title: id })),
+    picks: container.catalogService.picks?.() ?? noPicks,
   };
 }
 
@@ -90,7 +92,7 @@ export async function loadAtlas(locals: unknown, budgetMs = 9000): Promise<Atlas
     console.error('screen: catalogs could not be listed', error);
     return { ...atlasOf([]), unlisted: true };
   }
-  const { catalogs, silent } = listed;
+  const { catalogs, silent, picks } = listed;
   const ends = Date.now() + budgetMs;
   const answered: CompactCatalog[] = [];
   const missing: Silent[] = [...silent];
@@ -100,7 +102,7 @@ export async function loadAtlas(locals: unknown, budgetMs = 9000): Promise<Atlas
     if (view) answered.push(view);
     else missing.push({ id, title });
   }
-  return atlasOf(answered, missing);
+  return atlasOf(answered, missing, picks);
 }
 
 export type Opened = { snapshot: CatalogSnapshot; container: ViewerPlatformContainer };

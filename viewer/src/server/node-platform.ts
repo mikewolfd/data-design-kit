@@ -1,13 +1,27 @@
+import { readFileSync } from 'node:fs';
 import { catalogRouteMetadata } from './catalog-routes';
 import { resolveEffectiveSearchSources } from '../domain/search-source';
 import type { CatalogSnapshot } from '../domain/types';
+import { noPicks, readPicks, type Picks } from '../lib/screens/picks';
 import { loadImpact } from './impact';
 import { impactPins } from './impact-pin';
 import type { CatalogReadOptions, CatalogServicePort, SearchEnginePort } from './ports';
 import { access, store, unavailableOwners } from './registry';
 
+/** The picks of a federation profile on disk. An operator names the file, so one that can't be read stops the start. */
+export const profilePicks = (path: string | undefined): Picks => {
+  if (!path) return noPicks;
+  const profile = JSON.parse(readFileSync(path, 'utf8')) as { picks?: unknown };
+  return readPicks(profile.picks);
+};
+const localPicks = profilePicks(process.env.DDK_VIEWER_FEDERATION_PROFILE?.trim());
+
 export class NodeLocalCatalogService implements CatalogServicePort {
   constructor(private readonly searchEngine?: SearchEnginePort) {}
+
+  picks(): Picks {
+    return localPicks;
+  }
 
   verifiedCatalogId(id: string): string | undefined {
     return store.verifiedCatalogId(id);

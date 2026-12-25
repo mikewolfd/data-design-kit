@@ -16,6 +16,7 @@ from .catalog_query import defined_column_kind, disclosed_dataset_columns
 from .documents import CodedError, json_dumps
 from .federation_derive import derive_cross_catalog_joins
 from .federation_ontology import build_ontology_slices
+from .federation_picks import resolve_picks
 from .publication import _validate_external_http_url
 
 
@@ -449,6 +450,7 @@ _POLICY_FIELDS = (
     "derivedAnchors",
     "excludeDerived",
     "example",
+    "picks",
 )
 
 _FEDERATION_ASSET_REL_RE = re.compile(
@@ -524,14 +526,19 @@ def build_federation(
     *,
     derivation_candidate_sha256: str | None = None,
     extra_exclude_derived: list[dict[str, Any]] | None = None,
+    drop_missing_picks: bool = False,
 ) -> dict[str, Any]:
-    """Return the exact relative keys and bytes to stage. No data reads or network access."""
+    """Return the exact relative keys and bytes to stage. No data reads or network access.
+
+    A pick whose table or column is gone stops the build, unless `drop_missing_picks` leaves it out of the manifest.
+    """
     try:
         return _build(
             profile,
             peers,
             derivation_candidate_sha256=derivation_candidate_sha256,
             extra_exclude_derived=extra_exclude_derived,
+            drop_missing_picks=drop_missing_picks,
         )
     except (KeyError, TypeError, AttributeError) as exc:
         raise CodedError("CATALOG-FEDERATION", f"Invalid federation profile or catalog: {exc}") from exc
@@ -561,7 +568,7 @@ def _catalog_index(specs, peers):
     return catalogs, members, index
 
 
-def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_derived=None):
+def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_derived=None, drop_missing_picks=False):
     base = _https(profile["id"])
     _require(base.endswith("/") and isinstance(profile["title"], str) and profile["title"], "Need title and base URL ending in /")
     specs = profile["catalogs"]
@@ -614,6 +621,9 @@ def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_de
         federation["derivation"] = {"candidateSha256": cand_sha}
     else:
         _require(derivation_candidate_sha256 is None, "derivation_candidate_sha256 requires deriveJoins=True")
+    if "picks" in profile:
+        federation["picks"], missing = resolve_picks(profile["picks"], index)
+        _require(drop_missing_picks or not missing, "Picks that aren't published: " + "; ".join(missing))
     if "example" in profile:
         example = profile["example"]
         _require(set(example) == {"description", "path", "start", "end"}

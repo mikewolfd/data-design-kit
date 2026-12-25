@@ -17,6 +17,7 @@ import { datasetHref, valueHref } from '../../lib/screens/links';
 import { columnWords, count, namedForComputers } from '../../lib/screens/names';
 import { eachRow } from '../../lib/screens/plainly';
 import { visit } from '../../lib/screens/place';
+import type { SubjectPick } from '../../lib/screens/picks';
 import { lookoutHref, lookouts } from '../../lib/screens/subjects';
 import { searchTitle } from '../../lib/screens/titles';
 import { closestSays } from '../../lib/screens/closest';
@@ -25,7 +26,13 @@ import { useClosest } from './useClosest';
 import { useTitle } from './useTitle';
 
 export type Shelf = { id: string; title: string };
-type Props = { shelves: Shelf[]; start: string; only?: string | undefined };
+type Props = {
+  shelves: Shelf[];
+  /** Where to look for a subject that no table is about. */
+  subjects: SubjectPick[];
+  start: string;
+  only?: string | undefined;
+};
 type Answer = { entries: Entry[]; searchable: boolean; ends?: LinkEnds };
 const page = 10;
 
@@ -172,7 +179,7 @@ const folded = (list: Match[], query: string) =>
   );
 
 /** Finished with nothing, and not finished, are two different answers. They never share a heading, a line or a button. */
-export function SearchScreen({ shelves, start, only: startOnly }: Props) {
+export function SearchScreen({ shelves, subjects, start, only: startOnly }: Props) {
   const [query, setQuery] = useState(start);
   const [only, setOnly] = useState(startOnly ?? '');
   const [rowsOnly, setRowsOnly] = useState(false);
@@ -327,7 +334,7 @@ export function SearchScreen({ shelves, start, only: startOnly }: Props) {
     searchable.some((shelf) => inside[shelf.id] === now);
   const nothing = Boolean(query) && !looking && !missing.length && !every.length;
   const close = useClosest(entries, query, nothing);
-  const elsewhere = query && !looking ? lookouts(query, entries) : [];
+  const elsewhere = query && !looking ? lookouts(query, entries, subjects) : [];
   const titles = new Map(entries.map((entry) => [entry.id, entry.title]));
 
   return (

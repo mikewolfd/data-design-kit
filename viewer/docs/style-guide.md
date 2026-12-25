@@ -58,7 +58,7 @@ A rule marked **Decided** was asked for or chosen by the product's owner in Dece
 | --- | --- |
 | U16 | **Decided.** Lead with opening a table and seeing how it connects. How the site is built is a reason for publishers to join, so it stays in the invitation and on Add your data. |
 | U17 | **Decided.** Name the publishers under the first line, as tags that open the search on their tables. |
-| U18 | Lead with a table only when its publisher said what a row is, someone other than a computer model made the values, it holds a date and an amount, it isn't a record of how other data was collected, and its rows open. The public site picks from its own list first (`homeLeads` in `deployments/spicygov.ts`), newest first, so every visit opens on the same picture. Open the rows on live data before you add to that list. With nothing fit to lead, show no picture. |
+| U18 | Lead with a table only when its publisher said what a row is, someone other than a computer model made the values, it holds a date and an amount, it isn't a record of how other data was collected, and its rows open. The public site takes its first choice from the published list (`picks.openingCharts` in `deploy/spicygov/federation.json`, see the [federation guide](../../docs/federation.md#choose-what-a-site-shows-first)), newest first, so every visit opens on the same picture. Open the rows on live data before you add to that list. With nothing fit to lead, show no picture. |
 
 ### Tables and values
 
