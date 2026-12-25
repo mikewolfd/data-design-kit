@@ -75,7 +75,7 @@ export function sitePrompt(
   const text = textHref(origin, one ? { catalog: one.id } : {});
   const notes = textHref(origin, { catalog: one?.id ?? 'CATALOG', dataset: 'ALIAS' });
   const code = [
-    `If you can run code, use DuckDB (in Python, pip install duckdb, then duckdb.sql). ${one ? 'The catalog is' : 'Each catalog is'} a large JSON file that describes its tables and says where their Parquet files are, so read it with code. Run this as it is to list every table, then look for a word of the question:`,
+    `If you can run code, use DuckDB (in Python, pip install duckdb). The list of tables below lasts for one session, so keep it open or make the list again. ${one ? 'The catalog is' : 'Each catalog is'} a large JSON file that describes its tables and says where their Parquet files are, so read it with code. Run this as it is to list every table, then look for a word of the question:`,
     tablesSql(addresses),
     'Try a few words. A table whose layer is "answers" is prepared for questions, so look at those first where there are any. Then, for each table you use:',
     oneTableSql(one?.id),

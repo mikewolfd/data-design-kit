@@ -12,6 +12,7 @@ The copied prompt leads an assistant that can run code to the catalogs and their
 | The SQL for one table, on seven tables of 1 to 181 files | Worked. DuckDB refuses a table with no files, as the prompt says |
 | 54 file addresses, 8 or 9 for each catalog | 53 opened. The other table is made of 8 files, and those opened |
 | Fresh Claude Haiku models with a shell and an earlier draft of the prompt | 2 of 2 answers matched separate queries. Neither ran the listing SQL, so the prompt now says how to install DuckDB and gives each catalog's short name |
+| The same with the changed prompt and two new questions | 2 of 2 answers matched separate queries. One of the two used the listing SQL |
 | 13 ready-made addresses that count and rank, on the live site | All answered in 1 to 3.5 seconds. Five rankings were of no use, so a ranking now needs an amount with a name beside it |
 | `tests/unit/assistant.test.ts` and the prompt's browser tests | Passed |
 | ChatGPT, Gemini, Copilot and claude.ai | `not_run` |

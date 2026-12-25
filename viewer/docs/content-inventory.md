@@ -1289,7 +1289,7 @@ Used by: every page.
 | If you write an address with sql= yourself, check that the page you get repeats your SQL. If it doesn’t, give me the address to open. | Keep |
 | If you can do neither, tell me that first. | Keep |
 | If I have connected you to …/api/mcp, its tools do the same without code. Start with …. | Keep |
-| If you can run code, use DuckDB (in Python, pip install duckdb, then duckdb.sql). … a large JSON file that describes its tables and says where their Parquet files are, so read it with code. Run this as it is to list every table, then look for a word of the question: | Keep |
+| If you can run code, use DuckDB (in Python, pip install duckdb). The list of tables below lasts for one session, so keep it open or make the list again. … a large JSON file that describes its tables and says where their Parquet files are, so read it with code. Run this as it is to list every table, then look for a word of the question: | Keep |
 | The catalog is | Keep |
 | Each catalog is | Keep |
 | Try a few words. A table whose layer is "answers" is prepared for questions, so look at those first where there are any. Then, for each table you use: | Keep |
