@@ -24,8 +24,10 @@ import { closestSays } from '../../lib/screens/closest';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
 import { useClosest } from './useClosest';
 import { useTitle } from './useTitle';
+import { Site } from './Site';
+import type { Website } from '../../domain/types';
 
-export type Shelf = { id: string; title: string };
+export type Shelf = { id: string; title: string; website?: Website };
 type Props = {
   shelves: Shelf[];
   /** Where to look for a subject that no table is about. */
@@ -327,7 +329,8 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       : triedAlone(query).map((word) => ({ word, n: search(entries, word).length }));
   const near = tried.filter((item) => item.n > 0);
   const nowhere = tried.filter((item) => item.n === 0).map((item) => `“${item.word}”`);
-  const whose = only ? shelves.find((shelf) => shelf.id === only)?.title : undefined;
+  const shelf = only ? shelves.find(({ id }) => id === only) : undefined;
+  const whose = shelf?.title;
   useTitle(searchTitle(query, whose));
   const from = whose ? ` from ${whose}` : '';
   const said = `${query ? ` for “${query}”` : ''}${from}`;
@@ -396,6 +399,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
           ))}
         </div>
       )}
+      {shelf?.website && <Site site={shelf.website} />}
       {/* With nothing typed, nothing was searched for, so only a catalog that is late or silent is news. */}
       {(query || looks.some((look) => look.state !== 'done')) && (
         <Looked looks={looks} brief={shelves.length > 1} />

@@ -1215,5 +1215,31 @@
         }
       ]
     }
-  ]
+  ],
+  "websites": {
+    "congressional-tech": {
+      "url": "https://civictechdc.github.io/congressional-tech/",
+      "title": "Congressional Tech",
+      "description": "Open-source tools and proposals that make Congress more transparent, efficient, and accountable. A Civic Tech DC initiative in partnership with the American Governance Institute.",
+      "logo": "https://civictechdc.github.io/congressional-tech/favicon.svg"
+    },
+    "eavs-clc": {
+      "url": "https://vote.civictechdc.org/",
+      "title": "Data and Democracy",
+      "description": "Not who won, but how the election was run: whether ballots were counted, who stayed on the voter list, and whether polls had enough staff.",
+      "logo": "https://vote.civictechdc.org/favicon.svg"
+    },
+    "spicygov": {
+      "url": "https://spicygov.ai/",
+      "title": "SpicyGov",
+      "description": "Search lawmakers, bills, federal agencies, Supreme Court cases, and companies in plain English, and see what the public records show.",
+      "logo": "https://spicygov.ai/favicon.svg"
+    },
+    "spicyregs": {
+      "url": "https://app.spicy-regs.dev/",
+      "title": "SpicyRegs",
+      "description": "An open-source civic tech project for exploring federal rulemaking with data from regulations.gov.",
+      "logo": "https://app.spicy-regs.dev/icon.png"
+    }
+  }
 }

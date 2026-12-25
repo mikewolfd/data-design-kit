@@ -7,9 +7,10 @@ import { datasetHref, placeOf, screenHref } from '../../lib/screens/links';
 import { textHref } from '../../lib/screens/assistant';
 import HomeFront from './HomeFront.astro';
 import Things from './Things.astro';
+import { SiteLogo, SiteSays } from './Site';
 import Invite from '../../../style-guide/src/components/Invite.astro';
 const atlas = await loadAtlas(Astro.locals);
-const publishers = atlas.catalogs.map((catalog) => ({ id: catalog.id, title: catalog.title, example: catalog.example, n: catalog.entries.filter(counted).length })).sort((a, b) => Number(a.example) - Number(b.example) || b.n - a.n);
+const publishers = atlas.catalogs.map((catalog) => ({ id: catalog.id, title: catalog.title, website: catalog.website, example: catalog.example, n: catalog.entries.filter(counted).length })).sort((a, b) => Number(a.example) - Number(b.example) || b.n - a.n);
 /* One question from each publisher before a second from any of them, and real data before made-up data. */
 const asking = atlas.catalogs.filter((catalog) => catalog.asks.length).sort((a, b) => Number(a.example) - Number(b.example));
 const asks = [0, 1, 2].flatMap((turn) => asking.flatMap((catalog) => catalog.asks[turn] ?? [])).slice(0, 2);
@@ -21,6 +22,8 @@ const tables = atlas.picks.tables.flatMap(({ id, holds }) => {
   const entry = atlas.entries.get(id);
   return entry?.rows && !entry.kept && !entry.linking ? [{ ...entry, holds, question: `Start with the table “${entry.title}”, at ${textHref(Astro.url.origin, placeOf(id))}. What is in it, which tables does it connect to, and what could I use it for?` }] : [];
 });
+/* The space for a logo is kept only when somebody has one, so names stay in line. */
+const logos = publishers.some(({ website }) => website?.logo);
 const total = publishers.reduce((sum, { n }) => sum + n, 0);
 const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
 ---
@@ -55,7 +58,7 @@ const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
   <div class="head"><h2>Who publishes here</h2>{publishers.length > 0 && <p class="quiet">{count(total, 'dataset')} from {count(publishers.length, 'publisher')}</p>}</div>
   {publishers.length > 0 && (
     <ul class="rules begin publishers">
-      {publishers.map(({ id, title, example, n }) => <li><span><a href={`/find?${new URLSearchParams({ catalog: id })}`}>{title}</a>{example && <span class="quiet small"> Example data</span>}</span><span class="quiet num">{count(n, 'dataset')}</span></li>)}
+      {publishers.map(({ id, title, website, example, n }) => <li>{logos && <SiteLogo site={website} />}<div><a href={`/find?${new URLSearchParams({ catalog: id })}`}>{title}</a>{example && <span class="quiet small"> Example data</span>}{website && <SiteSays site={website} />}</div><span class="quiet num">{count(n, 'dataset')}</span></li>)}
     </ul>
   )}
   {atlas.silent.length > 0 && <p class="read" style="margin-top:16px">{atlas.silent.map(({ title }) => title).join(' and ')} did not answer just now, so {atlas.silent.length === 1 ? 'its data is' : 'their data is'} missing from this page.</p>}

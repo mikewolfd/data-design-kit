@@ -1,3 +1,4 @@
+import type { Website } from '../domain/types';
 import { activeCatalogReleaseId, representationFiles } from './read-binding';
 import {
   federationBase,
@@ -93,6 +94,7 @@ export interface CloudflareCatalogRegistrationConfig {
   pointerKey?: string;
   publicBaseUrl?: string;
   navigationLabel?: string;
+  website?: Website;
   navigationDescription?: string;
   audience?: CatalogAudience;
   searchCollection?: string;
@@ -417,10 +419,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
    * Every catalog on the published list, then the ones only this site was given. The list decides what a catalog is
    * called and where it is. A setting for a listed catalog adds what the list doesn't say: its row search and a description.
    */
-  private registrationsWith({ members }: Selection): CloudflareCatalogRegistrationConfig[] {
+  private registrationsWith({ members, websites }: Selection): CloudflareCatalogRegistrationConfig[] {
     const listed = [...members].map(([id, { pin, title, current }]) => {
       const own = this.registrations.get(id);
       const here = own && (!own.catalogId || own.catalogId === pin.id) ? own : undefined;
+      const website = websites.get(id);
       return {
         id,
         catalogId: pin.id,
@@ -429,6 +432,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         pointerKey: current.pathname.slice(1),
         audience: 'public' as const,
         navigationLabel: title,
+        ...(website ? { website } : {}),
         ...(here?.navigationDescription ? { navigationDescription: here.navigationDescription } : {}),
         ...(here?.searchCollection ? { searchCollection: here.searchCollection } : {}),
         ...(here?.searchSourceMap ? { searchSourceMap: here.searchSourceMap } : {}),
@@ -498,6 +502,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
             cached?.description ??
             reg.navigationDescription ??
             'Cloudflare R2 catalog served directly at the edge.',
+          ...(reg.website ? { website: reg.website } : {}),
           mode: 'application' as const,
           audience: cached?.audience ?? reg.audience ?? this.defaultAudience,
           admission: cached ? ('admitted' as const) : ('not_loaded' as const),
@@ -764,6 +769,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       catalogId: catalog.id,
       title: reg.navigationLabel ?? catalog.project.id,
       description: reg.navigationDescription ?? 'Cloudflare R2 edge-served DDK catalog.',
+      ...(reg.website ? { website: reg.website } : {}),
       mode: 'application',
       audience: catalog.audience,
       catalog,

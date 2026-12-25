@@ -17,6 +17,7 @@ import DatasetBar from './DatasetBar.astro';
 import Facts from './Facts.astro';
 import KnownGaps from './KnownGaps.astro';
 import Notices from './Notices.astro';
+import { Site } from './Site';
 interface Props { page: DatasetPage }
 const { page } = Astro.props;
 const { view, container, snapshot, dataset } = page;
@@ -65,6 +66,11 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
     {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
     {nodes.length > 1 && <div style="margin-top:clamp(28px,4vw,56px)"><Strand label="How the data got here" nodes={nodes} /></div>}
   </section>
+
+  {snapshot.website && <section class="wrap section" id="website">
+    <div class="head"><h2>The publisher’s website</h2></div>
+    <Site site={snapshot.website} />
+  </section>}
 
   <section class="wrap section" id="facts">
     <div class="head"><h2>What the catalog says about it</h2></div>
