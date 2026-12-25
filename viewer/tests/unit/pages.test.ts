@@ -14,6 +14,7 @@ const PAGES = resolve(dirname(fileURLToPath(import.meta.url)), '../../src/pages'
 /** Each page and the question that only it answers. */
 const QUESTIONS: Record<string, string> = {
   'index.astro': 'What is here, and where do I start?',
+  'how-it-works.astro': 'Is this for me, and how do I use it, with or without AI?',
   'add-data.astro': 'How do I get my own data in here?',
   'find.astro': 'Which dataset has what I need?',
   'dataset.astro': 'What is this, and can I use it?',

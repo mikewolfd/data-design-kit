@@ -1,0 +1,10 @@
+---
+import Page from '../layouts/Page.astro';
+import ExploreAi from '../components/ExploreAi.astro';
+import HowItWorks from '../components/HowItWorks.astro';
+import { product } from '../data/brand';
+---
+<Page title="How it works" here="start" says="Page of a public data catalog for first-time visitors. It says who the site is for, how to look something up, and how to use an AI assistant with it, step by step.">
+  <HowItWorks find="search.html" add="add-data.html" />
+  <ExploreAi connect="https://data.example/api/mcp" text={`Help me explore the public data in ${product.name}, at https://data.example.\n\nIf you can open web pages, open https://data.example/api/ai. If you can’t, tell me that first.\n\nMy question: `} />
+</Page>

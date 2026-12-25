@@ -109,7 +109,7 @@ If the dataset's `role` is `evidence`, add "This shows how other data was collec
 | not stated | none, N/A, unknown | Silence is not a no |
 | linking table | junction table, bridge, crosswalk | Then say what it links: "Each row only says that one thing goes with another" |
 | long codes | hashes, digests, UUIDs | It says why they are out of the way |
-| your own AI assistant | our AI, the copilot | This site has no AI of its own. Name a brand only when a step works in that one alone |
+| your own AI assistant | our AI, the copilot | This site has no AI of its own. Name a brand only when a step works in that one alone. How it works names four as examples, because some readers don’t know what an assistant is |
 
 Keep a specialist term when readers will meet it elsewhere, and explain it where it first appears. "Cloture motion, a vote to end debate." "Docket, the folder an agency opens for a new rule or other action." Exact column names, ID numbers and file fingerprints stay on the page, one step below the plain words.
 

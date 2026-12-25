@@ -187,6 +187,7 @@ Set `CHROMIUM_PATH` to test with a browser that is already installed.
 | Who made the values | `src/data/made.ts`, `src/components/Made.astro`, `src/pages/made.astro` |
 | Facts copied from the live catalogs | `src/data/live.json`, `src/data/live.ts` |
 | How the whole design fits together | `src/pages/whole.astro` |
+| The page for first-time visitors, its steps and its worked example | `src/data/start.ts`, `src/components/HowItWorks.astro` |
 | The invitation to publishers and its steps | `src/data/join.ts`, `src/components/Invite.astro`, `src/components/AddData.astro` |
 | Screens | `src/pages/` |
 

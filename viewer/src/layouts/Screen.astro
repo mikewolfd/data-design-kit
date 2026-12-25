@@ -9,13 +9,14 @@ import logo from '../../style-guide/src/assets/octopus.svg';
 import picture from '../assets/share.png';
 import MadeBy from '../../style-guide/src/components/MadeBy.astro';
 import ModePick from '../../style-guide/src/components/ModePick.astro';
+import { startPage } from '../../style-guide/src/data/start';
 import { paletteCss } from '../../style-guide/src/data/palettes';
 import { sitePrompt, type Prompt } from '../lib/screens/assistant';
 import { sharedAddress } from '../lib/screens/links';
 import { tabTitle } from '../lib/screens/titles';
 import { hasLogo, paletteOf } from '../lib/theme';
 import { configuredViewerTheme } from '../server/theme';
-interface Props { title: string; says: string; /** What this page tells an AI assistant. Without it, the button is about the whole site. */ prompt?: Prompt; here?: 'find' | 'connections'; /** Search engines should skip pages that only report trouble. */ hidden?: boolean }
+interface Props { title: string; says: string; /** What this page tells an AI assistant. Without it, the button is about the whole site. */ prompt?: Prompt; here?: 'find' | 'connections' | 'start'; /** Search engines should skip pages that only report trouble. */ hidden?: boolean }
 const { title, says, here, hidden } = Astro.props;
 const theme = await configuredViewerTheme(Astro.locals);
 const prompt = Astro.props.prompt ?? sitePrompt(Astro.url.origin, theme.brand.name);
@@ -74,6 +75,7 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
       <nav aria-label="Main">
         <a href="/find" aria-current={here === 'find' ? 'page' : undefined}>Find data</a>
         <a href="/connections" aria-current={here === 'connections' ? 'page' : undefined}>Connections</a>
+        <a href={startPage} class="start-link" aria-current={here === 'start' ? 'page' : undefined}>How it works</a>
         <button type="button" class="link" data-explore-ai>Explore with AI</button>
       </nav>
     </header>
@@ -81,6 +83,7 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
     <ExploreAi {...prompt} origin={Astro.url.origin} connect={`${Astro.url.origin}/api/mcp`} />
     <footer class="wrap foot">
       <MadeBy />
+      <a href={startPage}>How it works</a>
       <a href="/add-data">Add your data</a>
       <ModePick name="mode" />
     </footer>

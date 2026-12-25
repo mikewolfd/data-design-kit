@@ -4,6 +4,7 @@ import FrontLead from '../components/screens/FrontLead.astro';
 import FindForm from '../components/screens/FindForm.astro';
 import HomeBody from '../components/screens/HomeBody.astro';
 import { aiNote, opening } from '../../style-guide/src/data/brand';
+import { startPage } from '../../style-guide/src/data/start';
 import { oldLinkTarget } from '../lib/screens/links';
 /* Links shared before these screens existed all began here. */
 const moved = oldLinkTarget(Astro.url.searchParams);
@@ -16,7 +17,7 @@ const { title, says, headline, example } = opening;
     <div class="front-side">
       <FrontLead />
       <FindForm example={example} button="Find a table" />
-      <div class="front-ai"><button type="button" class="main second" data-explore-ai>Explore with AI</button><p class="quiet small">{aiNote}</p></div>
+      <div class="front-ai"><button type="button" class="main second" data-explore-ai>Explore with AI</button><p class="quiet small">{aiNote}. <a href={startPage}>New here? See how it works</a></p></div>
     </div>
   </div>
   <HomeBody />

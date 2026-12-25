@@ -22,6 +22,7 @@ const pages = [
     'a followed row',
     `/follow?${observations}&row=${encodeURIComponent('{"station_code":"ALDER"}')}`,
   ],
+  ['how it works', '/how-it-works'],
   ['add your data', '/add-data'],
   ['not here', '/dataset?catalog=watershed&dataset=nothing'],
   ['no such page', '/nowhere'],
@@ -1146,6 +1147,23 @@ test('the text for an AI assistant names every column and can be copied', async 
   const use = page.locator('#use');
   await use.getByRole('button', { name: 'AI assistant' }).click();
   await expect(use).toContainText('concentration');
+});
+
+test('a first visit leads to how it works, and its questions are copied ready to paste', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await page.getByRole('link', { name: 'New here? See how it works' }).click();
+  await expect(page).toHaveURL(/\/how-it-works$/);
+  const question = 'Which bills in Congress are about insulin, and what has happened to each?';
+  await page.getByRole('button', { name: question }).click();
+  const box = page.getByRole('dialog', { name: 'Explore with AI' });
+  await expect(box.getByRole('status').first()).toHaveText('Copied');
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied.endsWith(question)).toBe(true);
+  expect(copied.length).toBeGreaterThan(question.length);
 });
 
 test('Explore with AI copies a prompt about what is on screen', async ({ page, context }) => {
