@@ -511,6 +511,8 @@ export type CatalogSnapshot = CatalogSummary & {
   definitions: Record<string, CatalogField>;
   searchCollection?: string;
   searchSourceMap?: Record<string, string | SearchSourceMapTarget>;
+  /** The address of the catalog's own row search. */
+  rowSearchUrl?: string;
   sourceGaps?: SourceGapRecord[];
   availabilitySummaries?: Record<string, AvailabilitySummary>;
 };

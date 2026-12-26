@@ -16,7 +16,7 @@ import {
   resolveEffectiveSearchSources,
   SOURCE_ID_RE,
 } from '../domain/search-source';
-import type { Offers } from '../lib/offers';
+import { isRowSearchUrl, type Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
 import { isObject, parseMetadata } from '../domain/exact';
 import type {
@@ -99,6 +99,8 @@ export interface CloudflareCatalogRegistrationConfig {
   audience?: CatalogAudience;
   searchCollection?: string;
   searchSourceMap?: Record<string, string | SearchSourceMapTarget>;
+  /** The address of the catalog's own row search. */
+  rowSearchUrl?: string;
   allowInsecureRemoteHttp?: boolean;
 }
 
@@ -173,6 +175,13 @@ function validateRegistrationConfig(reg: CloudflareCatalogRegistrationConfig): C
       );
     }
     searchCollection = reg.searchCollection;
+  }
+  if (reg.rowSearchUrl !== undefined && !isRowSearchUrl(String(reg.rowSearchUrl))) {
+    throw new EdgeViewerError(
+      'invalid_config',
+      `Catalog registration '${id}' needs an https rowSearchUrl with a path.`,
+      500,
+    );
   }
   return {
     ...reg,
@@ -419,7 +428,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
    * Every catalog on the published list, then the ones only this site was given. The list decides what a catalog is
    * called and where it is. A setting for a listed catalog adds what the list doesn't say: its row search and a description.
    */
-  private registrationsWith({ members, websites }: Selection): CloudflareCatalogRegistrationConfig[] {
+  private registrationsWith({ members, offers, websites }: Selection): CloudflareCatalogRegistrationConfig[] {
     const listed = [...members].map(([id, { pin, title, current }]) => {
       const own = this.registrations.get(id);
       const here = own && (!own.catalogId || own.catalogId === pin.id) ? own : undefined;
@@ -436,6 +445,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         ...(here?.navigationDescription ? { navigationDescription: here.navigationDescription } : {}),
         ...(here?.searchCollection ? { searchCollection: here.searchCollection } : {}),
         ...(here?.searchSourceMap ? { searchSourceMap: here.searchSourceMap } : {}),
+        rowSearchUrl:
+          here?.rowSearchUrl ?? offers.rowSearch.find(({ catalog }) => catalog === id)?.url,
       };
     });
     return [...listed, ...[...this.registrations.values()].filter(({ id }) => !members.has(id))];
@@ -476,6 +487,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     return this.selection?.offers;
   }
 
+  hasRowSearch(): boolean {
+    return [...this.registrations.values()].some(({ rowSearchUrl }) => rowSearchUrl);
+  }
+
   isFederated(): boolean {
     return Boolean(this.selection || (this.defaultAudience === 'public' && this.federationUrl));
   }
@@ -490,9 +505,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         const cached = this.cache.get(reg.id)?.snapshot;
         const catalogId = this.canonicalCatalogIds.get(reg.id) ?? reg.catalogId;
         const configuredSearchHint = Boolean(
-          this.searchConfigured &&
-            reg.searchSourceMap &&
-            Object.keys(reg.searchSourceMap).length > 0,
+          reg.rowSearchUrl ||
+            (this.searchConfigured &&
+              reg.searchSourceMap &&
+              Object.keys(reg.searchSourceMap).length > 0),
         );
         return {
           id: reg.id,
@@ -762,7 +778,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const availabilitySummaries = ext['urn:ddk:availability'];
     const searchSourceMap = normalizeSearchSourceMap(reg.searchSourceMap);
     const hasOwnSearchMap = resolveEffectiveSearchSources({ catalog, searchSourceMap }, catalog.audience).targets.size > 0;
-    const searchEnabled = Boolean(this.searchConfigured && hasOwnSearchMap);
+    const searchEnabled = Boolean(reg.rowSearchUrl || (this.searchConfigured && hasOwnSearchMap));
 
     const snapshot: CatalogSnapshot = {
       id: reg.id,
@@ -793,6 +809,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       definitions: (ext[ASSEMBLY_EXT]?.datasetDefinitions ?? {}) as Record<string, CatalogField>,
       ...(reg.searchCollection ? { searchCollection: reg.searchCollection } : {}),
       ...(searchSourceMap ? { searchSourceMap } : {}),
+      ...(reg.rowSearchUrl ? { rowSearchUrl: reg.rowSearchUrl } : {}),
       ...(sourceGaps ? { sourceGaps } : {}),
       ...(availabilitySummaries ? { availabilitySummaries } : {}),
     };
@@ -1238,6 +1255,7 @@ export function parseCloudflareRegistrations(env?: CloudflareWorkerEnv): Cloudfl
       audience: item?.audience === 'local' ? 'local' : 'public',
       ...(item?.searchCollection !== undefined ? { searchCollection: item.searchCollection } : {}),
       searchSourceMap: item?.searchSourceMap,
+      ...(item?.rowSearchUrl !== undefined ? { rowSearchUrl: item.rowSearchUrl } : {}),
       ...(item?.allowInsecureRemoteHttp === true ? { allowInsecureRemoteHttp: true } : {}),
     }),
   );

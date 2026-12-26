@@ -1,4 +1,4 @@
-"""Check what a federation offers beyond its links: views that combine two catalogs, and tables other sites may read."""
+"""Check what a federation offers beyond its links: views that combine two catalogs, tables other sites may read, and row search."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ from .combined_view import CombinedView
 from .documents import CodedError
 
 _MOST = 24
+# Every search reads the index of each table, so more tables cost more.
+_SEARCHED = 12
 
 Tables = Mapping[tuple[str, str], tuple[Any, Any]]
 
@@ -64,3 +66,45 @@ def resolve_feeds(feeds: Any, tables: Tables) -> tuple[list[Any], list[str]]:
         if shown:
             kept.append({**feed, "tables": shown})
     return kept, missing
+
+
+def resolve_row_search(searches: Any, tables: Tables) -> tuple[list[Any], list[str]]:
+    """Return the row searches with only the tables whose columns are all public, and a sentence about each other one."""
+    _require(isinstance(searches, list) and len(searches) <= _MOST, f"rowSearch must be a list of at most {_MOST}")
+    kept, missing, seen = [], [], set()
+    for search in searches:
+        _require(isinstance(search, Mapping) and set(search) == {"catalog", "url", "tables"}
+                 and isinstance(search["catalog"], str) and isinstance(search["url"], str)
+                 and re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)+", search["url"]),
+                 "A row search needs a catalog, the HTTPS address that answers for it, with a path, and tables")
+        _require(search["catalog"] not in seen, f"Repeated row search for {search['catalog']}")
+        seen.add(search["catalog"])
+        _require(isinstance(search["tables"], list) and 0 < len(search["tables"]) <= _SEARCHED,
+                 f"A row search needs from 1 to {_SEARCHED} tables")
+        shown, named = [], set()
+        for table in search["tables"]:
+            _require(isinstance(table, Mapping) and {"dataset", "title", "text"} <= set(table)
+                     <= {"dataset", "title", "text", "date", "link"}
+                     and all(isinstance(v, str) and v for k, v in table.items() if k != "text")
+                     and isinstance(table["text"], list) and len(table["text"]) <= _MOST
+                     and all(isinstance(v, str) and v for v in table["text"]),
+                     f"A row search's table needs a dataset, its title column and a list of at most {_MOST} text columns, "
+                     "and may have a date and a link column")
+            _require(table["dataset"] not in named, f"Repeated table {table['dataset']} in a row search")
+            named.add(table["dataset"])
+            node, public = tables.get((search["catalog"], table["dataset"]), ({}, ()))
+            gone = sorted(set(searched_columns(table)) - set(public))
+            if node.get("alias") != table["dataset"]:
+                missing.append(f"row search: no public table {search['catalog']}/{table['dataset']}")
+            elif gone:
+                missing.append(f"row search: {search['catalog']}/{table['dataset']} has no public column {', '.join(gone)}")
+            else:
+                shown.append(table)
+        if shown:
+            kept.append({**search, "tables": shown})
+    return kept, missing
+
+
+def searched_columns(table: Mapping[str, Any]) -> list[str]:
+    """The columns a row search shows from one table, without its key."""
+    return list(dict.fromkeys([table["title"], *table["text"], *(table[k] for k in ("date", "link") if k in table)]))

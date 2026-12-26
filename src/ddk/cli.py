@@ -242,6 +242,16 @@ def _parser():
     indexed.add_argument("--limit", type=int, default=10)
     indexed.add_argument("--version", help="Index version from the first page. Required for a nonzero offset.")
     indexed.set_defaults(severity=())
+    rows = commands.add_parser("row-search-index", help="Build the indexes that let a site search one catalog's rows")
+    rows.add_argument("profile")
+    rows.add_argument("--catalog", required=True, metavar="ALIAS", help="One of the profile's rowSearch entries")
+    rows.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
+    rows.add_argument("--engine", required=True, metavar="MODULE",
+                      help="Python module whose pack(documents, folder) writes one index")
+    rows.add_argument("--output", required=True, help="Local directory for the index, ready to upload")
+    rows.add_argument("--max-file-bytes", type=int, default=256 << 20, help="Limit per input file")
+    rows.add_argument("--max-rows", type=int, default=5_000_000, help="Limit per table. Its rows are held in memory.")
+    rows.set_defaults(severity=())
 
     qc_cmd = commands.add_parser(
         "quality-counters",
@@ -846,6 +856,15 @@ def _indexed_read(args):
     return results if args.all else results[0]
 
 
+def _row_search_index(args):
+    from .row_search import build_row_search, load_engine
+
+    if args.max_file_bytes <= 0 or args.max_rows <= 0:
+        raise UsageError("Expected positive limits")
+    return build_row_search(read_json(args.profile).value, _peer_catalogs(args), args.catalog, args.output,
+                            pack=load_engine(args.engine), max_bytes=args.max_file_bytes, max_rows=args.max_rows)
+
+
 def _run_quality_counters_cli(args: argparse.Namespace) -> int:
     from .odcs_sql_runner import (
         evaluate_catalog_quality,
@@ -947,6 +966,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "indexed-read":
             json_output = True
             print(json_dumps(_indexed_read(args)))
+            return 0
+        if args.command == "row-search-index":
+            json_output = True
+            print(json_dumps(_row_search_index(args)))
             return 0
         if args.command == "federation":
             from .federation import build_federation, write_federation

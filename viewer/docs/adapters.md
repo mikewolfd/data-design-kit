@@ -129,6 +129,73 @@ The viewer's `wrangler.jsonc` already has the binding, so deploy that next:
 
 Remove the line to turn it off, or if your site has no query server. A deploy takes bindings from this file alone, and `--keep-vars` keeps settings but not bindings.
 
+## Search inside a catalog's rows
+
+A site can look for words inside the rows of a catalog, such as a name, a title or a bill number. This is off unless the published list gives the catalog a [`rowSearch`](../../docs/federation.md#let-readers-search-inside-rows). Catalogs without one work as before. Find, `/api/ai`, `/api/search` and the MCP tool `catalog_search` then answer from these rows.
+
+[`search-server/`](../search-server) answers. It is a Cloudflare Worker that reads index files in an R2 bucket. **DDK doesn't include a search engine.** You supply one that can read its files in parts from a bucket. It has two halves:
+
+- a Python module with `pack(documents, folder)`, which writes one index. `documents` is a list of texts.
+- `search-server/engine.mjs`, which exports `engine(bucket, folder, words, limit, context)` and returns the texts that have any of the words, best first. The type is `Engine` in [`serve.ts`](../search-server/serve.ts). Git ignores this file and the folder `.engine`.
+
+**Cost.** Nothing runs while nobody searches. Prices were read on December 24, 2026. What you pay depends on your tables and your engine:
+
+| What | Price |
+| --- | --- |
+| [Workers paid plan](https://developers.cloudflare.com/workers/platform/pricing/), which other Workers of the account share | $5 a month, with 10 million requests and 30 million milliseconds of processor time |
+| [R2 storage](https://developers.cloudflare.com/r2/pricing/) for the indexes | $0.015 per GB a month, first 10 GB free |
+| R2 reads. Each search reads the index of every table it covers | $0.36 per million, first 10 million a month free |
+
+**To turn it on**, from `search-server/`, with your Cloudflare login:
+
+1. Add the `rowSearch` entry to the federation's profile, and build the indexes on your computer. A table's rows are held in memory while it is indexed.
+
+   ```sh
+   ddk row-search-index profile.json --engine <python module> \
+     --catalog <name> --peer-catalog <name>=<catalog folder> --output out/row-search
+   ```
+
+2. Put `engine.mjs` in place and try everything here. Without `--remote`, the upload goes to Wrangler's local copy of the bucket.
+
+   ```sh
+   npm run upload -- <full path>/out/row-search/<name> ddk-row-search
+   npm run dev
+   ```
+
+3. Create the bucket, upload the same folder with `--remote`, and deploy.
+
+   ```sh
+   npx wrangler r2 bucket create ddk-row-search
+   npm run upload -- <full path>/out/row-search/<name> ddk-row-search --remote
+   npm run deploy
+   ```
+
+4. Publish the federation. Its `url` is the Worker's address followed by the catalog's name.
+
+If the viewer runs on the same Cloudflare account and the Worker has a `workers.dev` address, the viewer can't call that address. Add a binding to the viewer's Worker. It is then used in place of the address:
+
+```json
+"services": [{ "binding": "ROW_SEARCH", "service": "ddk-row-search" }]
+```
+
+For a catalog that is not on a list, put `rowSearchUrl` in its entry of `DDK_CATALOG_REGISTRATIONS`. `http://localhost` works there too.
+
+**To keep it current**, run steps 1 and 3 after a release, without creating the bucket again. Only tables that changed are rebuilt. Until then hits still open their rows, and the answer says that the table's index is older. When a release hides a column or removes rows for privacy, rebuild at once and delete the old index folder from the bucket: the viewer stops showing the table, but the Worker still answers anyone who asks it directly.
+
+**To turn it off**, remove the `rowSearch` entry and publish. Then delete the Worker and the bucket.
+
+**What it finds, and what it doesn't**
+
+- A title or key that is exactly the search comes first, then rows that have every word. With `matching=any`, rows with some of the words follow. Accents and case don't matter, and `106-hr-3244` and `106hr3244` find the same bill.
+- With `matching=all`, a row needs each whole word. Part of a word or a typing mistake finds nothing.
+- It reads the 50 best candidates of each table. If a table had more, `hasMore` stays true, and a search without a match says `similar_rows_unread` instead of "none".
+- It takes words, a dataset and a page. Filters, dates, sorting, counts and facets are refused.
+- A search is 300 characters at most. A row's text is cut after 8,000 characters, and the answer names such tables.
+- A table needs a public key of text, dates or whole numbers, or a found row could not be opened. A catalog can have 12 tables.
+- The Node server reads catalogs from disk and doesn't offer this.
+
+DDK's part of the Worker writes no search words to its log.
+
 ## Finding tables by meaning
 
 Find looks for the words that were typed. When no table has all of them, it offers up to five that have at least two of them. With a language model it offers the closest in meaning instead, so "where did supreme court justices go to law school" leads to the schools table. The page says these are only the closest. `GET /api/closest?q=…` answers for the page, and `GET /api/ai?q=…` shows the same tables to assistants. MCP `catalog_browse` still looks for words only.
