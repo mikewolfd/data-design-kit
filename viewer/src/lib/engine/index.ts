@@ -115,11 +115,16 @@ async function withTables<T>(
   use: (connection: AsyncDuckDBConnection, columns: Typed[]) => Promise<T>,
 ): Promise<T> {
   const asked = inner(work.sql);
-  /* A new database each time, so nothing one question set up is there for the next. Files are read in parts. */
+  /*
+   * A new database each time, so nothing one question set up is there for the next. Files are read in parts. Firefox
+   * answers the first request, for a file's size, from its cache without the part that was asked for. Unless full reads
+   * are allowed, the engine then gives up instead of asking again. It reads only files under 1 MB whole, or a file whose
+   * server can't send parts.
+   */
   await db.open({
     filesystem: {
       reliableHeadRequests: true,
-      allowFullHTTPReads: false,
+      allowFullHTTPReads: true,
       forceFullHTTPReads: false,
     },
   });
