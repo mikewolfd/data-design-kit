@@ -735,19 +735,21 @@ class LocalFilesystemStorageAdapter:
         src = Path(path)
         digest = sha256()
         total = 0
-        with src.open("rb") as reader, NamedTemporaryFile(dir=dest.parent, prefix=".put-", delete=False) as tmp:
-            tmp_path = Path(tmp.name)
-            try:
+        tmp_path: Path | None = None
+        try:
+            with src.open("rb") as reader, NamedTemporaryFile(dir=dest.parent, prefix=".put-", delete=False) as tmp:
+                tmp_path = Path(tmp.name)
                 while chunk := reader.read(1 << 20):
                     tmp.write(chunk)
                     digest.update(chunk)
                     total += len(chunk)
                 tmp.flush()
                 os.fsync(tmp.fileno())
-            except Exception:
+            os.replace(tmp_path, dest)
+        except Exception:
+            if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
-                raise
-        os.replace(tmp_path, dest)
+            raise
         hex_digest = digest.hexdigest()
         if cache_control is not None:
             self.cache_controls[_validate_storage_key(key)] = cache_control

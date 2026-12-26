@@ -1295,3 +1295,28 @@ test('P1-1 real locals.runtime.env with DDK_ROW_SEARCH_URL enables GET/POST /api
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('searchGraphWorker normalizes omitted matching to "all" and preserves "any" on searchV2', async () => {
+  const h = createV2Harness();
+  const omittedRes = await h.fetcher('https://index.example/harbor/search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: 'icebreaker', dataset: 'vessels', limit: 10, page: 1 }),
+  });
+  assert.equal(omittedRes.status, 200);
+  assert.equal(h.getLastSearchReq()?.matching, 'all');
+
+  const anyRes = await h.fetcher('https://index.example/harbor/search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      query: 'icebreaker',
+      matching: 'any',
+      dataset: 'vessels',
+      limit: 10,
+      page: 1,
+    }),
+  });
+  assert.equal(anyRes.status, 200);
+  assert.equal(h.getLastSearchReq()?.matching, 'any');
+});
