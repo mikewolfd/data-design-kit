@@ -112,6 +112,26 @@ test('a prompt can be about one catalog, and still helps when the list did not o
   assert.match(none, /1\. If you can only open web pages/);
 });
 
+test('an assistant that can open nothing learns how to write an address for the person', () => {
+  const formIn = (text: string) => /https:\S+sql=\S+/.exec(text)![0];
+  const whole = sitePrompt(site, 'Sample Warehouse').text;
+  assert.ok(whole.includes(`${site}/api/ai?q=voting+equipment`));
+  assert.equal(
+    new URL(formIn(whole)).searchParams.get('sql'),
+    'SELECT COLUMN FROM "ALIAS" LIMIT 20',
+  );
+  const { catalog, dataset } = view.place;
+  const read = { ...view, read: view.read ?? {} } as never;
+  const address = new URL(formIn(datasetPrompt(read, site).text));
+  assert.equal(address.searchParams.get('catalog'), catalog);
+  assert.equal(address.searchParams.get('sql'), `SELECT COLUMN FROM "${dataset}" LIMIT 20`);
+  /* With no rows here, there is nothing an address could work out. */
+  assert.doesNotMatch(
+    datasetPrompt({ ...view, read: undefined } as never, site).text,
+    /&sql=SELECT/,
+  );
+});
+
 test('a dataset’s prompt reads its own files, and asks the catalog for a long list of them', () => {
   const files = (n: number) => ({
     urls: Array.from({ length: n }, (_, at) => `https://files.example/${at}.parquet`),
