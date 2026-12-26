@@ -1,5 +1,13 @@
 /** Which rows answer a search, best first. The index is made by `src/ddk/row_search.py`, which splits words the same way. */
 
+export type RowVectorSpace = {
+  vectorSpaceId: string;
+  encoderModel?: string;
+  dim: number;
+  metric: string;
+  mrlTrained?: boolean;
+};
+
 /** One searched table, as `current.json` describes it. `index` is the folder of its own index. */
 export type RowTable = {
   dataset: string;
@@ -10,7 +18,11 @@ export type RowTable = {
   text: string[];
   date?: string;
   link?: string;
+  facets?: string[];
+  metadataFields?: string[];
+  vectorSpace?: RowVectorSpace;
   index: string;
+  source?: string;
   rows: number;
   /** Rows whose text was too long and was cut. */
   long: number;
@@ -22,6 +34,60 @@ export type RowIndex = {
   catalog: string;
   tables: RowTable[];
 };
+export type ExactKeyShard = {
+  shardId: number;
+  index: string;
+  rows: number;
+  pinnedMetaBytes?: number;
+};
+export type ExactKeyLookupIndexMeta = {
+  name: string;
+  fields: string[];
+  keyEncoding: 'raw' | 'at' | 'hex' | 'colon';
+  cardinality: 'one-to-one' | 'one-to-many' | 'partial' | 'many-to-many';
+};
+export type ExactKeyTableMeta = {
+  dataset: string;
+  datasetId: string;
+  versionId: string;
+  key: string[];
+  hashShardCount?: number;
+  shardHashAlgorithm?: string;
+  shards?: ExactKeyShard[];
+  lookupIndexes: ExactKeyLookupIndexMeta[];
+  statusField?: string;
+  successorField?: string;
+  payloadFields?: string[];
+  index: string;
+  source?: string;
+  rows: number;
+  pinnedMetaBytes?: number;
+  live?: boolean;
+};
+export type GraphManifestMeta = {
+  index: string;
+  source?: string;
+  nodes: number;
+  edges: number;
+  pinnedDirBytes?: number;
+  pinnedNodeKeyMetaBytes?: number;
+  includeExternalStubs?: boolean;
+  nodeTables: Record<string, unknown>[];
+  edgeTypes: Record<string, unknown>[];
+};
+export type SearchGraphManifestV2 = {
+  schema_version: 'ddk-search-graph-v2';
+  catalog: string;
+  catalogSha256?: string;
+  engineId?: string;
+  capabilities: string[];
+  planes: {
+    search?: RowTable[];
+    exactKeys?: ExactKeyTableMeta[];
+    graph?: GraphManifestMeta;
+  };
+};
+export type AnyRowManifest = RowIndex | SearchGraphManifestV2;
 export type RowQuestion = {
   query: string;
   matching: 'all' | 'any';
@@ -35,17 +101,25 @@ export type FoundRow = {
   title: string;
   date?: string;
   link?: string;
+  score?: number;
   snippet?: { text: string; spans: [number, number][] };
+  facets?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
 };
 export type RowAnswer = {
+  schema_version?: string;
   catalog: string;
   tables: RowTable[];
   rows: FoundRow[];
   more: boolean;
   /** The best candidates were read and others were not, so a row that matches may be missing. */
   unread: boolean;
+  nextCursor?: string | null;
+  degraded?: boolean;
+  subrequests?: number;
 };
-export type RowProblem = { problem: 'question' | 'missing' | 'broken' };
+export type RowProblemKind = 'question' | 'missing' | 'unsupported' | 'broken' | 'interrupted';
+export type RowProblem = { problem: RowProblemKind };
 
 export const limits = {
   query: 300,
@@ -55,6 +129,10 @@ export const limits = {
   snippet: 240,
   questionBytes: 4096,
   answerBytes: 512 * 1024,
+  manifestTtlMs: 30_000,
+  maxHops: 2,
+  maxNeighbors: 100,
+  maxResolveMatches: 50,
 };
 
 const isWord = /[\p{L}\p{N}]+/gu;

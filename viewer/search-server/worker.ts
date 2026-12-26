@@ -1,5 +1,5 @@
-/** The Worker that Wrangler deploys: the row search with the search engine you supply in engine.mjs. */
+/** The Worker that Wrangler deploys: supports both legacy search functions and v2 search/exact-key/graph engines supplied in engine.mjs. */
 import { engine } from './engine.mjs';
-import { rowSearchWorker } from './serve';
+import { searchGraphWorker } from './serve';
 
-export default rowSearchWorker(engine);
+export default searchGraphWorker(engine);

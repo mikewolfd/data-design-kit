@@ -1,0 +1,1322 @@
+/** End-to-end unit coverage for v2 searchGraphWorker, RowSearch v2, ExactResolveClient, GraphQueryClient, API routes, MCP discovery, and dual-platform container parity. */
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import type { SearchGraphManifestV2 } from '../../search-server/rows';
+import {
+  rowSearchWorker,
+  searchGraphWorker,
+  type SearchGraphWorkerEngine,
+} from '../../search-server/serve';
+import type { CatalogSnapshot } from '../../src/domain/types';
+import { readOffers } from '../../src/lib/offers';
+import { POST as graphPost } from '../../src/pages/api/graph';
+import { GET as mcpGet, POST as mcpPost, handleMcpRequest } from '../../src/pages/api/mcp';
+import { POST as resolvePost } from '../../src/pages/api/resolve';
+import {
+  createPlatformContainer,
+  resolveExactResolveConfigured,
+  resolveGraphConfigured,
+  resolveSearchConfigured,
+  setTestPlatformContainer,
+} from '../../src/server/container';
+import { ExactResolveClient, GraphQueryClient } from '../../src/server/graph-query';
+import type { SearchEnginePort } from '../../src/server/ports';
+import { RowSearch } from '../../src/server/row-search';
+import { ASSEMBLY, LIMITS } from '../../src/server/shared';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+const contract = JSON.parse(
+  readFileSync(resolve(ROOT, 'examples/search-graph-v2-wire.json'), 'utf8'),
+);
+
+function harborSnapshot(
+  opts: {
+    withhold?: Record<string, string[]>;
+    withholdDatasets?: string[];
+    rowSearchUrl?: string;
+    exactKeyUrl?: string;
+    graphIndexUrl?: string;
+    catalogSha256?: string;
+  } = {},
+): CatalogSnapshot {
+  const tables: Array<{ alias: string; cols: string[]; key: string[] }> = [
+    {
+      alias: 'vessels',
+      cols: [
+        'vessel_id',
+        'name',
+        'summary',
+        'operator_name',
+        'commissioned_on',
+        'registry_url',
+        'vessel_class',
+        'flag_code',
+        'visibility_rank',
+        'attribution_group',
+      ],
+      key: ['vessel_id'],
+    },
+    {
+      alias: 'berths',
+      cols: ['port_code', 'berth_number', 'status', 'berth_kind'],
+      key: ['port_code', 'berth_number'],
+    },
+    {
+      alias: 'vessel-codes',
+      cols: ['vessel_id', 'scheme', 'external_code', 'status', 'successor_id'],
+      key: [],
+    },
+  ];
+  const hiddenSets = opts.withhold ?? {};
+  const hiddenDatasets = new Set(opts.withholdDatasets ?? []);
+  const disclosedDefinitionPaths = Object.fromEntries(
+    tables.map(({ alias, cols }) => [
+      alias,
+      hiddenDatasets.has(alias)
+        ? []
+        : cols
+            .filter((col) => !(hiddenSets[alias] ?? []).includes(col))
+            .map((field) => [{ field }]),
+    ]),
+  );
+  return {
+    id: 'harbor',
+    catalogId: 'urn:example:harbor:catalog:public',
+    title: 'Harbor',
+    description: 'Example harbor catalog',
+    mode: 'application',
+    audience: 'public',
+    identity: {
+      catalogSha256: opts.catalogSha256 ?? contract.bucket_manifest.catalogSha256,
+      reportSha256: 'b'.repeat(64),
+      lockSha256: 'c'.repeat(64),
+    },
+    capabilities: {
+      read: true,
+      structuredRead: true,
+      query: false,
+      search: Boolean(opts.rowSearchUrl),
+      exactResolve: Boolean(opts.exactKeyUrl),
+      graph: Boolean(opts.graphIndexUrl),
+    },
+    definitions: Object.fromEntries(
+      tables.map(({ alias, cols }) => [
+        alias,
+        { properties: cols.map((name) => ({ name, logicalType: 'string' })) },
+      ]),
+    ),
+    catalog: {
+      id: 'urn:example:harbor:catalog:public',
+      audience: 'public',
+      datasets: tables.map(({ alias }) => ({
+        alias,
+        id: `urn:example:harbor:dataset:${alias}`,
+        ...(hiddenDatasets.has(alias) ? { disclosure: 'withheld' } : {}),
+        ...(hiddenSets[alias] ? { withheldColumns: hiddenSets[alias] } : {}),
+      })),
+      identities: tables
+        .filter(({ key }) => key.length > 0)
+        .map(({ alias, key }) => ({
+          dataset: alias,
+          kind: 'key',
+          scope: 'catalog',
+          meaning: 'Primary key',
+          fields: key.map((field) => ({ path: [{ field }], virtual: false, physicalType: 'text' })),
+        })),
+      versions: tables.map(({ alias }) => ({
+        id: `urn:example:harbor:version:${alias}:1`,
+        dataset: alias,
+        retention: 'present',
+      })),
+      representations: tables.map(({ alias }) => ({
+        id: `rep-${alias}`,
+        version: `urn:example:harbor:version:${alias}:1`,
+        availability: 'available',
+      })),
+      releases: [],
+      extensions: { [ASSEMBLY]: { disclosedDefinitionPaths } },
+    },
+    rowSearchUrl: opts.rowSearchUrl ?? 'https://index.example/harbor',
+    exactKeyUrl: opts.exactKeyUrl ?? 'https://index.example/harbor',
+    graphIndexUrl: opts.graphIndexUrl ?? 'https://index.example/harbor',
+  } as unknown as CatalogSnapshot;
+}
+
+const noFallbackSearch = {
+  isConfigured: () => false,
+  catalogs: async () => ({}),
+  search: async () => {
+    throw new Error('fallback should not be called');
+  },
+  facets: async () => {
+    throw new Error('fallback should not be called');
+  },
+  record: async () => {
+    throw new Error('fallback should not be called');
+  },
+} as unknown as SearchEnginePort;
+
+function createV2Harness(overrides: Partial<SearchGraphWorkerEngine> = {}) {
+  let manifestReads = 0;
+  let lastSearchReq: Record<string, unknown> | undefined;
+  const manifest = structuredClone(contract.bucket_manifest) as SearchGraphManifestV2;
+  const engine: SearchGraphWorkerEngine = {
+    capabilities: [...manifest.capabilities],
+    searchV2: async (_bucket, _manifest, req) => {
+      lastSearchReq = req;
+      return contract.wire_examples.search_v2_response;
+    },
+    facets: async () => contract.wire_examples.facets_response,
+    resolve: async () => contract.wire_examples.resolve_response,
+    graphNeighbors: async () => contract.wire_examples.graph_neighbors_response,
+    graphPaths: async () => contract.wire_examples.graph_paths_response,
+    ...overrides,
+  };
+  const worker = searchGraphWorker(engine);
+  const bucket = {
+    get: async (key: string) => {
+      if (key === 'harbor/current.json') {
+        manifestReads++;
+        return { json: async () => manifest };
+      }
+      return null;
+    },
+  };
+  const fetcher: typeof fetch = async (input, init) => {
+    const req = input instanceof Request ? input : new Request(String(input), init);
+    return worker.fetch(req, { ROW_SEARCH_BUCKET: bucket, MANIFEST_TTL_MS: '120000' }, {});
+  };
+  return {
+    fetcher,
+    worker,
+    bucket,
+    getManifestReads: () => manifestReads,
+    getLastSearchReq: () => lastSearchReq,
+  };
+}
+
+test('searchGraphWorker serves all 7 normative routes with no-store, <=30s TTL, and SHA pin checks', async () => {
+  const realNow = Date.now;
+  let now = 1_700_000_000_000;
+  Date.now = () => now;
+  try {
+    const h = createV2Harness();
+    const capsRes = await h.fetcher('https://index.example/harbor/capabilities');
+    assert.equal(capsRes.status, 200);
+    assert.equal(capsRes.headers.get('cache-control'), 'no-store');
+    const caps = (await capsRes.json()) as Record<string, unknown>;
+    assert.equal(caps.schema_version, 'ddk-search-graph-v2');
+    assert.deepEqual(caps.capabilities, contract.wire_examples.capabilities_response.capabilities);
+    assert.equal(h.getManifestReads(), 1);
+
+    // Within 30s TTL, cached manifest is reused even though MANIFEST_TTL_MS asked for 120s.
+    now += 29_000;
+    const s2 = await h.fetcher('https://index.example/harbor/search', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-ddk-catalog-sha256': contract.bucket_manifest.catalogSha256,
+      },
+      body: JSON.stringify(contract.wire_examples.search_v2_request),
+    });
+    assert.equal(s2.status, 200);
+    assert.equal(s2.headers.get('cache-control'), 'no-store');
+    assert.equal(h.getManifestReads(), 1);
+
+    // Past 30s cap, manifest MUST revalidate even with MANIFEST_TTL_MS=120000.
+    now += 2_000;
+    const facetsRes = await h.fetcher('https://index.example/harbor/facets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(contract.wire_examples.facets_request),
+    });
+    assert.equal(facetsRes.status, 200);
+    assert.equal(facetsRes.headers.get('cache-control'), 'no-store');
+    assert.equal(h.getManifestReads(), 2);
+
+    const resolveRes = await h.fetcher('https://index.example/harbor/resolve', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(contract.wire_examples.resolve_composite_request),
+    });
+    assert.equal(resolveRes.status, 200);
+    assert.equal(resolveRes.headers.get('cache-control'), 'no-store');
+
+    const nbrRes = await h.fetcher('https://index.example/harbor/graph/neighbors', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(contract.wire_examples.graph_neighbors_request),
+    });
+    assert.equal(nbrRes.status, 200);
+
+    const pathsRes = await h.fetcher('https://index.example/harbor/graph/paths', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(contract.wire_examples.graph_paths_request),
+    });
+    assert.equal(pathsRes.status, 200);
+
+    // SHA-256 mismatch refuses stale serving.
+    const badPin = await h.fetcher('https://index.example/harbor/capabilities', {
+      headers: { 'x-ddk-catalog-sha256': 'f'.repeat(64) },
+    });
+    assert.equal(badPin.status, 409);
+    assert.equal(badPin.headers.get('cache-control'), 'no-store');
+
+    // v1 compat route with object engine lacking `search` returns 501 unsupported.
+    const v1Unsupported = await h.fetcher('https://index.example/harbor', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'icebreaker', matching: 'all', limit: 10, page: 1 }),
+    });
+    assert.equal(v1Unsupported.status, 501);
+    assert.deepEqual(await v1Unsupported.json(), { problem: 'unsupported' });
+
+    // Legacy bare function engine stays compatible on rowSearchWorker.
+    const legacyWorker = rowSearchWorker(async () => [
+      JSON.stringify([['V-1'], 'Aurora', 'Polar vessel', '', '']),
+    ]);
+    const legacyBucket = {
+      get: async () => ({
+        json: async () => ({
+          schema_version: 'ddk-row-search-v1',
+          catalog: 'urn:example:harbor:catalog:public',
+          tables: [
+            {
+              dataset: 'vessels',
+              datasetId: 'urn:example:harbor:dataset:vessels',
+              versionId: 'v1',
+              key: ['vessel_id'],
+              title: 'name',
+              text: ['summary'],
+              index: 'idx',
+              rows: 1,
+              long: 0,
+            },
+          ],
+        }),
+      }),
+    };
+    const legacyRes = await legacyWorker.fetch(
+      new Request('https://index.example/harbor', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: 'aurora', matching: 'all', limit: 10, page: 1 }),
+      }),
+      { ROW_SEARCH_BUCKET: legacyBucket },
+      {},
+    );
+    assert.equal(legacyRes.status, 200);
+    assert.equal(legacyRes.headers.get('cache-control'), 'no-store');
+    assert.equal(((await legacyRes.json()) as { rows: unknown[] }).rows.length, 1);
+    assert.ok(LIMITS.manifestRevalidationTtlMs <= 30_000);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('RowSearch negotiates v2 capabilities, translates fields, and enforces metadata disclosure', async () => {
+  const h = createV2Harness();
+  const client = new RowSearch(noFallbackSearch, undefined, h.fetcher);
+  const snap = harborSnapshot();
+  const out = (await client.search(
+    {
+      query: 'icebreaker hull',
+      searchMode: 'interpreted',
+      hybrid: { model: '@example/embedder-mrl', exact: false },
+      dataset: 'vessels',
+      filters: { vessel_class: ['icebreaker'] },
+      date_from: '2020-01-01',
+      date_to: '2026-12-31',
+      date_field: 'commissioned_on',
+      after: 'v2:prev',
+      limit: 20,
+      page: 1,
+    },
+    { snapshot: snap },
+  )) as {
+    results: Array<{
+      metadata?: Record<string, unknown>;
+      facets?: Record<string, unknown>;
+      score?: number;
+    }>;
+    nextCursor?: string;
+  };
+  assert.equal(h.getLastSearchReq()?.mode, 'hybrid');
+  assert.equal(h.getLastSearchReq()?.cursor, 'v2:prev');
+  assert.deepEqual(h.getLastSearchReq()?.dateRange, {
+    from: '2020-01-01',
+    to: '2026-12-31',
+    field: 'commissioned_on',
+  });
+  assert.equal(out.nextCursor, 'v2:11111111:offset:20');
+  assert.equal(out.results[0]?.score, 0.9125);
+  assert.deepEqual(out.results[0]?.metadata, {
+    visibility_rank: 0,
+    attribution_group: 'open-public',
+  });
+
+  // Literal and identifier modes translate to sparse rather than hybrid.
+  for (const searchMode of ['literal', 'identifier'] as const) {
+    await client.search(
+      { query: 'icebreaker', searchMode, hybrid: { model: '@example/embedder-mrl', exact: false } },
+      { snapshot: snap },
+    );
+    assert.equal(h.getLastSearchReq()?.mode, 'sparse');
+  }
+
+  // Facets endpoint works on v2 and strips withheld columns.
+  const facets = (await client.facets(
+    { dataset: 'vessels', query: 'icebreaker', filters: { flag_code: ['NO'] }, limit: 10 },
+    { snapshot: snap },
+  )) as { totalMatching: number; facets: Record<string, unknown> };
+  assert.equal(facets.totalMatching, 42);
+  assert.ok('vessel_class' in facets.facets);
+
+  // When table omits metadataFields, withheld per-row metadata keys are stripped fail-closed.
+  const withheldSnap = harborSnapshot({ withhold: { vessels: ['attribution_group'] } });
+  const strippedOut = (await client.search(
+    { query: 'icebreaker' },
+    { snapshot: withheldSnap },
+  )) as {
+    results: Array<{ metadata?: Record<string, unknown> }>;
+  };
+  assert.equal(strippedOut.results.length, 1);
+  assert.deepEqual(strippedOut.results[0]?.metadata, { visibility_rank: 0 });
+
+  // When table declares metadataFields and one is withheld, the whole table is hidden fail-closed.
+  const declaredMeta = structuredClone(contract.wire_examples.search_v2_response) as {
+    tables: Array<Record<string, unknown>>;
+  };
+  declaredMeta.tables[0]!.metadataFields = ['visibility_rank', 'attribution_group'];
+  const hMeta = createV2Harness({ searchV2: async () => declaredMeta });
+  const metaClient = new RowSearch(noFallbackSearch, undefined, hMeta.fetcher);
+  const hiddenOut = (await metaClient.search(
+    { query: 'icebreaker' },
+    { snapshot: withheldSnap },
+  )) as {
+    results: unknown[];
+    skippedCatalogs?: Array<{ reason: string }>;
+  };
+  assert.equal(hiddenOut.results.length, 0);
+  assert.deepEqual(hiddenOut.skippedCatalogs, [
+    { catalogId: 'harbor', reason: 'vessels:hidden_columns' },
+  ]);
+
+  // All 5 error envelopes map to exact status & snake_case codes.
+  for (const env of contract.wire_examples.error_envelopes as Array<{
+    problem: string;
+    code: string;
+    status: number;
+  }>) {
+    const errClient = new RowSearch(noFallbackSearch, undefined, (async () =>
+      Response.json({ problem: env.problem }, { status: env.status })) as unknown as typeof fetch);
+    await assert.rejects(
+      errClient.search({ query: 'icebreaker' }, { snapshot: snap }),
+      (error: unknown) => {
+        const e = error as { code?: string; status?: number };
+        assert.equal(e.code, env.code);
+        assert.equal(e.status, env.status);
+        return true;
+      },
+    );
+  }
+});
+
+test('ExactResolveClient handles keyless primaryKey: null, retired redirects, and disclosure stripping', async () => {
+  const h = createV2Harness();
+  const closedFetch = (async () => assert.fail('service binding must win')) as typeof fetch;
+  const client = new ExactResolveClient({
+    service: { fetch: h.fetcher as never },
+    fetchImpl: closedFetch,
+  });
+
+  const resolved = (await client.resolve(
+    { catalogId: 'harbor', ...contract.wire_examples.resolve_composite_request },
+    { snapshot: harborSnapshot() },
+  )) as {
+    matches: Array<{
+      primaryKey: unknown;
+      recordStatus?: string;
+      successorKey?: unknown;
+      payload?: Record<string, unknown>;
+    }>;
+  };
+  assert.equal(resolved.matches.length, 1);
+  assert.equal(resolved.matches[0]?.primaryKey, null);
+  assert.equal(resolved.matches[0]?.recordStatus, 'retired');
+  assert.deepEqual(resolved.matches[0]?.successorKey, ['V-1042']);
+  assert.equal(resolved.matches[0]?.payload?.vessel_id, 'V-1042');
+
+  // Withheld status/successor/payload columns are stripped fail-closed.
+  const stripped = (await client.resolve(
+    { catalogId: 'harbor', ...contract.wire_examples.resolve_composite_request },
+    { snapshot: harborSnapshot({ withhold: { 'vessel-codes': ['status', 'successor_id'] } }) },
+  )) as { matches: Array<Record<string, unknown>> };
+  assert.equal(stripped.matches.length, 1);
+  assert.equal(stripped.matches[0]?.recordStatus, undefined);
+  assert.equal(stripped.matches[0]?.successorKey, undefined);
+  assert.equal((stripped.matches[0]?.payload as Record<string, unknown>)?.status, undefined);
+});
+
+test('GraphQueryClient preserves external stubs, drops withheld local targets, and bounds maxHops <= 2', async () => {
+  const h = createV2Harness();
+  const client = new GraphQueryClient({ fetchImpl: h.fetcher });
+
+  const nbr = (await client.neighbors(
+    { catalogId: 'harbor', ...contract.wire_examples.graph_neighbors_request },
+    { snapshot: harborSnapshot() },
+  )) as { neighbors: Array<{ target: { external: boolean; externalCatalog?: string } }> };
+  assert.equal(nbr.neighbors.length, 2);
+  assert.equal(nbr.neighbors[1]?.target.external, true);
+  assert.equal(nbr.neighbors[1]?.target.externalCatalog, 'maritime-registry');
+
+  // Withholding local `berths` drops the local neighbor while keeping the external stub.
+  const filteredNbr = (await client.neighbors(
+    { catalogId: 'harbor', ...contract.wire_examples.graph_neighbors_request },
+    { snapshot: harborSnapshot({ withholdDatasets: ['berths'] }) },
+  )) as { neighbors: Array<{ target: { external: boolean } }>; filteredWithheld?: number };
+  assert.equal(filteredNbr.neighbors.length, 1);
+  assert.equal(filteredNbr.neighbors[0]?.target.external, true);
+  assert.equal(filteredNbr.filteredWithheld, 1);
+
+  const paths = (await client.paths(
+    { catalogId: 'harbor', ...contract.wire_examples.graph_paths_request },
+    { snapshot: harborSnapshot() },
+  )) as { paths: Array<{ hops: unknown[] }> };
+  assert.equal(paths.paths.length, 1);
+  assert.equal(paths.paths[0]?.hops.length, 2);
+
+  // Path hopping through a withheld local intermediate dataset is dropped completely.
+  const hiddenPath = (await client.paths(
+    { catalogId: 'harbor', ...contract.wire_examples.graph_paths_request },
+    { snapshot: harborSnapshot({ withholdDatasets: ['vessels'] }) },
+  )) as { paths: unknown[]; filteredWithheld?: number };
+  assert.equal(hiddenPath.paths.length, 0);
+  assert.equal(hiddenPath.filteredWithheld, 1);
+
+  // maxHops > 2 is rejected.
+  await assert.rejects(
+    client.paths(
+      { catalogId: 'harbor', ...contract.wire_examples.graph_paths_request, maxHops: 3 },
+      { snapshot: harborSnapshot() },
+    ),
+    { code: 'invalid_search_request' },
+  );
+});
+
+test('readOffers validates v2 offers and keeps browserGraph strictly HTTPS-only', () => {
+  const offers = readOffers(contract.federation_offers);
+  assert.equal(offers.rowSearch[0]?.schemaVersion, 'ddk-search-graph-v2');
+  assert.deepEqual(offers.rowSearch[0]?.tables?.[0]?.metadataFields, [
+    'visibility_rank',
+    'attribution_group',
+  ]);
+  assert.equal(offers.exactKeyIndex[0]?.tables[0]?.hashShardCount, 16);
+  assert.equal(offers.graphIndex[0]?.schemaVersion, 'ddk-graph-index-v1');
+  assert.equal(offers.browserGraph.length, 1);
+
+  // Plain http localhost is rejected for browserGraph (HTTPS-only).
+  const bad = readOffers({
+    browserGraph: [
+      { ...contract.federation_offers.browserGraph[0], url: 'http://localhost:8787/g.json' },
+    ],
+  });
+  assert.equal(bad.browserGraph.length, 0);
+});
+
+test('/api/resolve, /api/graph, MCP discovery fix, and node-local container parity (C25)', async () => {
+  const h = createV2Harness();
+  const snap = harborSnapshot();
+  const service = {
+    list: async () => ({ catalogs: [{ id: 'harbor', title: 'Harbor' }], unavailable: [] }),
+    snapshot: async () => snap,
+    hasRowSearch: () => true,
+    hasExactKeyIndex: () => true,
+    hasGraphIndex: () => true,
+  };
+  const cfContainer = createPlatformContainer({
+    provider: 'cloudflare',
+    env: { DDK_ROW_SEARCH_URL: 'https://index.example' },
+    catalogService: service as never,
+    fetchImpl: h.fetcher,
+  });
+  const nodeContainer = createPlatformContainer({
+    provider: 'node-local',
+    env: { DDK_ROW_SEARCH_URL: 'https://index.example' },
+    catalogService: service as never,
+    fetchImpl: h.fetcher,
+  });
+  assert.ok(nodeContainer.rowSearch);
+  assert.ok(nodeContainer.exactResolve);
+  assert.ok(nodeContainer.graphQuery);
+
+  // Zero-fetch discovery accurately advertises search/resolve/graph on ROW_SEARCH binding and registrations.
+  assert.equal(
+    await resolveSearchConfigured({
+      runtime: { env: { ROW_SEARCH: { fetch: h.fetcher as never } } },
+    }),
+    true,
+  );
+  assert.equal(
+    await resolveSearchConfigured({
+      runtime: {
+        env: {
+          DDK_CATALOG_REGISTRATIONS: JSON.stringify([
+            {
+              id: 'harbor',
+              prefix: 'harbor',
+              lockSha256: 'a'.repeat(64),
+              rowSearchUrl: 'https://index.example/harbor',
+            },
+          ]),
+        },
+      },
+    }),
+    true,
+  );
+  assert.equal(
+    await resolveExactResolveConfigured({
+      runtime: { env: { DDK_ROW_SEARCH_URL: 'https://index.example' } },
+    }),
+    true,
+  );
+  assert.equal(
+    await resolveGraphConfigured({
+      runtime: { env: { ROW_SEARCH: { fetch: h.fetcher as never } } },
+    }),
+    true,
+  );
+
+  setTestPlatformContainer(cfContainer);
+  try {
+    const rRes = await resolvePost({
+      request: new Request('https://viewer.example/api/resolve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          catalogId: 'harbor',
+          ...contract.wire_examples.resolve_composite_request,
+        }),
+      }),
+      locals: {},
+    } as never);
+    assert.equal(rRes.status, 200);
+    assert.equal(((await rRes.json()) as { matches: unknown[] }).matches.length, 1);
+
+    const gRes = await graphPost({
+      request: new Request('https://viewer.example/api/graph', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          catalogId: 'harbor',
+          action: 'paths',
+          ...contract.wire_examples.graph_paths_request,
+        }),
+      }),
+      locals: {},
+    } as never);
+    assert.equal(gRes.status, 200);
+    assert.equal(((await gRes.json()) as { paths: unknown[] }).paths.length, 1);
+
+    const getDiscovery = (await (
+      await mcpGet({ request: new Request('https://viewer.example/api/mcp'), locals: {} } as never)
+    ).json()) as { tools: Array<{ name: string }> };
+    const getNames = getDiscovery.tools.map((t) => t.name).sort();
+
+    const postList = (await (
+      await mcpPost({
+        request: new Request('https://viewer.example/api/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+        }),
+        locals: {},
+      } as never)
+    ).json()) as { result: { tools: Array<{ name: string }> } };
+    const postNames = postList.result.tools.map((t) => t.name).sort();
+
+    assert.deepEqual(getNames, postNames);
+    assert.ok(getNames.includes('catalog_search'));
+    assert.ok(getNames.includes('catalog_resolve_key'));
+    assert.ok(getNames.includes('catalog_graph_neighbors'));
+    assert.ok(getNames.includes('catalog_graph_paths'));
+
+    const callResolve = (await handleMcpRequest(
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'catalog_resolve_key',
+          arguments: {
+            catalogId: 'harbor',
+            ...contract.wire_examples.resolve_composite_request,
+          },
+        },
+      },
+      {
+        access: cfContainer.catalogService as never,
+        store: cfContainer.catalogService,
+        searchEngine: cfContainer.searchEngine,
+        exactResolve: cfContainer.exactResolve,
+        graphQuery: cfContainer.graphQuery,
+      },
+    )) as { result?: { structuredContent?: { matches?: unknown[] } } };
+    assert.equal(callResolve.result?.structuredContent?.matches?.length, 1);
+
+    const callNbr = (await handleMcpRequest(
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'catalog_graph_neighbors',
+          arguments: {
+            catalogId: 'harbor',
+            ...contract.wire_examples.graph_neighbors_request,
+          },
+        },
+      },
+      {
+        access: cfContainer.catalogService as never,
+        store: cfContainer.catalogService,
+        searchEngine: cfContainer.searchEngine,
+        exactResolve: cfContainer.exactResolve,
+        graphQuery: cfContainer.graphQuery,
+      },
+    )) as { result?: { structuredContent?: { neighbors?: unknown[] } } };
+    assert.equal(callNbr.result?.structuredContent?.neighbors?.length, 2);
+
+    const callPaths = (await handleMcpRequest(
+      {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+          name: 'catalog_graph_paths',
+          arguments: {
+            catalogId: 'harbor',
+            ...contract.wire_examples.graph_paths_request,
+          },
+        },
+      },
+      {
+        access: cfContainer.catalogService as never,
+        store: cfContainer.catalogService,
+        searchEngine: cfContainer.searchEngine,
+        exactResolve: cfContainer.exactResolve,
+        graphQuery: cfContainer.graphQuery,
+      },
+    )) as { result?: { structuredContent?: { paths?: unknown[] } } };
+    assert.equal(callPaths.result?.structuredContent?.paths?.length, 1);
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+});
+
+test('P0-1 ExactResolveClient fails closed on withheld indexName, missing lookup metadata, and safeTables', async () => {
+  const withPaddedIndex = structuredClone(contract.wire_examples.resolve_response);
+  const h = createV2Harness({ resolve: async () => withPaddedIndex });
+  const client = new ExactResolveClient({ fetchImpl: h.fetcher });
+
+  // Whitespace-padded indexName resolving to a lookup index with withheld column `external_code` hides the table.
+  const hiddenSnap = harborSnapshot({ withhold: { 'vessel-codes': ['external_code'] } });
+  const resPadded = (await client.resolve(
+    {
+      catalogId: 'harbor',
+      dataset: 'vessel-codes',
+      indexName: '  by_scheme_and_code  ',
+      key: ['IMO', 'IMO-9876543'],
+      keyEncoding: 'colon',
+    },
+    { snapshot: hiddenSnap },
+  )) as { tables: unknown[]; matches: unknown[]; skippedTables?: Array<{ reason: string }> };
+  assert.equal(resPadded.matches.length, 0);
+  assert.equal(resPadded.tables.length, 0);
+  assert.deepEqual(resPadded.skippedTables, [
+    { dataset: 'vessel-codes', reason: 'hidden_columns' },
+  ]);
+
+  // Missing activeLookup metadata fails closed on public snapshots.
+  const hMissingIdx = createV2Harness({
+    resolve: async () => ({
+      ...structuredClone(contract.wire_examples.resolve_response),
+      tables: [{ ...withPaddedIndex.tables[0], lookupIndexes: [] }],
+    }),
+  });
+  const resMissing = (await new ExactResolveClient({ fetchImpl: hMissingIdx.fetcher }).resolve(
+    {
+      catalogId: 'harbor',
+      dataset: 'vessel-codes',
+      indexName: 'by_external_code',
+      key: 'IMO-9876543',
+    },
+    { snapshot: harborSnapshot() },
+  )) as { matches: unknown[] };
+  assert.equal(resMissing.matches.length, 0);
+
+  // Undisclosed statusField/successorField omitted from worker table strips recordStatus/successorKey & filters safeTables.
+  const hNoStatusMeta = createV2Harness({
+    resolve: async () => ({
+      ...structuredClone(contract.wire_examples.resolve_response),
+      tables: [
+        {
+          ...withPaddedIndex.tables[0],
+          statusField: undefined,
+          successorField: undefined,
+        },
+      ],
+    }),
+  });
+  const resStripped = (await new ExactResolveClient({ fetchImpl: hNoStatusMeta.fetcher }).resolve(
+    {
+      catalogId: 'harbor',
+      dataset: 'vessel-codes',
+      indexName: 'by_external_code',
+      key: 'IMO-9876543',
+    },
+    { snapshot: harborSnapshot() },
+  )) as { matches: Array<Record<string, unknown>> };
+  assert.equal(resStripped.matches[0]?.recordStatus, undefined);
+  assert.equal(resStripped.matches[0]?.successorKey, undefined);
+
+  // Withheld columns are removed from safeTables.lookupIndexes / statusField / successorField.
+  const resSafeTables = (await client.resolve(
+    {
+      catalogId: 'harbor',
+      dataset: 'vessel-codes',
+      fields: ['vessel_id'],
+      key: 'V-1042',
+    },
+    {
+      snapshot: harborSnapshot({
+        withhold: { 'vessel-codes': ['scheme', 'status', 'successor_id'] },
+      }),
+    },
+  )) as {
+    tables: Array<{
+      lookupIndexes: Array<{ name: string }>;
+      statusField?: string;
+      successorField?: string;
+    }>;
+  };
+  assert.equal(resSafeTables.tables.length, 1);
+  assert.deepEqual(
+    resSafeTables.tables[0]?.lookupIndexes.map((idx) => idx.name),
+    ['by_external_code'],
+  );
+  assert.equal(resSafeTables.tables[0]?.statusField, undefined);
+  assert.equal(resSafeTables.tables[0]?.successorField, undefined);
+
+  // Empty fields[] rejected even when indexName is supplied.
+  await assert.rejects(
+    client.resolve(
+      {
+        catalogId: 'harbor',
+        dataset: 'vessel-codes',
+        indexName: 'by_external_code',
+        fields: [],
+        key: 'IMO-9876543',
+      },
+      { snapshot: harborSnapshot() },
+    ),
+    { code: 'invalid_search_request' },
+  );
+});
+
+test('P0-2/P1-2/P1-5 RowSearch rejects withheld filters/date_field, unsupported params, bad types, and multi-catalog after', async () => {
+  const h = createV2Harness();
+  const client = new RowSearch(noFallbackSearch, undefined, h.fetcher);
+
+  // Withheld filter column on target dataset refuses before network call.
+  await assert.rejects(
+    client.search(
+      { query: 'icebreaker', dataset: 'vessels', filters: { flag_code: ['NO'] } },
+      { snapshot: harborSnapshot({ withhold: { vessels: ['flag_code'] } }) },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+
+  // Withheld date_field across all datasets refuses with 403.
+  await assert.rejects(
+    client.search(
+      { query: 'icebreaker', date_field: 'commissioned_on', date_from: '2020-01-01' },
+      { snapshot: harborSnapshot({ withhold: { vessels: ['commissioned_on'] } }) },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+
+  // Non-string query returns 400 (never TypeError).
+  await assert.rejects(
+    client.search({ query: 123 as unknown as string }, { snapshot: harborSnapshot() }),
+    { code: 'invalid_search_request', status: 400 },
+  );
+
+  // Multi-catalog cursor (`after`) rejected cleanly.
+  await assert.rejects(
+    client.searchAll(
+      { query: 'icebreaker', after: 'v2:abc', catalogIds: ['harbor', 'harbor-2'] },
+      { snapshots: [harborSnapshot(), { ...harborSnapshot(), id: 'harbor-2' }] },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+
+  // Facets rejects unsupported parameters and mismatched raw.dataset.
+  await assert.rejects(
+    client.facets(
+      { dataset: 'vessels', query: 'icebreaker', date_from: '2020-01-01' },
+      { snapshot: harborSnapshot() },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  const hBadDs = createV2Harness({
+    facets: async () => ({ ...contract.wire_examples.facets_response, dataset: 'other' }),
+  });
+  await assert.rejects(
+    new RowSearch(noFallbackSearch, undefined, hBadDs.fetcher).facets(
+      { dataset: 'vessels', query: 'icebreaker' },
+      { snapshot: harborSnapshot() },
+    ),
+    { code: 'search_unavailable', status: 503 },
+  );
+
+  // Missing capabilities refuse dates/hybrid/cursors.
+  const hSparseOnly = createV2Harness({ capabilities: ['sparse'] });
+  const sparseClient = new RowSearch(noFallbackSearch, undefined, hSparseOnly.fetcher);
+  for (const extra of [
+    { date_from: '2020-01-01' },
+    { hybrid: { model: '@example/embedder-mrl', exact: false } },
+    { after: 'v2:abc' },
+  ]) {
+    await assert.rejects(
+      sparseClient.search({ query: 'icebreaker', ...extra }, { snapshot: harborSnapshot() }),
+      { code: 'invalid_search_request', status: 400 },
+    );
+  }
+
+  // negotiateCapabilities cancels body on 404 fallback.
+  let cancelled = false;
+  const body404 = new ReadableStream<Uint8Array>({
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const cancelClient = new RowSearch(noFallbackSearch, undefined, (async (url) => {
+    if (String(url).endsWith('/capabilities')) return new Response(body404, { status: 404 });
+    return Response.json({
+      catalog: 'urn:example:harbor:catalog:public',
+      tables: [],
+      rows: [],
+      more: false,
+      unread: false,
+    });
+  }) as typeof fetch);
+  await cancelClient.search({ query: 'icebreaker' }, { snapshot: harborSnapshot() });
+  assert.equal(cancelled, true);
+
+  // TimeoutError maps to 504 search_interrupted.
+  const timeoutClient = new RowSearch(noFallbackSearch, undefined, (async () => {
+    const err = new Error('timed out');
+    err.name = 'TimeoutError';
+    throw err;
+  }) as typeof fetch);
+  await assert.rejects(
+    timeoutClient.search({ query: 'icebreaker' }, { snapshot: harborSnapshot() }),
+    { code: 'search_interrupted', status: 504 },
+  );
+});
+
+test('P1-3 serve.ts enforces fail-closed caps, v1 route guard, 413 byte limit, strict types, TTL empty guard, and stale SHA refresh', async () => {
+  const realNow = Date.now;
+  let now = 1_700_000_100_000;
+  Date.now = () => now;
+  try {
+    // Empty engine capabilities array returns [] (fail closed).
+    const emptyCaps = createV2Harness({ capabilities: [] });
+    const emptyRes = await emptyCaps.fetcher('https://index.example/harbor/capabilities');
+    assert.deepEqual(((await emptyRes.json()) as { capabilities: string[] }).capabilities, []);
+
+    // v1 manifest with object engine lacking search returns [] and rejects v2 routes with 404.
+    const v1Manifest = {
+      schema_version: 'ddk-row-search-v1',
+      catalog: 'urn:example:harbor:catalog:public',
+      tables: [],
+    };
+    const v1Worker = searchGraphWorker({
+      resolve: async () => ({}),
+      graphNeighbors: async () => ({}),
+      graphPaths: async () => ({}),
+    });
+    const v1Bucket = { get: async () => ({ json: async () => v1Manifest }) };
+    const v1Caps = await v1Worker.fetch(
+      new Request('https://index.example/harbor/capabilities'),
+      { ROW_SEARCH_BUCKET: v1Bucket },
+      {},
+    );
+    assert.deepEqual(((await v1Caps.json()) as { capabilities: string[] }).capabilities, []);
+    for (const [path, body] of [
+      ['/harbor/resolve', contract.wire_examples.resolve_composite_request],
+      ['/harbor/graph/neighbors', contract.wire_examples.graph_neighbors_request],
+      ['/harbor/graph/paths', contract.wire_examples.graph_paths_request],
+    ] as const) {
+      const r = await v1Worker.fetch(
+        new Request(`https://index.example${path}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        }),
+        { ROW_SEARCH_BUCKET: v1Bucket },
+        {},
+      );
+      assert.equal(r.status, 404);
+    }
+
+    // Oversized multibyte UTF-8 POST body returns 413 without reading unboundedly.
+    const h = createV2Harness();
+    const big = await h.fetcher('https://index.example/harbor/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'é'.repeat(2500) }),
+    });
+    assert.equal(big.status, 413);
+
+    // JSON null and array coercion rejected (400).
+    for (const [path, bad] of [
+      ['/harbor/search', { query: 'icebreaker', matching: null }],
+      [
+        '/harbor/resolve',
+        { ...contract.wire_examples.resolve_single_request, keyEncoding: ['raw'] },
+      ],
+      [
+        '/harbor/graph/neighbors',
+        { ...contract.wire_examples.graph_neighbors_request, direction: ['out'] },
+      ],
+    ] as const) {
+      const r = await h.fetcher(`https://index.example${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(bad),
+      });
+      assert.equal(r.status, 400);
+    }
+
+    // Empty MANIFEST_TTL_MS falls back to 30_000 (not 0).
+    let reads = 0;
+    const manifestV2 = structuredClone(contract.bucket_manifest) as SearchGraphManifestV2;
+    const ttlWorker = searchGraphWorker({ capabilities: ['sparse'], searchV2: async () => ({}) });
+    const ttlBucket = {
+      get: async () => {
+        reads++;
+        return { json: async () => manifestV2 };
+      },
+    };
+    await ttlWorker.fetch(
+      new Request('https://index.example/harbor/capabilities'),
+      { ROW_SEARCH_BUCKET: ttlBucket, MANIFEST_TTL_MS: '' },
+      {},
+    );
+    await ttlWorker.fetch(
+      new Request('https://index.example/harbor/capabilities'),
+      { ROW_SEARCH_BUCKET: ttlBucket, MANIFEST_TTL_MS: '' },
+      {},
+    );
+    assert.equal(reads, 1);
+
+    // Stale-cache SHA pin mismatch bypasses TTL ONCE to re-read R2.
+    const nextSha = 'd'.repeat(64);
+    let currentManifest = { ...manifestV2 };
+    let pinReads = 0;
+    const pinWorker = searchGraphWorker({
+      capabilities: [...manifestV2.capabilities],
+      searchV2: async () => contract.wire_examples.search_v2_response,
+    });
+    const pinBucket = {
+      get: async () => {
+        pinReads++;
+        return { json: async () => currentManifest };
+      },
+    };
+    await pinWorker.fetch(
+      new Request('https://index.example/harbor/capabilities'),
+      { ROW_SEARCH_BUCKET: pinBucket },
+      {},
+    );
+    assert.equal(pinReads, 1);
+    currentManifest = { ...manifestV2, catalogSha256: nextSha };
+    const refreshed = await pinWorker.fetch(
+      new Request('https://index.example/harbor/capabilities', {
+        headers: { 'x-ddk-catalog-sha256': nextSha },
+      }),
+      { ROW_SEARCH_BUCKET: pinBucket },
+      {},
+    );
+    assert.equal(refreshed.status, 200);
+    assert.equal(pinReads, 2);
+
+    // Client maps HTTP 409 to catalog_mismatch (not 404 search_not_indexed).
+    const mismatchClient = new RowSearch(noFallbackSearch, undefined, (async () =>
+      Response.json({ problem: 'missing' }, { status: 409 })) as typeof fetch);
+    await assert.rejects(
+      mismatchClient.search({ query: 'icebreaker' }, { snapshot: harborSnapshot() }),
+      { code: 'catalog_mismatch', status: 409 },
+    );
+
+    // facets rejects unknown dataset with 404.
+    const badFacetDs = await h.fetcher('https://index.example/harbor/facets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dataset: 'missing-table' }),
+    });
+    assert.equal(badFacetDs.status, 404);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('P1-4 offers reject malformed fields, optional sha256 works, and dot-segment/IP URLs are refused', () => {
+  const { sha256: _omit, ...noSha } = contract.federation_offers.browserGraph[0];
+  assert.equal(readOffers({ browserGraph: [noSha] }).browserGraph.length, 1);
+  assert.equal(readOffers({ browserGraph: [{ ...noSha, sha256: 'bad' }] }).browserGraph.length, 0);
+
+  // Malformed optional fields fail closed instead of silently dropping.
+  assert.equal(
+    readOffers({
+      rowSearch: [{ catalog: 'harbor', url: 'https://index.example/harbor', capabilities: [] }],
+    }).rowSearch.length,
+    0,
+  );
+  assert.equal(
+    readOffers({
+      exactKeyIndex: [
+        {
+          ...contract.federation_offers.exactKeyIndex[0],
+          tables: [{ ...contract.federation_offers.exactKeyIndex[0].tables[0], hashShardCount: 0 }],
+        },
+      ],
+    }).exactKeyIndex.length,
+    0,
+  );
+
+  // Dot segments, IP literals, loopback HTTPS, and invalid hostnames are refused.
+  for (const url of [
+    'https://index.example/harbor/../secret',
+    'https://index.example/harbor/./x',
+    'https://127.0.0.1/harbor',
+    'https://169.254.169.254/latest/meta-data',
+    'https://.../harbor',
+    'https://localhost/harbor',
+  ]) {
+    assert.equal(
+      readOffers({ rowSearch: [{ catalog: 'harbor', url }] }).rowSearch.length,
+      0,
+      `expected rejection for ${url}`,
+    );
+  }
+});
+
+test('P2 GraphQueryClient truncation, empty target.key, validated echo, targetDataset normalization, and API pre-validation', async () => {
+  const baseNbr = structuredClone(contract.wire_examples.graph_neighbors_response);
+  const h = createV2Harness({
+    graphNeighbors: async () => ({
+      ...baseNbr,
+      node: { dataset: 'spoofed', key: ['WRONG'] },
+    }),
+  });
+  const gClient = new GraphQueryClient({ fetchImpl: h.fetcher });
+
+  // limit=1 truncates cleanly without reporting filteredWithheld.
+  const truncated = (await gClient.neighbors(
+    { catalogId: 'harbor', node: { dataset: 'vessels', key: ['V-1042'] }, limit: 1 },
+    { snapshot: harborSnapshot() },
+  )) as { neighbors: unknown[]; filteredWithheld?: number; node: { dataset: string } };
+  assert.equal(truncated.neighbors.length, 1);
+  assert.equal(truncated.filteredWithheld, undefined);
+  assert.equal(truncated.node.dataset, 'vessels');
+
+  // Empty target.key: [] rejected as broken.
+  const hEmptyKey = createV2Harness({
+    graphNeighbors: async () => ({
+      ...baseNbr,
+      neighbors: [
+        { ...baseNbr.neighbors[0], target: { dataset: 'berths', key: [], external: false } },
+      ],
+    }),
+  });
+  await assert.rejects(
+    new GraphQueryClient({ fetchImpl: hEmptyKey.fetcher }).neighbors(
+      { catalogId: 'harbor', node: { dataset: 'vessels', key: ['V-1042'] } },
+      { snapshot: harborSnapshot() },
+    ),
+    { code: 'search_unavailable', status: 503 },
+  );
+
+  // targetDataset given as datasetId is normalized to alias before sending to worker.
+  let sentTarget: string | undefined;
+  const hTarget = createV2Harness({
+    graphPaths: async (_b, _m, req) => {
+      sentTarget = req.targetDataset as string;
+      return contract.wire_examples.graph_paths_response;
+    },
+  });
+  await new GraphQueryClient({ fetchImpl: hTarget.fetcher }).paths(
+    {
+      catalogId: 'harbor',
+      start: { dataset: 'berths', key: ['OSL', 14] },
+      targetDataset: 'urn:example:harbor:dataset:vessels',
+    },
+    { snapshot: harborSnapshot() },
+  );
+  assert.equal(sentTarget, 'vessels');
+
+  // /api/resolve rejects malformed indexName even when fields is set; /api/graph validates node before snapshot().
+  let snapshotCalled = false;
+  setTestPlatformContainer(
+    createPlatformContainer({
+      provider: 'cloudflare',
+      env: { DDK_ROW_SEARCH_URL: 'https://index.example' },
+      catalogService: {
+        list: async () => ({ catalogs: [], unavailable: [] }),
+        snapshot: async () => {
+          snapshotCalled = true;
+          return harborSnapshot();
+        },
+      } as never,
+      fetchImpl: h.fetcher,
+    }),
+  );
+  try {
+    const badIdx = await resolvePost({
+      request: new Request('https://viewer.example/api/resolve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          catalogId: 'harbor',
+          dataset: 'vessel-codes',
+          indexName: '   ',
+          fields: ['external_code'],
+          key: 'IMO-9876543',
+        }),
+      }),
+      locals: {},
+    } as never);
+    assert.equal(badIdx.status, 400);
+
+    const badNode = await graphPost({
+      request: new Request('https://viewer.example/api/graph', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          catalogId: 'harbor',
+          action: 'neighbors',
+          node: { dataset: 'vessels', key: [] },
+        }),
+      }),
+      locals: {},
+    } as never);
+    assert.equal(badNode.status, 400);
+    assert.equal(snapshotCalled, false);
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+});
+
+test('P1-1 real locals.runtime.env with DDK_ROW_SEARCH_URL enables GET/POST /api/mcp parity without test override', async () => {
+  const { createServer } = await import('node:http');
+  const h = createV2Harness();
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const bodyText = Buffer.concat(chunks).toString('utf8');
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}${req.url}`;
+    const response = await h.fetcher(url, {
+      method: req.method,
+      headers: req.headers as Record<string, string>,
+      ...(req.method !== 'GET' && req.method !== 'HEAD' ? { body: bodyText } : {}),
+    });
+    res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
+    res.end(Buffer.from(await response.arrayBuffer()));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const locals = {
+      runtime: {
+        env: {
+          DDK_ROW_SEARCH_URL: `http://127.0.0.1:${port}`,
+          DDK_FEDERATION_URL: '',
+          DDK_CATALOG_REGISTRATIONS: '[]',
+        },
+      },
+    };
+    const cf = createPlatformContainer({
+      provider: 'cloudflare',
+      env: locals.runtime.env,
+    });
+    assert.equal(cf.searchEngine.isConfigured(), true);
+    assert.equal(cf.exactResolve?.isConfigured(), true);
+    assert.equal(cf.graphQuery?.isConfigured(), true);
+
+    const getBody = (await (
+      await mcpGet({ request: new Request('https://viewer.example/api/mcp'), locals } as never)
+    ).json()) as { tools: Array<{ name: string }> };
+    const postBody = (await (
+      await mcpPost({
+        request: new Request('https://viewer.example/api/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+        }),
+        locals,
+      } as never)
+    ).json()) as { result: { tools: Array<{ name: string }> } };
+    assert.deepEqual(
+      getBody.tools.map((t) => t.name).sort(),
+      postBody.result.tools.map((t) => t.name).sort(),
+    );
+    assert.ok(getBody.tools.some((t) => t.name === 'catalog_search'));
+    assert.ok(getBody.tools.some((t) => t.name === 'catalog_facets'));
+
+    // Direct search + facets succeed through real HTTP against DDK_ROW_SEARCH_URL.
+    const found = (await cf.searchEngine.search(
+      { query: 'icebreaker' },
+      { snapshot: { ...harborSnapshot(), rowSearchUrl: undefined } },
+    )) as { results: unknown[] };
+    assert.equal(found.results.length, 1);
+    const facets = (await cf.searchEngine.facets(
+      { dataset: 'vessels', query: 'icebreaker' },
+      { snapshot: { ...harborSnapshot(), rowSearchUrl: undefined } },
+    )) as { totalMatching: number };
+    assert.equal(facets.totalMatching, 42);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('searchGraphWorker normalizes omitted matching to "all" and preserves "any" on searchV2', async () => {
+  const h = createV2Harness();
+  const omittedRes = await h.fetcher('https://index.example/harbor/search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: 'icebreaker', dataset: 'vessels', limit: 10, page: 1 }),
+  });
+  assert.equal(omittedRes.status, 200);
+  assert.equal(h.getLastSearchReq()?.matching, 'all');
+
+  const anyRes = await h.fetcher('https://index.example/harbor/search', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      query: 'icebreaker',
+      matching: 'any',
+      dataset: 'vessels',
+      limit: 10,
+      page: 1,
+    }),
+  });
+  assert.equal(anyRes.status, 200);
+  assert.equal(h.getLastSearchReq()?.matching, 'any');
+});
