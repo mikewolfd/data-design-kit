@@ -10,6 +10,7 @@ import { publishedList } from '../../lib/catalog-pin';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { stateValue } from '../../../style-guide/src/data/places';
+import { snapshotWhenFree } from '../../server/screens';
 import { search, type Match } from '../../../style-guide/src/data/search';
 import { stateColumnsOf } from '../../lib/screens/compact';
 import { markWords, rowPages } from '../../lib/screens/assistant';
@@ -67,13 +68,15 @@ export interface McpDeps {
 /** Datasets of a search told in full. */
 const mostInFull = 12;
 /** Past this, a list of names is cut to the ones asked about. */
-const mostListed = 60;
+const mostListed = 30;
+/** Tables named when a word is looked for in every catalog. */
+const mostFound = 25;
 
 export const MCP_TOOLS = [
   {
     name: 'catalog_browse',
     description:
-      'List registered catalogs or inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes for a catalogId. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links. Follow federation.url when present for pinned catalogs, a downloadable record graph and DuckDB examples.',
+      'Find tables: pass query with one or two words and no catalogId to look in every catalog, then dataset with its catalogId for one table’s columns, warnings and links. With no arguments, list registered catalogs. With a catalogId, inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links. Follow federation.url when present for pinned catalogs, a downloadable record graph and DuckDB examples.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -234,6 +237,99 @@ function recordFailedCanonicalProbe(store: object, id: string): void {
 function clearFailedCanonicalProbe(store: object, id: string): void {
   failedCanonicalProbes.get(store)?.delete(id);
 }
+
+/** The tables of a catalog, as the Find page looks through them. */
+function entriesOf(snapshot: CatalogSnapshot) {
+  const states = stateColumnsOf(snapshot);
+  return snapshot.catalog.datasets
+    .filter((d) => !isWithheldDataset(d))
+    .map((d) => {
+      const intro = datasetBriefSummary(snapshot, d);
+      const columns = [...(disclosedDatasetColumns(snapshot, d.id) ?? [])];
+      return {
+        id: `${snapshot.id}/${d.alias}`,
+        publisher: '',
+        ...plainTitle(snapshot, d),
+        ...(intro.rowMeaning ? { row: intro.rowMeaning } : {}),
+        ...(intro.purpose ? { about: intro.purpose } : {}),
+        columns,
+        states: states(d.alias, columns),
+        joins: 0,
+      };
+    });
+}
+
+/**
+ * Looks for a subject in the tables of every catalog. An assistant that has to pick a catalog first can pick one
+ * that holds only part of the subject, and never learn that another has all of it.
+ */
+async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
+  if (dataset !== undefined) fail('invalid_request', "Pass catalogId with 'dataset'.", 400);
+  const { catalogs } = await deps.store.list();
+  const entries: (ReturnType<typeof entriesOf>[number] & { catalogId: string; limits?: string })[] = [];
+  const notSearched: string[] = [];
+  /* One at a time, because the store refuses a third at once. */
+  for (const { id } of catalogs)
+    try {
+      const snapshot = await snapshotWhenFree(deps.store, id, deps.signal);
+      const limits = new Map(
+        snapshot.catalog.datasets.map((d) => [
+          `${snapshot.id}/${d.alias}`,
+          excerptText(datasetBriefSummary(snapshot, d).limitations, 180),
+        ]),
+      );
+      for (const entry of entriesOf(snapshot)) {
+        const said = limits.get(entry.id);
+        entries.push({ ...entry, catalogId: snapshot.id, ...(said ? { limits: said } : {}) });
+      }
+    } catch (error) {
+      if (deps.signal?.aborted) throw error;
+      notSearched.push(id);
+    }
+  if (catalogs.length > 0 && notSearched.length === catalogs.length)
+    fail('catalog_unavailable', 'No catalog opened, so nothing was searched. Try again shortly.', 503);
+  const whole = search(entries, query);
+  /* A table has to match every word, so "insulin bills" finds none. The tables on either word are still worth naming. */
+  const words = whole.length > 0 ? [] : [...new Set(query.split(/\s+/))].slice(0, 6);
+  const single = words.length > 1 ? words.map((word) => ({ word, found: search(entries, word) })) : [];
+  const matchedWords = single.filter(({ found }) => found.length > 0).map(({ word }) => word);
+  const seen = new Set<string>();
+  const found =
+    single.length === 0
+      ? whole
+      : single
+          .flatMap(({ found }) => found.map((match, rank) => ({ match, rank })))
+          .sort((a, b) => a.rank - b.rank)
+          .map(({ match }) => match)
+          .filter(({ entry }) => !seen.has(entry.id) && seen.add(entry.id));
+  const shown = found.slice(0, mostFound).map(({ entry }) => {
+    const { id, catalogId, title, row, limits } = entry as (typeof entries)[number];
+    return {
+      catalogId,
+      dataset: id.slice(catalogId.length + 1),
+      title,
+      ...(row ? { oneRow: excerptText(row, 160) } : {}),
+      ...(limits ? { limitations: limits } : {}),
+    };
+  });
+  return {
+    query,
+    found: found.length,
+    datasets: shown,
+    ...(matchedWords.length > 0 ? { matchedWords } : {}),
+    ...(notSearched.length > 0 ? { notSearched } : {}),
+    note: found.length
+      ? `${matchedWords.length > 0 ? 'No table is about all of these words, so these are about one of them. Look for the others in their rows. ' : ''}Closest first. Tables on one subject can differ in what they cover, so compare oneRow and limitations before you choose. Then call catalog_browse with the catalogId and dataset.`
+      : 'No table is about this. Try a broader word for the subject, such as bills or drugs. A name or a topic may still be in the rows of a table.',
+  };
+}
+
+const mostColumns = 40;
+/** Every column of the one table asked about, and the first ones of a table in a list. */
+const columnsShown = (columns: string[], all: boolean) =>
+  all || columns.length <= mostColumns
+    ? { disclosedColumns: columns }
+    : { disclosedColumns: columns.slice(0, mostColumns), columnCount: columns.length };
 
 async function resolveCatalogSnapshot(
   deps: McpDeps,
@@ -775,14 +871,14 @@ export const MCP_SEARCH_TOOLS = [
   {
     name: 'catalog_search',
     description:
-      'Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators. pageForPeople on a hit shows that row to a person: link to it in your answer. Make one request per question. Pass the named collection IDs together when the question specifies sources. Leave collections unset for broad or ambiguous questions. Return separate lists only when requested. The first page defaults to five hits. Some catalogs have a row search of their own, which takes only the words, a dataset and a page, and says so when it is given more.',
+      'Search inside the rows of every catalog, or of the ones in catalogId or catalogIds. To find a table by its subject, use catalog_browse. Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators. pageForPeople on a hit shows that row to a person: link to it in your answer. Make one request per question. Pass the named collection IDs together when the question specifies sources. Leave collections unset for broad or ambiguous questions. Return separate lists only when requested. The first page defaults to five hits. Some catalogs have a row search of their own, which takes only the words, a dataset and a page, and says so when it is given more.',
     inputSchema: {
       type: 'object' as const,
       properties: {
         catalogId: {
           type: 'string',
           pattern: '\\S',
-          description: 'Viewer registration ID or canonical catalog ID (supply either catalogId or catalogIds, not both).',
+          description: 'Viewer registration ID or canonical catalog ID (supply catalogId or catalogIds, not both; with neither, every catalog is searched).',
         },
         catalogIds: {
           oneOf: [
@@ -986,24 +1082,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             selectedDatasets = [matched];
           } else if (queryFilter) {
             /* Matched and ordered the way the Find page does it, with anything that holds the text as typed after that. */
-            const states = stateColumnsOf(snapshot);
-            const found = search(
-              visibleDatasets.map((d) => {
-                const intro = datasetBriefSummary(snapshot, d);
-                const columns = [...(disclosedDatasetColumns(snapshot, d.id) ?? [])];
-                return {
-                  id: `${snapshot.id}/${d.alias}`,
-                  publisher: '',
-                  ...plainTitle(snapshot, d),
-                  ...(intro.rowMeaning ? { row: intro.rowMeaning } : {}),
-                  ...(intro.purpose ? { about: intro.purpose } : {}),
-                  columns,
-                  states: states(d.alias, columns),
-                  joins: 0,
-                };
-              }),
-              queryFilter,
-            );
+            const found = search(entriesOf(snapshot), queryFilter);
             const rank = new Map(found.map(({ entry }, at) => [entry.id, at]));
             foundBy = new Map(found.map((match) => [match.entry.id, match]));
             const rankOf = (d: (typeof visibleDatasets)[number]) => rank.get(`${snapshot.id}/${d.alias}`) ?? found.length;
@@ -1115,7 +1194,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(cautions ? { cautions } : {}),
               ...(citation ? { citation } : {}),
               ...(lookupKeys.length > 0 ? { lookupKeys } : {}),
-              disclosedColumns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
+              ...columnsShown([...(disclosedDatasetColumns(snapshot, d.id) ?? [])], singleDataset),
             };
           };
           const filteredProducts = productIndex.disclosedProducts
@@ -1203,9 +1282,15 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               (catalog.extensions?.['urn:ddk:availability'] as any) ??
               {},
           };
+        } else if (typeof args.query === 'string' && args.query.trim()) {
+          toolOutput = await findEverywhere(deps, args.query.trim(), args.dataset);
         } else {
           const { federation, ...catalogs } = await deps.store.list();
-          toolOutput = { catalogs, federation };
+          toolOutput = {
+            catalogs,
+            federation,
+            note: 'To find a table by its subject in every catalog, call catalog_browse with query and no catalogId.',
+          };
         }
       } else if (toolName === 'catalog_read') {
         const readReq = await resolveReadArguments(args, deps);
@@ -1349,7 +1434,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           );
         }
         const hasCatalogId = args.catalogId !== undefined;
-        const hasCatalogIds = args.catalogIds !== undefined;
+        const hasCatalogIds = !hasCatalogId || args.catalogIds !== undefined;
         if (hasCatalogId && hasCatalogIds) {
           fail(
             'invalid_search_request',
@@ -1357,18 +1442,11 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             400,
           );
         }
-        if (!hasCatalogId && !hasCatalogIds) {
-          fail(
-            'invalid_search_request',
-            'catalog_search requires either catalogId or catalogIds.',
-            400,
-          );
-        }
         if (hasCatalogIds) {
           if (!deps.searchEngine.searchAll) {
             fail('search_error', 'Cross-catalog search is unavailable on this engine.', 501);
           }
-          const rawIds = args.catalogIds;
+          const rawIds = args.catalogIds ?? 'all';
           const snapshots: CatalogSnapshot[] = [];
           const preSkipped: Array<{ catalogId: string; reason: string }> = [];
           let explicitCatalogIds = false;

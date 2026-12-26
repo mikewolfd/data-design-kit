@@ -1131,3 +1131,63 @@ test('MCP catalog_browse keeps a look-up in a large catalog small enough for a c
   assert.deepEqual(whole.otherDatasets.map((d: any) => d.alias), all);
   assert.match(whole.note, /All 100 datasets/);
 });
+
+test('MCP catalog_browse looks for a subject in every catalog when none is named', async () => {
+  const base = await baseSnapshot();
+  const holding = (id: string, titles: string[]) => {
+    const snap = structuredClone(base);
+    snap.id = id;
+    snap.catalog.datasets = titles.map((title, at) =>
+      makeDataset(base.catalog.datasets[0]!, { alias: `t-${at}`, id: `urn:${id}:${at}`, title }),
+    );
+    return snap;
+  };
+  const snaps: Record<string, CatalogSnapshot> = {
+    first: holding('first', ['Bills linked to committees', 'Hearings']),
+    second: holding('second', ['Bills in Congress', 'Prices of drugs']),
+  };
+  let busy = 1;
+  const unused = async () => { throw new Error('unexpected'); };
+  const deps: McpDeps = {
+    store: {
+      list: async () => ({ catalogs: ['first', 'second', 'broken'].map((id) => ({ id })) as any, unavailable: [] }),
+      snapshot: async (id: string) => {
+        if (id === 'second' && busy-- > 0) throw Object.assign(new Error('Busy'), { status: 503, code: 'server_busy' });
+        if (!snaps[id]) throw new Error('down');
+        return snaps[id]!;
+      },
+    },
+    access: { read: unused, query: unused, sql: unused },
+  };
+  const browse = async (args: object) =>
+    ((await handleMcpRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_browse', arguments: args } },
+      deps,
+    )) as any).result.structuredContent;
+  const named = (answer: any) => answer.datasets.map((d: any) => `${d.catalogId}/${d.dataset}`).sort();
+
+  const bills = await browse({ query: 'bills' });
+  assert.deepEqual(named(bills), ['first/t-0', 'second/t-0']);
+  assert.deepEqual(bills.notSearched, ['broken']);
+  assert.equal(bills.matchedWords, undefined);
+
+  const either = await browse({ query: 'insulin bills' });
+  assert.deepEqual(named(either), ['first/t-0', 'second/t-0']);
+  assert.deepEqual(either.matchedWords, ['bills']);
+  assert.match(either.note, /No table is about all of these words/);
+
+  const none = await browse({ query: 'zzzz' });
+  assert.equal(none.found, 0);
+  assert.match(none.note, /broader word/);
+
+  let asked: string[] = [];
+  const searchAll = async (_: object, { snapshots }: { snapshots: CatalogSnapshot[] }) => {
+    asked = snapshots.map(({ id }) => id).sort();
+    throw new Error('stop here');
+  };
+  await handleMcpRequest(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_search', arguments: { query: 'bills' } } },
+    { ...deps, searchEngine: { isConfigured: () => true, searchAll } } as any,
+  );
+  assert.deepEqual(asked, ['first', 'second'], 'a row search that names no catalog asks every one');
+});

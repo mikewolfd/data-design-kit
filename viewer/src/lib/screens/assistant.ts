@@ -111,7 +111,7 @@ export const linkToTables = (origin: string, one?: Shelf) =>
 export const firstTool = (one?: Shelf) =>
   one
     ? `catalog_browse, with catalogId "${one.id}" and one word as the query`
-    : 'catalog_browse, with a catalogId and one word as the query. To look inside the rows of every catalog, use catalog_search with catalogIds "all", if it is listed';
+    : 'catalog_browse, with one or two words as the query and no catalogId, to find tables in every catalog. To look inside the rows, use catalog_search, if it is listed';
 
 /** The prompt for the whole site, or for one catalog of it. */
 export function sitePrompt(

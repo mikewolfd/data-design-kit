@@ -1419,7 +1419,7 @@ Used by: every page.
 | voting equipment | Keep |
 | If you read the files yourself, link to … for each table. | Keep |
 | catalog_browse, with catalogId "…" and one word as the query | Keep |
-| catalog_browse, with a catalogId and one word as the query. To look inside the rows of every catalog, use catalog_search with catalogIds "all", if it is listed | Keep |
+| catalog_browse, with one or two words as the query and no catalogId, to find tables in every catalog. To look inside the rows, use catalog_search, if it is listed | Keep |
 | Use the … catalog in … to answer my question: … | Keep |
 | Use the public data in …, at …, to answer my question.… | Keep |
 | Its catalogs, with the name each goes by in addresses and SQL, are: … | Keep |
