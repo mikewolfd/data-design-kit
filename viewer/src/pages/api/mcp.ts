@@ -22,7 +22,7 @@ import { madeBy } from '../../../style-guide/src/data/made';
 import { stateValue } from '../../../style-guide/src/data/places';
 import { snapshotWhenFree } from '../../server/screens';
 import { lookouts, lookoutSql } from '../../lib/screens/subjects';
-import { personIn } from '../../lib/screens/person';
+import { tablesWithPerson } from '../../server/people';
 import { partly, search, triedAlone, type Match } from '../../../style-guide/src/data/search';
 import { stateColumnsOf } from '../../lib/screens/compact';
 import { markWords, rowPages } from '../../lib/screens/assistant';
@@ -388,12 +388,16 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
             .map(({ match }) => match),
         ].filter(({ entry }) => !seen.has(entry.id) && seen.add(entry.id));
   /* What no table is about can still be the subject of a bill, a rule or a report. */
+  const having = await tablesWithPerson(query, entries, {
+    snapshot: (id) => snapshotWhenFree(deps.store, id, deps.signal),
+    read: (request) => deps.access.read(request as Parameters<McpDeps['access']['read']>[0]),
+  });
   const missing =
-    single.length > 0 && !personIn(query)
+    single.length > 0 && !having.length
       ? words.filter((word) => !matchedWords.includes(word)).join(' ')
       : query;
   const lookIn = (
-    missing ? lookouts(missing, entries, deps.store.picks?.()?.subjects ?? []) : []
+    missing ? lookouts(missing, entries, deps.store.picks?.()?.subjects ?? [], having) : []
   ).map((item) => ({
     holds: item.holds,
     catalogId: item.entry.id.slice(0, item.entry.id.indexOf('/')),

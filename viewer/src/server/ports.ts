@@ -55,6 +55,8 @@ export interface CloudflareWorkerEnv {
   /** The published list of public catalogs, as the address of its current.json. */
   DDK_FEDERATION_URL?: string;
   DDK_CATALOG_REGISTRATIONS?: string;
+  /** The public address of this site, for search engines, where it answers on more than one. */
+  DDK_SITE_URL?: string;
   DDK_R2_PUBLIC_URL?: string;
   DDK_R2_BUCKET?: CloudflareR2BucketLike;
   SERENEDB?: CloudflareServiceFetcherLike;

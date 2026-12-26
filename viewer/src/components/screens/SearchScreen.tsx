@@ -23,6 +23,7 @@ import { searchTitle } from '../../lib/screens/titles';
 import { closestSays } from '../../lib/screens/closest';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
 import { useClosest } from './useClosest';
+import { usePeople } from './usePeople';
 import { useTitle } from './useTitle';
 import { Site } from './Site';
 import type { Website } from '../../domain/types';
@@ -256,7 +257,8 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   };
 
   const asked = shelves.filter((shelf) => !only || shelf.id === only);
-  const held = patient && asked.some((shelf) => found[shelf.id] === undefined);
+  const having = usePeople(query);
+  const held = patient && (!having || asked.some((shelf) => found[shelf.id] === undefined));
   const answers = asked.flatMap((shelf) => {
     const answer = found[shelf.id];
     return answer && answer !== 'failed' && !held ? [answer] : [];
@@ -335,7 +337,8 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       ),
     [found, query, rowsOnly],
   );
-  const looking = looks.some((look) => look.state === 'looking');
+  /* Answers that are held back are not yet an answer of nothing. */
+  const looking = held || looks.some((look) => look.state === 'looking');
   const missing = asked.filter((shelf) => found[shelf.id] === 'failed');
   const names = missing.map((shelf) => shelf.title).join(' and ');
   const total = answers.reduce((sum, answer) => sum + answer.entries.filter(counted).length, 0);
@@ -364,7 +367,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
     searchable.some((shelf) => inside[shelf.id] === now);
   const nothing = Boolean(query) && !looking && !missing.length && !every.length;
   const close = useClosest(entries, query, nothing);
-  const elsewhere = query && !looking ? lookouts(query, entries, subjects) : [];
+  const elsewhere = query && !looking ? lookouts(query, entries, subjects, having ?? []) : [];
   const people = elsewhere.filter((item) => item.person);
   const inTitles = elsewhere.filter((item) => !item.person);
   const titles = new Map(entries.map((entry) => [entry.id, entry.title]));
