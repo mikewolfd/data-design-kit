@@ -1532,6 +1532,12 @@
       "description": "Not who won, but how the election was run: whether ballots were counted, who stayed on the voter list, and whether polls had enough staff.",
       "logo": "https://vote.civictechdc.org/favicon.svg"
     },
+    "refspec": {
+      "url": "https://ref.formspec.org/",
+      "title": "RefSpec",
+      "description": "Look up agencies, laws, regulations, subjects and codes across the lists the US government uses, see how they connect, and see who says so.",
+      "logo": "https://ref.formspec.org/icon.svg"
+    },
     "spicyentities": {
       "url": "https://spicygov.ai/entities",
       "title": "SpicyGov Entities",
