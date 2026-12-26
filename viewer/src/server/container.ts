@@ -166,6 +166,11 @@ export function createPlatformContainer(
       fetchImpl: options.fetchImpl,
     });
 
+  const effectiveSearchEngine =
+    !options.searchEngine && (workerBaseUrl || options.catalogService?.hasRowSearch?.())
+      ? rowSearch
+      : searchEngine;
+
   if (provider === 'node-local') {
     if (!options.catalogService) {
       throw new Error(
@@ -178,7 +183,7 @@ export function createPlatformContainer(
       objectStore: options.objectStore,
       searchHost,
       catalogService: options.catalogService,
-      searchEngine,
+      searchEngine: effectiveSearchEngine,
       rowSearch,
       exactResolve,
       graphQuery,
@@ -230,7 +235,7 @@ export function createPlatformContainer(
     objectStore: indexStore,
     searchHost,
     catalogService,
-    searchEngine,
+    searchEngine: effectiveSearchEngine,
     rowSearch,
     exactResolve,
     graphQuery,
@@ -282,9 +287,11 @@ async function forRequest(container: ViewerPlatformContainer) {
   const service = container.catalogService;
   if (!(service instanceof CloudflareEdgeCatalogService)) return container;
   const catalogService = await service.forRequest();
-  /* Only a catalog with a row search of its own changes how the site searches. */
+  /* Swap to rowSearch whenever any catalog declares rowSearchUrl OR a default Worker URL is active. */
   const searchEngine =
-    (catalogService.hasRowSearch() && container.rowSearch) || container.searchEngine;
+    ((catalogService.hasRowSearch() || container.searchEngine === container.rowSearch) &&
+      container.rowSearch) ||
+    container.searchEngine;
   return catalogService === service && searchEngine === container.searchEngine
     ? container
     : { ...container, catalogService, searchEngine };
@@ -410,7 +417,8 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
       searchHostProvider: searchHost.provider,
       searchHost,
       catalogService,
-      searchEngine: workerBaseUrl ? rowSearch : searchEngine,
+      searchEngine:
+        workerBaseUrl || hasRegistrationRowSearchUrl(mergedEnv) ? rowSearch : searchEngine,
       rowSearch,
       exactResolve,
       graphQuery,

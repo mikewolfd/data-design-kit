@@ -93,7 +93,6 @@ export const POST: APIRoute = ({ request, locals }) =>
       fail('invalid_search_request', 'action must be "neighbors" or "paths".', 400);
     }
     const common = parseCommonGraphArgs(payload);
-    const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
 
     if (action === 'neighbors') {
       if (
@@ -109,6 +108,7 @@ export const POST: APIRoute = ({ request, locals }) =>
         ...common,
         ...(payload.cursor !== undefined ? { cursor: payload.cursor as string | null } : {}),
       };
+      const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
       return json(
         await container.graphQuery.neighbors(req, {
           snapshot,
@@ -146,6 +146,7 @@ export const POST: APIRoute = ({ request, locals }) =>
       ...(payload.maxHops !== undefined ? { maxHops: payload.maxHops as number } : {}),
       ...common,
     };
+    const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
     return json(
       await container.graphQuery.paths(req, {
         snapshot,

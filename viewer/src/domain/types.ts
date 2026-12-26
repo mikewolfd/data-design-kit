@@ -478,7 +478,7 @@ export type BrowserGraphOffer = {
   url: string;
   format: string;
   maxBytes: number;
-  sha256: string;
+  sha256?: string;
 };
 
 /** A publisher's public website. */
