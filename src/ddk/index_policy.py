@@ -126,17 +126,22 @@ class SearchDescriptorResolver:
             raise CodedError("CATALOG-INDEX-POLICY", "Catalog extensions must be a JSON object.")
         ext_map = (extensions or {}).get(SEARCH_SOURCE_MAP)
         top_map = catalog.get("searchSourceMap")
-        raw_collection = catalog.get("searchCollection")
-        if raw_collection is None:
-            raw_collection = (extensions or {}).get(SEARCH_COLLECTION_EXT)
-        collection: str | None = None
-        if raw_collection is not None:
-            if not is_valid_configured_collection_name(raw_collection):
-                raise CodedError(
-                    "CATALOG-INDEX-POLICY",
-                    f"Invalid searchCollection {raw_collection!r}.",
-                )
-            collection = raw_collection
+        if ext_map is not None and not isinstance(ext_map, Mapping):
+            raise CodedError("CATALOG-INDEX-POLICY", f"{SEARCH_SOURCE_MAP} must be a JSON object.")
+        if top_map is not None and not isinstance(top_map, Mapping):
+            raise CodedError("CATALOG-INDEX-POLICY", "searchSourceMap must be a JSON object.")
+        top_collection = catalog.get("searchCollection")
+        ext_collection = (extensions or {}).get(SEARCH_COLLECTION_EXT)
+        if top_collection is not None and not is_valid_configured_collection_name(top_collection):
+            raise CodedError("CATALOG-INDEX-POLICY", f"Invalid searchCollection {top_collection!r}.")
+        if ext_collection is not None and not is_valid_configured_collection_name(ext_collection):
+            raise CodedError("CATALOG-INDEX-POLICY", f"Invalid {SEARCH_COLLECTION_EXT} {ext_collection!r}.")
+        if top_collection is not None and ext_collection is not None and top_collection != ext_collection:
+            raise CodedError(
+                "CATALOG-INDEX-POLICY",
+                f"Conflicting searchCollection {top_collection!r} vs {SEARCH_COLLECTION_EXT} {ext_collection!r}.",
+            )
+        collection: str | None = top_collection if top_collection is not None else ext_collection
 
         shape: Literal["extension_source_map", "top_level_source_map", "top_level_collection", "absent"]
         if isinstance(ext_map, Mapping):
@@ -165,14 +170,21 @@ class SearchDescriptorResolver:
                 ds_ref = parsed["dataset"].strip()
                 alias = alias_map.get(ds_ref, ds_ref)
                 entry: dict[str, Any] = {**parsed, "dataset": alias}
-                if sid in sources and sources[sid]["dataset"] != alias:
-                    raise CodedError(
-                        "CATALOG-INDEX-POLICY",
-                        f"Conflicting search source mapping for {sid!r}: {sources[sid]['dataset']!r} vs {alias!r}.",
-                    )
                 if sid in sources:
-                    merged = {**sources[sid], **entry}
-                    sources[sid] = merged
+                    prev = sources[sid]
+                    if prev["dataset"] != alias:
+                        raise CodedError(
+                            "CATALOG-INDEX-POLICY",
+                            f"Conflicting search source mapping for {sid!r}: {prev['dataset']!r} vs {alias!r}.",
+                        )
+                    for conflict_key in ("searchCollection", "sourceUrlField", "keyEncoding", "keyFields"):
+                        if conflict_key in prev and conflict_key in entry and prev[conflict_key] != entry[conflict_key]:
+                            raise CodedError(
+                                "CATALOG-INDEX-POLICY",
+                                f"Conflicting {conflict_key} for search source {sid!r}: "
+                                f"{prev[conflict_key]!r} vs {entry[conflict_key]!r}.",
+                            )
+                    sources[sid] = {**prev, **entry}
                 else:
                     sources[sid] = entry
 
@@ -388,12 +400,31 @@ def resolve_catalog_planes(
         if isinstance(ds, Mapping) and isinstance(ds.get("alias"), str) and ds["alias"]
     }
     graph_participants = _relationship_datasets(catalog, alias_map)
-    counts = edge_counts or {}
+    normalized_explicit: dict[str, tuple[Plane, ...]] = {}
+    for raw_name, raw_planes in active_policy.explicit_planes.items():
+        norm = alias_map.get(raw_name, raw_name)
+        validated = _validate_planes(raw_planes, norm)
+        if norm in normalized_explicit and normalized_explicit[norm] != validated:
+            raise CodedError(
+                "CATALOG-INDEX-POLICY",
+                f"Conflicting explicit_planes entries for {norm!r}.",
+            )
+        normalized_explicit[norm] = validated
+    counts: dict[str, int] = {}
+    for raw_name, raw_count in (edge_counts or {}).items():
+        norm = alias_map.get(raw_name, raw_name)
+        if type(raw_count) is not int or raw_count < 0:
+            raise CodedError("CATALOG-INDEX-POLICY", f"Edge count for {raw_name!r} must be a non-negative integer.")
+        if norm in counts and counts[norm] != raw_count:
+            raise CodedError("CATALOG-INDEX-POLICY", f"Conflicting edge_counts entries for {norm!r}.")
+        counts[norm] = raw_count
+    opt_in = {alias_map.get(raw_name, raw_name) for raw_name in active_policy.edge_cap_opt_in}
 
     checked_tables = list(dict.fromkeys([
         *(requested_tables or ()),
         *active_policy.explicit_planes.keys(),
-        *counts.keys(),
+        *(edge_counts or {}).keys(),
+        *active_policy.edge_cap_opt_in,
     ]))
     skipped: list[str] = []
     for name in checked_tables:
@@ -432,7 +463,11 @@ def resolve_catalog_planes(
                 f"Dataset {alias!r} has no represented public Parquet table.",
             )
         _, public_cols = public_tables[alias]
-        pk = RowKeyCodec.resolve_primary_key(catalog, alias, public_cols)
+        explicit_for_alias = normalized_explicit.get(alias)
+        if explicit_for_alias == ("olap_only",):
+            pk: tuple[str, ...] = ()
+        else:
+            pk = RowKeyCodec.resolve_primary_key(catalog, alias, public_cols)
         lookups = RowKeyCodec.resolve_lookup_keys(
             catalog,
             alias,
@@ -441,13 +476,11 @@ def resolve_catalog_planes(
             strict=False,
         )
         est = counts.get(alias)
-        if est is not None and (type(est) is not int or est < 0):
-            raise CodedError("CATALOG-INDEX-POLICY", f"Edge count for {alias!r} must be a non-negative integer.")
-        over_cap = est is not None and est > active_policy.edge_cap and alias not in active_policy.edge_cap_opt_in
+        over_cap = est is not None and est > active_policy.edge_cap and alias not in opt_in
 
         reasons: list[str] = []
-        if alias in active_policy.explicit_planes:
-            planes = list(_validate_planes(active_policy.explicit_planes[alias], alias))
+        if explicit_for_alias is not None:
+            planes = list(explicit_for_alias)
             reasons.append("explicit policy")
             if over_cap and "csr_graph" in planes:
                 planes = [p for p in planes if p != "csr_graph"]

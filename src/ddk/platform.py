@@ -276,6 +276,30 @@ class CloudflareR2StorageAdapter:
             "bytes": len(data),
         }
 
+    def put_file(
+        self,
+        key: str,
+        path: Path | str,
+        *,
+        content_type: str = "application/octet-stream",
+        if_none_match: bool = False,
+        cache_control: str | None = None,
+    ) -> dict[str, Any]:
+        file_path = Path(path)
+        size = file_path.stat().st_size
+        if size > (300 << 20):
+            raise CatalogError(
+                "CATALOG-STORAGE-IO",
+                f"CloudflareR2StorageAdapter single-PUT limit exceeded for {key!r} ({size} bytes); use R2S3StorageAdapter for multipart upload.",
+            )
+        return self.put_bytes(
+            key,
+            file_path.read_bytes(),
+            content_type=content_type,
+            if_none_match=if_none_match,
+            cache_control=cache_control,
+        )
+
     def delete_object(self, key: str) -> None:
         status, _, _ = self._transport("DELETE", self._url_for(key), self._headers(), None, self._timeout)
         if status not in {200, 204, 404}:
@@ -479,25 +503,78 @@ class R2S3StorageAdapter:
             "bytes": len(data),
         }
 
-    def list_keys(self, prefix: str = "") -> list[str]:
+    def put_file(
+        self,
+        key: str,
+        path: Path | str,
+        *,
+        content_type: str = "application/octet-stream",
+        if_none_match: bool = False,
+        cache_control: str | None = None,
+    ) -> dict[str, Any]:
+        clean_key = self._clean_key(key)
+        if if_none_match:
+            try:
+                self.head_object(key)
+            except CatalogError as exc:
+                if exc.code != "CATALOG-OBJECT-MISSING":
+                    raise
+            else:
+                raise CatalogError("CATALOG-REMOTE-CONFLICT", f"Object {key!r} already exists.")
+        file_path = Path(path)
+        extra_args: dict[str, Any] = {"ContentType": content_type}
+        if cache_control is not None:
+            extra_args["CacheControl"] = cache_control
+        client = self._require_client()
+        try:
+            client.upload_file(str(file_path), self.bucket, clean_key, ExtraArgs=extra_args)
+        except Exception as exc:
+            raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 multipart upload {key!r} failed: {exc}") from exc
+        with file_path.open("rb") as fh:
+            digest = file_digest(fh, "sha256").hexdigest()
+        return {
+            "key": key,
+            "etag": None,
+            "sha256": digest,
+            "bytes": file_path.stat().st_size,
+        }
+
+    def list_keys(self, prefix: str = "", *, max_pages: int = 1000) -> list[str]:
+        if type(max_pages) is not int or max_pages < 1:
+            raise CatalogError("CATALOG-STORAGE-IO", "max_pages must be a positive integer.")
         clean_prefix = prefix.lstrip("/")
+        if clean_prefix and (
+            "\\" in clean_prefix
+            or "?" in clean_prefix
+            or "#" in clean_prefix
+            or "//" in clean_prefix
+            or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in clean_prefix)
+            or any(part in {".", ".."} for part in clean_prefix.rstrip("/").split("/"))
+        ):
+            raise CatalogError("CATALOG-STORAGE-KEY", f"Invalid storage list prefix {prefix!r}")
         client = self._require_client()
         keys: list[str] = []
         token: str | None = None
-        while True:
+        seen_tokens: set[str] = set()
+        for _ in range(max_pages):
             kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": clean_prefix}
             if token is not None:
                 kwargs["ContinuationToken"] = token
-            resp = client.list_objects_v2(**kwargs)
+            try:
+                resp = client.list_objects_v2(**kwargs)
+            except Exception as exc:
+                raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 LIST {prefix!r} failed: {exc}") from exc
             for item in resp.get("Contents") or ():
                 if isinstance(item, dict) and isinstance(item.get("Key"), str):
                     keys.append(item["Key"])
             if not resp.get("IsTruncated"):
-                break
-            token = resp.get("NextContinuationToken")
-            if not token:
-                break
-        return sorted(keys)
+                return sorted(keys)
+            next_token = resp.get("NextContinuationToken")
+            if not isinstance(next_token, str) or not next_token or next_token in seen_tokens:
+                raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 LIST {prefix!r} returned an invalid continuation token.")
+            seen_tokens.add(next_token)
+            token = next_token
+        raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 LIST {prefix!r} exceeded max_pages={max_pages}.")
 
     def delete_object(self, key: str) -> None:
         clean_key = self._clean_key(key)
@@ -639,6 +716,42 @@ class LocalFilesystemStorageAdapter:
             self.cache_controls[_validate_storage_key(key)] = cache_control
         etag = f'"{sha256(data).hexdigest()}"'
         return {"key": key, "etag": etag, "sha256": sha256(data).hexdigest(), "bytes": len(data)}
+
+    def put_file(
+        self,
+        key: str,
+        path: Path | str,
+        *,
+        content_type: str = "application/octet-stream",
+        if_none_match: bool = False,
+        cache_control: str | None = None,
+    ) -> dict[str, Any]:
+        from tempfile import NamedTemporaryFile
+
+        dest = self._resolve(key)
+        if if_none_match and dest.is_file():
+            raise CatalogError("CATALOG-REMOTE-CONFLICT", f"Object {key!r} already exists.")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        src = Path(path)
+        digest = sha256()
+        total = 0
+        with src.open("rb") as reader, NamedTemporaryFile(dir=dest.parent, prefix=".put-", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            try:
+                while chunk := reader.read(1 << 20):
+                    tmp.write(chunk)
+                    digest.update(chunk)
+                    total += len(chunk)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
+        os.replace(tmp_path, dest)
+        hex_digest = digest.hexdigest()
+        if cache_control is not None:
+            self.cache_controls[_validate_storage_key(key)] = cache_control
+        return {"key": key, "etag": f'"{hex_digest}"', "sha256": hex_digest, "bytes": total}
 
     def list_keys(self, prefix: str = "") -> list[str]:
         clean_prefix = prefix.lstrip("/")

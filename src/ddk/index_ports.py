@@ -129,7 +129,7 @@ class ExactKeyRecord:
     """One normalized record streamed into an ``ExactKeyPackerPort``."""
 
     primary_key: tuple[str | int, ...] | None
-    lookup_values: Mapping[str, str | tuple[str | int, ...]]
+    lookup_values: Mapping[str, tuple[str | int, ...]]
     payload: Mapping[str, Any]
     status: str | None = None
     successor_key: tuple[str | int, ...] | None = None
@@ -305,6 +305,8 @@ def exact_key_shard_id(canonical_key: str, shard_count: int) -> int:
 
 
 def _is_engine_object(candidate: Any) -> bool:
+    if isinstance(candidate, type):
+        return False
     if isinstance(candidate, (SearchIndexPackerPort, ExactKeyPackerPort, GraphIndexPackerPort)):
         return True
     if callable(getattr(candidate, "pack", None)):
@@ -353,11 +355,23 @@ def load_index_engine(name: str) -> Any:
         attr = getattr(loaded, factory_name, None)
         if attr is None:
             continue
-        candidate = attr() if callable(attr) else attr
+        try:
+            candidate = attr() if (callable(attr) and not _is_engine_object(attr)) else attr
+        except Exception as exc:
+            raise CodedError(
+                "DDK-INDEX-ENGINE",
+                f"Index engine {target!r} factory {factory_name!r} failed: {exc}.",
+            ) from exc
         if _is_engine_object(candidate):
             return candidate
     if callable(loaded):
-        candidate = loaded()
+        try:
+            candidate = loaded()
+        except Exception as exc:
+            raise CodedError(
+                "DDK-INDEX-ENGINE",
+                f"Index engine {target!r} failed to instantiate: {exc}.",
+            ) from exc
         if _is_engine_object(candidate):
             return candidate
     raise CodedError(
