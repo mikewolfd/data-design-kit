@@ -31,7 +31,7 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{tabTitle(title, theme.brand.name)}</title>
     {/* An assistant that opens the page finds the catalog's own JSON here. Some, such as Claude's web fetch, show it only meta tags, and one of each name, so every address is in one tag. */}
-    {catalogs.length > 0 && <meta name="catalog-json" content={catalogs.join(' ')} />}
+    <meta name="catalog-json" content={catalogs.join(' ')} />
     {catalogs.map((href) => <link rel="alternate" type="application/json" title="Catalog as JSON" href={href} />)}
     <meta name="application-name" content={theme.brand.name} />
     <meta name="description" content={short} />

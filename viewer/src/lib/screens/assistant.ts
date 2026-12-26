@@ -18,7 +18,7 @@ import { columnWords, count, firstSentence, sizeWords, typeWords } from './names
 import { isExactNumber } from '../../domain/exact';
 import { bytesIn, cell, csvOf, isGroup, valueText, type Row, type RowColumn } from './rows';
 
-/** What the "Explore with AI" button copies, what it is about, and the address of each catalog it reads, as JSON. */
+/** What the "Explore with AI" button copies, what it is about, and the address of each catalog it reads, as JSON, or of the list of them. */
 export type Prompt = { about?: string; text: string; catalogs: string[] };
 
 const mostColumns = 150;
@@ -114,7 +114,8 @@ export function sitePrompt(
   const addresses = shelves.map(({ id }) => catalogHref(origin, id));
   return {
     ...(one ? { about: one.title } : {}),
-    catalogs: addresses,
+    /* The list of catalogs can open too late for the page. Its own address then stands in, so there is always one to follow. */
+    catalogs: addresses.length ? addresses : [`${origin}/api/catalogs`],
     text: [
       one
         ? `Use the ${one.title} catalog in ${name} to answer my question:\n${addresses[0]}`
