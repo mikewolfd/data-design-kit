@@ -8,6 +8,7 @@ import { validateJsonSchema } from '../../src/lib/json-schema';
 import { GET as mcpGet, handleMcpRequest, type McpDeps } from '../../src/pages/api/mcp';
 import { setTestPlatformContainer } from '../../src/server/container';
 import { CatalogStore } from '../../src/server/catalog-store';
+import { disclosedDatasetColumns } from '../../src/server/read-disclosure';
 import { fixturePins } from '../../src/server/fixture-pins';
 
 async function baseSnapshot(): Promise<CatalogSnapshot> {
@@ -1194,4 +1195,49 @@ test('MCP catalog_browse looks for a subject in every catalog when none is named
     { ...deps, searchEngine: { isConfigured: () => true, searchAll } } as any,
   );
   assert.deepEqual(asked, ['first', 'second'], 'a row search that names no catalog asks every one');
+});
+
+test('MCP catalog_browse offers the tables of every subject, and names what only mentions a word', async () => {
+  const snap = await baseSnapshot();
+  const template = snap.catalog.datasets[0]!;
+  const [water, jobs] = [
+    { alias: 'counties', title: 'Counties', description: 'Land and water of each county.' },
+    { alias: 'jobs', title: 'Jobs held at courts' },
+  ].map((said, at) => makeDataset(template, { id: `urn:s:${at}`, ...said }));
+  /* Keeps its id, so that its columns are still known. */
+  const bills = { ...template, title: 'Bills in Congress', description: undefined, rowMeaning: undefined };
+  snap.catalog.datasets = [bills, water!, jobs!];
+  const column = [...disclosedDatasetColumns(snap, template.id)!][0]!;
+  const unused = async () => { throw new Error('unexpected'); };
+  const deps = {
+    store: {
+      list: async () => ({ catalogs: [{ id: snap.id }] as any, unavailable: [] }),
+      snapshot: async () => snap,
+      picks: () => ({ charts: [], tables: [], subjects: [{ id: `${snap.id}/${bills.alias}`, holds: 'Bills', column }] }),
+    },
+    access: { read: unused, query: unused, sql: unused },
+  } as unknown as McpDeps;
+  const ask = async (args: object) =>
+    (await handleMcpRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_browse', arguments: args } },
+      deps,
+    )) as any;
+  const browse = async (query: string) => (await ask({ query })).result.structuredContent;
+
+  const ai = await browse('AI');
+  assert.equal(ai.found, 0);
+  assert.match(ai.lookIn[0].sql, /\\bais\?\\b/, 'two letters are looked for as a word, not inside "maintain"');
+
+  const insulin = await browse('insulin bills');
+  assert.deepEqual(insulin.matchedWords, ['bills']);
+  assert.match(insulin.lookIn[0].sql, /'insulin'/, 'only the word no table is about');
+
+  const passing = await browse('water');
+  assert.match(passing.datasets[0].notAboutIt, /description/);
+
+  const plain = await browse('jobs at the EPA');
+  assert.deepEqual(plain.matchedWords, ['jobs'], 'small words find nothing by themselves');
+
+  const wrong = await ask({ catalogId: snap.id, dataset: 'job' });
+  assert.match(wrong.error.message, /was not found.*Close to it: jobs/);
 });

@@ -1,8 +1,11 @@
 /** Where to look for a subject that no table is about: in the titles of tables that take in every subject. */
+import { mentions } from './mentions';
 import { search, topicOf } from '../../../style-guide/src/data/search';
-import type { Entry } from './compact';
+import type { Entry as Table } from '../../../style-guide/src/data/types';
 import { placeOf, screenHref } from './links';
 import type { SubjectPick } from './picks';
+
+type Entry = Table & { rows?: boolean };
 
 export type Lookout = {
   entry: Entry;
@@ -37,4 +40,4 @@ export const lookoutHref = ({ entry, column, text }: Lookout): string =>
 
 /** The same question as SQL, for an assistant. */
 export const lookoutSql = ({ entry, column, text }: Lookout): string =>
-  `SELECT * FROM "${placeOf(entry.id).dataset}" WHERE strpos(lower("${column}"), '${text.toLowerCase().replaceAll("'", "''")}') > 0`;
+  `SELECT * FROM "${placeOf(entry.id).dataset}" WHERE ${mentions(`"${column}"`, text)}`;

@@ -20,7 +20,8 @@ import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { stateValue } from '../../../style-guide/src/data/places';
 import { snapshotWhenFree } from '../../server/screens';
-import { search, type Match } from '../../../style-guide/src/data/search';
+import { lookouts, lookoutSql } from '../../lib/screens/subjects';
+import { partly, search, triedAlone, type Match } from '../../../style-guide/src/data/search';
 import { stateColumnsOf } from '../../lib/screens/compact';
 import { markWords, rowPages } from '../../lib/screens/assistant';
 import { countedIn, countedText, countNotes, countWords } from '../../lib/screens/counts';
@@ -89,6 +90,7 @@ export interface McpDeps {
         | 'ontologySlices'
         | 'isFederated'
         | 'hasRowSearch'
+        | 'picks'
         | 'hasExactKeyIndex'
         | 'hasGraphIndex'
       >
@@ -306,8 +308,17 @@ function entriesOf(snapshot: CatalogSnapshot) {
         columns,
         states: states(d.alias, columns),
         joins: 0,
+        rows: columns.length > 0,
       };
     });
+}
+
+/** What a name that isn't here may have meant. */
+function closeTo(snapshot: CatalogSnapshot, name: string): string {
+  const close = search(entriesOf(snapshot), name.replace(/[/_-]+/g, ' ')).slice(0, 5);
+  return close.length > 0
+    ? ` Close to it: ${close.map(({ entry }) => entry.id.slice(snapshot.id.length + 1)).join(', ')}.`
+    : ' Call catalog_browse with query and no catalogId to find it.';
 }
 
 /**
@@ -346,20 +357,36 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
     );
   const whole = search(entries, query);
   /* A table has to match every word, so "insulin bills" finds none. The tables on either word are still worth naming. */
-  const words = whole.length > 0 ? [] : [...new Set(query.split(/\s+/))].slice(0, 6);
+  const words = whole.length > 0 ? [] : triedAlone(query).slice(0, 6);
   const single =
     words.length > 1 ? words.map((word) => ({ word, found: search(entries, word) })) : [];
-  const matchedWords = single.filter(({ found }) => found.length > 0).map(({ word }) => word);
+  const about = single.filter(({ found }) => found.some((match) => !match.passing));
+  const matched = about.length > 0 ? about : single.filter(({ found }) => found.length > 0);
+  const matchedWords = matched.map(({ word }) => word);
+  /* A table with two of the words comes before one with a single word. */
+  const several = single.length > 0 ? partly(entries, query) : [];
   const seen = new Set<string>();
   const found =
     single.length === 0
       ? whole
-      : single
-          .flatMap(({ found }) => found.map((match, rank) => ({ match, rank })))
-          .sort((a, b) => a.rank - b.rank)
-          .map(({ match }) => match)
-          .filter(({ entry }) => !seen.has(entry.id) && seen.add(entry.id));
-  const shown = found.slice(0, mostFound).map(({ entry }) => {
+      : [
+          ...several,
+          ...matched
+            .flatMap(({ found }) => found.map((match, rank) => ({ match, rank })))
+            .sort((a, b) => a.rank - b.rank)
+            .map(({ match }) => match),
+        ].filter(({ entry }) => !seen.has(entry.id) && seen.add(entry.id));
+  /* What no table is about can still be the subject of a bill, a rule or a report. */
+  const missing =
+    single.length > 0 ? words.filter((word) => !matchedWords.includes(word)).join(' ') : query;
+  const lookIn = (
+    missing ? lookouts(missing, entries, deps.store.picks?.()?.subjects ?? []) : []
+  ).map((item) => ({
+    holds: item.holds,
+    catalogId: item.entry.id.slice(0, item.entry.id.indexOf('/')),
+    sql: lookoutSql(item),
+  }));
+  const shown = found.slice(0, mostFound).map(({ entry, passing, why }) => {
     const { id, catalogId, title, row, limits } = entry as (typeof entries)[number];
     return {
       catalogId,
@@ -367,6 +394,7 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
       title,
       ...(row ? { oneRow: excerptText(row, 160) } : {}),
       ...(limits ? { limitations: limits } : {}),
+      ...(passing ? { notAboutIt: why ?? 'The words are only met in passing' } : {}),
     };
   });
   return {
@@ -375,9 +403,23 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
     datasets: shown,
     ...(matchedWords.length > 0 ? { matchedWords } : {}),
     ...(notSearched.length > 0 ? { notSearched } : {}),
-    note: found.length
-      ? `${matchedWords.length > 0 ? 'No table is about all of these words, so these are about one of them. Look for the others in their rows. ' : ''}Closest first. Tables on one subject can differ in what they cover, so compare oneRow and limitations before you choose. Then call catalog_browse with the catalogId and dataset.`
-      : 'No table is about this. Try a broader word for the subject, such as bills or drugs. A name or a topic may still be in the rows of a table.',
+    ...(lookIn.length > 0 ? { lookIn } : {}),
+    note: [
+      matchedWords.length > 0
+        ? `No table is about all of these words, so these are about ${matchedWords.join(' or ')}. Look for the rest in their rows.`
+        : '',
+      found.length > 0
+        ? 'Closest first. Tables on one subject can differ in what they cover, so compare oneRow and limitations before you choose. Then call catalog_browse with the catalogId and dataset.'
+        : 'No table is about this.',
+      lookIn.length > 0
+        ? 'The tables in lookIn take in every subject. Run their sql with catalog_query, naming only the columns you need, to find titles with these words.'
+        : '',
+      found.length === 0
+        ? 'Try a broader word for the subject. A name can still be in the rows of a table: use catalog_search, if it is listed. If nothing turns up, say that this site doesn’t have it.'
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
   };
 }
 
@@ -1335,7 +1377,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             if (!matched || isWithheldDataset(matched)) {
               fail(
                 'not_found',
-                `Dataset '${datasetFilter}' was not found in catalog '${snapshot.id}'.`,
+                `Dataset '${datasetFilter}' was not found in catalog '${snapshot.id}'.${closeTo(snapshot, datasetFilter)}`,
                 404,
               );
             }
