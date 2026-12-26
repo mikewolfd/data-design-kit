@@ -1081,3 +1081,53 @@ test('ddk-vovp Part B: DatasetSeries isolates withheld members from shared title
   assert.equal(serialized.includes('All Withheld Declared Series'), false);
   assert.equal(serialized.includes('secret-2025'), false);
 });
+
+test('MCP catalog_browse keeps a look-up in a large catalog small enough for a chat', async () => {
+  const snap = await baseSnapshot();
+  const [dataset, version] = [snap.catalog.datasets[0]!, snap.catalog.versions[0]!];
+  const release = snap.catalog.releases[0]!;
+  const total = 100;
+  const all = Array.from({ length: total }, (_, at) => `table-${at}`);
+  snap.catalog.datasets = all.map((alias, at) =>
+    makeDataset(dataset, { alias, id: `urn:d:${at}`, title: at < 30 ? `Bills part ${at}` : `Drugs part ${at}` }),
+  );
+  snap.catalog.versions = all.map((alias, at) => ({ ...version, id: `urn:v:${at}`, dataset: alias }));
+  snap.catalog.releases = [{ ...release, members: all.map((_, at) => `urn:v:${at}`) }];
+  snap.catalog.representations = [];
+  snap.catalog.recipes = [];
+  snap.catalog.series = [];
+  snap.catalog.productions = [];
+  snap.catalog.products = [
+    { ...snap.catalog.products[0]!, id: 'urn:p', alias: 'all', name: 'All', definition: dataset.definition.source,
+      ports: all.map((alias) => ({ dataset: alias, direction: 'output' })) },
+  ];
+  const unused = async () => { throw new Error('unexpected'); };
+  const deps: McpDeps = {
+    store: { list: async () => ({ catalogs: [], unavailable: [] }), snapshot: async () => snap },
+    access: { read: unused, query: unused, sql: unused },
+  };
+  const browse = async (args: object) =>
+    ((await handleMcpRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_browse', arguments: { catalogId: snap.id, ...args } } },
+      deps,
+    )) as any).result.structuredContent;
+
+  const one = await browse({ dataset: 'table-7' });
+  assert.deepEqual(one.releases[0].members, ['urn:v:7']);
+  assert.equal(one.releases[0].memberCount, total);
+  assert.deepEqual(one.products[0].datasets, ['table-7']);
+  assert.equal(one.products[0].datasetCount, total);
+  assert.equal(one.note, undefined);
+
+  const found = await browse({ query: 'bills' });
+  assert.equal(found.datasets.length, 12);
+  assert.equal(found.versions.length, 12);
+  assert.equal(found.otherDatasets.length, 18);
+  assert.match(found.note, /12 closest matches.*other 18/);
+
+  const whole = await browse({});
+  assert.equal(whole.datasets.length, 0);
+  assert.equal(whole.versions.length, 0);
+  assert.deepEqual(whole.otherDatasets.map((d: any) => d.alias), all);
+  assert.match(whole.note, /All 100 datasets/);
+});
