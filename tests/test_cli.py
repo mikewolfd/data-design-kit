@@ -42,7 +42,7 @@ def test_cli_help_exposes_only_greenfield_subcommands():
         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
     )
     assert help_run.returncode == 0
-    assert "{check,impact,catalog,managed,mcp,review,ossie,compare,run,describe,publish-external,federation,indexed-read,row-search-index,quality-counters}" in help_run.stdout
+    assert "{check,impact,catalog,managed,mcp,review,ossie,compare,run,describe,publish-external,federation,indexed-read,row-search-index,index-build,index-publish,quality-counters}" in help_run.stdout
 
 
 @pytest.mark.parametrize("command", ("build", "test", "lock", "files", "stage", "quality"))

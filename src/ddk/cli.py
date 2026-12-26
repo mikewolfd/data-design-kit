@@ -253,6 +253,38 @@ def _parser():
     rows.add_argument("--max-rows", type=int, default=5_000_000, help="Limit per table. Its rows are held in memory.")
     rows.set_defaults(severity=())
 
+    idx_build = commands.add_parser(
+        "index-build",
+        help="Build v2 search, exact-key, and graph indexes using an injected index engine",
+    )
+    idx_build.add_argument("profile")
+    idx_build.add_argument("--catalog", required=True, metavar="ALIAS")
+    idx_build.add_argument("--peer-catalog", action="append", required=True, metavar="ALIAS=DIR")
+    idx_build.add_argument("--engine", required=True, metavar="ENGINE",
+                           help="Entry point in ddk.index_engines or Python module implementing v2 packer port(s)")
+    idx_build.add_argument("--output", required=True, help="Local output directory for the v2 index artifacts")
+    idx_build.add_argument("--max-file-bytes", type=int, default=256 << 20, help="Limit per input file")
+    idx_build.add_argument("--max-rows", type=int, default=5_000_000, help="Limit per table")
+    idx_build.add_argument("--edge-cap", type=int, default=5_000_000, help="Default CSR graph edge cap")
+    idx_build.add_argument("--include-external-stubs", action=argparse.BooleanOptionalAction, default=True)
+    idx_build.set_defaults(severity=())
+
+    idx_publish = commands.add_parser(
+        "index-publish",
+        help="Upload built index artifacts to a dedicated index bucket and swap current.json atomically",
+    )
+    idx_publish.add_argument("output_dir", help="Local directory containing <catalog>/current.json")
+    idx_publish.add_argument("--catalog", required=True, metavar="ALIAS")
+    idx_publish.add_argument("--prefix", default="", help="Optional key prefix inside the index bucket")
+    idx_publish.add_argument("--replace-all", action="store_true",
+                             help="Delete stale prior-release shard objects after updating current.json")
+    idx_target = idx_publish.add_mutually_exclusive_group(required=True)
+    idx_target.add_argument("--storage-root", help="Local directory root for LocalFilesystemStorageAdapter")
+    idx_target.add_argument("--r2-bucket", help="Dedicated index bucket name for Cloudflare R2 storage")
+    idx_publish.add_argument("--r2-endpoint-url", help="Override HTTP/S3 endpoint base URL for R2")
+    idx_publish.add_argument("--r2-bearer-token-env", help="Env var name holding R2 bearer token")
+    idx_publish.set_defaults(severity=())
+
     qc_cmd = commands.add_parser(
         "quality-counters",
         help="Evaluate compiled ODCS SQL quality counters and relationship join metrics on Parquet inputs",
@@ -865,6 +897,69 @@ def _row_search_index(args):
                             pack=load_engine(args.engine), max_bytes=args.max_file_bytes, max_rows=args.max_rows)
 
 
+def _index_build(args):
+    from .index_policy import IndexRoutingPolicy
+    from .index_ports import (
+        ExactKeyPackerPort,
+        GraphIndexPackerPort,
+        SearchIndexPackerPort,
+        load_index_engine,
+    )
+    from .row_search import build_catalog_indexes
+
+    if args.max_file_bytes <= 0 or args.max_rows <= 0 or args.edge_cap < 0:
+        raise UsageError("Expected positive file/row limits and a non-negative edge cap")
+    engine = load_index_engine(args.engine)
+    search_packer = engine if isinstance(engine, SearchIndexPackerPort) else None
+    exact_key_packer = engine if isinstance(engine, ExactKeyPackerPort) else None
+    graph_packer = engine if isinstance(engine, GraphIndexPackerPort) else None
+    if not any((search_packer, exact_key_packer, graph_packer)):
+        raise CodedError(
+            "DDK-INDEX-ENGINE",
+            f"Engine {args.engine!r} does not implement any v2 packer port.",
+        )
+    policy = IndexRoutingPolicy(
+        edge_cap=args.edge_cap,
+        include_external_graph_stubs=bool(args.include_external_stubs),
+    )
+    return build_catalog_indexes(
+        read_json(args.profile).value,
+        _peer_catalogs(args),
+        args.catalog,
+        args.output,
+        search_packer=search_packer,
+        exact_key_packer=exact_key_packer,
+        graph_packer=graph_packer,
+        policy=policy,
+        max_bytes=args.max_file_bytes,
+        max_rows=args.max_rows,
+    )
+
+
+def _index_publish(args):
+    import os
+
+    from .graph_index import publish_catalog_indexes
+    from .platform import CloudflareR2StorageAdapter, LocalFilesystemStorageAdapter
+
+    if args.storage_root:
+        storage = LocalFilesystemStorageAdapter(args.storage_root)
+    else:
+        token = os.environ.get(args.r2_bearer_token_env) if args.r2_bearer_token_env else None
+        storage = CloudflareR2StorageAdapter(
+            bucket=args.r2_bucket,
+            public_base_url=args.r2_endpoint_url,
+            bearer_token=token,
+        )
+    return publish_catalog_indexes(
+        args.output_dir,
+        args.catalog,
+        storage,
+        prefix=args.prefix,
+        replace_all=bool(args.replace_all),
+    )
+
+
 def _run_quality_counters_cli(args: argparse.Namespace) -> int:
     from .odcs_sql_runner import (
         evaluate_catalog_quality,
@@ -970,6 +1065,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "row-search-index":
             json_output = True
             print(json_dumps(_row_search_index(args)))
+            return 0
+        if args.command == "index-build":
+            json_output = True
+            print(json_dumps(_index_build(args)))
+            return 0
+        if args.command == "index-publish":
+            json_output = True
+            print(json_dumps(_index_publish(args)))
             return 0
         if args.command == "federation":
             from .federation import build_federation, write_federation

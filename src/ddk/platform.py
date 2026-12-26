@@ -255,8 +255,11 @@ class CloudflareR2StorageAdapter:
         content_type: str = "application/octet-stream",
         if_match: str | None = None,
         if_none_match: bool = False,
+        cache_control: str | None = None,
     ) -> dict[str, Any]:
         extra = {"Content-Type": content_type}
+        if cache_control is not None:
+            extra["Cache-Control"] = cache_control
         if if_match is not None:
             extra["If-Match"] = if_match
         if if_none_match:
@@ -272,6 +275,11 @@ class CloudflareR2StorageAdapter:
             "sha256": sha256(data).hexdigest(),
             "bytes": len(data),
         }
+
+    def delete_object(self, key: str) -> None:
+        status, _, _ = self._transport("DELETE", self._url_for(key), self._headers(), None, self._timeout)
+        if status not in {200, 204, 404}:
+            raise CatalogError("CATALOG-STORAGE-IO", f"Cloudflare R2 DELETE {key!r} failed with HTTP {status}.")
 
 
 class R2S3StorageAdapter:
@@ -428,6 +436,7 @@ class R2S3StorageAdapter:
         content_type: str = "application/octet-stream",
         if_match: str | None = None,
         if_none_match: bool = False,
+        cache_control: str | None = None,
     ) -> dict[str, Any]:
         if if_match is not None:
             if not isinstance(if_match, str) or not if_match.strip():
@@ -441,7 +450,9 @@ class R2S3StorageAdapter:
             "Body": data,
             "ContentType": content_type,
         }
-        if clean_key == "current.json" or clean_key.endswith("/current.json"):
+        if cache_control is not None:
+            kwargs["CacheControl"] = cache_control
+        elif clean_key == "current.json" or clean_key.endswith("/current.json"):
             kwargs["CacheControl"] = "no-store"
         elif clean_key.startswith("objects/") or "/objects/" in clean_key:
             kwargs["CacheControl"] = "public, max-age=31536000, immutable"
@@ -467,6 +478,37 @@ class R2S3StorageAdapter:
             "sha256": sha256(data).hexdigest(),
             "bytes": len(data),
         }
+
+    def list_keys(self, prefix: str = "") -> list[str]:
+        clean_prefix = prefix.lstrip("/")
+        client = self._require_client()
+        keys: list[str] = []
+        token: str | None = None
+        while True:
+            kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": clean_prefix}
+            if token is not None:
+                kwargs["ContinuationToken"] = token
+            resp = client.list_objects_v2(**kwargs)
+            for item in resp.get("Contents") or ():
+                if isinstance(item, dict) and isinstance(item.get("Key"), str):
+                    keys.append(item["Key"])
+            if not resp.get("IsTruncated"):
+                break
+            token = resp.get("NextContinuationToken")
+            if not token:
+                break
+        return sorted(keys)
+
+    def delete_object(self, key: str) -> None:
+        clean_key = self._clean_key(key)
+        client = self._require_client()
+        try:
+            client.delete_object(Bucket=self.bucket, Key=clean_key)
+        except Exception as exc:
+            status, code = self._error_details(exc)
+            if status == 404 or code in {"404", "NoSuchKey", "NotFound"}:
+                return
+            raise CatalogError("CATALOG-STORAGE-IO", f"R2 S3 DELETE {key!r} failed: {exc}") from exc
 
 
 class CloudflareR2DataCatalogAdapter:
@@ -535,6 +577,7 @@ class LocalFilesystemStorageAdapter:
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
         self._etags: dict[str, str] = {}
+        self.cache_controls: dict[str, str] = {}
 
     def _resolve(self, key: str) -> Path:
         clean = _validate_storage_key(key)
@@ -582,6 +625,7 @@ class LocalFilesystemStorageAdapter:
         content_type: str = "application/octet-stream",
         if_match: str | None = None,
         if_none_match: bool = False,
+        cache_control: str | None = None,
     ) -> dict[str, Any]:
         path = self._resolve(key)
         exists = path.is_file()
@@ -591,8 +635,26 @@ class LocalFilesystemStorageAdapter:
             raise CatalogError("CATALOG-REMOTE-CONFLICT", f"ETag mismatch writing {key!r}.")
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
+        if cache_control is not None:
+            self.cache_controls[_validate_storage_key(key)] = cache_control
         etag = f'"{sha256(data).hexdigest()}"'
         return {"key": key, "etag": etag, "sha256": sha256(data).hexdigest(), "bytes": len(data)}
+
+    def list_keys(self, prefix: str = "") -> list[str]:
+        clean_prefix = prefix.lstrip("/")
+        if not clean_prefix:
+            return sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*") if p.is_file())
+        return sorted(
+            rel
+            for p in self.root.rglob("*")
+            if p.is_file() and (rel := p.relative_to(self.root).as_posix()).startswith(clean_prefix)
+        )
+
+    def delete_object(self, key: str) -> None:
+        path = self._resolve(key)
+        if path.is_file():
+            path.unlink()
+            self.cache_controls.pop(_validate_storage_key(key), None)
 
 
 class DigitalOceanDropletSearchHostAdapter:
@@ -896,3 +958,22 @@ def create_platform_container(
         iceberg_catalog=iceberg_catalog,
         search_engine=search_engine,
     )
+
+
+from .index_ports import (  # noqa: E402,F401
+    ExactKeyPackerPort,
+    ExactKeyRecord,
+    ExactKeyTableSpec,
+    GraphEdgeSpec,
+    GraphEdgeStreamItem,
+    GraphIndexPackerPort,
+    GraphNodeRecord,
+    GraphNodeTableSpec,
+    LookupIndexSpec,
+    SearchIndexPackerPort,
+    SearchRowRecord,
+    SearchTableSpec,
+    canonical_encode_key,
+    exact_key_shard_id,
+    load_index_engine,
+)
