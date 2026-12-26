@@ -1,8 +1,23 @@
-/** Answers searches of catalogs' rows from index files in R2. A search engine reads the files, and `rows.ts` picks the rows. */
-import { limits, lookup, pick, type RowIndex, type RowProblem, type RowQuestion } from './rows';
+/** Answers searches, exact-key lookups, and graph traversals from index files in R2. A pluggable engine reads the files, and `rows.ts` picks sparse rows. */
+import {
+  limits,
+  lookup,
+  pick,
+  type AnyRowManifest,
+  type RowProblemKind,
+  type RowQuestion,
+  type RowTable,
+  type SearchGraphManifestV2,
+} from './rows';
 
 export type Bucket = { get(key: string): Promise<{ json(): Promise<unknown> } | null> };
-type Env = { ROW_SEARCH_BUCKET: Bucket };
+export type Env = {
+  ROW_SEARCH_BUCKET: Bucket;
+  /** Optional manifest revalidation TTL in milliseconds, strictly capped at 30_000 ms. */
+  MANIFEST_TTL_MS?: string;
+  /** Optional Workers AI binding for hybrid query embedding inside the injected adapter. */
+  AI?: unknown;
+};
 /** Finds the rows of one index that have any of the words, best first. `folder` is where its files are in the bucket. */
 export type Engine = (
   bucket: Bucket,
@@ -12,16 +27,107 @@ export type Engine = (
   context: unknown,
 ) => Promise<string[]>;
 
-/** How long a copy of `current.json` is used before a new index is looked for. */
-const freshFor = 60_000;
+export interface SearchGraphWorkerContext {
+  env: Env;
+  executionCtx: unknown;
+  manifest: AnyRowManifest;
+  catalogName: string;
+}
+
+export interface SearchGraphWorkerEngine {
+  capabilities?: readonly string[];
+  search?: Engine;
+  searchV2?: (
+    bucket: Bucket,
+    manifest: SearchGraphManifestV2,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+  facets?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+  resolve?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+  graphNeighbors?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+  graphPaths?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+}
+
+/** How long a copy of `current.json` is used before a new index is looked for (capped at 30s). */
+const freshFor = limits.manifestTtlMs;
+const maxCachedCatalogs = 64;
+const sha256HexRe = /^[a-f0-9]{64}$/;
+const keyEncodings = new Set(['raw', 'at', 'hex', 'colon']);
+const graphDirections = new Set(['out', 'in', 'both']);
+const problemStatus: Record<RowProblemKind, number> = {
+  question: 400,
+  missing: 404,
+  unsupported: 501,
+  broken: 503,
+  interrupted: 504,
+};
 
 const say = (value: unknown, status = 200) =>
   Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
-const problem = (name: RowProblem['problem'], status: number) => say({ problem: name }, status);
+const problem = (name: RowProblemKind, status = problemStatus[name]) =>
+  say({ problem: name }, status);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const isStringList = (value: unknown, max: number): value is string[] =>
+  Array.isArray(value) &&
+  value.length <= max &&
+  value.every((item) => typeof item === 'string' && item.length > 0);
+
+const isKeyPart = (value: unknown): value is string | number =>
+  (typeof value === 'string' && value.length > 0) ||
+  (typeof value === 'number' && Number.isSafeInteger(value));
+
+const isNodeRef = (value: unknown): value is { dataset: string; key: (string | number)[] } =>
+  isRecord(value) &&
+  typeof value.dataset === 'string' &&
+  value.dataset.length > 0 &&
+  Array.isArray(value.key) &&
+  value.key.length > 0 &&
+  value.key.length <= 16 &&
+  value.key.every(isKeyPart);
+
+function manifestTtlMs(env: Env): number {
+  const raw = typeof env.MANIFEST_TTL_MS === 'string' ? Number(env.MANIFEST_TTL_MS) : NaN;
+  if (!Number.isFinite(raw) || raw < 0) return freshFor;
+  return Math.min(freshFor, Math.floor(raw));
+}
+
+function normalizeEngine(input: Engine | SearchGraphWorkerEngine): SearchGraphWorkerEngine {
+  return typeof input === 'function' ? { capabilities: ['sparse'], search: input } : input;
+}
+
+function searchTablesOf(manifest: AnyRowManifest): RowTable[] {
+  return manifest.schema_version === 'ddk-search-graph-v2'
+    ? (manifest.planes.search ?? [])
+    : manifest.tables;
+}
 
 function questionOf(value: unknown): RowQuestion | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const { query, matching, dataset, limit, page } = value as RowQuestion;
+  if (!isRecord(value)) return undefined;
+  const { query, matching = 'all', dataset, limit = 20, page = 1 } = value;
   const good =
     typeof query === 'string' &&
     query.length <= limits.query &&
@@ -29,71 +135,433 @@ function questionOf(value: unknown): RowQuestion | undefined {
     (matching === 'all' || matching === 'any') &&
     (dataset === undefined || typeof dataset === 'string') &&
     Number.isInteger(limit) &&
-    limit >= 1 &&
-    limit <= limits.pageRows &&
+    (limit as number) >= 1 &&
+    (limit as number) <= limits.pageRows &&
     Number.isInteger(page) &&
-    page >= 1;
-  return good ? { query, matching, limit, page, ...(dataset ? { dataset } : {}) } : undefined;
+    (page as number) >= 1;
+  return good
+    ? {
+        query: query as string,
+        matching: matching as 'all' | 'any',
+        limit: limit as number,
+        page: page as number,
+        ...(typeof dataset === 'string' && dataset ? { dataset } : {}),
+      }
+    : undefined;
 }
 
-export function rowSearchWorker(search: Engine) {
-  const known = new Map<string, { index: RowIndex; read: number }>();
+function isValidSearchV2Request(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const base = questionOf({
+    query: value.query,
+    matching: value.matching ?? 'all',
+    dataset: value.dataset,
+    limit: value.limit ?? 20,
+    page: value.page ?? 1,
+  });
+  if (!base) return false;
+  if (value.mode !== undefined && value.mode !== 'sparse' && value.mode !== 'hybrid') return false;
+  if (value.filters !== undefined && !isRecord(value.filters)) return false;
+  if (value.dateRange !== undefined && value.dateRange !== null && !isRecord(value.dateRange))
+    return false;
+  if (value.cursor !== undefined && value.cursor !== null && typeof value.cursor !== 'string')
+    return false;
+  return true;
+}
 
-  async function indexOf(bucket: Bucket, name: string): Promise<RowIndex | undefined> {
+function isValidFacetsRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  if (typeof value.dataset !== 'string' || !value.dataset) return false;
+  if (
+    value.query !== undefined &&
+    (typeof value.query !== 'string' || value.query.length > limits.query)
+  )
+    return false;
+  if (value.filters !== undefined && !isRecord(value.filters)) return false;
+  if (value.facets !== undefined && !isStringList(value.facets, 64)) return false;
+  if (
+    value.limit !== undefined &&
+    (!Number.isInteger(value.limit) ||
+      (value.limit as number) < 1 ||
+      (value.limit as number) > limits.pageRows)
+  )
+    return false;
+  return true;
+}
+
+function isValidResolveRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  if (typeof value.dataset !== 'string' || !value.dataset) return false;
+  const hasIndex = typeof value.indexName === 'string' && value.indexName.length > 0;
+  const hasFields =
+    Array.isArray(value.fields) && value.fields.length > 0 && isStringList(value.fields, 16);
+  if (!hasIndex && !hasFields) return false;
+  if (value.indexName !== undefined && !hasIndex) return false;
+  if (value.fields !== undefined && !hasFields) return false;
+  const keyOk =
+    isKeyPart(value.key) ||
+    (Array.isArray(value.key) &&
+      value.key.length > 0 &&
+      value.key.length <= 16 &&
+      value.key.every(isKeyPart));
+  if (!keyOk) return false;
+  if (value.keyEncoding !== undefined && !keyEncodings.has(String(value.keyEncoding))) return false;
+  if (
+    value.limit !== undefined &&
+    (!Number.isInteger(value.limit) ||
+      (value.limit as number) < 1 ||
+      (value.limit as number) > limits.maxResolveMatches)
+  )
+    return false;
+  return true;
+}
+
+function isValidNeighborsRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || !isNodeRef(value.node)) return false;
+  if (value.direction !== undefined && !graphDirections.has(String(value.direction))) return false;
+  if (value.edgeIds !== undefined && !isStringList(value.edgeIds, 64)) return false;
+  if (value.currentOnly !== undefined && typeof value.currentOnly !== 'boolean') return false;
+  if (
+    value.asOfYear !== undefined &&
+    value.asOfYear !== null &&
+    (!Number.isInteger(value.asOfYear) ||
+      (value.asOfYear as number) < 0 ||
+      (value.asOfYear as number) > 9999)
+  )
+    return false;
+  if (
+    value.limit !== undefined &&
+    (!Number.isInteger(value.limit) ||
+      (value.limit as number) < 1 ||
+      (value.limit as number) > limits.maxNeighbors)
+  )
+    return false;
+  if (value.cursor !== undefined && value.cursor !== null && typeof value.cursor !== 'string')
+    return false;
+  return true;
+}
+
+function isValidPathsRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || !isNodeRef(value.start)) return false;
+  if (
+    value.targetDataset !== undefined &&
+    (typeof value.targetDataset !== 'string' || !value.targetDataset)
+  )
+    return false;
+  if (value.direction !== undefined && !graphDirections.has(String(value.direction))) return false;
+  if (value.edgeIds !== undefined && !isStringList(value.edgeIds, 64)) return false;
+  if (
+    value.maxHops !== undefined &&
+    (!Number.isInteger(value.maxHops) ||
+      (value.maxHops as number) < 1 ||
+      (value.maxHops as number) > limits.maxHops)
+  )
+    return false;
+  if (value.currentOnly !== undefined && typeof value.currentOnly !== 'boolean') return false;
+  if (
+    value.asOfYear !== undefined &&
+    value.asOfYear !== null &&
+    (!Number.isInteger(value.asOfYear) ||
+      (value.asOfYear as number) < 0 ||
+      (value.asOfYear as number) > 9999)
+  )
+    return false;
+  if (
+    value.limit !== undefined &&
+    (!Number.isInteger(value.limit) ||
+      (value.limit as number) < 1 ||
+      (value.limit as number) > limits.maxNeighbors)
+  )
+    return false;
+  return true;
+}
+
+type MatchedRoute = {
+  catalog: string;
+  route:
+    | 'capabilities'
+    | 'search_v1'
+    | 'search_v2'
+    | 'facets'
+    | 'resolve'
+    | 'graph_neighbors'
+    | 'graph_paths';
+};
+
+function matchRoute(pathname: string): MatchedRoute | undefined {
+  const match =
+    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|facets|resolve|graph\/neighbors|graph\/paths))?$/.exec(
+      pathname,
+    );
+  if (!match) return undefined;
+  const catalog = match[1]!;
+  const tail = match[2];
+  if (!tail) return { catalog, route: 'search_v1' };
+  if (tail === 'capabilities') return { catalog, route: 'capabilities' };
+  if (tail === 'search') return { catalog, route: 'search_v2' };
+  if (tail === 'facets') return { catalog, route: 'facets' };
+  if (tail === 'resolve') return { catalog, route: 'resolve' };
+  if (tail === 'graph/neighbors') return { catalog, route: 'graph_neighbors' };
+  if (tail === 'graph/paths') return { catalog, route: 'graph_paths' };
+  return undefined;
+}
+
+function capabilitiesPayload(manifest: AnyRowManifest, engine: SearchGraphWorkerEngine) {
+  if (manifest.schema_version === 'ddk-row-search-v1') {
+    return {
+      schema_version: 'ddk-row-search-v1',
+      catalog: manifest.catalog,
+      capabilities: ['sparse'],
+      planes: {
+        searchTables: manifest.tables.map((table) => table.dataset),
+      },
+    };
+  }
+  const engineCaps = new Set<string>(engine.capabilities ?? []);
+  if (engine.search || engine.searchV2) engineCaps.add('sparse');
+  if (engine.facets) engineCaps.add('facets');
+  if (engine.resolve) engineCaps.add('exact_resolve');
+  if (engine.graphNeighbors) engineCaps.add('graph_neighbors');
+  if (engine.graphPaths) engineCaps.add('graph_paths');
+  const capabilities = manifest.capabilities.filter((cap) =>
+    engineCaps.size > 0 ? engineCaps.has(cap) : true,
+  );
+  const vectorSpaces: Record<string, { vectorSpaceId: string; dim: number; metric: string }> = {};
+  for (const table of manifest.planes.search ?? []) {
+    if (table.vectorSpace) {
+      vectorSpaces[table.dataset] = {
+        vectorSpaceId: table.vectorSpace.vectorSpaceId,
+        dim: table.vectorSpace.dim,
+        metric: table.vectorSpace.metric,
+      };
+    }
+  }
+  const graphEdgeTypes = (manifest.planes.graph?.edgeTypes ?? [])
+    .map((edge) => edge.id)
+    .filter((id): id is string => typeof id === 'string');
+  return {
+    schema_version: 'ddk-search-graph-v2',
+    catalog: manifest.catalog,
+    ...(manifest.catalogSha256 ? { catalogSha256: manifest.catalogSha256 } : {}),
+    capabilities,
+    ...(Object.keys(vectorSpaces).length > 0 ? { vectorSpaces } : {}),
+    planes: {
+      searchTables: (manifest.planes.search ?? []).map((table) => table.dataset),
+      exactKeyTables: (manifest.planes.exactKeys ?? []).map((table) => table.dataset),
+      graphEdgeTypes,
+    },
+  };
+}
+
+function problemFromError(error: unknown): RowProblemKind | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const kind = (error as { problem?: unknown }).problem;
+  return kind === 'question' ||
+    kind === 'missing' ||
+    kind === 'unsupported' ||
+    kind === 'broken' ||
+    kind === 'interrupted'
+    ? kind
+    : undefined;
+}
+
+export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
+  const engine = normalizeEngine(input);
+  const known = new Map<string, { manifest: AnyRowManifest; read: number }>();
+
+  async function manifestOf(
+    bucket: Bucket,
+    name: string,
+    ttlMs: number,
+  ): Promise<AnyRowManifest | undefined> {
     const kept = known.get(name);
-    if (kept && Date.now() - kept.read < freshFor) return kept.index;
+    if (kept && Date.now() - kept.read < ttlMs) return kept.manifest;
     const stored = await bucket.get(`${name}/current.json`);
     if (!stored) return undefined;
-    const index = (await stored.json()) as RowIndex;
-    if (index.schema_version !== 'ddk-row-search-v1') throw new Error('Unknown index version.');
-    known.set(name, { index, read: Date.now() });
-    return index;
+    const manifest = (await stored.json()) as AnyRowManifest;
+    if (
+      manifest.schema_version !== 'ddk-row-search-v1' &&
+      manifest.schema_version !== 'ddk-search-graph-v2'
+    )
+      throw new Error('Unknown index version.');
+    known.delete(name);
+    if (known.size >= maxCachedCatalogs) {
+      const oldest = known.keys().next().value;
+      if (oldest !== undefined) known.delete(oldest);
+    }
+    known.set(name, { manifest, read: Date.now() });
+    return manifest;
   }
 
   async function candidates(bucket: Bucket, folder: string, query: string, context: unknown) {
-    const texts = await search(bucket, folder, lookup(query), limits.candidates, context);
+    if (!engine.search) throw { problem: 'unsupported' satisfies RowProblemKind };
+    const texts = await engine.search(bucket, folder, lookup(query), limits.candidates, context);
     /* A row whose text did not arrive can't be judged, and leaving it out would hide a match. */
     if (!texts.every((text) => typeof text === 'string'))
       throw new Error('A row arrived without its text.');
     return texts;
   }
 
+  async function runSparse(
+    bucket: Bucket,
+    catalogName: string,
+    manifest: AnyRowManifest,
+    question: RowQuestion,
+    executionCtx: unknown,
+  ) {
+    const tables = searchTablesOf(manifest).filter(
+      (table) => !question.dataset || table.dataset === question.dataset,
+    );
+    if (!tables.length) return undefined;
+    const found = await Promise.all(
+      tables.map(async (table) => ({
+        table,
+        texts: await candidates(
+          bucket,
+          `${catalogName}/${table.index}`,
+          question.query,
+          executionCtx,
+        ),
+      })),
+    );
+    return pick(manifest.catalog, question, found);
+  }
+
   return {
     async fetch(request: Request, env: Env, context: unknown): Promise<Response> {
-      const name = /^\/([a-z0-9][a-z0-9-]{0,63})$/.exec(new URL(request.url).pathname)?.[1];
-      if (!name) return problem('missing', 404);
-      if (request.method !== 'POST') return problem('question', 405);
-      const body = await request.text();
-      if (body.length > limits.questionBytes) return problem('question', 413);
-      let question: RowQuestion | undefined;
-      try {
-        question = questionOf(JSON.parse(body));
-      } catch {
-        /* Not JSON, so there is no question. */
+      const matched = matchRoute(new URL(request.url).pathname);
+      if (!matched) return problem('missing', 404);
+      const { catalog: name, route } = matched;
+
+      const expectedMethod = route === 'capabilities' ? 'GET' : 'POST';
+      if (request.method !== expectedMethod) return problem('question', 405);
+
+      const shaPin = request.headers.get('x-ddk-catalog-sha256')?.trim();
+      if (shaPin !== undefined && shaPin !== '' && !sha256HexRe.test(shaPin)) {
+        return problem('question', 400);
       }
-      if (!question) return problem('question', 400);
+
+      let parsedBody: unknown;
+      if (expectedMethod === 'POST') {
+        const body = await request.text();
+        if (body.length > limits.questionBytes) return problem('question', 413);
+        try {
+          parsedBody = JSON.parse(body);
+        } catch {
+          return problem('question', 400);
+        }
+      }
+
       try {
-        const index = await indexOf(env.ROW_SEARCH_BUCKET, name);
-        if (!index) return problem('missing', 404);
-        const { dataset, query } = question;
-        const tables = index.tables.filter((table) => !dataset || table.dataset === dataset);
-        if (!tables.length) return problem('missing', 404);
-        const found = await Promise.all(
-          tables.map(async (table) => ({
-            table,
-            texts: await candidates(
-              env.ROW_SEARCH_BUCKET,
-              `${name}/${table.index}`,
-              query,
-              context,
-            ),
-          })),
-        );
-        return say(pick(index.catalog, question, found));
+        const manifest = await manifestOf(env.ROW_SEARCH_BUCKET, name, manifestTtlMs(env));
+        if (!manifest) return problem('missing', 404);
+
+        if (shaPin) {
+          const actualSha =
+            manifest.schema_version === 'ddk-search-graph-v2' ? manifest.catalogSha256 : undefined;
+          if (!actualSha || actualSha !== shaPin) return problem('missing', 409);
+        }
+
+        const workerCtx: SearchGraphWorkerContext = {
+          env,
+          executionCtx: context,
+          manifest,
+          catalogName: name,
+        };
+
+        if (route === 'capabilities') {
+          return say(capabilitiesPayload(manifest, engine));
+        }
+
+        if (route === 'search_v1') {
+          const question = questionOf(parsedBody);
+          if (!question) return problem('question', 400);
+          if (!engine.search) return problem('unsupported', 501);
+          const answer = await runSparse(env.ROW_SEARCH_BUCKET, name, manifest, question, context);
+          return answer ? say(answer) : problem('missing', 404);
+        }
+
+        if (route === 'search_v2') {
+          if (!isValidSearchV2Request(parsedBody)) return problem('question', 400);
+          if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
+            return say(
+              await engine.searchV2(env.ROW_SEARCH_BUCKET, manifest, parsedBody, workerCtx),
+            );
+          }
+          const sparseOnly =
+            (parsedBody.mode === undefined || parsedBody.mode === 'sparse') &&
+            (parsedBody.filters === undefined ||
+              Object.keys(parsedBody.filters as object).length === 0) &&
+            (parsedBody.dateRange === undefined || parsedBody.dateRange === null) &&
+            (parsedBody.cursor === undefined || parsedBody.cursor === null);
+          if (!sparseOnly || !engine.search) return problem('unsupported', 501);
+          const question = questionOf({
+            query: parsedBody.query,
+            matching: parsedBody.matching ?? 'all',
+            dataset: parsedBody.dataset,
+            limit: parsedBody.limit ?? 20,
+            page: parsedBody.page ?? 1,
+          })!;
+          const answer = await runSparse(env.ROW_SEARCH_BUCKET, name, manifest, question, context);
+          if (!answer) return problem('missing', 404);
+          return say({
+            schema_version: 'ddk-search-graph-v2',
+            ...answer,
+            nextCursor: null,
+            degraded: false,
+          });
+        }
+
+        if (route === 'facets') {
+          if (!isValidFacetsRequest(parsedBody)) return problem('question', 400);
+          if (!engine.facets) return problem('unsupported', 501);
+          return say(await engine.facets(env.ROW_SEARCH_BUCKET, manifest, parsedBody, workerCtx));
+        }
+
+        if (route === 'resolve') {
+          if (!isValidResolveRequest(parsedBody)) return problem('question', 400);
+          if (!engine.resolve) return problem('unsupported', 501);
+          if (manifest.schema_version === 'ddk-search-graph-v2') {
+            const exists = (manifest.planes.exactKeys ?? []).some(
+              (table) => table.dataset === parsedBody.dataset,
+            );
+            if (!exists) return problem('missing', 404);
+          }
+          return say(await engine.resolve(env.ROW_SEARCH_BUCKET, manifest, parsedBody, workerCtx));
+        }
+
+        if (route === 'graph_neighbors') {
+          if (!isValidNeighborsRequest(parsedBody)) return problem('question', 400);
+          if (!engine.graphNeighbors) return problem('unsupported', 501);
+          if (manifest.schema_version === 'ddk-search-graph-v2' && !manifest.planes.graph) {
+            return problem('missing', 404);
+          }
+          return say(
+            await engine.graphNeighbors(env.ROW_SEARCH_BUCKET, manifest, parsedBody, workerCtx),
+          );
+        }
+
+        if (route === 'graph_paths') {
+          if (!isValidPathsRequest(parsedBody)) return problem('question', 400);
+          if (!engine.graphPaths) return problem('unsupported', 501);
+          if (manifest.schema_version === 'ddk-search-graph-v2' && !manifest.planes.graph) {
+            return problem('missing', 404);
+          }
+          return say(
+            await engine.graphPaths(env.ROW_SEARCH_BUCKET, manifest, parsedBody, workerCtx),
+          );
+        }
+
+        return problem('missing', 404);
       } catch (error) {
-        console.error('row search failed', error instanceof Error ? error.message : error);
+        const mapped = problemFromError(error);
+        if (mapped) return problem(mapped);
+        console.error('search graph worker failed', error instanceof Error ? error.message : error);
         return problem('broken', 503);
       }
     },
   };
 }
+
+/** Backward-compatible entry point accepting either a legacy search function or a v2 engine object. */
+export const rowSearchWorker = searchGraphWorker;
