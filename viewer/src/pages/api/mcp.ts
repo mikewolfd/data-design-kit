@@ -72,9 +72,21 @@ const mostListed = 30;
 /** Tables named when a word is looked for in every catalog. */
 const mostFound = 25;
 
+/**
+ * Every tool here only reads. Apps take a tool that doesn't say so for one that changes things: ChatGPT asks
+ * the person before each call, and a Codex run with nobody to ask refuses it.
+ */
+const readsOnly = {
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+} as const;
+
 export const MCP_TOOLS = [
   {
     name: 'catalog_browse',
+    annotations: readsOnly,
     description:
       'Find tables: pass query with one or two words and no catalogId to look in every catalog, then dataset with its catalogId for one table’s columns, warnings and links. With no arguments, list registered catalogs. With a catalogId, inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links. Follow federation.url when present for pinned catalogs, a downloadable record graph and DuckDB examples.',
     inputSchema: {
@@ -90,6 +102,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'catalog_read',
+    annotations: readsOnly,
     description:
       `Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row. ${markWords} whatCountsCount says what each count column counts: say it with the number.`,
     inputSchema: {
@@ -116,6 +129,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'catalog_query',
+    annotations: readsOnly,
     description:
       'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. A column that holds a list of groups is opened with unnest, and names with a hyphen need double quotes: SELECT vote_id, item."yea-total" FROM votes, unnest(party_totals) AS t(item). After SQL, pagesForPeople leads to where a person can see the answer and check the SQL, and whatCountsCount says what its numbers count: say it with the number.',
     inputSchema: {
@@ -140,6 +154,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'catalog_row_action',
+    annotations: readsOnly,
     description:
       'Execute a version-scoped typed compound-key row action (inspect_row, follow_relationship, related_rows recipe, or RowActionDefinition object) on a record, supporting dataset aliases and active release auto-resolution. For follow_relationship, pass the relationshipId, direction, targetCatalogId and targetCatalogSha256 from catalog_browse recordLinks.links, and the starting row.',
     inputSchema: {
@@ -181,6 +196,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'catalog_ontology',
+    annotations: readsOnly,
     description:
       'Inspect canonical DDK semantic concepts, SKOS exactMatch/closeMatch mappings, IRI templates, peer imports, and dataset occurrences across catalogs.',
     inputSchema: {
@@ -870,6 +886,7 @@ async function resolveRowActionArguments(
 export const MCP_SEARCH_TOOLS = [
   {
     name: 'catalog_search',
+    annotations: readsOnly,
     description:
       'Search inside the rows of every catalog, or of the ones in catalogId or catalogIds. To find a table by its subject, use catalog_browse. Execute BM25 / exact-phrase / identifier / hybrid / cross-catalog RRF full-text search via SereneDB (spicyengine), returning ranked snippets and disclosed compound-key record locators. pageForPeople on a hit shows that row to a person: link to it in your answer. Make one request per question. Pass the named collection IDs together when the question specifies sources. Leave collections unset for broad or ambiguous questions. Return separate lists only when requested. The first page defaults to five hits. Some catalogs have a row search of their own, which takes only the words, a dataset and a page, and says so when it is given more.',
     inputSchema: {
@@ -920,6 +937,7 @@ export const MCP_SEARCH_TOOLS = [
   },
   {
     name: 'catalog_facets',
+    annotations: readsOnly,
     description:
       'Compute faceted value distributions for a SereneDB full-text search query across disclosed catalog fields.',
     inputSchema: {
@@ -1033,6 +1051,20 @@ function withHitPages(result: unknown, origin: string | undefined): unknown {
       : hit;
   });
   return { ...found, results };
+}
+
+/** A link as catalog_row_action takes it. The version it is bound to is found again from the catalog's address. */
+const linksToFollow = ({ links, ...rest }: Awaited<ReturnType<typeof discoverRecordLinks>>) => ({
+  ...rest,
+  links: links.map(({ binding: _binding, ...link }) => link),
+});
+
+/** A search of every catalog repeats which columns it looked in, for each index. That is longer than the hits. */
+function withoutScopes<T extends object>(found: T): T {
+  const { request, engine } = found as { request?: object; engine?: object };
+  const { collection_scopes: _scopes, ...asked } = (request ?? {}) as Record<string, unknown>;
+  const { configVersions: _versions, ...by } = (engine ?? {}) as Record<string, unknown>;
+  return { ...found, ...(request ? { request: asked } : {}), ...(engine ? { engine: by } : {}) };
 }
 
 export function createCatalogMcpServer(deps: McpDeps): Server {
@@ -1239,7 +1271,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }
               : {}),
             ...(singleDataset && deps.access.rowAction ? {
-              recordLinks: await discoverRecordLinks(deps.store, snapshot, selectedDatasets[0]!.id, undefined, deps.signal),
+              recordLinks: linksToFollow(await discoverRecordLinks(deps.store, snapshot, selectedDatasets[0]!.id, undefined, deps.signal)),
             } : {}),
             ...(singleReadPresets.length > 0 ? { readPresets: singleReadPresets } : {}),
             versions: filteredVersions.map((v) => ({
@@ -1524,16 +1556,17 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             explicitCatalogIds,
             signal: deps.signal,
           });
+          const told = withoutScopes(searchOut);
           toolOutput =
             preSkipped.length > 0
               ? {
-                  ...searchOut,
+                  ...told,
                   skippedCatalogs: [
                     ...preSkipped,
                     ...(Array.isArray(searchOut.skippedCatalogs) ? searchOut.skippedCatalogs : []),
                   ],
                 }
-              : searchOut;
+              : told;
         } else {
           const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
           if (!rawCatalogId) {

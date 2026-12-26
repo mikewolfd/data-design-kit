@@ -138,10 +138,14 @@ test('P2-1: GET /api/mcp discovers active tools without calling catalogService.f
   try {
     const res = await mcpGet({ locals: {} } as any);
     assert.equal(res.status, 200);
-    const body = (await res.json()) as { tools: Array<{ name: string }> };
+    const body = (await res.json()) as { tools: Array<{ name: string; annotations?: Record<string, boolean> }> };
     assert.equal(catalogServiceTouched, false);
     assert.ok(body.tools.some((t) => t.name === 'catalog_search'));
     assert.ok(body.tools.some((t) => t.name === 'catalog_ontology'));
+    assert.ok(
+      body.tools.every((t) => t.annotations?.readOnlyHint === true && t.annotations.destructiveHint === false),
+      'an app asks the person before each call of a tool that does not say it only reads',
+    );
   } finally {
     setTestPlatformContainer(undefined);
   }
