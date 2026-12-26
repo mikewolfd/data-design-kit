@@ -115,6 +115,14 @@ export function withheldDatasetColumns(snapshot: CatalogSnapshot, datasetId: str
   return withheld;
 }
 
+/** Says which name was refused and what can be read, but not whether the publisher holds a column by that name. */
+function refuseColumn(use: string, column: string | undefined, allowed?: ReadonlySet<string>): never {
+  const names = allowed ? [...allowed] : [];
+  const listed = names.length > 60 ? `${names.slice(0, 60).join(', ')} and ${names.length - 60} more` : names.join(', ');
+  return fail('disclosure_refused',
+    `${use} column '${String(column).slice(0, 80)}' can't be read here. Either this table has no such column, or its publisher withholds it.${listed ? ` Columns you can read: ${listed}.` : ''}`, 403);
+}
+
 function enforceColumnDisclosure(
   snapshot: CatalogSnapshot,
   datasetId: string,
@@ -132,12 +140,12 @@ function enforceColumnDisclosure(
     if (allowedSet.size === 0) {
       return { disclosedCols, withheldSet, emptyRefusal: true };
     }
-    if (reqColumns && reqColumns.some((col) => !allowedSet.has(col)))
-      fail('disclosure_refused', 'Requested column is withheld from this catalog view.', 403);
+    if (reqColumns?.some((col) => !allowedSet.has(col)))
+      refuseColumn('Requested', reqColumns.find((col) => !allowedSet.has(col)), allowedSet);
     if (reqFilters.some((flt) => !allowedSet.has(flt.column)))
-      fail('disclosure_refused', 'Filter column is withheld from this catalog view.', 403);
-    if (reqSort && reqSort.some((s) => !allowedSet.has(s.column)))
-      fail('disclosure_refused', 'Sort column is withheld from this catalog view.', 403);
+      refuseColumn('Filter', reqFilters.find((flt) => !allowedSet.has(flt.column))?.column, allowedSet);
+    if (reqSort?.some((s) => !allowedSet.has(s.column)))
+      refuseColumn('Sort', reqSort.find((s) => !allowedSet.has(s.column))?.column, allowedSet);
     if (legacyFilter) {
       if (snapshot.audience === 'public') {
         const grants = allowedPaths ?? disclosedDatasetFieldPaths(snapshot, datasetId) ?? [];
@@ -148,12 +156,12 @@ function enforceColumnDisclosure(
       }
     }
   } else if (withheldSet.size > 0) {
-    if (reqColumns && reqColumns.some((col) => withheldSet.has(col)))
-      fail('disclosure_refused', 'Requested column is withheld from this catalog view.', 403);
+    if (reqColumns?.some((col) => withheldSet.has(col)))
+      refuseColumn('Requested', reqColumns.find((col) => withheldSet.has(col)));
     if (reqFilters.some((flt) => withheldSet.has(flt.column)))
-      fail('disclosure_refused', 'Filter column is withheld from this catalog view.', 403);
-    if (reqSort && reqSort.some((s) => withheldSet.has(s.column)))
-      fail('disclosure_refused', 'Sort column is withheld from this catalog view.', 403);
+      refuseColumn('Filter', reqFilters.find((flt) => withheldSet.has(flt.column))?.column);
+    if (reqSort?.some((s) => withheldSet.has(s.column)))
+      refuseColumn('Sort', reqSort.find((s) => withheldSet.has(s.column))?.column);
     if (legacyFilter) {
       for (const step of legacyFilter.path) {
         if ('field' in step && step.field && withheldSet.has(step.field))

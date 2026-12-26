@@ -6,7 +6,7 @@ import type { CatalogSnapshot } from '../../src/domain/types';
 import { questionsOf } from '../../src/lib/screens/ask';
 import { GET as textGet } from '../../src/pages/api/ai';
 import { resolveRequestContainer, setTestPlatformContainer } from '../../src/server/container';
-import { askRecipe, askSql } from '../../src/server/query-server';
+import { askRecipe, askSql, patience } from '../../src/server/query-server';
 import type { CatalogServicePort, CloudflareServiceFetcherLike } from '../../src/server/ports';
 
 const { catalogService } = await resolveRequestContainer();
@@ -85,7 +85,45 @@ test('a publisher’s question runs with the assistant’s values, and only valu
   assert.equal(heard.length, 1);
 });
 
-test('each way it can fail is told apart', async () => {
+test('a question that is turned away goes back to the line, and a known answer is not asked for again', async (t) => {
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  t.after(() =>
+    had
+      ? Object.defineProperty(globalThis, 'caches', had)
+      : Reflect.deleteProperty(globalThis, 'caches'),
+  );
+  const kept = new Map<string, Response>();
+  Object.defineProperty(globalThis, 'caches', {
+    configurable: true,
+    value: {
+      default: {
+        match: async (key: string) => kept.get(key)?.clone(),
+        put: async (key: string, value: Response) => void kept.set(key, value),
+      },
+    },
+  });
+  let asked = 0;
+  const server = {
+    fetch: async () => {
+      asked += 1;
+      return Response.json(asked < 3 ? { problem: 'busy' } : answer);
+    },
+  };
+  const first = await askSql(service, server as never, { ...request, sql: 'SELECT 1' });
+  assert.equal(asked, 3);
+  const again = await askSql(service, server as never, { ...request, sql: 'SELECT 1' });
+  assert.equal(asked, 3);
+  assert.deepEqual(JSON.parse(JSON.stringify(again)), JSON.parse(JSON.stringify(first)));
+  await askSql(service, server as never, { ...request, sql: 'SELECT 2' });
+  await askSql(service, server as never, { ...request, sql: 'SELECT random()' });
+  await askSql(service, server as never, { ...request, sql: 'SELECT random()' });
+  assert.equal(asked, 6, 'other SQL is asked, and SQL that changes is asked each time');
+});
+
+test('each way it can fail is told apart', async (t) => {
+  const { lineMs } = patience;
+  t.after(() => void (patience.lineMs = lineMs));
+  patience.lineMs = 0;
   for (const [said, code] of [
     [{ problem: 'sql', says: 'no column x' }, 'invalid_sql'],
     [{ problem: 'time' }, 'query_deadline'],

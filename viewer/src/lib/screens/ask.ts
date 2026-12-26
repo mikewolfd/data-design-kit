@@ -15,6 +15,7 @@ import { keyOf } from './links';
 import { filesOf } from './open-files';
 import { columnWords, count, firstSentence, plainTitle, type Column } from './names';
 import { blankWords, cell, drawnNumber, shownText, type Row } from './rows';
+import { mentions } from './mentions';
 
 /** One word or number left for the reader to choose. */
 export type Blank = {
@@ -315,8 +316,7 @@ export function plainSql(plain: Plain, id: PlainId, pick: Choices): string {
     .join(', ');
   if (id === 'most')
     return `SELECT ${shown}\nFROM ${table}\nWHERE ${column} IS NOT NULL\nORDER BY ${column} ${pick.way === 'lowest' ? 'ASC' : 'DESC'}`;
-  const text = quoted((pick.text ?? '').toLowerCase());
-  return `SELECT ${shown}\nFROM ${table}\nWHERE strpos(lower(${column}), ${text}) > 0`;
+  return `SELECT ${shown}\nFROM ${table}\nWHERE ${mentions(column, pick.text ?? '')}`;
 }
 
 const summed = /(^|_)(total|amount|usd|dollars|cost|days)(_|$)/i;

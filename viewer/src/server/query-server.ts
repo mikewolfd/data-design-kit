@@ -17,8 +17,12 @@ import {
   TRANSPORT,
 } from './shared';
 
-/** A little longer than the query server's own limit, plus the time it takes to wake. */
-const patienceMs = 40_000;
+export const patience = {
+  /** A little longer than the query server's own limit, plus the time it takes to wake. */
+  answerMs: 40_000,
+  /** How long a question goes back to a full line before the asker is told to come back. */
+  lineMs: 20_000,
+};
 const reasons: Record<Problem['problem'], [code: string, message: string, status: number]> = {
   sql: ['invalid_sql', 'The SQL did not run.', 400],
   time: [
@@ -52,23 +56,81 @@ async function asked(service: CatalogServicePort, body: unknown): Promise<Asked 
   return { ...request, snapshot, bindings, limit: pageLimit(request.limit) };
 }
 
-async function ask(server: CloudflareServiceFetcherLike, question: Question): Promise<Answer> {
-  let said: Answer | Problem;
+async function askOnce(
+  server: CloudflareServiceFetcherLike,
+  question: Question,
+  left: number,
+): Promise<Answer | Problem> {
   try {
     const response = await server.fetch('https://query-server/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(question),
-      signal: AbortSignal.timeout(patienceMs),
+      signal: AbortSignal.timeout(left),
     });
     const bytes = await readBoundedBody(response.body, LIMITS.resultBytes);
-    said = JSON.parse(new TextDecoder().decode(bytes)) as Answer | Problem;
+    return JSON.parse(new TextDecoder().decode(bytes)) as Answer | Problem;
   } catch {
-    said = { problem: 'broken' };
+    return { problem: 'broken' };
+  }
+}
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The server holds a short line and turns the next question away at once, so a turned away question waits here. */
+async function ask(server: CloudflareServiceFetcherLike, question: Question): Promise<Answer> {
+  const start = Date.now();
+  let said: Answer | Problem;
+  for (let turn = 1; ; turn += 1) {
+    const asked = Date.now();
+    said = await askOnce(server, question, patience.answerMs - (asked - start));
+    /* One that already waited in the line and ran out of time has waited enough. */
+    const turnedAway = 'problem' in said && said.problem === 'busy' && Date.now() - asked < 5_000;
+    const next = Math.min(500 * turn, 2_000) * (0.75 + Math.random() / 2);
+    if (!turnedAway || Date.now() - start + next > patience.lineMs) break;
+    await pause(next);
   }
   if ('rows' in said) return said;
   const [code, message, status] = reasons[said.problem] ?? reasons.broken;
   return fail(code, said.says ? `${message} DuckDB says: ${said.says}` : message, status);
+}
+
+const keptSeconds = 3600;
+/** SQL that can answer differently each time it is asked. */
+const changing =
+  /\b(random|setseed|uuid|gen_random_uuid|now|today|current_\w+|get_current_\w+|sample|tablesample|version)\b/i;
+
+/**
+ * Asks once for many readers. A link to an answer is opened by everyone it is sent to, and the server takes one
+ * question at a time. The key names the exact versions read, so a refreshed table is asked again.
+ */
+async function askOrRecall(
+  server: CloudflareServiceFetcherLike,
+  question: Question,
+  bindings: Bindings,
+): Promise<Answer> {
+  const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
+  if (!cache || changing.test(question.sql)) return ask(server, question);
+  const said = new TextEncoder().encode(JSON.stringify([question, bindings]));
+  const key = `https://ddk-cache.internal/answer/${await sha256HexWeb(said)}`;
+  const known = await cache.match(key).catch(() => undefined);
+  if (known) {
+    const kept = (await known.json().catch(() => undefined)) as Answer | undefined;
+    if (kept && Array.isArray(kept.rows)) return kept;
+  }
+  const answer = await ask(server, question);
+  await cache
+    .put(
+      key,
+      new Response(JSON.stringify(answer), {
+        headers: {
+          'content-type': 'application/json',
+          'cache-control': `public, max-age=${keptSeconds}`,
+        },
+      }),
+    )
+    .catch(() => undefined);
+  return answer;
 }
 
 async function answered(
@@ -82,7 +144,7 @@ async function answered(
     if (refusal) return { ...nothing, status: refusal.status, reason: refusal.reason };
   }
   const tables = openTables(snapshot, bindings);
-  const { rows, columns, more } = await ask(server, { tables, sql, limit });
+  const { rows, columns, more } = await askOrRecall(server, { tables, sql, limit }, bindings);
   return resultBudget({
     status: 'ok',
     bindings,
