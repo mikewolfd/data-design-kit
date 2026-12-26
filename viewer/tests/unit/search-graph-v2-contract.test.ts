@@ -12,7 +12,7 @@ const contract = JSON.parse(
 );
 const STRICT_SNAKE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
 
-test('frozen v2 wire contract matches Viewer/Worker routes, limits, error codes, and lookup rules', () => {
+test('frozen v2 wire contract matches Viewer/Worker routes, limits, and error codes', () => {
   assert.equal(contract.schema_version, 'ddk-search-graph-v2-contract');
   assert.equal(contract.compatibility.legacy_row_search_schema, 'ddk-row-search-v1');
   assert.equal(contract.compatibility.v2_manifest_schema, 'ddk-search-graph-v2');
@@ -74,10 +74,16 @@ test('frozen v2 wire contract matches Viewer/Worker routes, limits, error codes,
   );
   assert.equal(nbrRes.neighbors[0].edgeState.current, true);
   assert.equal(typeof nbrRes.neighbors[0].startYear, 'number');
+  assert.equal(nbrRes.neighbors[0].endYear, null);
 
   assert.equal(pathsReq.maxHops, 2);
+  assert.equal(pathsReq.start.dataset, 'berths');
   assert.equal(pathsRes.schema_version, 'ddk-search-graph-v2');
   assert.equal(pathsRes.paths[0].hops.length, 2);
+  assert.equal(pathsRes.paths[0].hops[0].direction, 'in');
+  assert.equal(pathsRes.paths[0].hops[0].target.dataset, 'vessels');
+  assert.equal(pathsRes.paths[0].hops[1].direction, 'out');
+  assert.equal(pathsRes.paths[0].hops[1].target.dataset, 'insurers');
   assert.ok(pathsRes.rangeGets.csrPerHop <= 2);
   assert.ok(pathsRes.rangeGets.total <= contract.policy_defaults.worker_max_subrequests);
 

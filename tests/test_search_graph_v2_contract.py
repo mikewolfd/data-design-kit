@@ -57,6 +57,13 @@ def test_frozen_v2_wire_contract_structure_routes_and_compatibility():
     assert set(contract["key_encodings"]) == VALID_KEY_ENCODINGS
     assert set(contract["cardinalities"]) == VALID_CARDINALITIES
     assert set(contract["graph_directions"]["wire"]) == VALID_DIRECTIONS
+    assert contract["graph_temporal_convention"]["open_ended_wire_value"] is None
+    assert contract["graph_temporal_convention"]["open_ended_binary_sentinel"] == 65535
+    assert set(contract["viewer_request_translation"]["searchMode_to_worker"]) == {
+        "interpreted",
+        "literal",
+        "identifier",
+    }
 
     defaults = contract["policy_defaults"]
     assert defaults["default_edge_cap"] == 5_000_000
@@ -137,12 +144,33 @@ def test_frozen_v2_bucket_manifest_offers_and_wire_envelopes():
     assert nbr["rangeGets"]["csrPerHop"] <= 2
     for edge in nbr["neighbors"]:
         assert set(edge["edgeState"]) == {"current", "asserted", "conflict", "quarantined"}
-        assert isinstance(edge["startYear"], int) and isinstance(edge["endYear"], int)
+        assert isinstance(edge["startYear"], int) and edge["startYear"] >= 0
+        assert edge["endYear"] is None or (
+            isinstance(edge["endYear"], int) and edge["startYear"] < edge["endYear"] <= 65535
+        )
 
     paths = wire["graph_paths_response"]
     assert wire["graph_paths_request"]["maxHops"] == 2
     assert wire["graph_paths_request"]["direction"] in VALID_DIRECTIONS
-    assert len(paths["paths"][0]["hops"]) == 2
+    hops = paths["paths"][0]["hops"]
+    assert len(hops) == 2
+    # Verify hop-by-hop graph topology connectivity against manifest edgeTypes and nodeTables.
+    edge_by_id = {e["id"]: e for e in graph["edgeTypes"]}
+    node_idx_by_ds = {n["dataset"]: n["nodeIndex"] for n in graph["nodeTables"]}
+    cur_node = node_idx_by_ds[paths["start"]["dataset"]]
+    for hop in hops:
+        etype = edge_by_id[hop["edgeId"]]
+        assert hop["endYear"] is None or hop["startYear"] < hop["endYear"] <= 65535
+        if hop["direction"] == "out":
+            assert cur_node == etype["sourceNode"]
+            next_node = etype["targetNode"]
+        else:
+            assert hop["direction"] == "in"
+            assert cur_node == etype["targetNode"]
+            next_node = etype["sourceNode"]
+        assert hop["target"]["dataset"] == graph["nodeTables"][next_node]["dataset"]
+        assert hop["target"]["external"] is graph["nodeTables"][next_node]["external"]
+        cur_node = next_node
     assert paths["rangeGets"]["csrPerHop"] <= 2
     assert paths["rangeGets"]["total"] <= contract["policy_defaults"]["worker_max_subrequests"]
 

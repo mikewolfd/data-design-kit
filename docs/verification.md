@@ -28,18 +28,6 @@ The FCC filings list and the tables spicygov.ai reads moved from code to `combin
 | Viewer: paging, changed, withheld and damaged inputs of a view; another origin, a changed file and a list without feeds | Passed. `astro check` found 0 errors |
 | `tests/browser/combined-view.spec.ts` in Chromium, with made-up filings | Passed |
 | The rest of the viewer's unit tests | Failures only where a DocSpec program is needed |
-
-## December 24, 2026 search inside a catalog's rows
-
-A `rowSearch` entry in the federation profile lets the viewer search a catalog's rows through `viewer/search-server/`, a Cloudflare Worker that uses a search engine the operator supplies. Python 3.13 and Node 22 on macOS, without a DocSpec program.
-
-| Check | Result |
-| --- | --- |
-| `tests/test_row_search.py`, `viewer/tests/unit/row-search.test.ts` and additions to the federation and offers tests, with made-up rows and a stand-in for the engine | Passed. `astro check` found 0 errors, with no engine in place |
-| `ddk row-search-index`, the Worker and the viewer together, started locally with a real engine on 4 public tables of a live catalog | Names and keys were found, and `/api/search` returned a bill by its number |
-| All Python and viewer unit tests | The failures left need a DocSpec program or fail the same way without this change |
-| A Worker with a public address, and a list with `rowSearch` on the live site | `not_run` |
-| `npm run test:browser` | `not_run` |
 | The live FCC index and spicygov.ai's reference tables | `not_run`: the live list has neither entry yet |
 
 ## December 25, 2026 front page and Find picks from the published list
@@ -64,6 +52,18 @@ The public viewer takes its catalogs, their names and the links between them fro
 | Whole viewer unit suite, in three parts | The failures left need a DocSpec program and fail the same way without this change |
 | `npm run build` with the Worker started locally, and `npm run build:node` | Both built, 0 type errors. The Worker test passed with no list set |
 | The live list, and browser tests | `not_run` |
+
+## December 24, 2026 search inside a catalog's rows
+
+A `rowSearch` entry in the federation profile lets the viewer search a catalog's rows through `viewer/search-server/`, a Cloudflare Worker that uses a search engine the operator supplies. Python 3.13 and Node 22 on macOS, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_row_search.py`, `viewer/tests/unit/row-search.test.ts` and additions to the federation and offers tests, with made-up rows and a stand-in for the engine | Passed. `astro check` found 0 errors, with no engine in place |
+| `ddk row-search-index`, the Worker and the viewer together, started locally with a real engine on 4 public tables of a live catalog | Names and keys were found, and `/api/search` returned a bill by its number |
+| All Python and viewer unit tests | The failures left need a DocSpec program or fail the same way without this change |
+| A Worker with a public address, and a list with `rowSearch` on the live site | `not_run` |
+| `npm run test:browser` | `not_run` |
 
 ## December 24, 2026 other names, stated dates and an Ossie file
 
