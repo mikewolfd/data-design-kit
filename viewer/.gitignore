@@ -11,3 +11,6 @@ playwright-report/
 outputs/
 
 .playwright-mcp/
+# The search engine you supply.
+search-server/.engine/
+search-server/engine.mjs

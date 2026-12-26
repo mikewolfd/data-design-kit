@@ -1,4 +1,10 @@
-import type { CatalogAudience, CatalogSnapshot, PublishedList } from '../domain/types';
+import type {
+  CatalogAudience,
+  CatalogSnapshot,
+  GraphDirection,
+  KeyEncoding,
+  PublishedList,
+} from '../domain/types';
 import type { Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
 import type { FederationOntologyLoader } from './selected-federation';
@@ -13,7 +19,9 @@ export interface CloudflareR2ObjectBodyLike {
 }
 
 export interface CloudflareR2BucketLike {
-  head(key: string): Promise<{ etag: string; size: number; httpMetadata?: { contentType?: string } } | null>;
+  head(
+    key: string,
+  ): Promise<{ etag: string; size: number; httpMetadata?: { contentType?: string } } | null>;
   get(
     key: string,
     options?: {
@@ -52,6 +60,10 @@ export interface CloudflareWorkerEnv {
   SERENEDB?: CloudflareServiceFetcherLike;
   /** The small server that runs SQL for assistants (query-server/). Without it, this site refuses SQL. */
   QUERY_SERVER?: CloudflareServiceFetcherLike;
+  /** The Worker that searches catalogs' rows (search-server/), where it has no public address or shares this site's account. */
+  ROW_SEARCH?: CloudflareServiceFetcherLike;
+  /** Optional public or localhost base URL for the DDK search/graph Worker when no ROW_SEARCH binding is attached. */
+  DDK_ROW_SEARCH_URL?: string;
   /** Finds tables by meaning when no table has the words. Without it or DDK_MEANING_URL, this site only looks for words. */
   AI?: CloudflareAiLike;
   DDK_MEANING_URL?: string;
@@ -71,10 +83,19 @@ export interface CloudflareWorkerEnv {
 }
 
 export interface ObjectByteStorePort {
-  head(key: string, signal?: AbortSignal): Promise<{ etag?: string; size?: number; contentType?: string }>;
+  head(
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<{ etag?: string; size?: number; contentType?: string }>;
   getBytes(
     key: string,
-    options?: { offset?: number; length?: number; ifMatch?: string; signal?: AbortSignal; maxBytes?: number },
+    options?: {
+      offset?: number;
+      length?: number;
+      ifMatch?: string;
+      signal?: AbortSignal;
+      maxBytes?: number;
+    },
   ): Promise<Uint8Array>;
   objectKeyForUrl?(url: string): string | undefined;
 }
@@ -121,7 +142,12 @@ export interface SearchEnginePort {
   ): Promise<Record<string, unknown>>;
   scopedCatalogMeta?(
     snapshot: CatalogSnapshot,
-    options?: { audience?: CatalogAudience; dataset?: string; sourceId?: string; signal?: AbortSignal },
+    options?: {
+      audience?: CatalogAudience;
+      dataset?: string;
+      sourceId?: string;
+      signal?: AbortSignal;
+    },
   ): Promise<Record<string, unknown>>;
   search(
     request: SereneDbSearchRequestInput,
@@ -142,7 +168,70 @@ export interface SearchEnginePort {
   ): Promise<Record<string, unknown>>;
   record(
     recordId: string,
-    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; collection?: string; signal?: AbortSignal },
+    options?: {
+      snapshot?: CatalogSnapshot;
+      audience?: CatalogAudience;
+      collection?: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<Record<string, unknown>>;
+}
+
+export interface ExactResolveRequestInput {
+  catalogId: string;
+  dataset: string;
+  indexName?: string;
+  fields?: string[];
+  key: string | number | (string | number)[];
+  keyEncoding?: KeyEncoding;
+  limit?: number;
+}
+
+export interface ExactResolvePort {
+  isConfigured(): boolean;
+  resolve(
+    request: ExactResolveRequestInput,
+    options?: { snapshot: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>>;
+}
+
+export interface GraphNodeRefInput {
+  dataset: string;
+  key: (string | number)[];
+}
+
+export interface GraphNeighborsRequestInput {
+  catalogId: string;
+  node: GraphNodeRefInput;
+  direction?: GraphDirection;
+  edgeIds?: string[];
+  currentOnly?: boolean;
+  asOfYear?: number | null;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface GraphPathsRequestInput {
+  catalogId: string;
+  start: GraphNodeRefInput;
+  targetDataset?: string;
+  direction?: GraphDirection;
+  edgeIds?: string[];
+  maxHops?: number;
+  currentOnly?: boolean;
+  asOfYear?: number | null;
+  limit?: number;
+}
+
+export interface GraphQueryPort {
+  isConfigured(): boolean;
+  neighbors(
+    request: GraphNeighborsRequestInput,
+    options?: { snapshot: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>>;
+  paths(
+    request: GraphPathsRequestInput,
+    options?: { snapshot: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
 }
 
@@ -167,8 +256,14 @@ export interface CatalogServicePort {
   isFederated?(): boolean;
   /** The tables the published list shows first. */
   picks?(): Picks | undefined;
-  /** The combined views and feeds of the published list. */
+  /** The combined views, feeds and row searches of the published list. */
   offers?(): Offers | undefined;
+  /** Whether any catalog has a row search of its own. */
+  hasRowSearch?(): boolean;
+  /** Whether any catalog has an exact-key index endpoint. */
+  hasExactKeyIndex?(): boolean;
+  /** Whether any catalog has a graph index endpoint. */
+  hasGraphIndex?(): boolean;
   list(
     signal?: AbortSignal,
   ): Promise<{ catalogs: any[]; unavailable: any[]; federation?: PublishedList }>;
@@ -200,6 +295,12 @@ export interface ViewerPlatformContainer {
   readonly searchHost: SearchHostPort;
   readonly catalogService: CatalogServicePort;
   readonly searchEngine: SearchEnginePort;
+  /** Takes the place of `searchEngine` when a catalog has a row search of its own. */
+  readonly rowSearch?: SearchEnginePort;
+  /** Resolves secondary exact keys via the index Worker when configured. */
+  readonly exactResolve?: ExactResolvePort;
+  /** Traverses bounded CSR graph neighborhoods and paths via the index Worker when configured. */
+  readonly graphQuery?: GraphQueryPort;
   /** Absent when the site was given no model. */
   readonly meaning?: MeaningPort;
 }

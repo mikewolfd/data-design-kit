@@ -34,6 +34,7 @@ function remoteFederation(settings: Settings = []) {
     revision: number,
     invalid?: 'origin' | 'graph',
     listed: Record<string, Spec> = profile.catalogs,
+    offers: object = {},
   ) {
     const catalogs: Record<string, any> = {};
     const nodes = [];
@@ -133,6 +134,7 @@ function remoteFederation(settings: Settings = []) {
         'dct:title': profile.title,
         picks: profile.picks,
         websites: { ...profile.websites, refspec: { url: 'javascript:alert(1)', title: 'x' } },
+        ...offers,
         catalogs,
         graph,
       },
@@ -246,6 +248,21 @@ test('a catalog comes with the website the list states, and opens without one th
   assert.deepEqual(catalogs.find(({ id }) => id === 'spicygov').website, stated);
   assert.deepEqual((await selected.snapshot('spicygov')).website, stated);
   assert.equal((await selected.snapshot('refspec')).website, undefined);
+});
+
+test('a listed catalog is searched at the address the list gives, and only while it is listed', async () => {
+  const { service, release } = remoteFederation();
+  release(1);
+  assert.equal((await service.forRequest()).hasRowSearch(), false);
+  const url = 'https://rows.example/refspec';
+  release(2, undefined, undefined, { rowSearch: [{ catalog: 'refspec', url, tables: [] }] });
+  const on = await service.forRequest();
+  assert.equal(on.hasRowSearch(), true);
+  const [refspec, spicygov] = [await on.snapshot('refspec'), await on.snapshot('spicygov')];
+  assert.deepEqual([refspec.rowSearchUrl, refspec.capabilities.search], [url, true]);
+  assert.deepEqual([spicygov.rowSearchUrl, spicygov.capabilities.search], [undefined, false]);
+  const { catalogs } = await on.list();
+  assert.equal(catalogs.find(({ id }) => id === 'refspec')?.capabilities.search, true);
 });
 
 test('the catalog list names the published list it came from', async () => {

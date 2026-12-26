@@ -2,6 +2,19 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 26, 2026 engine-agnostic v2 search, exact-key, and graph indexes
+
+`ddk index-build`, `ddk index-publish`, `viewer/search-server/`, `/api/resolve`, `/api/graph`, and MCP tools (`catalog_resolve_key`, `catalog_graph_neighbors`, `catalog_graph_paths`) support declarative v2 search, hash-sharded exact-key, and graph planes through engine-agnostic Python and Worker DI ports (`examples/search-graph-v2-wire.json`). Python 3.12/3.13, Node 22, and Cloudflare Workers on macOS, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_index_ports_and_policy.py`, `tests/test_search_graph_v2_contract.py`, `tests/test_no_catalog_names.py`, `tests/test_code_standard.py`, `tests/test_row_search.py`, `tests/test_federation*.py`, and `tests/core/test_conformance.py` | 269 passed, 2 skipped, 0 failed (`37/37` conformance, `C1` zero catalog names, `C11–C19` clean) |
+| Viewer `npm run check`, `npm run build:cloudflare`, `npm run build:node`, and unit/smoke/formatting suites (`C20–C34`, `C27`) | 106 passed, 0 failed; `astro check` found 0 errors; both Cloudflare and Node bundles built |
+| Three-phase cross-repo smoke check with a real entry-point engine (`ddk.index_engines`) and Worker + Viewer together | 21 of 21 checks passed in 2.25 s, including live column withholding (`0` leaked fields) and `GET`/`POST /api/mcp` tool parity with `0` cold R2 fetches |
+| Two live public catalogs built declaratively with `ddk index-build` (no per-catalog scripts) and verified against DuckDB SQL on pinned Parquet files (50 stratified + 20 out-of-domain queries) | 50 of 50 exact parity and 0 of 20 false positives; `pinnedDirBytes == 0`, per-shard exact-key meta `<= 0.89 MiB`, per-shard graph node-key meta `<= 2.24 MiB` |
+| Staging Cloudflare Worker + staging Viewer over a live `ROW_SEARCH` Service Binding and private R2 staging bucket (`20` live checks + `16×` concurrent mixed burst) | 20 of 20 passed, `16/16` burst HTTP 200 (`p50 = 490 ms`, `p95 = 1,435 ms`, `0` errors), including live `403 disclosure_refused`, `409` pin revalidation, and `GET`/`POST /api/mcp` parity |
+| `npm run test:browser` | `not_run` |
+
 ## December 25, 2026 AI prompt that reads the files
 
 The copied prompt leads an assistant that can run code to the catalogs and their Parquet files, with DuckDB SQL. Live checks ran on macOS with DuckDB 2.0.1, from a local copy of the site on the live published list.
@@ -52,6 +65,18 @@ The public viewer takes its catalogs, their names and the links between them fro
 | Whole viewer unit suite, in three parts | The failures left need a DocSpec program and fail the same way without this change |
 | `npm run build` with the Worker started locally, and `npm run build:node` | Both built, 0 type errors. The Worker test passed with no list set |
 | The live list, and browser tests | `not_run` |
+
+## December 24, 2026 search inside a catalog's rows
+
+A `rowSearch` entry in the federation profile lets the viewer search a catalog's rows through `viewer/search-server/`, a Cloudflare Worker that uses a search engine the operator supplies. Python 3.13 and Node 22 on macOS, without a DocSpec program.
+
+| Check | Result |
+| --- | --- |
+| `tests/test_row_search.py`, `viewer/tests/unit/row-search.test.ts` and additions to the federation and offers tests, with made-up rows and a stand-in for the engine | Passed. `astro check` found 0 errors, with no engine in place |
+| `ddk row-search-index`, the Worker and the viewer together, started locally with a real engine on 4 public tables of a live catalog | Names and keys were found, and `/api/search` returned a bill by its number |
+| All Python and viewer unit tests | The failures left need a DocSpec program or fail the same way without this change |
+| A Worker with a public address, and a list with `rowSearch` on the live site | `not_run` |
+| `npm run test:browser` | `not_run` |
 
 ## December 24, 2026 other names, stated dates and an Ossie file
 

@@ -1,0 +1,852 @@
+/** Asks a catalog's own row search (`search-server/`), supporting both v1 and v2 capability negotiation. */
+import type {
+  FoundRow,
+  RowAnswer,
+  RowProblem,
+  RowProblemKind,
+  RowTable,
+} from '../../search-server/rows';
+import { inTurn, limits } from '../../search-server/rows';
+import { isObject } from '../domain/exact';
+import type { CatalogSnapshot } from '../domain/types';
+import { isRowSearchUrl } from '../lib/offers';
+import type {
+  CloudflareServiceFetcherLike,
+  SearchEnginePort,
+  SereneDbSearchRequestInput,
+} from './ports';
+import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from './read-binding';
+import { disclosedDatasetColumns } from './read-disclosure';
+import { fail, isHttpErrorLike, LIMITS, readBoundedBody } from './shared';
+
+type Skipped = { catalogId: string; reason: string };
+type Found = { results: unknown[]; hasMore: boolean; skippedCatalogs?: Skipped[] };
+type Options = NonNullable<Parameters<SearchEnginePort['search']>[1]>;
+
+type NegotiatedCaps = {
+  version: 'v1' | 'v2';
+  capabilities: ReadonlySet<string>;
+  catalogSha256?: string;
+  checkedAt: number;
+};
+
+const CATALOG_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const MAX_CAPABILITY_ENTRIES = LIMITS.catalogs * 4;
+
+/** Shared worker error mapping matching `examples/search-graph-v2-wire.json::wire_examples.error_envelopes`. */
+export const WORKER_ERROR_REASONS: Record<
+  RowProblemKind,
+  [code: string, message: string, status: number]
+> = {
+  question: ['invalid_search_request', 'The request parameter failed validation.', 400],
+  missing: ['search_not_indexed', 'No index exists for the requested catalog or dataset.', 404],
+  unsupported: [
+    'search_not_supported',
+    'The configured engine does not support this capability.',
+    501,
+  ],
+  broken: ['search_unavailable', 'The index worker failed to answer the request.', 503],
+  interrupted: [
+    'search_interrupted',
+    'The index request exceeded its bounded latency or subrequest budget.',
+    504,
+  ],
+};
+
+function broken(): never {
+  return fail(...WORKER_ERROR_REASONS.broken);
+}
+function interrupted(): never {
+  return fail(...WORKER_ERROR_REASONS.interrupted);
+}
+
+export function workerErrorFromStatus(status: number): [string, string, number] {
+  if (status === 409)
+    return [
+      'catalog_mismatch',
+      'Catalog index digest does not match the pinned catalog version.',
+      409,
+    ];
+  if (status === 504) return WORKER_ERROR_REASONS.interrupted;
+  if (status === 501) return WORKER_ERROR_REASONS.unsupported;
+  if (status === 404) return WORKER_ERROR_REASONS.missing;
+  if (status === 400 || status === 405 || status === 413) return WORKER_ERROR_REASONS.question;
+  return WORKER_ERROR_REASONS.broken;
+}
+
+export function resolveWorkerCatalogUrl(
+  explicitUrl: string | undefined,
+  baseUrl: string | undefined,
+  catalogId: string,
+): string | undefined {
+  if (explicitUrl) return isRowSearchUrl(explicitUrl) ? explicitUrl : undefined;
+  if (!baseUrl || !CATALOG_SLUG_RE.test(catalogId)) return undefined;
+  const candidate = `${baseUrl.replace(/\/+$/, '')}/${catalogId}`;
+  return isRowSearchUrl(candidate) ? candidate : undefined;
+}
+
+const isSet = (value: unknown) =>
+  value !== undefined &&
+  value !== null &&
+  value !== '' &&
+  !(typeof value === 'object' && Object.keys(value).length === 0);
+
+const V1_UNDERSTOOD = new Set(
+  'catalogId catalogIds dataset query identifier limit page matching searchMode'.split(' '),
+);
+
+const V2_BASE_UNDERSTOOD = new Set(
+  'catalogId catalogIds dataset query identifier limit page matching searchMode'.split(' '),
+);
+
+const FACETS_UNDERSTOOD = new Set(['catalogId', 'dataset', 'query', 'filters', 'field', 'limit']);
+
+function checkBasicSearchFields(request: SereneDbSearchRequestInput) {
+  if (request.query !== undefined && typeof request.query !== 'string')
+    fail('invalid_search_request', 'query must be a string.');
+  if (
+    request.identifier !== undefined &&
+    request.identifier !== null &&
+    typeof request.identifier !== 'string'
+  )
+    fail('invalid_search_request', 'identifier must be a string or null.');
+  if (
+    request.date_from !== undefined &&
+    request.date_from !== null &&
+    typeof request.date_from !== 'string'
+  )
+    fail('invalid_search_request', 'date_from must be a string or null.');
+  if (
+    request.date_to !== undefined &&
+    request.date_to !== null &&
+    typeof request.date_to !== 'string'
+  )
+    fail('invalid_search_request', 'date_to must be a string or null.');
+  if (request.date_field !== undefined && typeof request.date_field !== 'string')
+    fail('invalid_search_request', 'date_field must be a string.');
+
+  const { limit = 20, page = 1, matching = 'all' } = request;
+  const query = (request.identifier || request.query || '').trim();
+  if (!query || query.length > limits.query)
+    fail('invalid_search_request', `Search for 1 to ${limits.query} characters.`);
+  if (!Number.isInteger(limit) || limit < 1 || limit > limits.pageRows)
+    fail('invalid_search_request', `Ask for 1 to ${limits.pageRows} rows.`);
+  if (!Number.isInteger(page) || page < 1)
+    fail('invalid_search_request', 'Pages are counted from 1.');
+  if (matching !== 'all' && matching !== 'any')
+    fail('invalid_search_request', 'matching is "all" or "any".');
+  return { query, limit, page, matching };
+}
+
+function checkV1Request(request: SereneDbSearchRequestInput) {
+  const extra = Object.entries(request).filter(
+    ([name, value]) => !V1_UNDERSTOOD.has(name) && isSet(value) && value !== 'ranked',
+  );
+  if (extra.length)
+    fail(
+      'invalid_search_request',
+      `This catalog's row search takes only words, a dataset and a page. Leave out ${extra.map(([name]) => name).join(', ')}.`,
+    );
+  return checkBasicSearchFields(request);
+}
+
+function checkedStringFilters(raw: unknown): Record<string, string[]> {
+  if (!isObject(raw) || Array.isArray(raw))
+    fail(
+      'invalid_search_request',
+      'filters must be an object mapping column names to string arrays.',
+    );
+  const out: Record<string, string[]> = {};
+  for (const [col, values] of Object.entries(raw)) {
+    if (!col || !Array.isArray(values) || !values.every((v) => typeof v === 'string'))
+      fail('invalid_search_request', `Filter values for ${col} must be string arrays.`);
+    out[col] = values;
+  }
+  return out;
+}
+
+function translateV2Request(
+  request: SereneDbSearchRequestInput,
+  caps: ReadonlySet<string>,
+  datasetAlias?: string,
+) {
+  const allowed = new Set(V2_BASE_UNDERSTOOD);
+  if (caps.has('hybrid')) allowed.add('hybrid');
+  if (caps.has('dates')) {
+    allowed.add('date_from');
+    allowed.add('date_to');
+    allowed.add('date_field');
+  }
+  if (caps.has('facets')) allowed.add('filters');
+  if (caps.has('cursors')) allowed.add('after');
+
+  const extra = Object.entries(request).filter(
+    ([name, value]) => !allowed.has(name) && isSet(value) && value !== 'ranked',
+  );
+  if (extra.length)
+    fail(
+      'invalid_search_request',
+      `This catalog's search worker does not support ${extra.map(([name]) => name).join(', ')}.`,
+    );
+
+  const { query, limit, page, matching } = checkBasicSearchFields(request);
+
+  let mode: 'sparse' | 'hybrid' = 'sparse';
+  if (request.hybrid !== undefined) {
+    if (!caps.has('hybrid'))
+      fail('invalid_search_request', 'This catalog does not support hybrid search.');
+    if (
+      !isObject(request.hybrid) ||
+      typeof request.hybrid.model !== 'string' ||
+      !request.hybrid.model.trim() ||
+      typeof request.hybrid.exact !== 'boolean'
+    )
+      fail('invalid_search_request', 'hybrid must specify a non-empty model and boolean exact.');
+    if (request.searchMode === undefined || request.searchMode === 'interpreted') {
+      mode = 'hybrid';
+    }
+  }
+  if (
+    request.searchMode !== undefined &&
+    request.searchMode !== 'interpreted' &&
+    request.searchMode !== 'literal' &&
+    request.searchMode !== 'identifier'
+  ) {
+    fail('invalid_search_request', 'searchMode must be "interpreted", "literal", or "identifier".');
+  }
+  if (request.searchMode === 'literal' || request.searchMode === 'identifier') {
+    mode = 'sparse';
+  }
+
+  let dateRange: { from?: string | null; to?: string | null; field?: string } | undefined;
+  const hasDate = isSet(request.date_from) || isSet(request.date_to) || isSet(request.date_field);
+  if (hasDate) {
+    if (!caps.has('dates'))
+      fail('invalid_search_request', 'This catalog does not support date range filters.');
+    dateRange = {
+      ...(request.date_from !== undefined ? { from: request.date_from } : {}),
+      ...(request.date_to !== undefined ? { to: request.date_to } : {}),
+      ...(request.date_field !== undefined ? { field: request.date_field } : {}),
+    };
+  }
+
+  let filters: Record<string, string[]> | undefined;
+  if (request.filters !== undefined && Object.keys(request.filters).length > 0) {
+    if (!caps.has('facets'))
+      fail('invalid_search_request', 'This catalog does not support facet filters.');
+    filters = checkedStringFilters(request.filters);
+  }
+
+  const cursor = request.after ?? null;
+  if (cursor !== null && typeof cursor !== 'string')
+    fail('invalid_search_request', 'after cursor must be a string or null.');
+
+  const payload = {
+    query,
+    mode,
+    matching,
+    ...(datasetAlias ? { dataset: datasetAlias } : {}),
+    ...(filters ? { filters } : {}),
+    ...(dateRange ? { dateRange } : {}),
+    limit,
+    page,
+    ...(cursor !== null ? { cursor } : {}),
+  };
+  return { payload, limit, page, filters, dateRange };
+}
+
+/** Ensures filter and date fields are disclosed on the selected dataset (or at least one catalog dataset when unscoped). */
+function permittedDatasetsForPredicates(
+  snapshot: CatalogSnapshot,
+  targetDataset: { id: string; alias: string } | undefined,
+  filterCols: readonly string[],
+  dateCol: string | undefined,
+): Set<string> | undefined {
+  if (!filterCols.length && !dateCol) return undefined;
+  const allows = (datasetId: string) => {
+    const disclosed = disclosedDatasetColumns(snapshot, datasetId, true);
+    if (!disclosed) return true;
+    if (disclosed.size === 0) return false;
+    return filterCols.every((col) => disclosed.has(col)) && (!dateCol || disclosed.has(dateCol));
+  };
+  if (targetDataset) {
+    if (!allows(targetDataset.id)) {
+      fail('disclosure_refused', 'Filter or date field is withheld from this catalog view.', 403);
+    }
+    return new Set([targetDataset.alias]);
+  }
+  const permitted = new Set(
+    snapshot.catalog.datasets.filter((entry) => allows(entry.id)).map((entry) => entry.alias),
+  );
+  if (!permitted.size) {
+    fail(
+      'disclosure_refused',
+      'Filter or date field is withheld from all disclosed datasets.',
+      403,
+    );
+  }
+  return permitted;
+}
+
+const texts = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((one) => typeof one === 'string');
+const optional = (value: unknown) => value === undefined || typeof value === 'string';
+
+const isTable = (value: unknown): value is RowTable =>
+  isObject(value) &&
+  texts([value.dataset, value.datasetId, value.versionId, value.title]) &&
+  texts(value.key) &&
+  texts(value.text) &&
+  optional(value.date) &&
+  optional(value.link) &&
+  (value.facets === undefined || texts(value.facets)) &&
+  (value.metadataFields === undefined || texts(value.metadataFields));
+
+const isRow = (value: unknown): value is FoundRow =>
+  isObject(value) &&
+  texts([value.dataset, value.title]) &&
+  Array.isArray(value.key) &&
+  value.key.every((part) => typeof part === 'string' || Number.isSafeInteger(part)) &&
+  optional(value.date) &&
+  optional(value.link) &&
+  (value.score === undefined ||
+    (typeof value.score === 'number' && Number.isFinite(value.score))) &&
+  (value.facets === undefined || isObject(value.facets)) &&
+  (value.metadata === undefined || isObject(value.metadata)) &&
+  (value.snippet === undefined ||
+    (isObject(value.snippet) &&
+      typeof value.snippet.text === 'string' &&
+      Array.isArray(value.snippet.spans)));
+
+function checked(value: unknown, snapshot: CatalogSnapshot): RowAnswer {
+  if (
+    !isObject(value) ||
+    value.catalog !== snapshot.catalog.id ||
+    !Array.isArray(value.tables) ||
+    !value.tables.every(isTable) ||
+    !Array.isArray(value.rows) ||
+    !value.rows.every(isRow)
+  )
+    broken();
+  return value as unknown as RowAnswer;
+}
+
+/** The table as the catalog has it now, or nothing when it is gone or now hides any indexed, faceted, or metadata column. */
+function shownTable(snapshot: CatalogSnapshot, table: RowTable) {
+  const dataset = snapshot.catalog.datasets.find(({ id }) => id === table.datasetId);
+  if (!dataset || dataset.alias !== table.dataset) return undefined;
+  const public_ = disclosedDatasetColumns(snapshot, dataset.id, true);
+  const used = [
+    ...table.key,
+    table.title,
+    ...table.text,
+    ...(table.date ? [table.date] : []),
+    ...(table.link ? [table.link] : []),
+    ...(table.facets ?? []),
+    ...(table.metadataFields ?? []),
+  ];
+  return public_ && !used.every((column) => public_.has(column))
+    ? undefined
+    : { dataset, disclosed: public_ };
+}
+
+function projectDisclosedMap(
+  value: Record<string, unknown> | undefined,
+  allowedDeclared: readonly string[] | undefined,
+  disclosed: ReadonlySet<string> | undefined,
+): Record<string, unknown> | undefined {
+  if (!value) return undefined;
+  const declared = allowedDeclared ? new Set(allowedDeclared) : undefined;
+  const entries = Object.entries(value).filter(
+    ([key]) => (!declared || declared.has(key)) && (!disclosed || disclosed.has(key)),
+  );
+  return entries.length ? Object.fromEntries(entries) : undefined;
+}
+
+function isCurrent(snapshot: CatalogSnapshot, { datasetId, versionId }: RowTable): boolean {
+  try {
+    return (
+      resolveCatalogDatasetBinding(snapshot, { datasetRef: datasetId }).versionId === versionId
+    );
+  } catch {
+    return false;
+  }
+}
+
+export class RowSearch implements SearchEnginePort {
+  /** Stores only plain completed capability descriptors (never unresolved Promises or AbortSignals). */
+  private readonly capabilityCache = new Map<string, NegotiatedCaps>();
+
+  constructor(
+    private readonly others: SearchEnginePort,
+    /** Reaches the row search without a public address. One Worker can't call another's workers.dev address. */
+    private readonly service?: CloudflareServiceFetcherLike,
+    private readonly fetchImpl: typeof fetch = (...request) => fetch(...request),
+    private readonly defaultBaseUrl?: string,
+  ) {}
+
+  isConfigured(): boolean {
+    return true;
+  }
+
+  private targetUrl(snapshot: CatalogSnapshot): string | undefined {
+    return resolveWorkerCatalogUrl(snapshot.rowSearchUrl, this.defaultBaseUrl, snapshot.id);
+  }
+
+  catalogs: SearchEnginePort['catalogs'] = (...request) => this.others.catalogs(...request);
+
+  async scopedCatalogMeta(
+    snapshot: CatalogSnapshot,
+    options?: Parameters<NonNullable<SearchEnginePort['scopedCatalogMeta']>>[1],
+  ): Promise<Record<string, unknown>> {
+    if (this.targetUrl(snapshot)) this.wordsOnly();
+    if (!this.others.scopedCatalogMeta)
+      return fail('search_error', 'Search catalog metadata is unavailable.', 501);
+    return this.others.scopedCatalogMeta(snapshot, options);
+  }
+
+  async facets(
+    request: SereneDbSearchRequestInput,
+    options?: Options,
+  ): Promise<Record<string, unknown>> {
+    const snapshot = options?.snapshot;
+    const baseUrl = snapshot ? this.targetUrl(snapshot) : undefined;
+    if (!snapshot || !baseUrl) return this.others.facets(request, options);
+
+    const caps = await this.negotiateCapabilities(baseUrl, options?.signal);
+    if (caps.version !== 'v2' || !caps.capabilities.has('facets')) {
+      this.wordsOnly();
+    }
+
+    const extra = Object.entries(request).filter(
+      ([name, value]) => !FACETS_UNDERSTOOD.has(name) && isSet(value),
+    );
+    if (extra.length) {
+      fail(
+        'invalid_search_request',
+        `This catalog's facets endpoint does not support ${extra.map(([name]) => name).join(', ')}.`,
+      );
+    }
+
+    const datasetRef = typeof request.dataset === 'string' ? request.dataset.trim() : '';
+    if (!datasetRef) fail('invalid_search_request', 'Facets request requires a non-empty dataset.');
+    const dataset = findDatasetByAliasOrId(snapshot, datasetRef);
+    if (!dataset) fail(...WORKER_ERROR_REASONS.missing);
+    const disclosed = disclosedDatasetColumns(snapshot, dataset.id, true);
+    if (disclosed && disclosed.size === 0)
+      fail('disclosure_refused', 'No columns of this dataset are disclosed.', 403);
+
+    if (request.query !== undefined) {
+      if (typeof request.query !== 'string' || request.query.length > limits.query) {
+        fail(
+          'invalid_search_request',
+          `Facets query must be a string up to ${limits.query} chars.`,
+        );
+      }
+    }
+
+    let requestedFacets: string[] | undefined;
+    if (request.field !== undefined) {
+      if (typeof request.field !== 'string' || !request.field.trim()) {
+        fail('invalid_search_request', 'field must be a non-empty string.');
+      }
+      requestedFacets = [request.field.trim()];
+      if (disclosed && requestedFacets.some((col) => !disclosed.has(col))) {
+        fail(
+          'disclosure_refused',
+          'Requested facet field is withheld from this catalog view.',
+          403,
+        );
+      }
+    }
+
+    let filters: Record<string, string[]> | undefined;
+    if (request.filters !== undefined && Object.keys(request.filters).length > 0) {
+      filters = checkedStringFilters(request.filters);
+      if (disclosed) {
+        for (const col of Object.keys(filters)) {
+          if (!disclosed.has(col))
+            fail('disclosure_refused', 'Filter column is withheld from this catalog view.', 403);
+        }
+      }
+    }
+
+    const limit = request.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1 || limit > limits.pageRows)
+      fail('invalid_search_request', `Ask for 1 to ${limits.pageRows} facet values.`);
+
+    const raw = await this.callPost(
+      `${baseUrl}/facets`,
+      {
+        dataset: dataset.alias,
+        ...(request.query ? { query: request.query } : {}),
+        ...(filters ? { filters } : {}),
+        ...(requestedFacets ? { facets: requestedFacets } : {}),
+        limit,
+      },
+      options?.signal,
+      this.pinHeader(snapshot, caps),
+    );
+    if (
+      !isObject(raw) ||
+      raw.catalog !== snapshot.catalog.id ||
+      raw.dataset !== dataset.alias ||
+      !isObject(raw.facets)
+    )
+      broken();
+
+    const filteredFacets = projectDisclosedMap(raw.facets, undefined, disclosed) ?? {};
+    return {
+      schema_version:
+        typeof raw.schema_version === 'string' ? raw.schema_version : 'ddk-search-graph-v2',
+      catalog: snapshot.catalog.id,
+      dataset: dataset.alias,
+      ...(typeof raw.totalMatching === 'number' ? { totalMatching: raw.totalMatching } : {}),
+      facets: filteredFacets,
+      ...(typeof raw.subrequests === 'number' ? { subrequests: raw.subrequests } : {}),
+    };
+  }
+
+  async record(
+    recordId: string,
+    options?: Parameters<SearchEnginePort['record']>[1],
+  ): Promise<Record<string, unknown>> {
+    if (options?.snapshot && this.targetUrl(options.snapshot)) this.wordsOnly();
+    return this.others.record(recordId, options);
+  }
+
+  private wordsOnly(): never {
+    return fail(
+      'search_not_supported',
+      "This catalog's row search finds rows by their words and has nothing else. Read the table to filter or count.",
+      501,
+    );
+  }
+
+  async search(
+    request: SereneDbSearchRequestInput,
+    options: Options = {},
+  ): Promise<Record<string, unknown>> {
+    const { snapshot, signal } = options;
+    return snapshot && this.targetUrl(snapshot)
+      ? this.rows(request, snapshot, signal)
+      : this.others.search(request, options);
+  }
+
+  async searchAll(
+    request: SereneDbSearchRequestInput,
+    options: Parameters<NonNullable<SearchEnginePort['searchAll']>>[1],
+  ): Promise<Record<string, unknown>> {
+    const own = options.snapshots.filter((snapshot) => this.targetUrl(snapshot));
+    const rest = options.snapshots.filter((snapshot) => !this.targetUrl(snapshot));
+    if (!own.length && this.others.searchAll) return this.others.searchAll(request, options);
+    const { limit, page } = checkBasicSearchFields(request);
+    const single = own.length === 1 && !rest.length;
+    if (!single && isSet(request.after)) {
+      fail(
+        'invalid_search_request',
+        'Cursors (after) can only be used when searching a single catalog.',
+      );
+    }
+    const until = limit * page;
+    if (!single && until > limits.pageRows)
+      fail(
+        'invalid_search_request',
+        `A search of several catalogs shows the first ${limits.pageRows} rows. Search one catalog for more.`,
+      );
+    const part = single ? request : { ...request, limit: until, page: 1 };
+    const parts = [
+      ...own.map((snapshot) => ({
+        ids: [snapshot.id],
+        work: this.rows(part, snapshot, options.signal),
+      })),
+      ...(rest.length
+        ? [{ ids: rest.map(({ id }) => id), work: this.ask(part, rest, options) }]
+        : []),
+    ];
+    const answers = await Promise.allSettled(parts.map(({ work }) => work));
+    options.signal?.throwIfAborted();
+    const failed = answers.flatMap((answer) =>
+      answer.status === 'rejected' ? [answer.reason as unknown] : [],
+    );
+    if (failed.length === answers.length) throw failed[0];
+    const found = answers.flatMap((answer) =>
+      answer.status === 'fulfilled' ? [answer.value as Found] : [],
+    );
+    const skippedCatalogs = answers.flatMap((answer, at) =>
+      answer.status === 'fulfilled'
+        ? ((answer.value as Found).skippedCatalogs ?? [])
+        : parts[at]!.ids.map((catalogId) => ({
+            catalogId,
+            reason: isHttpErrorLike(answer.reason) ? answer.reason.code : 'search_unavailable',
+          })),
+    );
+    const results = inTurn(found.map((one) => one.results));
+    return {
+      results: single ? results : results.slice(until - limit, until),
+      hasMore: found.some(({ hasMore }) => hasMore) || (!single && results.length > until),
+      page,
+      limit,
+      ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
+    };
+  }
+
+  private async ask(
+    request: SereneDbSearchRequestInput,
+    snapshots: CatalogSnapshot[],
+    options: Parameters<NonNullable<SearchEnginePort['searchAll']>>[1],
+  ): Promise<Record<string, unknown>> {
+    if (!this.others.isConfigured() || !this.others.searchAll)
+      return fail(...WORKER_ERROR_REASONS.missing);
+    const catalogIds = Array.isArray(request.catalogIds) ? snapshots.map(({ id }) => id) : 'all';
+    return this.others.searchAll({ ...request, catalogIds }, { ...options, snapshots });
+  }
+
+  private pinHeader(
+    snapshot: CatalogSnapshot,
+    caps: NegotiatedCaps,
+  ): Record<string, string> | undefined {
+    const sha = snapshot.identity?.catalogSha256;
+    if (
+      caps.version === 'v2' &&
+      caps.catalogSha256 &&
+      typeof sha === 'string' &&
+      SHA256_HEX_RE.test(sha)
+    ) {
+      return { 'x-ddk-catalog-sha256': sha };
+    }
+    return undefined;
+  }
+
+  private cacheCaps(baseUrl: string, entry: NegotiatedCaps): NegotiatedCaps {
+    this.capabilityCache.delete(baseUrl);
+    if (this.capabilityCache.size >= MAX_CAPABILITY_ENTRIES) {
+      const oldest = this.capabilityCache.keys().next().value;
+      if (oldest !== undefined) this.capabilityCache.delete(oldest);
+    }
+    this.capabilityCache.set(baseUrl, entry);
+    return entry;
+  }
+
+  private async negotiateCapabilities(
+    baseUrl: string,
+    signal?: AbortSignal,
+  ): Promise<NegotiatedCaps> {
+    const cached = this.capabilityCache.get(baseUrl);
+    if (cached && Date.now() - cached.checkedAt < LIMITS.manifestRevalidationTtlMs) {
+      return cached;
+    }
+    const late = AbortSignal.timeout(LIMITS.rowSearchMs);
+    const effectiveSignal = signal ? AbortSignal.any([signal, late]) : late;
+    let response: Response;
+    try {
+      response = await (this.service
+        ? this.service.fetch(`${baseUrl}/capabilities`, { method: 'GET', signal: effectiveSignal })
+        : this.fetchImpl(`${baseUrl}/capabilities`, { method: 'GET', signal: effectiveSignal }));
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
+      return broken();
+    }
+    if (response.status === 404 || response.status === 405) {
+      await response.body?.cancel().catch(() => {});
+      return this.cacheCaps(baseUrl, {
+        version: 'v1',
+        capabilities: new Set(['sparse']),
+        checkedAt: Date.now(),
+      });
+    }
+    let said: unknown;
+    try {
+      const bytes = await readBoundedBody(response.body, limits.answerBytes, effectiveSignal);
+      said = JSON.parse(new TextDecoder().decode(bytes));
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
+      return broken();
+    }
+    if (response.status === 409) return fail(...workerErrorFromStatus(409));
+    if (isObject(said) && 'problem' in said) {
+      const kind = said.problem as RowProblem['problem'];
+      return fail(...(WORKER_ERROR_REASONS[kind] ?? WORKER_ERROR_REASONS.broken));
+    }
+    if (!response.ok) return fail(...workerErrorFromStatus(response.status));
+    if (
+      isObject(said) &&
+      said.schema_version === 'ddk-search-graph-v2' &&
+      Array.isArray(said.capabilities) &&
+      said.capabilities.every((c) => typeof c === 'string')
+    ) {
+      return this.cacheCaps(baseUrl, {
+        version: 'v2',
+        capabilities: new Set(said.capabilities),
+        ...(typeof said.catalogSha256 === 'string' && SHA256_HEX_RE.test(said.catalogSha256)
+          ? { catalogSha256: said.catalogSha256 }
+          : {}),
+        checkedAt: Date.now(),
+      });
+    }
+    if (isObject(said) && said.schema_version === 'ddk-row-search-v1') {
+      return this.cacheCaps(baseUrl, {
+        version: 'v1',
+        capabilities: new Set(['sparse']),
+        checkedAt: Date.now(),
+      });
+    }
+    // Unrecognized 200 payload: do not cache; fall through to v1 POST where response validation rejects mismatches.
+    return {
+      version: 'v1',
+      capabilities: new Set(['sparse']),
+      checkedAt: Date.now(),
+    };
+  }
+
+  private async rows(
+    request: SereneDbSearchRequestInput,
+    snapshot: CatalogSnapshot,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const baseUrl = this.targetUrl(snapshot);
+    if (!baseUrl) fail(...WORKER_ERROR_REASONS.missing);
+    const dataset = request.dataset ? findDatasetByAliasOrId(snapshot, request.dataset) : undefined;
+    if (request.dataset && !dataset) fail(...WORKER_ERROR_REASONS.missing);
+
+    const caps = await this.negotiateCapabilities(baseUrl, signal);
+    let rawAnswer: unknown;
+    let limit: number;
+    let page: number;
+    let permittedByPredicates: Set<string> | undefined;
+    if (caps.version === 'v2') {
+      const translated = translateV2Request(request, caps.capabilities, dataset?.alias);
+      const filterCols = translated.filters ? Object.keys(translated.filters) : [];
+      const dateCol =
+        typeof translated.dateRange?.field === 'string' && translated.dateRange.field.trim()
+          ? translated.dateRange.field.trim()
+          : undefined;
+      permittedByPredicates = permittedDatasetsForPredicates(
+        snapshot,
+        dataset,
+        filterCols,
+        dateCol,
+      );
+      limit = translated.limit;
+      page = translated.page;
+      rawAnswer = await this.callPost(
+        `${baseUrl}/search`,
+        translated.payload,
+        signal,
+        this.pinHeader(snapshot, caps),
+      );
+    } else {
+      const v1 = checkV1Request(request);
+      limit = v1.limit;
+      page = v1.page;
+      rawAnswer = await this.callPost(
+        baseUrl,
+        {
+          query: v1.query,
+          limit,
+          page,
+          matching: v1.matching,
+          ...(dataset ? { dataset: dataset.alias } : {}),
+        },
+        signal,
+      );
+    }
+
+    const answer = checked(rawAnswer, snapshot);
+    const catalogId = snapshot.id;
+    const tables = answer.tables.filter((table) => !dataset || table.dataset === dataset.alias);
+    const shown = new Map(
+      tables.flatMap((table) => {
+        if (permittedByPredicates && !permittedByPredicates.has(table.dataset)) return [];
+        const now = shownTable(snapshot, table);
+        return now ? [[table.dataset, { table, ...now }] as const] : [];
+      }),
+    );
+    const skippedCatalogs = tables.flatMap((table): Skipped[] => {
+      const reason = !shown.has(table.dataset)
+        ? 'hidden_columns'
+        : table.live || !isCurrent(snapshot, table)
+          ? 'older_index'
+          : table.long
+            ? 'long_rows'
+            : undefined;
+      return reason ? [{ catalogId, reason: `${table.dataset}:${reason}` }] : [];
+    });
+    const results = answer.rows.flatMap((row) => {
+      const from = shown.get(row.dataset);
+      if (!from) return [];
+      if (row.key.length !== from.table.key.length) broken();
+      const facets = projectDisclosedMap(row.facets, from.table.facets, from.disclosed);
+      const metadata = projectDisclosedMap(row.metadata, from.table.metadataFields, from.disclosed);
+      return [
+        {
+          title: row.title,
+          ...(row.date ? { publication_date: row.date } : {}),
+          ...(row.link ? { source_url: row.link } : {}),
+          ...(row.snippet ? { snippet: row.snippet } : {}),
+          ...(typeof row.score === 'number' ? { score: row.score } : {}),
+          ...(facets ? { facets } : {}),
+          ...(metadata ? { metadata } : {}),
+          locator: {
+            catalogId,
+            catalogTitle: snapshot.title,
+            dataset: row.dataset,
+            datasetId: from.dataset.id,
+            primaryKey: Object.fromEntries(from.table.key.map((name, at) => [name, row.key[at]!])),
+            versionId: from.table.versionId,
+          },
+        },
+      ];
+    });
+    if (answer.unread && !results.length)
+      skippedCatalogs.push({ catalogId, reason: 'similar_rows_unread' });
+    return {
+      results,
+      hasMore: answer.more || (answer.unread && results.length > 0),
+      page,
+      limit,
+      ...(answer.nextCursor !== undefined ? { nextCursor: answer.nextCursor } : {}),
+      ...(answer.degraded !== undefined ? { degraded: answer.degraded } : {}),
+      ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
+    };
+  }
+
+  private async callPost(
+    url: string,
+    question: unknown,
+    signal?: AbortSignal,
+    extraHeaders?: Record<string, string>,
+  ): Promise<unknown> {
+    const late = AbortSignal.timeout(LIMITS.rowSearchMs);
+    const request: RequestInit = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...extraHeaders },
+      body: JSON.stringify(question),
+      signal: signal ? AbortSignal.any([signal, late]) : late,
+    };
+    let response: Response;
+    let said: unknown;
+    try {
+      response = await (this.service
+        ? this.service.fetch(url, request)
+        : this.fetchImpl(url, request));
+      const bytes = await readBoundedBody(response.body, limits.answerBytes, request.signal!);
+      said = JSON.parse(new TextDecoder().decode(bytes));
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
+      return broken();
+    }
+    if (response.status === 409) return fail(...workerErrorFromStatus(409));
+    if (isObject(said) && 'problem' in said)
+      return fail(
+        ...(WORKER_ERROR_REASONS[said.problem as RowProblem['problem']] ??
+          WORKER_ERROR_REASONS.broken),
+      );
+    if (!response.ok) return fail(...workerErrorFromStatus(response.status));
+    return said;
+  }
+}

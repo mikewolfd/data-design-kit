@@ -1,3 +1,4 @@
+import { isRowSearchBaseUrl } from '../lib/offers';
 import {
   CloudflareEdgeCatalogService,
   CloudflareR2ObjectStore,
@@ -5,17 +6,22 @@ import {
   type CloudflareCatalogRegistrationConfig,
 } from './cloudflare-platform';
 import { DigitalOceanDropletSearchHost, LocalSearchHost } from './digitalocean-host';
+import { ExactResolveClient, GraphQueryClient } from './graph-query';
 import type {
   CatalogServicePort,
   CloudflareWorkerEnv,
+  ExactResolvePort,
+  GraphQueryPort,
   ObjectByteStorePort,
   SearchEnginePort,
   SearchHostPort,
   ViewerPlatformContainer,
 } from './ports';
 import { createMeaningFromEnv } from './meaning';
+import { RowSearch } from './row-search';
 import { getCloudflareWorkerEnv, loadNodeCatalogService } from './runtime-target';
 import { SereneDbSearchClient } from './serenedb-search';
+import { LIMITS } from './shared';
 
 export interface CreatePlatformContainerOptions {
   /** Edge/storage provider; **defaults to `'cloudflare'`** across DDK. */
@@ -28,7 +34,35 @@ export interface CreatePlatformContainerOptions {
   searchHost?: SearchHostPort;
   catalogService?: CatalogServicePort;
   searchEngine?: SearchEnginePort;
+  rowSearch?: SearchEnginePort;
+  exactResolve?: ExactResolvePort;
+  graphQuery?: GraphQueryPort;
   fetchImpl?: typeof fetch;
+}
+
+function defaultRowSearchUrl(env: CloudflareWorkerEnv): string | undefined {
+  const raw = typeof env.DDK_ROW_SEARCH_URL === 'string' ? env.DDK_ROW_SEARCH_URL.trim() : '';
+  return raw && isRowSearchBaseUrl(raw) ? raw.replace(/\/+$/, '') : undefined;
+}
+
+function safeRegistrations(env: CloudflareWorkerEnv): CloudflareCatalogRegistrationConfig[] {
+  try {
+    return parseCloudflareRegistrations(env);
+  } catch {
+    return [];
+  }
+}
+
+function hasRegistrationRowSearchUrl(env: CloudflareWorkerEnv): boolean {
+  return safeRegistrations(env).some((reg) => Boolean(reg.rowSearchUrl));
+}
+
+function hasRegistrationExactKeyUrl(env: CloudflareWorkerEnv): boolean {
+  return safeRegistrations(env).some((reg) => Boolean(reg.exactKeyUrl));
+}
+
+function hasRegistrationGraphIndexUrl(env: CloudflareWorkerEnv): boolean {
+  return safeRegistrations(env).some((reg) => Boolean(reg.graphIndexUrl));
 }
 
 function envFromProcess(): CloudflareWorkerEnv {
@@ -50,8 +84,7 @@ export function createSereneDbSearchFromEnv(
   return new SereneDbSearchClient({
     baseUrl,
     serviceBinding: env.SERENEDB,
-    bearerToken:
-      typeof env.DDK_SERENEDB_TOKEN === 'string' ? env.DDK_SERENEDB_TOKEN : undefined,
+    bearerToken: typeof env.DDK_SERENEDB_TOKEN === 'string' ? env.DDK_SERENEDB_TOKEN : undefined,
     cfAccessClientId:
       typeof env.CF_ACCESS_CLIENT_ID === 'string' ? env.CF_ACCESS_CLIENT_ID : undefined,
     cfAccessClientSecret:
@@ -111,10 +144,32 @@ export function createPlatformContainer(
   const searchHost =
     options.searchHost ??
     createSearchHostFromEnv(env, options.searchHostProvider ?? defaultHost, options.fetchImpl);
-  const searchEngine =
-    options.searchEngine ?? createSereneDbSearchFromEnv(env, options.fetchImpl);
+  const searchEngine = options.searchEngine ?? createSereneDbSearchFromEnv(env, options.fetchImpl);
 
   const meaning = createMeaningFromEnv(env, options.fetchImpl);
+  const workerBaseUrl = defaultRowSearchUrl(env);
+  const rowSearch =
+    options.rowSearch ??
+    new RowSearch(searchEngine, env.ROW_SEARCH, options.fetchImpl, workerBaseUrl);
+  const exactResolve =
+    options.exactResolve ??
+    new ExactResolveClient({
+      service: env.ROW_SEARCH,
+      baseUrl: workerBaseUrl,
+      fetchImpl: options.fetchImpl,
+    });
+  const graphQuery =
+    options.graphQuery ??
+    new GraphQueryClient({
+      service: env.ROW_SEARCH,
+      baseUrl: workerBaseUrl,
+      fetchImpl: options.fetchImpl,
+    });
+
+  const effectiveSearchEngine =
+    !options.searchEngine && (workerBaseUrl || options.catalogService?.hasRowSearch?.())
+      ? rowSearch
+      : searchEngine;
 
   if (provider === 'node-local') {
     if (!options.catalogService) {
@@ -128,7 +183,10 @@ export function createPlatformContainer(
       objectStore: options.objectStore,
       searchHost,
       catalogService: options.catalogService,
-      searchEngine,
+      searchEngine: effectiveSearchEngine,
+      rowSearch,
+      exactResolve,
+      graphQuery,
       ...(meaning ? { meaning } : {}),
     };
   }
@@ -137,8 +195,7 @@ export function createPlatformContainer(
     options.objectStore ??
     new CloudflareR2ObjectStore({
       bucket: env.DDK_R2_BUCKET,
-      publicBaseUrl:
-        typeof env.DDK_R2_PUBLIC_URL === 'string' ? env.DDK_R2_PUBLIC_URL : undefined,
+      publicBaseUrl: typeof env.DDK_R2_PUBLIC_URL === 'string' ? env.DDK_R2_PUBLIC_URL : undefined,
       fetchImpl: options.fetchImpl,
     });
 
@@ -156,7 +213,7 @@ export function createPlatformContainer(
       audience,
       searchEngine.isConfigured(),
       options.fetchImpl,
-      isLiveCloudflareEdge ? 30_000 : 0,
+      isLiveCloudflareEdge ? LIMITS.manifestRevalidationTtlMs : 0,
       undefined,
       env.QUERY_SERVER,
       typeof env.DDK_FEDERATION_URL === 'string' ? env.DDK_FEDERATION_URL.trim() : undefined,
@@ -178,7 +235,10 @@ export function createPlatformContainer(
     objectStore: indexStore,
     searchHost,
     catalogService,
-    searchEngine,
+    searchEngine: effectiveSearchEngine,
+    rowSearch,
+    exactResolve,
+    graphQuery,
     ...(meaning ? { meaning } : {}),
   };
 }
@@ -195,9 +255,15 @@ function cloudflareCacheKey(env: CloudflareWorkerEnv): string {
     typeof env.DDK_FEDERATION_URL === 'string' ? env.DDK_FEDERATION_URL : '',
     typeof env.DDK_CATALOG_REGISTRATIONS === 'string' ? env.DDK_CATALOG_REGISTRATIONS : '',
     typeof env.DDK_R2_PUBLIC_URL === 'string' ? env.DDK_R2_PUBLIC_URL : '',
-    typeof env.DDK_SERENEDB_URL === 'string' ? env.DDK_SERENEDB_URL : (typeof env.SERENEDB_URL === 'string' ? env.SERENEDB_URL : ''),
+    typeof env.DDK_SERENEDB_URL === 'string'
+      ? env.DDK_SERENEDB_URL
+      : typeof env.SERENEDB_URL === 'string'
+        ? env.SERENEDB_URL
+        : '',
     typeof env.DDK_VIEWER_AUDIENCE === 'string' ? env.DDK_VIEWER_AUDIENCE : '',
     env.QUERY_SERVER ? 'query-server' : '',
+    env.ROW_SEARCH ? 'row-search' : '',
+    typeof env.DDK_ROW_SEARCH_URL === 'string' ? env.DDK_ROW_SEARCH_URL : '',
     env.AI ? 'ai' : (env.DDK_MEANING_URL ?? ''),
     typeof env.DO_DROPLET_ID === 'string' ? env.DO_DROPLET_ID : '',
     typeof env.DO_DROPLET_TAG === 'string' ? env.DO_DROPLET_TAG : '',
@@ -221,7 +287,21 @@ async function forRequest(container: ViewerPlatformContainer) {
   const service = container.catalogService;
   if (!(service instanceof CloudflareEdgeCatalogService)) return container;
   const catalogService = await service.forRequest();
-  return catalogService === service ? container : { ...container, catalogService };
+  /* Swap to rowSearch whenever any catalog declares rowSearchUrl OR a default Worker URL is active. */
+  const searchEngine =
+    ((catalogService.hasRowSearch() || container.searchEngine === container.rowSearch) &&
+      container.rowSearch) ||
+    container.searchEngine;
+  return catalogService === service && searchEngine === container.searchEngine
+    ? container
+    : { ...container, catalogService, searchEngine };
+}
+
+async function mergedRequestEnv(locals?: unknown): Promise<CloudflareWorkerEnv> {
+  const localsEnv = readLegacyLocalsEnv(locals);
+  const workerEnv = localsEnv ?? (await getCloudflareWorkerEnv());
+  const procEnv = envFromProcess();
+  return workerEnv ? { ...procEnv, ...workerEnv } : procEnv;
 }
 
 /**
@@ -230,13 +310,48 @@ async function forRequest(container: ViewerPlatformContainer) {
  */
 export async function resolveSearchConfigured(locals?: unknown): Promise<boolean> {
   if (testContainerOverride) {
-    return Boolean(testContainerOverride.searchEngine?.isConfigured());
+    return Boolean(
+      testContainerOverride.searchEngine?.isConfigured() ||
+      testContainerOverride.catalogService?.hasRowSearch?.(),
+    );
   }
-  const localsEnv = readLegacyLocalsEnv(locals);
-  const workerEnv = localsEnv ?? (await getCloudflareWorkerEnv());
-  const procEnv = envFromProcess();
-  const mergedEnv: CloudflareWorkerEnv = workerEnv ? { ...procEnv, ...workerEnv } : procEnv;
-  return createSereneDbSearchFromEnv(mergedEnv).isConfigured();
+  const mergedEnv = await mergedRequestEnv(locals);
+  return Boolean(
+    createSereneDbSearchFromEnv(mergedEnv).isConfigured() ||
+    mergedEnv.ROW_SEARCH ||
+    defaultRowSearchUrl(mergedEnv) ||
+    hasRegistrationRowSearchUrl(mergedEnv),
+  );
+}
+
+/** Resolve exact-key resolution availability without triggering cold R2 federation fetches. */
+export async function resolveExactResolveConfigured(locals?: unknown): Promise<boolean> {
+  if (testContainerOverride) {
+    return Boolean(
+      testContainerOverride.exactResolve?.isConfigured() ||
+      testContainerOverride.catalogService?.hasExactKeyIndex?.(),
+    );
+  }
+  const mergedEnv = await mergedRequestEnv(locals);
+  return Boolean(
+    mergedEnv.ROW_SEARCH || defaultRowSearchUrl(mergedEnv) || hasRegistrationExactKeyUrl(mergedEnv),
+  );
+}
+
+/** Resolve graph query availability without triggering cold R2 federation fetches. */
+export async function resolveGraphConfigured(locals?: unknown): Promise<boolean> {
+  if (testContainerOverride) {
+    return Boolean(
+      testContainerOverride.graphQuery?.isConfigured() ||
+      testContainerOverride.catalogService?.hasGraphIndex?.(),
+    );
+  }
+  const mergedEnv = await mergedRequestEnv(locals);
+  return Boolean(
+    mergedEnv.ROW_SEARCH ||
+    defaultRowSearchUrl(mergedEnv) ||
+    hasRegistrationGraphIndexUrl(mergedEnv),
+  );
 }
 
 export async function resolveRequestContainer(locals?: unknown): Promise<ViewerPlatformContainer> {
@@ -249,8 +364,8 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
 
   const isWorkerd = Boolean(
     workerEnv ||
-      (globalThis as any).navigator?.userAgent === 'Cloudflare-Workers' ||
-      mergedEnv.DDK_PLATFORM === 'cloudflare',
+    (globalThis as any).navigator?.userAgent === 'Cloudflare-Workers' ||
+    mergedEnv.DDK_PLATFORM === 'cloudflare',
   );
 
   if (isWorkerd && mergedEnv.DDK_PLATFORM !== 'node-local' && mergedEnv.DDK_PLATFORM !== 'local') {
@@ -261,11 +376,11 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
         : undefined;
     const pool = bucketObj
       ? (cachedCloudflareByBucket.get(bucketObj) ??
-          (() => {
-            const m = new Map<string, ViewerPlatformContainer>();
-            cachedCloudflareByBucket.set(bucketObj, m);
-            return m;
-          })())
+        (() => {
+          const m = new Map<string, ViewerPlatformContainer>();
+          cachedCloudflareByBucket.set(bucketObj, m);
+          return m;
+        })())
       : cachedCloudflareByStringKey;
     const cached = pool.get(key);
     if (cached) {
@@ -287,12 +402,26 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
     const searchEngine = createSereneDbSearchFromEnv(mergedEnv);
     const catalogService = await loadNodeCatalogService(searchEngine);
     const meaning = createMeaningFromEnv(mergedEnv);
+    const workerBaseUrl = defaultRowSearchUrl(mergedEnv);
+    const rowSearch = new RowSearch(searchEngine, mergedEnv.ROW_SEARCH, undefined, workerBaseUrl);
+    const exactResolve = new ExactResolveClient({
+      service: mergedEnv.ROW_SEARCH,
+      baseUrl: workerBaseUrl,
+    });
+    const graphQuery = new GraphQueryClient({
+      service: mergedEnv.ROW_SEARCH,
+      baseUrl: workerBaseUrl,
+    });
     return {
       provider: 'node-local',
       searchHostProvider: searchHost.provider,
       searchHost,
       catalogService,
-      searchEngine,
+      searchEngine:
+        workerBaseUrl || hasRegistrationRowSearchUrl(mergedEnv) ? rowSearch : searchEngine,
+      rowSearch,
+      exactResolve,
+      graphQuery,
       ...(meaning ? { meaning } : {}),
     };
   })();

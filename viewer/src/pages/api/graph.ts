@@ -1,0 +1,157 @@
+import type { APIRoute } from 'astro';
+import { isObject } from '../../domain/exact';
+import type { GraphDirection } from '../../domain/types';
+import { resolveRequestContainer } from '../../server/container';
+import { body, json, withApi } from '../../server/http';
+import type {
+  GraphNeighborsRequestInput,
+  GraphNodeRefInput,
+  GraphPathsRequestInput,
+} from '../../server/ports';
+import { fail, LIMITS } from '../../server/shared';
+
+const GRAPH_DIRECTIONS = new Set<GraphDirection>(['out', 'in', 'both']);
+
+function parseNodeRef(value: unknown, label: string): GraphNodeRefInput {
+  if (
+    !isObject(value) ||
+    typeof value.dataset !== 'string' ||
+    !value.dataset.trim() ||
+    !Array.isArray(value.key) ||
+    value.key.length === 0 ||
+    !value.key.every(
+      (part) =>
+        (typeof part === 'string' && part.length > 0) ||
+        (typeof part === 'number' && Number.isSafeInteger(part)),
+    )
+  ) {
+    fail(
+      'invalid_search_request',
+      `${label} must specify a non-empty dataset and key array of strings or integers.`,
+      400,
+    );
+  }
+  return {
+    dataset: value.dataset.trim(),
+    key: value.key as (string | number)[],
+  };
+}
+
+function parseCommonGraphArgs(payload: Record<string, unknown>) {
+  const direction = payload.direction;
+  if (direction !== undefined && !GRAPH_DIRECTIONS.has(direction as GraphDirection)) {
+    fail('invalid_search_request', 'direction must be "out", "in", or "both".', 400);
+  }
+  const edgeIds = payload.edgeIds;
+  if (
+    edgeIds !== undefined &&
+    (!Array.isArray(edgeIds) || !edgeIds.every((id) => typeof id === 'string' && id.length > 0))
+  ) {
+    fail('invalid_search_request', 'edgeIds must be an array of non-empty strings.', 400);
+  }
+  if (payload.currentOnly !== undefined && typeof payload.currentOnly !== 'boolean') {
+    fail('invalid_search_request', 'currentOnly must be a boolean.', 400);
+  }
+  if (
+    payload.asOfYear !== undefined &&
+    payload.asOfYear !== null &&
+    (typeof payload.asOfYear !== 'number' || !Number.isInteger(payload.asOfYear))
+  ) {
+    fail('invalid_search_request', 'asOfYear must be an integer or null.', 400);
+  }
+  if (
+    payload.limit !== undefined &&
+    (typeof payload.limit !== 'number' || !Number.isInteger(payload.limit))
+  ) {
+    fail('invalid_search_request', 'limit must be an integer.', 400);
+  }
+  return {
+    ...(direction !== undefined ? { direction: direction as GraphDirection } : {}),
+    ...(edgeIds !== undefined ? { edgeIds: edgeIds as string[] } : {}),
+    ...(payload.currentOnly !== undefined ? { currentOnly: payload.currentOnly } : {}),
+    ...(payload.asOfYear !== undefined ? { asOfYear: payload.asOfYear as number | null } : {}),
+    ...(payload.limit !== undefined ? { limit: payload.limit as number } : {}),
+  };
+}
+
+export const POST: APIRoute = ({ request, locals }) =>
+  withApi(async () => {
+    const container = await resolveRequestContainer(locals);
+    if (!container.graphQuery) {
+      fail('search_not_supported', 'Graph query is not configured.', 501);
+    }
+    const payload: unknown = await body(request);
+    if (!isObject(payload)) {
+      fail('invalid_search_request', 'Graph request body must be a JSON object.', 400);
+    }
+    const catalogId = typeof payload.catalogId === 'string' ? payload.catalogId.trim() : '';
+    if (!catalogId) {
+      fail('invalid_search_request', 'Graph request requires catalogId.', 400);
+    }
+    const action = payload.action;
+    if (action !== 'neighbors' && action !== 'paths') {
+      fail('invalid_search_request', 'action must be "neighbors" or "paths".', 400);
+    }
+    const common = parseCommonGraphArgs(payload);
+
+    if (action === 'neighbors') {
+      if (
+        payload.cursor !== undefined &&
+        payload.cursor !== null &&
+        typeof payload.cursor !== 'string'
+      ) {
+        fail('invalid_search_request', 'cursor must be a string or null.', 400);
+      }
+      const req: GraphNeighborsRequestInput = {
+        catalogId,
+        node: parseNodeRef(payload.node, 'node'),
+        ...common,
+        ...(payload.cursor !== undefined ? { cursor: payload.cursor as string | null } : {}),
+      };
+      const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
+      return json(
+        await container.graphQuery.neighbors(req, {
+          snapshot,
+          audience: snapshot.audience,
+          signal: request.signal,
+        }),
+      );
+    }
+
+    if (
+      payload.maxHops !== undefined &&
+      (typeof payload.maxHops !== 'number' ||
+        !Number.isInteger(payload.maxHops) ||
+        payload.maxHops < 1 ||
+        payload.maxHops > LIMITS.graphMaxHops)
+    ) {
+      fail(
+        'invalid_search_request',
+        `maxHops must be an integer from 1 to ${LIMITS.graphMaxHops}.`,
+        400,
+      );
+    }
+    if (
+      payload.targetDataset !== undefined &&
+      (typeof payload.targetDataset !== 'string' || !payload.targetDataset.trim())
+    ) {
+      fail('invalid_search_request', 'targetDataset must be a non-empty string.', 400);
+    }
+    const req: GraphPathsRequestInput = {
+      catalogId,
+      start: parseNodeRef(payload.start, 'start'),
+      ...(typeof payload.targetDataset === 'string'
+        ? { targetDataset: payload.targetDataset.trim() }
+        : {}),
+      ...(payload.maxHops !== undefined ? { maxHops: payload.maxHops as number } : {}),
+      ...common,
+    };
+    const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
+    return json(
+      await container.graphQuery.paths(req, {
+        snapshot,
+        audience: snapshot.audience,
+        signal: request.signal,
+      }),
+    );
+  });

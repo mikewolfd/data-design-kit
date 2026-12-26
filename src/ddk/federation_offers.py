@@ -1,4 +1,4 @@
-"""Check what a federation offers beyond its links: views that combine two catalogs, and tables other sites may read."""
+"""Check what a federation offers beyond its links: views that combine two catalogs, tables other sites may read, and row search."""
 
 from __future__ import annotations
 
@@ -8,8 +8,26 @@ from typing import Any
 
 from .combined_view import CombinedView
 from .documents import CodedError
+from .graph_index import validate_when_clause, when_clause_fields
+from .index_ports import (
+    CARDINALITIES,
+    EXACT_KEY_SHARD_HASH,
+    KEY_ENCODINGS,
+    LEGACY_ROW_SEARCH_SCHEMA,
+    MAX_ROW_SEARCH_TABLES_PER_QUERY,
+    V1_GRAPH_OFFER_SCHEMA,
+    V2_MANIFEST_SCHEMA,
+)
 
 _MOST = 24
+_MOST_NON_SEARCH_TABLES = 256
+_MAX_HASH_SHARDS = 4096
+# Every search reads the index of each table, so more tables cost more.
+_SEARCHED = MAX_ROW_SEARCH_TABLES_PER_QUERY
+_HTTPS_ENDPOINT_RE = re.compile(r"https://[a-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)+")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_VALID_ORIGINS = frozenset({"catalog", "federation", "derived"})
+_VALID_ROW_SEARCH_SCHEMAS = frozenset({LEGACY_ROW_SEARCH_SCHEMA, V2_MANIFEST_SCHEMA})
 
 Tables = Mapping[tuple[str, str], tuple[Any, Any]]
 
@@ -63,4 +81,353 @@ def resolve_feeds(feeds: Any, tables: Tables) -> tuple[list[Any], list[str]]:
                 missing.append(f"feed: {feed['catalog']}/{table['dataset']} is not a public live file at {table['location']}")
         if shown:
             kept.append({**feed, "tables": shown})
+    return kept, missing
+
+
+def _validate_string_list(value: Any, label: str, *, allow_empty: bool = True, max_len: int = _MOST) -> None:
+    _require(
+        isinstance(value, list)
+        and (allow_empty or bool(value))
+        and len(value) <= max_len
+        and all(isinstance(v, str) and v for v in value),
+        label,
+    )
+
+
+def resolve_row_search(searches: Any, tables: Tables) -> tuple[list[Any], list[str]]:
+    """Return the row searches with only the tables whose columns are all public, and a sentence about each other one."""
+    _require(isinstance(searches, list) and len(searches) <= _MOST, f"rowSearch must be a list of at most {_MOST}")
+    kept, missing, seen = [], [], set()
+    allowed_search_keys = {"catalog", "url", "tables", "schemaVersion", "capabilities"}
+    allowed_table_keys = {"dataset", "title", "text", "date", "link", "facets", "metadataFields", "suggestFilters"}
+    for search in searches:
+        _require(
+            isinstance(search, Mapping)
+            and {"catalog", "url", "tables"} <= set(search) <= allowed_search_keys
+            and isinstance(search["catalog"], str)
+            and isinstance(search["url"], str)
+            and _HTTPS_ENDPOINT_RE.fullmatch(search["url"]),
+            "A row search needs a catalog, the HTTPS address that answers for it, with a path, and tables",
+        )
+        if "schemaVersion" in search:
+            _require(
+                isinstance(search["schemaVersion"], str) and search["schemaVersion"] in _VALID_ROW_SEARCH_SCHEMAS,
+                f"A row search schemaVersion must be one of {', '.join(sorted(_VALID_ROW_SEARCH_SCHEMAS))}",
+            )
+        if "capabilities" in search:
+            _validate_string_list(search["capabilities"], "A row search capabilities field must be a list of strings")
+        _require(search["catalog"] not in seen, f"Repeated row search for {search['catalog']}")
+        seen.add(search["catalog"])
+        _require(isinstance(search["tables"], list) and 0 < len(search["tables"]) <= _SEARCHED,
+                 f"A row search needs from 1 to {_SEARCHED} tables")
+        shown, named = [], set()
+        for table in search["tables"]:
+            _require(
+                isinstance(table, Mapping)
+                and {"dataset", "title", "text"} <= set(table) <= allowed_table_keys
+                and all(
+                    isinstance(v, str) and v
+                    for k, v in table.items()
+                    if k not in {"text", "facets", "metadataFields", "suggestFilters"}
+                )
+                and isinstance(table["text"], list)
+                and len(table["text"]) <= _MOST
+                and all(isinstance(v, str) and v for v in table["text"]),
+                f"A row search's table needs a dataset, its title column and a list of at most {_MOST} text columns, "
+                "and may have date, link, facets, metadataFields and suggestFilters",
+            )
+            if "facets" in table:
+                _validate_string_list(table["facets"], "A row search table's facets must be a list of column names")
+            if "metadataFields" in table:
+                _validate_string_list(
+                    table["metadataFields"],
+                    "A row search table's metadataFields must be a list of column names",
+                )
+            if "suggestFilters" in table:
+                sfilters = table["suggestFilters"]
+                _require(isinstance(sfilters, Mapping) and len(sfilters) <= _MOST,
+                         "A row search table's suggestFilters must be an object mapping column names to value lists")
+                for col, vals in sfilters.items():
+                    _require(isinstance(col, str) and bool(col), "suggestFilters keys must be column names")
+                    _validate_string_list(vals, f"suggestFilters values for {col} must be non-empty strings", allow_empty=False)
+            _require(table["dataset"] not in named, f"Repeated table {table['dataset']} in a row search")
+            named.add(table["dataset"])
+            node, public = tables.get((search["catalog"], table["dataset"]), ({}, ()))
+            gone = sorted(set(searched_columns(table)) - set(public))
+            if node.get("alias") != table["dataset"]:
+                missing.append(f"row search: no public table {search['catalog']}/{table['dataset']}")
+            elif gone:
+                missing.append(f"row search: {search['catalog']}/{table['dataset']} has no public column {', '.join(gone)}")
+            else:
+                shown.append(table)
+        if shown:
+            kept.append({**search, "tables": shown})
+    return kept, missing
+
+
+def searched_columns(table: Mapping[str, Any]) -> list[str]:
+    """The columns a row search discloses from one table, without its key."""
+    suggest_cols = list((table.get("suggestFilters") or {}).keys())
+    return list(dict.fromkeys([
+        table["title"],
+        *table["text"],
+        *(table[k] for k in ("date", "link") if k in table),
+        *(table.get("facets") or ()),
+        *(table.get("metadataFields") or ()),
+        *suggest_cols,
+    ]))
+
+
+def resolve_exact_key_index(entries: Any, tables: Tables) -> tuple[list[Any], list[str]]:
+    """Return exact-key index offers whose tables and disclosed columns are all public."""
+    _require(isinstance(entries, list) and len(entries) <= _MOST, f"exactKeyIndex must be a list of at most {_MOST}")
+    kept: list[Any] = []
+    missing: list[str] = []
+    seen: set[str] = set()
+    allowed_table_keys = {
+        "dataset",
+        "datasetId",
+        "versionId",
+        "hashShardCount",
+        "shardHashAlgorithm",
+        "lookupIndexes",
+        "statusField",
+        "successorField",
+        "payloadFields",
+    }
+    for entry in entries:
+        _require(
+            isinstance(entry, Mapping)
+            and set(entry) == {"catalog", "url", "tables"}
+            and isinstance(entry["catalog"], str)
+            and bool(entry["catalog"])
+            and isinstance(entry["url"], str)
+            and _HTTPS_ENDPOINT_RE.fullmatch(entry["url"]),
+            "An exactKeyIndex needs a catalog, an HTTPS endpoint URL with a path, and tables",
+        )
+        _require(entry["catalog"] not in seen, f"Repeated exactKeyIndex for {entry['catalog']}")
+        seen.add(entry["catalog"])
+        _require(
+            isinstance(entry["tables"], list) and 0 < len(entry["tables"]) <= _MOST_NON_SEARCH_TABLES,
+            f"An exactKeyIndex needs from 1 to {_MOST_NON_SEARCH_TABLES} tables",
+        )
+        shown: list[Any] = []
+        named: set[str] = set()
+        for table in entry["tables"]:
+            _require(
+                isinstance(table, Mapping) and {"dataset", "lookupIndexes"} <= set(table) <= allowed_table_keys,
+                "Invalid exactKeyIndex table specification",
+            )
+            ds = table["dataset"]
+            _require(isinstance(ds, str) and bool(ds), "An exactKeyIndex table needs a dataset name")
+            _require(ds not in named, f"Repeated table {ds} in exactKeyIndex")
+            named.add(ds)
+            for opt_id in ("datasetId", "versionId", "statusField", "successorField"):
+                if opt_id in table and table[opt_id] is not None:
+                    _require(isinstance(table[opt_id], str) and bool(table[opt_id]),
+                             f"exactKeyIndex {opt_id} must be a non-empty string or null")
+            shard_count = table.get("hashShardCount", 1)
+            _require(
+                type(shard_count) is int and 1 <= shard_count <= _MAX_HASH_SHARDS,
+                f"hashShardCount must be an integer between 1 and {_MAX_HASH_SHARDS}",
+            )
+            shard_algo = table.get("shardHashAlgorithm", EXACT_KEY_SHARD_HASH)
+            _require(shard_algo == EXACT_KEY_SHARD_HASH,
+                     f"shardHashAlgorithm must be {EXACT_KEY_SHARD_HASH!r}")
+            lookups = table["lookupIndexes"]
+            _require(
+                isinstance(lookups, list) and 0 < len(lookups) <= _MOST_NON_SEARCH_TABLES,
+                f"lookupIndexes must be a list of 1 to {_MOST_NON_SEARCH_TABLES} entries",
+            )
+            used_cols: list[str] = []
+            seen_idx_names: set[str] = set()
+            for idx in lookups:
+                _require(
+                    isinstance(idx, Mapping) and set(idx) == {"name", "fields", "keyEncoding", "cardinality"},
+                    "Each lookupIndex needs name, fields, keyEncoding, and cardinality",
+                )
+                _require(isinstance(idx["name"], str) and bool(idx["name"]) and idx["name"] not in seen_idx_names,
+                         "lookupIndex name must be unique and non-empty")
+                seen_idx_names.add(idx["name"])
+                _validate_string_list(idx["fields"], "lookupIndex fields must be non-empty strings", allow_empty=False)
+                _require(idx["keyEncoding"] in KEY_ENCODINGS, "Invalid lookupIndex keyEncoding")
+                if len(idx["fields"]) > 1:
+                    _require(
+                        idx["keyEncoding"] not in {"raw", "hex"},
+                        f"Multi-column lookupIndex {idx['name']!r} cannot use keyEncoding {idx['keyEncoding']!r}; use 'colon' or 'at'",
+                    )
+                _require(idx["cardinality"] in CARDINALITIES, "Invalid lookupIndex cardinality")
+                used_cols.extend(idx["fields"])
+            if "payloadFields" in table:
+                _validate_string_list(table["payloadFields"], "payloadFields must be strings", max_len=_MOST_NON_SEARCH_TABLES)
+                used_cols.extend(table["payloadFields"])
+            for opt_col in ("statusField", "successorField"):
+                if isinstance(table.get(opt_col), str):
+                    used_cols.append(table[opt_col])
+            node, public = tables.get((entry["catalog"], ds), ({}, ()))
+            if node.get("alias") != ds:
+                missing.append(f"exactKeyIndex: no public table {entry['catalog']}/{ds}")
+                continue
+            gone = sorted(set(used_cols) - set(public))
+            if gone:
+                missing.append(f"exactKeyIndex: {entry['catalog']}/{ds} has no public column {', '.join(gone)}")
+                continue
+            shown.append(table)
+        if shown:
+            kept.append({**entry, "tables": shown})
+    return kept, missing
+
+
+def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[str]]:
+    """Return graph index offers whose internal node tables, keys, and predicates are public."""
+    _require(isinstance(entries, list) and len(entries) <= _MOST, f"graphIndex must be a list of at most {_MOST}")
+    kept: list[Any] = []
+    missing: list[str] = []
+    seen: set[str] = set()
+    allowed_keys = {"catalog", "url", "schemaVersion", "nodeTables", "edgeTypes"}
+    allowed_node_keys = {"nodeIndex", "external", "dataset", "datasetId", "versionId", "catalog", "key"}
+    allowed_edge_keys = {
+        "edgeTypeId",
+        "id",
+        "origin",
+        "sourceNode",
+        "targetNode",
+        "sourceWhen",
+        "targetWhen",
+        "crossCatalogStub",
+    }
+    for entry in entries:
+        _require(
+            isinstance(entry, Mapping)
+            and {"catalog", "url", "nodeTables", "edgeTypes"} <= set(entry) <= allowed_keys
+            and isinstance(entry["catalog"], str)
+            and bool(entry["catalog"])
+            and isinstance(entry["url"], str)
+            and _HTTPS_ENDPOINT_RE.fullmatch(entry["url"]),
+            "A graphIndex needs catalog, HTTPS url with path, nodeTables, and edgeTypes",
+        )
+        schema_ver = entry.get("schemaVersion", V1_GRAPH_OFFER_SCHEMA)
+        _require(schema_ver == V1_GRAPH_OFFER_SCHEMA, f"graphIndex schemaVersion must be {V1_GRAPH_OFFER_SCHEMA!r}")
+        _require(entry["catalog"] not in seen, f"Repeated graphIndex for {entry['catalog']}")
+        seen.add(entry["catalog"])
+
+        node_tables = entry["nodeTables"]
+        edge_types = entry["edgeTypes"]
+        _require(isinstance(node_tables, list) and len(node_tables) <= _MOST_NON_SEARCH_TABLES,
+                 "graphIndex nodeTables must be a bounded list")
+        _require(isinstance(edge_types, list) and len(edge_types) <= _MOST_NON_SEARCH_TABLES,
+                 "graphIndex edgeTypes must be a bounded list")
+
+        offer_missing: list[str] = []
+        public_by_idx: dict[int, Mapping[str, Any]] = {}
+        for expected_idx, node in enumerate(node_tables):
+            _require(isinstance(node, Mapping) and set(node) <= allowed_node_keys, "Invalid graphIndex nodeTable entry")
+            _require(type(node.get("nodeIndex")) is int and node["nodeIndex"] == expected_idx,
+                     "graphIndex nodeIndex values must be contiguous starting at 0")
+            _require(type(node.get("external")) is bool, "graphIndex node external flag must be a boolean")
+            _require(isinstance(node.get("dataset"), str) and bool(node["dataset"]),
+                     "graphIndex node needs a dataset name")
+            _validate_string_list(node.get("key"), "graphIndex node key must be non-empty column names", allow_empty=False)
+            for opt_key in ("datasetId", "versionId"):
+                if opt_key in node:
+                    _require(isinstance(node[opt_key], str) and bool(node[opt_key]),
+                             f"graphIndex node {opt_key} must be a non-empty string")
+            if node["external"]:
+                _require(isinstance(node.get("catalog"), str) and bool(node["catalog"]),
+                         "External graphIndex node needs a catalog name")
+            else:
+                if "catalog" in node:
+                    _require(
+                        isinstance(node["catalog"], str) and node["catalog"] == entry["catalog"],
+                        "Internal graphIndex node catalog must match offer catalog",
+                    )
+                tbl_node, public_cols = tables.get((entry["catalog"], node["dataset"]), ({}, ()))
+                if tbl_node.get("alias") != node["dataset"]:
+                    offer_missing.append(f"graphIndex: no public table {entry['catalog']}/{node['dataset']}")
+                else:
+                    gone = sorted(set(node["key"]) - set(public_cols))
+                    if gone:
+                        offer_missing.append(
+                            f"graphIndex: {entry['catalog']}/{node['dataset']} has no public key column {', '.join(gone)}"
+                        )
+                    else:
+                        public_by_idx[expected_idx] = public_cols
+
+        seen_edge_ids: set[str] = set()
+        for expected_eid, edge in enumerate(edge_types):
+            _require(isinstance(edge, Mapping) and set(edge) == allowed_edge_keys, "Invalid graphIndex edgeType entry")
+            _require(type(edge["edgeTypeId"]) is int and edge["edgeTypeId"] == expected_eid,
+                     "graphIndex edgeTypeId values must be contiguous starting at 0")
+            _require(isinstance(edge["id"], str) and bool(edge["id"]), "graphIndex edge id must be a non-empty string")
+            _require(edge["id"] not in seen_edge_ids, f"Repeated graphIndex edge id {edge['id']!r}")
+            seen_edge_ids.add(edge["id"])
+            _require(edge["origin"] in _VALID_ORIGINS, "graphIndex edge origin must be catalog, federation, or derived")
+            src_idx = edge["sourceNode"]
+            dst_idx = edge["targetNode"]
+            _require(
+                type(src_idx) is int and 0 <= src_idx < len(node_tables)
+                and type(dst_idx) is int and 0 <= dst_idx < len(node_tables),
+                "graphIndex edge node indices must reference nodeTables",
+            )
+            _require(not node_tables[src_idx]["external"],
+                     "graphIndex edge sourceNode cannot reference an external stub node")
+            _require(type(edge["crossCatalogStub"]) is bool, "crossCatalogStub must be a boolean")
+            _require(edge["crossCatalogStub"] is node_tables[dst_idx]["external"],
+                     "crossCatalogStub must match target node external flag")
+            src_when = validate_when_clause(edge["sourceWhen"], code="CATALOG-FEDERATION")
+            dst_when = validate_when_clause(edge["targetWhen"], code="CATALOG-FEDERATION")
+            if src_idx in public_by_idx and src_when is not None:
+                gone = sorted(set(when_clause_fields(src_when)) - set(public_by_idx[src_idx]))
+                if gone:
+                    offer_missing.append(
+                        f"graphIndex: {entry['catalog']}/{node_tables[src_idx]['dataset']} "
+                        f"has no public sourceWhen column {', '.join(gone)}"
+                    )
+            if dst_idx in public_by_idx and dst_when is not None:
+                gone = sorted(set(when_clause_fields(dst_when)) - set(public_by_idx[dst_idx]))
+                if gone:
+                    offer_missing.append(
+                        f"graphIndex: {entry['catalog']}/{node_tables[dst_idx]['dataset']} "
+                        f"has no public targetWhen column {', '.join(gone)}"
+                    )
+
+        if offer_missing:
+            missing.extend(offer_missing)
+        else:
+            kept.append(entry)
+    return kept, missing
+
+
+def resolve_browser_graph(entries: Any, tables: Tables) -> tuple[list[Any], list[str]]:
+    """Validate optional ``browserGraph`` offers (HTTPS URL, format, optional maxBytes and 64-hex sha256)."""
+    _require(isinstance(entries, list) and len(entries) <= _MOST, f"browserGraph must be a list of at most {_MOST}")
+    kept: list[Any] = []
+    missing: list[str] = []
+    seen: set[str] = set()
+    known_catalogs = {cat for cat, _ in tables}
+    allowed_keys = {"catalog", "url", "format", "maxBytes", "sha256"}
+    for entry in entries:
+        _require(
+            isinstance(entry, Mapping)
+            and {"catalog", "url", "format"} <= set(entry) <= allowed_keys
+            and isinstance(entry["catalog"], str)
+            and bool(entry["catalog"])
+            and isinstance(entry["url"], str)
+            and _HTTPS_ENDPOINT_RE.fullmatch(entry["url"])
+            and isinstance(entry["format"], str)
+            and bool(entry["format"]),
+            "A browserGraph needs a catalog, an HTTPS url with path, and a format",
+        )
+        if "maxBytes" in entry:
+            _require(type(entry["maxBytes"]) is int and entry["maxBytes"] > 0,
+                     "browserGraph maxBytes must be a positive integer")
+        if "sha256" in entry:
+            _require(isinstance(entry["sha256"], str) and bool(_HEX64_RE.fullmatch(entry["sha256"])),
+                     "browserGraph sha256 must be 64 lowercase hexadecimal characters")
+        _require(entry["catalog"] not in seen, f"Repeated browserGraph for {entry['catalog']}")
+        seen.add(entry["catalog"])
+        if entry["catalog"] not in known_catalogs:
+            missing.append(f"browserGraph: no public catalog {entry['catalog']}")
+        else:
+            kept.append(entry)
     return kept, missing

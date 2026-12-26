@@ -68,12 +68,7 @@ export type CatalogDatasetContract = {
   canonicalUrls?: string[];
 };
 export type CatalogDatasetOrigin =
-  | 'publisher'
-  | 'third_party'
-  | 'rule'
-  | 'human'
-  | 'derived'
-  | 'model';
+  'publisher' | 'third_party' | 'rule' | 'human' | 'derived' | 'model';
 export type DatasetSeriesEdition = string | number;
 export type CatalogDatasetSeriesRef = {
   id: string;
@@ -119,18 +114,9 @@ export type CatalogDataset = {
   };
 };
 export type CatalogCoverageKind =
-  | 'true_range'
-  | 'window'
-  | 'sampled'
-  | 'derived'
-  | 'not_a_range'
-  | 'empty';
+  'true_range' | 'window' | 'sampled' | 'derived' | 'not_a_range' | 'empty';
 export type CatalogCoverageStage =
-  | 'expected'
-  | 'discovered'
-  | 'fetched'
-  | 'extracted'
-  | 'published';
+  'expected' | 'discovered' | 'fetched' | 'extracted' | 'published';
 export type CatalogCoverageBounds = {
   field: string;
   min: string | number | ExactNumber;
@@ -185,11 +171,7 @@ export type CatalogRepresentation = {
   record: RecordRef;
 };
 export type UnresolvedRelationshipReason =
-  | 'scope_boundary'
-  | 'design_optional'
-  | 'polymorphic_key'
-  | 'publisher_defect'
-  | 'unmeasured';
+  'scope_boundary' | 'design_optional' | 'polymorphic_key' | 'publisher_defect' | 'unmeasured';
 export type CatalogRelationshipJoinMetrics = {
   matchedRows?: number;
   totalSourceRows?: number;
@@ -202,8 +184,7 @@ export type RelationshipWhenClause = {
   equals: string | number | boolean | ExactNumber;
 };
 export type RelationshipWhenDiscriminator =
-  | RelationshipWhenClause
-  | { all: RelationshipWhenClause[] };
+  RelationshipWhenClause | { all: RelationshipWhenClause[] };
 export type CatalogRelationship = {
   id: string;
   when?: RelationshipWhenDiscriminator;
@@ -420,6 +401,86 @@ export type CatalogLock = {
   extensions?: Record<string, unknown>;
   catalogOptions?: { audience: 'public' | 'local'; exports: string[]; [key: string]: unknown };
 };
+export type KeyEncoding = 'raw' | 'at' | 'hex' | 'colon';
+export type KeyCardinality = 'one-to-one' | 'one-to-many' | 'partial' | 'many-to-many';
+export type GraphDirection = 'out' | 'in' | 'both';
+export type SearchGraphCapability =
+  | 'sparse'
+  | 'hybrid'
+  | 'facets'
+  | 'dates'
+  | 'cursors'
+  | 'exact_resolve'
+  | 'graph_neighbors'
+  | 'graph_paths';
+
+export type RowSearchTableOffer = {
+  dataset: string;
+  title?: string;
+  text?: string[];
+  date?: string;
+  link?: string;
+  facets?: string[];
+  metadataFields?: string[];
+  suggestFilters?: Record<string, string[]>;
+};
+
+export type ExactKeyLookupIndexOffer = {
+  name: string;
+  fields: string[];
+  keyEncoding: KeyEncoding;
+  cardinality: KeyCardinality;
+};
+
+export type ExactKeyTableOffer = {
+  dataset: string;
+  datasetId?: string;
+  versionId?: string;
+  hashShardCount?: number;
+  shardHashAlgorithm?: string;
+  lookupIndexes: ExactKeyLookupIndexOffer[];
+  statusField?: string;
+  successorField?: string;
+  payloadFields?: string[];
+};
+
+export type GraphNodeTableOffer = {
+  nodeIndex: number;
+  external: boolean;
+  dataset: string;
+  datasetId?: string;
+  versionId?: string;
+  catalog?: string;
+  key: string[];
+};
+
+export type GraphEdgeTypeOffer = {
+  edgeTypeId: number;
+  id: string;
+  origin: 'catalog' | 'federation' | 'derived';
+  sourceNode: number;
+  targetNode: number;
+  sourceWhen: RelationshipWhenDiscriminator | null;
+  targetWhen: RelationshipWhenDiscriminator | null;
+  crossCatalogStub: boolean;
+};
+
+export type GraphIndexOffer = {
+  catalog: string;
+  url: string;
+  schemaVersion: 'ddk-graph-index-v1';
+  nodeTables: GraphNodeTableOffer[];
+  edgeTypes: GraphEdgeTypeOffer[];
+};
+
+export type BrowserGraphOffer = {
+  catalog: string;
+  url: string;
+  format: string;
+  maxBytes: number;
+  sha256?: string;
+};
+
 /** A publisher's public website. */
 export type Website = {
   url: string;
@@ -440,12 +501,17 @@ export type CatalogSummary = {
   audience: 'public' | 'local';
   admission?: 'not_loaded' | 'admitted';
   searchCollection?: string;
+  exactKeyUrl?: string;
+  graphIndexUrl?: string;
+  browserGraph?: BrowserGraphOffer;
   capabilities?: {
     read?: boolean;
     structuredRead?: boolean;
     query?: boolean;
     search?: boolean;
     rowAction?: boolean;
+    exactResolve?: boolean;
+    graph?: boolean;
   };
 };
 export type CatalogListResult = {
@@ -467,7 +533,7 @@ export type SearchSourceMapTarget = {
   allowSnippetFields?: string[];
   allowPageOffsetColumns?: string[];
   keyFields?: string[];
-  keyEncoding?: "colon" | "at" | "hex" | "raw";
+  keyEncoding?: 'colon' | 'at' | 'hex' | 'raw';
   directTextFields?: string[];
   snippetSourceFields?: Record<string, string[]>;
   derivedFieldSources?: Record<string, string[]>;
@@ -475,7 +541,10 @@ export type SearchSourceMapTarget = {
 /** The public list of catalogs a site was given, for others to read too. */
 export type PublishedList = { title: string; url: string };
 export type FederationPin = CatalogImport & { registration: string };
-export type FederationEndpoint = CatalogRelationship['source'] & { pin: FederationPin; select?: string[] };
+export type FederationEndpoint = CatalogRelationship['source'] & {
+  pin: FederationPin;
+  select?: string[];
+};
 export type FederationLink = {
   id: string;
   source: FederationEndpoint;
@@ -502,6 +571,8 @@ export type CatalogSnapshot = CatalogSummary & {
     evidence?: boolean;
     search?: boolean;
     rowAction?: boolean;
+    exactResolve?: boolean;
+    graph?: boolean;
     rowActionKinds?: readonly string[];
     readDatasetIds?: readonly string[];
     queryRecipeIds?: readonly string[];
@@ -511,6 +582,14 @@ export type CatalogSnapshot = CatalogSummary & {
   definitions: Record<string, CatalogField>;
   searchCollection?: string;
   searchSourceMap?: Record<string, string | SearchSourceMapTarget>;
+  /** The address of the catalog's own row search. */
+  rowSearchUrl?: string;
+  /** The address of the catalog's exact-key lookup index. */
+  exactKeyUrl?: string;
+  /** The address of the catalog's graph traversal index. */
+  graphIndexUrl?: string;
+  /** Optional HTTPS-only downloadable browser graph descriptor. */
+  browserGraph?: BrowserGraphOffer;
   sourceGaps?: SourceGapRecord[];
   availabilitySummaries?: Record<string, AvailabilitySummary>;
 };
@@ -531,7 +610,11 @@ export type ReadRequest = ExactBinding & {
   refuseLarge?: boolean;
   columns?: string[];
   /** `contains` finds text anywhere in a text column, whatever its capital letters. It has to read the whole column. */
-  filters?: { column: string; op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains'; value: unknown }[];
+  filters?: {
+    column: string;
+    op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains';
+    value: unknown;
+  }[];
   /** `as` puts text in the order of the dates, numbers or words it holds, however they are written. */
   sort?: { column: string; direction: 'asc' | 'desc'; as?: SortAs }[];
   filter?: { path: FieldPath; equals: ExactValue };
@@ -611,7 +694,6 @@ export type EvidenceResult = {
 
 export * from './source-gaps';
 export * from './row-actions';
-
 
 /** A navigable view of a declared equality relationship, never persisted. */
 export type RecordLink = {

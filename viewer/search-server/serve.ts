@@ -1,0 +1,688 @@
+/** Answers searches, exact-key lookups, and graph traversals from index files in R2. A pluggable engine reads the files, and `rows.ts` picks sparse rows. */
+import {
+  limits,
+  lookup,
+  pick,
+  type AnyRowManifest,
+  type RowProblemKind,
+  type RowQuestion,
+  type RowTable,
+  type SearchGraphManifestV2,
+} from './rows';
+
+export type Bucket = { get(key: string): Promise<{ json(): Promise<unknown> } | null> };
+export type Env = {
+  ROW_SEARCH_BUCKET: Bucket;
+  /** Optional manifest revalidation TTL in milliseconds, strictly capped at 30_000 ms. */
+  MANIFEST_TTL_MS?: string;
+  /** Optional Workers AI binding for hybrid query embedding inside the injected adapter. */
+  AI?: unknown;
+};
+/** Finds the rows of one index that have any of the words, best first. `folder` is where its files are in the bucket. */
+export type Engine = (
+  bucket: Bucket,
+  folder: string,
+  words: string,
+  limit: number,
+  context: unknown,
+) => Promise<string[]>;
+
+export interface SearchGraphWorkerContext {
+  env: Env;
+  executionCtx: unknown;
+  manifest: AnyRowManifest;
+  catalogName: string;
+}
+
+export interface SearchGraphWorkerEngine {
+  capabilities?: readonly string[];
+  search?: Engine;
+  searchV2?: (
+    bucket: Bucket,
+    manifest: SearchGraphManifestV2,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+  facets?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+  resolve?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+  graphNeighbors?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+  graphPaths?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+}
+
+/** How long a copy of `current.json` is used before a new index is looked for (capped at 30s). */
+const freshFor = limits.manifestTtlMs;
+const maxCachedCatalogs = 64;
+const sha256HexRe = /^[a-f0-9]{64}$/;
+const keyEncodings = new Set(['raw', 'at', 'hex', 'colon']);
+const graphDirections = new Set(['out', 'in', 'both']);
+const problemStatus: Record<RowProblemKind, number> = {
+  question: 400,
+  missing: 404,
+  unsupported: 501,
+  broken: 503,
+  interrupted: 504,
+};
+
+const say = (value: unknown, status = 200) =>
+  Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
+const problem = (name: RowProblemKind, status = problemStatus[name]) =>
+  say({ problem: name }, status);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
+const isStringList = (value: unknown, max: number): value is string[] =>
+  Array.isArray(value) &&
+  value.length <= max &&
+  value.every((item) => typeof item === 'string' && item.length > 0);
+
+const isStringFilters = (value: unknown): value is Record<string, string[]> =>
+  isRecord(value) &&
+  Object.entries(value).every(
+    ([key, items]) =>
+      key.length > 0 && Array.isArray(items) && items.every((item) => typeof item === 'string'),
+  );
+
+const isDateRange = (value: unknown): boolean =>
+  isRecord(value) &&
+  (value.from === undefined || value.from === null || typeof value.from === 'string') &&
+  (value.to === undefined || value.to === null || typeof value.to === 'string') &&
+  (value.field === undefined || (typeof value.field === 'string' && value.field.length > 0));
+
+const isKeyPart = (value: unknown): value is string | number =>
+  (typeof value === 'string' && value.length > 0) ||
+  (typeof value === 'number' && Number.isSafeInteger(value));
+
+const isNodeRef = (value: unknown): value is { dataset: string; key: (string | number)[] } =>
+  isRecord(value) &&
+  typeof value.dataset === 'string' &&
+  value.dataset.length > 0 &&
+  Array.isArray(value.key) &&
+  value.key.length > 0 &&
+  value.key.length <= 16 &&
+  value.key.every(isKeyPart);
+
+function manifestTtlMs(env: Env): number {
+  if (typeof env.MANIFEST_TTL_MS !== 'string' || !env.MANIFEST_TTL_MS.trim()) return freshFor;
+  const raw = Number(env.MANIFEST_TTL_MS);
+  if (!Number.isFinite(raw) || raw < 0) return freshFor;
+  return Math.min(freshFor, Math.floor(raw));
+}
+
+function normalizeEngine(input: Engine | SearchGraphWorkerEngine): SearchGraphWorkerEngine {
+  return typeof input === 'function' ? { capabilities: ['sparse'], search: input } : input;
+}
+
+function searchTablesOf(manifest: AnyRowManifest): RowTable[] {
+  return manifest.schema_version === 'ddk-search-graph-v2'
+    ? (manifest.planes.search ?? [])
+    : manifest.tables;
+}
+
+async function readBoundedText(request: Request, maxBytes: number): Promise<string | undefined> {
+  if (!request.body) return '';
+  const contentLength = request.headers.get('content-length');
+  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
+    await request.body.cancel().catch(() => {});
+    return undefined;
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const joined = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8', { fatal: true }).decode(joined);
+}
+
+function questionOf(value: unknown): RowQuestion | undefined {
+  if (!isRecord(value)) return undefined;
+  const query = value.query;
+  const matching = value.matching === undefined ? 'all' : value.matching;
+  const dataset = value.dataset;
+  const limit = value.limit === undefined ? 20 : value.limit;
+  const page = value.page === undefined ? 1 : value.page;
+  const good =
+    typeof query === 'string' &&
+    query.length <= limits.query &&
+    lookup(query) !== '' &&
+    (matching === 'all' || matching === 'any') &&
+    (dataset === undefined || (typeof dataset === 'string' && dataset.length > 0)) &&
+    typeof limit === 'number' &&
+    Number.isInteger(limit) &&
+    limit >= 1 &&
+    limit <= limits.pageRows &&
+    typeof page === 'number' &&
+    Number.isInteger(page) &&
+    page >= 1;
+  return good
+    ? {
+        query,
+        matching,
+        limit,
+        page,
+        ...(typeof dataset === 'string' ? { dataset } : {}),
+      }
+    : undefined;
+}
+
+function isValidSearchV2Request(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const base = questionOf({
+    query: value.query,
+    matching: value.matching,
+    dataset: value.dataset,
+    limit: value.limit,
+    page: value.page,
+  });
+  if (!base) return false;
+  if (value.mode !== undefined && value.mode !== 'sparse' && value.mode !== 'hybrid') return false;
+  if (value.filters !== undefined && !isStringFilters(value.filters)) return false;
+  if (value.dateRange !== undefined && value.dateRange !== null && !isDateRange(value.dateRange))
+    return false;
+  if (value.cursor !== undefined && value.cursor !== null && typeof value.cursor !== 'string')
+    return false;
+  return true;
+}
+
+function isValidFacetsRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  if (typeof value.dataset !== 'string' || !value.dataset) return false;
+  if (
+    value.query !== undefined &&
+    (typeof value.query !== 'string' || value.query.length > limits.query)
+  )
+    return false;
+  if (value.filters !== undefined && !isStringFilters(value.filters)) return false;
+  if (value.facets !== undefined && !isStringList(value.facets, 64)) return false;
+  if (
+    value.limit !== undefined &&
+    (typeof value.limit !== 'number' ||
+      !Number.isInteger(value.limit) ||
+      value.limit < 1 ||
+      value.limit > limits.pageRows)
+  )
+    return false;
+  return true;
+}
+
+function isValidResolveRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  if (typeof value.dataset !== 'string' || !value.dataset) return false;
+  const hasIndex = typeof value.indexName === 'string' && value.indexName.length > 0;
+  const hasFields =
+    Array.isArray(value.fields) && value.fields.length > 0 && isStringList(value.fields, 16);
+  if (!hasIndex && !hasFields) return false;
+  if (value.indexName !== undefined && !hasIndex) return false;
+  if (value.fields !== undefined && !hasFields) return false;
+  const keyOk =
+    isKeyPart(value.key) ||
+    (Array.isArray(value.key) &&
+      value.key.length > 0 &&
+      value.key.length <= 16 &&
+      value.key.every(isKeyPart));
+  if (!keyOk) return false;
+  if (
+    value.keyEncoding !== undefined &&
+    (typeof value.keyEncoding !== 'string' || !keyEncodings.has(value.keyEncoding))
+  )
+    return false;
+  if (
+    value.limit !== undefined &&
+    (typeof value.limit !== 'number' ||
+      !Number.isInteger(value.limit) ||
+      value.limit < 1 ||
+      value.limit > limits.maxResolveMatches)
+  )
+    return false;
+  return true;
+}
+
+function isValidNeighborsRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || !isNodeRef(value.node)) return false;
+  if (
+    value.direction !== undefined &&
+    (typeof value.direction !== 'string' || !graphDirections.has(value.direction))
+  )
+    return false;
+  if (value.edgeIds !== undefined && !isStringList(value.edgeIds, 64)) return false;
+  if (value.currentOnly !== undefined && typeof value.currentOnly !== 'boolean') return false;
+  if (
+    value.asOfYear !== undefined &&
+    value.asOfYear !== null &&
+    (typeof value.asOfYear !== 'number' ||
+      !Number.isInteger(value.asOfYear) ||
+      value.asOfYear < 0 ||
+      value.asOfYear > 9999)
+  )
+    return false;
+  if (
+    value.limit !== undefined &&
+    (typeof value.limit !== 'number' ||
+      !Number.isInteger(value.limit) ||
+      value.limit < 1 ||
+      value.limit > limits.maxNeighbors)
+  )
+    return false;
+  if (value.cursor !== undefined && value.cursor !== null && typeof value.cursor !== 'string')
+    return false;
+  return true;
+}
+
+function isValidPathsRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || !isNodeRef(value.start)) return false;
+  if (
+    value.targetDataset !== undefined &&
+    (typeof value.targetDataset !== 'string' || !value.targetDataset)
+  )
+    return false;
+  if (
+    value.direction !== undefined &&
+    (typeof value.direction !== 'string' || !graphDirections.has(value.direction))
+  )
+    return false;
+  if (value.edgeIds !== undefined && !isStringList(value.edgeIds, 64)) return false;
+  if (
+    value.maxHops !== undefined &&
+    (typeof value.maxHops !== 'number' ||
+      !Number.isInteger(value.maxHops) ||
+      value.maxHops < 1 ||
+      value.maxHops > limits.maxHops)
+  )
+    return false;
+  if (value.currentOnly !== undefined && typeof value.currentOnly !== 'boolean') return false;
+  if (
+    value.asOfYear !== undefined &&
+    value.asOfYear !== null &&
+    (typeof value.asOfYear !== 'number' ||
+      !Number.isInteger(value.asOfYear) ||
+      value.asOfYear < 0 ||
+      value.asOfYear > 9999)
+  )
+    return false;
+  if (
+    value.limit !== undefined &&
+    (typeof value.limit !== 'number' ||
+      !Number.isInteger(value.limit) ||
+      value.limit < 1 ||
+      value.limit > limits.maxNeighbors)
+  )
+    return false;
+  return true;
+}
+
+type MatchedRoute = {
+  catalog: string;
+  route:
+    | 'capabilities'
+    | 'search_v1'
+    | 'search_v2'
+    | 'facets'
+    | 'resolve'
+    | 'graph_neighbors'
+    | 'graph_paths';
+};
+
+function matchRoute(pathname: string): MatchedRoute | undefined {
+  const match =
+    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|facets|resolve|graph\/neighbors|graph\/paths))?$/.exec(
+      pathname,
+    );
+  if (!match) return undefined;
+  const catalog = match[1]!;
+  const tail = match[2];
+  if (!tail) return { catalog, route: 'search_v1' };
+  if (tail === 'capabilities') return { catalog, route: 'capabilities' };
+  if (tail === 'search') return { catalog, route: 'search_v2' };
+  if (tail === 'facets') return { catalog, route: 'facets' };
+  if (tail === 'resolve') return { catalog, route: 'resolve' };
+  if (tail === 'graph/neighbors') return { catalog, route: 'graph_neighbors' };
+  if (tail === 'graph/paths') return { catalog, route: 'graph_paths' };
+  return undefined;
+}
+
+function capabilitiesPayload(manifest: AnyRowManifest, engine: SearchGraphWorkerEngine) {
+  if (manifest.schema_version === 'ddk-row-search-v1') {
+    return {
+      schema_version: 'ddk-row-search-v1',
+      catalog: manifest.catalog,
+      capabilities: engine.search ? ['sparse'] : [],
+      planes: {
+        searchTables: manifest.tables.map((table) => table.dataset),
+      },
+    };
+  }
+  const hasExplicitCaps = engine.capabilities !== undefined;
+  const engineCaps = new Set<string>(engine.capabilities ?? []);
+  const supported = new Set<string>();
+  if ((engine.search || engine.searchV2) && (manifest.planes.search?.length ?? 0) > 0) {
+    supported.add('sparse');
+  }
+  if (engine.searchV2 && (manifest.planes.search?.length ?? 0) > 0) {
+    if (engineCaps.has('hybrid')) supported.add('hybrid');
+    if (engineCaps.has('dates')) supported.add('dates');
+    if (engineCaps.has('cursors')) supported.add('cursors');
+  }
+  if (engine.facets && (manifest.planes.search?.length ?? 0) > 0) supported.add('facets');
+  if (engine.resolve && (manifest.planes.exactKeys?.length ?? 0) > 0) {
+    supported.add('exact_resolve');
+  }
+  if (engine.graphNeighbors && manifest.planes.graph) supported.add('graph_neighbors');
+  if (engine.graphPaths && manifest.planes.graph) supported.add('graph_paths');
+
+  const capabilities =
+    hasExplicitCaps && engineCaps.size === 0
+      ? []
+      : manifest.capabilities.filter((cap) => {
+          if (!supported.has(cap)) return false;
+          return hasExplicitCaps ? engineCaps.has(cap) : true;
+        });
+
+  const vectorSpaces: Record<string, { vectorSpaceId: string; dim: number; metric: string }> = {};
+  for (const table of manifest.planes.search ?? []) {
+    if (table.vectorSpace) {
+      vectorSpaces[table.dataset] = {
+        vectorSpaceId: table.vectorSpace.vectorSpaceId,
+        dim: table.vectorSpace.dim,
+        metric: table.vectorSpace.metric,
+      };
+    }
+  }
+  const graphEdgeTypes = (manifest.planes.graph?.edgeTypes ?? [])
+    .map((edge) => edge.id)
+    .filter((id): id is string => typeof id === 'string');
+  return {
+    schema_version: 'ddk-search-graph-v2',
+    catalog: manifest.catalog,
+    ...(manifest.catalogSha256 ? { catalogSha256: manifest.catalogSha256 } : {}),
+    capabilities,
+    ...(Object.keys(vectorSpaces).length > 0 ? { vectorSpaces } : {}),
+    planes: {
+      searchTables: (manifest.planes.search ?? []).map((table) => table.dataset),
+      exactKeyTables: (manifest.planes.exactKeys ?? []).map((table) => table.dataset),
+      graphEdgeTypes,
+    },
+  };
+}
+
+function problemFromError(error: unknown): RowProblemKind | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const kind = (error as { problem?: unknown }).problem;
+  return kind === 'question' ||
+    kind === 'missing' ||
+    kind === 'unsupported' ||
+    kind === 'broken' ||
+    kind === 'interrupted'
+    ? kind
+    : undefined;
+}
+
+export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
+  const engine = normalizeEngine(input);
+  const known = new Map<string, { manifest: AnyRowManifest; read: number }>();
+
+  async function manifestOf(
+    bucket: Bucket,
+    name: string,
+    ttlMs: number,
+    forceRefresh = false,
+  ): Promise<{ manifest: AnyRowManifest; fromCache: boolean } | undefined> {
+    const kept = known.get(name);
+    if (!forceRefresh && kept && Date.now() - kept.read < ttlMs) {
+      return { manifest: kept.manifest, fromCache: true };
+    }
+    const stored = await bucket.get(`${name}/current.json`);
+    if (!stored) return undefined;
+    const manifest = (await stored.json()) as AnyRowManifest;
+    if (
+      manifest.schema_version !== 'ddk-row-search-v1' &&
+      manifest.schema_version !== 'ddk-search-graph-v2'
+    )
+      throw new Error('Unknown index version.');
+    known.delete(name);
+    if (known.size >= maxCachedCatalogs) {
+      const oldest = known.keys().next().value;
+      if (oldest !== undefined) known.delete(oldest);
+    }
+    known.set(name, { manifest, read: Date.now() });
+    return { manifest, fromCache: false };
+  }
+
+  async function candidates(bucket: Bucket, folder: string, query: string, context: unknown) {
+    if (!engine.search) throw { problem: 'unsupported' satisfies RowProblemKind };
+    const texts = await engine.search(bucket, folder, lookup(query), limits.candidates, context);
+    /* A row whose text did not arrive can't be judged, and leaving it out would hide a match. */
+    if (!texts.every((text) => typeof text === 'string'))
+      throw new Error('A row arrived without its text.');
+    return texts;
+  }
+
+  async function runSparse(
+    bucket: Bucket,
+    catalogName: string,
+    manifest: AnyRowManifest,
+    question: RowQuestion,
+    executionCtx: unknown,
+  ) {
+    const tables = searchTablesOf(manifest).filter(
+      (table) => !question.dataset || table.dataset === question.dataset,
+    );
+    if (!tables.length) return undefined;
+    const found = await Promise.all(
+      tables.map(async (table) => ({
+        table,
+        texts: await candidates(
+          bucket,
+          `${catalogName}/${table.index}`,
+          question.query,
+          executionCtx,
+        ),
+      })),
+    );
+    return pick(manifest.catalog, question, found);
+  }
+
+  return {
+    async fetch(request: Request, env: Env, context: unknown): Promise<Response> {
+      const matched = matchRoute(new URL(request.url).pathname);
+      if (!matched) return problem('missing', 404);
+      const { catalog: name, route } = matched;
+
+      const expectedMethod = route === 'capabilities' ? 'GET' : 'POST';
+      if (request.method !== expectedMethod) return problem('question', 405);
+
+      const shaPin = request.headers.get('x-ddk-catalog-sha256')?.trim();
+      if (shaPin !== undefined && shaPin !== '' && !sha256HexRe.test(shaPin)) {
+        return problem('question', 400);
+      }
+
+      let parsedBody: unknown;
+      if (expectedMethod === 'POST') {
+        let body: string | undefined;
+        try {
+          body = await readBoundedText(request, limits.questionBytes);
+        } catch {
+          return problem('question', 400);
+        }
+        if (body === undefined) return problem('question', 413);
+        try {
+          parsedBody = JSON.parse(body);
+        } catch {
+          return problem('question', 400);
+        }
+      }
+
+      // Validate request shape before reading R2 current.json.
+      if (route === 'search_v1' && !questionOf(parsedBody)) return problem('question', 400);
+      if (route === 'search_v2' && !isValidSearchV2Request(parsedBody))
+        return problem('question', 400);
+      if (route === 'facets' && !isValidFacetsRequest(parsedBody)) return problem('question', 400);
+      if (route === 'resolve' && !isValidResolveRequest(parsedBody))
+        return problem('question', 400);
+      if (route === 'graph_neighbors' && !isValidNeighborsRequest(parsedBody))
+        return problem('question', 400);
+      if (route === 'graph_paths' && !isValidPathsRequest(parsedBody))
+        return problem('question', 400);
+
+      try {
+        const ttlMs = manifestTtlMs(env);
+        let loaded = await manifestOf(env.ROW_SEARCH_BUCKET, name, ttlMs);
+        if (!loaded) return problem('missing', 404);
+
+        if (shaPin) {
+          let actualSha =
+            loaded.manifest.schema_version === 'ddk-search-graph-v2'
+              ? loaded.manifest.catalogSha256
+              : undefined;
+          if ((!actualSha || actualSha !== shaPin) && loaded.fromCache) {
+            loaded = await manifestOf(env.ROW_SEARCH_BUCKET, name, ttlMs, true);
+            if (!loaded) return problem('missing', 404);
+            actualSha =
+              loaded.manifest.schema_version === 'ddk-search-graph-v2'
+                ? loaded.manifest.catalogSha256
+                : undefined;
+          }
+          if (!actualSha || actualSha !== shaPin) return problem('missing', 409);
+        }
+
+        const manifest = loaded.manifest;
+        const workerCtx: SearchGraphWorkerContext = {
+          env,
+          executionCtx: context,
+          manifest,
+          catalogName: name,
+        };
+
+        if (route === 'capabilities') {
+          return say(capabilitiesPayload(manifest, engine));
+        }
+
+        if (route === 'search_v1') {
+          const question = questionOf(parsedBody)!;
+          if (!engine.search) return problem('unsupported', 501);
+          const answer = await runSparse(env.ROW_SEARCH_BUCKET, name, manifest, question, context);
+          return answer ? say(answer) : problem('missing', 404);
+        }
+
+        if (route === 'search_v2') {
+          const body = parsedBody as Record<string, unknown>;
+          if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
+            return say(
+              await engine.searchV2(
+                env.ROW_SEARCH_BUCKET,
+                manifest,
+                { ...body, matching: body.matching ?? 'all' },
+                workerCtx,
+              ),
+            );
+          }
+          const sparseOnly =
+            (body.mode === undefined || body.mode === 'sparse') &&
+            (body.filters === undefined || Object.keys(body.filters as object).length === 0) &&
+            (body.dateRange === undefined || body.dateRange === null) &&
+            (body.cursor === undefined || body.cursor === null);
+          if (!sparseOnly || !engine.search) return problem('unsupported', 501);
+          const question = questionOf({
+            query: body.query,
+            matching: body.matching,
+            dataset: body.dataset,
+            limit: body.limit,
+            page: body.page,
+          })!;
+          const answer = await runSparse(env.ROW_SEARCH_BUCKET, name, manifest, question, context);
+          if (!answer) return problem('missing', 404);
+          return say({
+            schema_version: 'ddk-search-graph-v2',
+            ...answer,
+            nextCursor: null,
+            degraded: false,
+          });
+        }
+
+        if (route === 'facets') {
+          const body = parsedBody as Record<string, unknown>;
+          if (!engine.facets) return problem('unsupported', 501);
+          const exists = searchTablesOf(manifest).some((table) => table.dataset === body.dataset);
+          if (!exists) return problem('missing', 404);
+          return say(await engine.facets(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx));
+        }
+
+        if (route === 'resolve') {
+          const body = parsedBody as Record<string, unknown>;
+          if (!engine.resolve) return problem('unsupported', 501);
+          if (manifest.schema_version !== 'ddk-search-graph-v2') return problem('missing', 404);
+          const exists = (manifest.planes.exactKeys ?? []).some(
+            (table) => table.dataset === body.dataset,
+          );
+          if (!exists) return problem('missing', 404);
+          return say(await engine.resolve(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx));
+        }
+
+        if (route === 'graph_neighbors') {
+          const body = parsedBody as Record<string, unknown>;
+          if (!engine.graphNeighbors) return problem('unsupported', 501);
+          if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
+            return problem('missing', 404);
+          }
+          return say(await engine.graphNeighbors(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx));
+        }
+
+        if (route === 'graph_paths') {
+          const body = parsedBody as Record<string, unknown>;
+          if (!engine.graphPaths) return problem('unsupported', 501);
+          if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
+            return problem('missing', 404);
+          }
+          return say(await engine.graphPaths(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx));
+        }
+
+        return problem('missing', 404);
+      } catch (error) {
+        const mapped = problemFromError(error);
+        if (mapped) return problem(mapped);
+        console.error('search graph worker failed', error instanceof Error ? error.message : error);
+        return problem('broken', 503);
+      }
+    },
+  };
+}
+
+/** Backward-compatible entry point accepting either a legacy search function or a v2 engine object. */
+export const rowSearchWorker = searchGraphWorker;

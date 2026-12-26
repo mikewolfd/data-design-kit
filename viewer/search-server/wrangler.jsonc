@@ -1,0 +1,12 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ddk-row-search",
+  "main": "worker.ts",
+  "compatibility_date": "2026-03-01",
+  // Anyone who reads the published list can ask this Worker, as other sites on the list do. To answer
+  // only your own site, set both to false and give that site a ROW_SEARCH service binding.
+  "workers_dev": true,
+  "preview_urls": false,
+  // Leave the bucket private. The Worker is the only reader.
+  "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
+}

@@ -8,12 +8,7 @@ import {
   isObject,
 } from '../domain/exact';
 import { sortAs, type SortAs } from '../domain/order';
-import type {
-  CatalogSnapshot,
-  ExactBinding,
-  ExactObject,
-  ReadResult,
-} from '../domain/types';
+import type { CatalogSnapshot, ExactBinding, ExactObject, ReadResult } from '../domain/types';
 import {
   buildCrossStackOntology,
   filterCrossStackOntology,
@@ -59,6 +54,15 @@ export const LIMITS = Object.freeze({
   meaningQuery: 300,
   meaningTables: 2000,
   meaningMs: 30_000,
+  /** How long a catalog's own row search may take. */
+  rowSearchMs: 15_000,
+  /** Bounded timeout and traversal limits for exact-key lookups and graph queries. */
+  exactResolveMs: 10_000,
+  graphQueryMs: 15_000,
+  graphMaxHops: 2,
+  graphMaxNeighbors: 100,
+  exactResolveMaxMatches: 50,
+  manifestRevalidationTtlMs: 30_000,
 });
 
 export class ViewerError extends Error {
@@ -76,9 +80,11 @@ export function fail(code: string, message: string, status = 400): never {
   throw new ViewerError(code, message, status);
 }
 
-export function isHttpErrorLike(
-  error: unknown,
-): error is Error & { readonly code: string; readonly status: number; readonly data?: Record<string, unknown> } {
+export function isHttpErrorLike(error: unknown): error is Error & {
+  readonly code: string;
+  readonly status: number;
+  readonly data?: Record<string, unknown>;
+} {
   if (error instanceof ViewerError) return true;
   if (!(error instanceof Error)) return false;
   const candidate = error as unknown as Record<string, unknown>;
@@ -216,7 +222,16 @@ export function checkedReadBinding(
   return { release };
 }
 
-const VALID_FILTER_OPS = new Set<StructuredFilterOp>(['eq', 'ne', 'lt', 'lte', 'gt', 'gte', 'in', 'contains']);
+const VALID_FILTER_OPS = new Set<StructuredFilterOp>([
+  'eq',
+  'ne',
+  'lt',
+  'lte',
+  'gt',
+  'gte',
+  'in',
+  'contains',
+]);
 
 export function checkedColumns(value: unknown): string[] | undefined {
   if (value === undefined) return undefined;
@@ -255,7 +270,10 @@ export function checkedFilters(value: unknown): StructuredFilterSpec[] | undefin
       (!Array.isArray(item.value) || item.value.length === 0 || item.value.length > 256)
     )
       fail('invalid_filter', 'Filter operator "in" requires a bounded non-empty array of values.');
-    if (item.op === 'contains' && (typeof item.value !== 'string' || !item.value.trim() || item.value.length > 2000))
+    if (
+      item.op === 'contains' &&
+      (typeof item.value !== 'string' || !item.value.trim() || item.value.length > 2000)
+    )
       fail('invalid_filter', 'Filter operator "contains" requires some text to look for.');
     return { column: item.column, op: item.op as StructuredFilterOp, value: item.value };
   });
@@ -325,7 +343,9 @@ export async function readBoundedBody(
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
-  const cancel = () => { void reader.cancel().catch(() => {}); };
+  const cancel = () => {
+    void reader.cancel().catch(() => {});
+  };
   signal?.addEventListener('abort', cancel, { once: true });
   try {
     for (;;) {
@@ -391,7 +411,10 @@ export function rowsBudget<T extends { rows: ExactObject[]; columns: string[] }>
       columns.map((name) => {
         const bytes = rows.reduce(
           (sum, row) =>
-            sum + Buffer.byteLength(JSON.stringify(exactObjectField(row, name)) ?? '') + name.length + 4,
+            sum +
+            Buffer.byteLength(JSON.stringify(exactObjectField(row, name)) ?? '') +
+            name.length +
+            4,
           0,
         );
         return [name, Math.ceil(bytes / rows.length)];
@@ -417,7 +440,11 @@ const ONTOLOGY_WORK_BYTES = 8 * LIMITS.resultBytes;
 // so its response shares the bound already applied to building it.
 export function ontologyResultBudget<T>(result: T): T {
   if (Buffer.byteLength(JSON.stringify(result) ?? '') > ONTOLOGY_WORK_BYTES)
-    fail('result_budget', 'The ontology exceeds its response byte budget. Filter by catalog or concept.', 413);
+    fail(
+      'result_budget',
+      'The ontology exceeds its response byte budget. Filter by catalog or concept.',
+      413,
+    );
   return result;
 }
 const ONTOLOGY_WORK_STEPS = 1_000_000;
@@ -457,8 +484,11 @@ export async function loadCrossStackOntologyData(
   const deadline = options.deadlineMs ?? ONTOLOGY_LOAD_DEADLINE_MS;
   const deadlineAt = Date.now() + deadline;
   const controller = new AbortController();
-  const signal = options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal;
-  const timeout = () => new ViewerError('ontology_deadline', 'Ontology load exceeded timeout deadline.', 504);
+  const signal = options.signal
+    ? AbortSignal.any([controller.signal, options.signal])
+    : controller.signal;
+  const timeout = () =>
+    new ViewerError('ontology_deadline', 'Ontology load exceeded timeout deadline.', 504);
   const timer = setTimeout(() => controller.abort(timeout()), deadline);
   function checkDeadline() {
     if (Date.now() >= deadlineAt && !controller.signal.aborted) controller.abort(timeout());
@@ -473,7 +503,8 @@ export async function loadCrossStackOntologyData(
   let steps = 0;
   function checkWork() {
     checkDeadline();
-    if (++steps > ONTOLOGY_WORK_STEPS) fail('result_budget', 'Ontology work exceeds its operation budget.', 413);
+    if (++steps > ONTOLOGY_WORK_STEPS)
+      fail('result_budget', 'Ontology work exceeds its operation budget.', 413);
   }
   async function beforeDeadline<T>(load: () => Promise<T>, phaseSignal = signal): Promise<T> {
     checkDeadline();
@@ -500,7 +531,9 @@ export async function loadCrossStackOntologyData(
       const indexOntology: CrossStackOntology = {
         catalogs: baseCatalogs,
         imports: index.imports,
-        ...(index.viewerLinks && index.viewerLinks.length > 0 ? { viewerLinks: index.viewerLinks } : {}),
+        ...(index.viewerLinks && index.viewerLinks.length > 0
+          ? { viewerLinks: index.viewerLinks }
+          : {}),
         concepts: index.concepts.map(({ shard: _shard, ...concept }) => ({
           ...concept,
           occurrences: [],
@@ -509,7 +542,9 @@ export async function loadCrossStackOntologyData(
         sliced: true,
       };
       if (filters.view === 'index') {
-        const result = ontologyResultBudget(filterCrossStackOntology(indexOntology, filters, checkWork));
+        const result = ontologyResultBudget(
+          filterCrossStackOntology(indexOntology, filters, checkWork),
+        );
         checkDeadline();
         return { allFailed: false, result, unavailable: [] };
       }
@@ -550,7 +585,8 @@ export async function loadCrossStackOntologyData(
       let plannedShardBytes = 0;
       for (const shardId of neededShardIds) {
         const ref = index.shards[shardId];
-        if (!ref) fail('invalid_federation', 'The ontology index references an unknown shard.', 409);
+        if (!ref)
+          fail('invalid_federation', 'The ontology index references an unknown shard.', 409);
         plannedShardBytes += ref.size;
         if (plannedShardBytes > ONTOLOGY_WORK_BYTES) {
           fail(
@@ -594,14 +630,20 @@ export async function loadCrossStackOntologyData(
           !stringArraysEqual(hydrated.concept.catalogIds, indexEntry.catalogIds) ||
           !stringArraysEqual(hydrated.concept.exactMatch, indexEntry.exactMatch)
         ) {
-          fail('invalid_federation', 'Ontology shard contents disagree with the verified index.', 409);
+          fail(
+            'invalid_federation',
+            'Ontology shard contents disagree with the verified index.',
+            409,
+          );
         }
         fullConcepts.push(hydrated.concept);
       }
       const assembled: CrossStackOntology = {
         catalogs: baseCatalogs,
         imports: index.imports,
-        ...(index.viewerLinks && index.viewerLinks.length > 0 ? { viewerLinks: index.viewerLinks } : {}),
+        ...(index.viewerLinks && index.viewerLinks.length > 0
+          ? { viewerLinks: index.viewerLinks }
+          : {}),
         concepts: fullConcepts,
         summary: {
           catalogCount: baseCatalogs.length,
@@ -652,7 +694,8 @@ export async function loadCrossStackOntologyData(
     };
     for (const entry of candidates) {
       try {
-        if (Date.now() >= loadDeadlineAt && !loadController.signal.aborted) loadController.abort(timeout());
+        if (Date.now() >= loadDeadlineAt && !loadController.signal.aborted)
+          loadController.abort(timeout());
         const snap = await beforeDeadline(() => store.snapshot(entry.id, loadSignal), loadSignal);
         snapshots.push(projectSnapshotForOntology(snap, chargeInput, checkWork));
       } catch (err) {
@@ -681,12 +724,16 @@ export async function loadCrossStackOntologyData(
       ontology = cached.ontology;
     } else {
       let aggregateBytes = 0;
-      ontology = buildCrossStackOntology(snapshots, (value) => {
-        checkWork();
-        aggregateBytes += encodedSize(value) + 1;
-        if (aggregateBytes > ONTOLOGY_WORK_BYTES)
-          fail('result_budget', 'Ontology aggregation exceeds its work byte budget.', 413);
-      }, checkWork);
+      ontology = buildCrossStackOntology(
+        snapshots,
+        (value) => {
+          checkWork();
+          aggregateBytes += encodedSize(value) + 1;
+          if (aggregateBytes > ONTOLOGY_WORK_BYTES)
+            fail('result_budget', 'Ontology aggregation exceeds its work byte budget.', 413);
+        },
+        checkWork,
+      );
       ontologyBuildCache.set(store, { key: digestKey, ontology });
     }
 

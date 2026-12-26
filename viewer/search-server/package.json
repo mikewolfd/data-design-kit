@@ -1,0 +1,10 @@
+{
+  "name": "ddk-row-search",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "upload": "node upload.mjs",
+    "dev": "wrangler dev --config wrangler.jsonc",
+    "deploy": "wrangler deploy --config wrangler.jsonc"
+  }
+}
