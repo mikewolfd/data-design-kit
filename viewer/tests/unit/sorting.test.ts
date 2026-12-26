@@ -543,7 +543,7 @@ pq.write_table(pa.Table.from_pylist(rows), sys.argv[1], row_group_size=100, writ
   );
   assert.equal(
     rowsSql('rows', [{ column: 'who', value: "O'Hare", part: true }]),
-    `SELECT * FROM "rows" WHERE contains(lower("who"), lower('O''Hare'))`,
+    `SELECT * FROM "rows" WHERE contains(strip_accents(lower("who")), strip_accents(lower('O''Hare')))`,
   );
 });
 

@@ -22,7 +22,7 @@ import { madeBy } from '../../../style-guide/src/data/made';
 import { stateValue } from '../../../style-guide/src/data/places';
 import { snapshotWhenFree } from '../../server/screens';
 import { lookouts, lookoutSql } from '../../lib/screens/subjects';
-import { lastNameIn } from '../../lib/screens/person';
+import { personIn } from '../../lib/screens/person';
 import { partly, search, triedAlone, type Match } from '../../../style-guide/src/data/search';
 import { stateColumnsOf } from '../../lib/screens/compact';
 import { markWords, rowPages } from '../../lib/screens/assistant';
@@ -389,7 +389,7 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
         ].filter(({ entry }) => !seen.has(entry.id) && seen.add(entry.id));
   /* What no table is about can still be the subject of a bill, a rule or a report. */
   const missing =
-    single.length > 0 && !lastNameIn(query)
+    single.length > 0 && !personIn(query)
       ? words.filter((word) => !matchedWords.includes(word)).join(' ')
       : query;
   const lookIn = (

@@ -30,6 +30,12 @@ export function textOrder(text: string, as: SortAs): string | number | bigint | 
   return text.trim().toLowerCase() || null;
 }
 
-/** Whether some text is anywhere in a value. Capital letters don't count, and spaces inside the text do. */
+/** "Luján" as "Lujan". Plain letters are left as they are, because a whole column may be read. */
+export const withoutAccents = (text: string): string =>
+  /[^\0-\x7f]/.test(text) ? text.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : text;
+
+/** Whether some text is anywhere in a value. Capital letters and accents don't count, and spaces inside the text do. */
 export const textContains = (value: string, wanted: unknown): boolean =>
-  value.toLowerCase().includes(String(wanted).toLowerCase());
+  withoutAccents(value)
+    .toLowerCase()
+    .includes(withoutAccents(String(wanted)).toLowerCase());

@@ -182,7 +182,7 @@ export function rowsSql(
   };
   const where = filters.map(({ column, value, part }) =>
     part
-      ? `contains(lower(${named(column)}), lower(${said(value)}))`
+      ? `contains(strip_accents(lower(${named(column)})), strip_accents(lower(${said(value)})))`
       : `${named(column)} = ${said(value)}`,
   );
   return `SELECT * FROM ${named(table)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order ? ` ORDER BY ${orderSql(order)}` : ''}`;

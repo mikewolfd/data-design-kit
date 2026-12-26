@@ -69,6 +69,6 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
     <Both client:visible things={things} names={plainFirst} joins={joins} links={links} start={start} />
   </section>}
   <section class="wrap section last">
-    {tied.size > 0 && total > tied.size && <p class="read" style="margin-top:16px">{total - tied.size} of the {total} datasets have no listed links. There may be links the publishers haven’t listed.</p>}
+    {linked > 0 && total > linked && <p class="read" style="margin-top:16px">{total - linked} of the {total} datasets have no listed links. There may be links the publishers haven’t listed.</p>}
   </section>
 </Screen>

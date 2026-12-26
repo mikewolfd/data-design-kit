@@ -2127,3 +2127,16 @@ test('the head of a page gives an assistant the JSON of its catalog, or of every
   const { catalog } = await (await request.get(watershed)).json();
   expect(catalog.datasets.length).toBeGreaterThan(0);
 });
+
+test('search engines get a list of every page, and connections add up', async ({ page }) => {
+  const robots = await (await page.request.get('/robots.txt')).text();
+  expect(robots).toMatch(/^Sitemap: http.*\/sitemap\.xml$/m);
+  const map = await page.request.get('/sitemap.xml');
+  expect(map.headers()['content-type']).toContain('xml');
+  const text = await map.text();
+  expect(text).toContain('/dataset?catalog=watershed&amp;dataset=observations</loc>');
+  await page.goto('/connections');
+  const said = (await page.locator('.lead').first().innerText()).match(/(\d+) of (\d+) datasets/)!;
+  const rest = await page.getByText('have no listed links').innerText();
+  expect(rest).toContain(`${Number(said[2]) - Number(said[1])} of the ${said[2]} datasets`);
+});

@@ -1,6 +1,7 @@
 /** Where to look for a subject that no table is about: in the titles of tables that take in every subject. */
+import { withoutAccents } from '../../domain/order';
 import { mentions } from './mentions';
-import { lastNameIn } from './person';
+import { personIn } from './person';
 import { search, topicOf } from '../../../style-guide/src/data/search';
 import type { Entry as Table } from '../../../style-guide/src/data/types';
 import { placeOf, screenHref } from './links';
@@ -27,8 +28,10 @@ const isPerson = /^one (person|member|judge|senator|representative|official|cand
 
 /** Tables with a person in each row, for a search by someone's name. */
 function people(query: string, entries: Entry[]): Lookout[] {
-  const text = lastNameIn(query);
-  if (!text) return [];
+  const person = personIn(query);
+  if (!person) return [];
+  const text = person.last;
+  if (person.unsure && search(entries, text).some((match) => !match.passing)) return [];
   return entries
     .flatMap((entry) => {
       const column = entry.columns.find((name) => lastName.test(name));
@@ -39,10 +42,14 @@ function people(query: string, entries: Entry[]): Lookout[] {
     .sort((a, b) => b.entry.joins - a.entry.joins);
 }
 
-/** The tables of every subject that are here and still have the column to look in. None when a table is about the subject. */
+/**
+ * Tables of people, for a search by someone's name, then the tables of every subject that are here and still have the
+ * column to look in. None of the second when a table is about the subject.
+ */
 export function lookouts(query: string, entries: Entry[], subjects: SubjectPick[]): Lookout[] {
+  const named = people(query, entries);
   const topic = topicOf(query);
-  if (!topic || search(entries, topic).some((match) => !match.passing)) return [];
+  if (!topic || search(entries, topic).some((match) => !match.passing)) return named;
   const here = new Map(entries.map((entry) => [entry.id, entry]));
   const inTitles = subjects.flatMap(({ id, column, holds }) => {
     const entry = here.get(id);
@@ -50,7 +57,7 @@ export function lookouts(query: string, entries: Entry[], subjects: SubjectPick[
       ? [{ entry, holds, column, text: singular(topic) }]
       : [];
   });
-  return [...people(query, entries), ...inTitles];
+  return [...named, ...inTitles];
 }
 
 export const lookoutHref = ({ entry, column, text, person }: Lookout): string =>
@@ -67,5 +74,9 @@ export const lookoutSays = ({ holds, text, person }: Lookout): string =>
   person ? `${holds} with the last name “${text}”` : `${holds} with “${text}” in the title`;
 
 /** The same question as SQL, for an assistant. */
-export const lookoutSql = ({ entry, column, text }: Lookout): string =>
-  `SELECT * FROM "${placeOf(entry.id).dataset}" WHERE ${mentions(`"${column}"`, text)}`;
+export const lookoutSql = ({ entry, column, text, person }: Lookout): string =>
+  `SELECT * FROM "${placeOf(entry.id).dataset}" WHERE ${
+    person
+      ? mentions(`strip_accents("${column}")`, withoutAccents(text))
+      : mentions(`"${column}"`, text)
+  }`;

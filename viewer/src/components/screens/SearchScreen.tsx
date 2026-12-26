@@ -18,7 +18,7 @@ import { columnWords, count, namedForComputers } from '../../lib/screens/names';
 import { eachRow } from '../../lib/screens/plainly';
 import { visit } from '../../lib/screens/place';
 import type { SubjectPick } from '../../lib/screens/picks';
-import { lookoutHref, lookouts, lookoutSays } from '../../lib/screens/subjects';
+import { lookoutHref, lookouts, lookoutSays, type Lookout } from '../../lib/screens/subjects';
 import { searchTitle } from '../../lib/screens/titles';
 import { closestSays } from '../../lib/screens/closest';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
@@ -179,6 +179,16 @@ const folded = (list: Match[], query: string) =>
     ({ entry }) => entry as Entry,
     ({ entry }) => Boolean(query) && named(entry, query),
   );
+
+const Lookouts = ({ items }: { items: Lookout[] }) => (
+  <ul>
+    {items.map((item) => (
+      <li key={item.entry.id}>
+        <a href={lookoutHref(item)}>{lookoutSays(item)}</a>
+      </li>
+    ))}
+  </ul>
+);
 
 /** Earlier copies of a table are listed apart, and never counted as datasets of their own. */
 const withoutCopies = (list: Match[]) => list.filter(({ entry }) => !(entry as Entry).kept);
@@ -355,6 +365,8 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   const nothing = Boolean(query) && !looking && !missing.length && !every.length;
   const close = useClosest(entries, query, nothing);
   const elsewhere = query && !looking ? lookouts(query, entries, subjects) : [];
+  const people = elsewhere.filter((item) => item.person);
+  const inTitles = elsewhere.filter((item) => !item.person);
   const titles = new Map(entries.map((entry) => [entry.id, entry.title]));
 
   return (
@@ -459,6 +471,12 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
         )}
       </div>
 
+      {people.length > 0 && (
+        <section className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
+          <h2 style={{ fontSize: 'var(--size-record)' }}>If you mean a person</h2>
+          <Lookouts items={people} />
+        </section>
+      )}
       {!looking && missing.length > 0 && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
           <p>
@@ -531,19 +549,11 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
           <List key={`state|${query}|${only}|${rowsOnly}`} matches={inState} query={query} />
         </section>
       )}
-      {elsewhere.length > 0 && (
+      {inTitles.length > 0 && (
         <section className="outcome" style={{ paddingTop: 12 }}>
-          <h2 style={{ fontSize: 'var(--size-record)' }}>
-            {elsewhere[0]!.person ? 'Look inside these tables' : 'These tables cover every subject'}
-          </h2>
-          {!elsewhere[0]!.person && <p>Look for “{topic}” in their titles:</p>}
-          <ul>
-            {elsewhere.map((item) => (
-              <li key={item.entry.id}>
-                <a href={lookoutHref(item)}>{lookoutSays(item)}</a>
-              </li>
-            ))}
-          </ul>
+          <h2 style={{ fontSize: 'var(--size-record)' }}>These tables cover every subject</h2>
+          <p>Look for “{topic}” in their titles:</p>
+          <Lookouts items={inTitles} />
         </section>
       )}
       {behind.length > 0 && (
