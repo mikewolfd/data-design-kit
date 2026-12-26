@@ -15,7 +15,14 @@ from .catalog_graph import child_iri
 from .catalog_query import defined_column_kind, disclosed_dataset_columns
 from .documents import CodedError, json_dumps
 from .federation_derive import derive_cross_catalog_joins
-from .federation_offers import resolve_feeds, resolve_row_search, resolve_views
+from .federation_offers import (
+    resolve_browser_graph,
+    resolve_exact_key_index,
+    resolve_feeds,
+    resolve_graph_index,
+    resolve_row_search,
+    resolve_views,
+)
 from .federation_ontology import build_ontology_slices
 from .federation_picks import resolve_picks
 from .federation_websites import check_websites, homepage
@@ -461,6 +468,9 @@ _POLICY_FIELDS = (
     "feeds",
     "websites",
     "rowSearch",
+    "exactKeyIndex",
+    "graphIndex",
+    "browserGraph",
 )
 
 _FEDERATION_ASSET_REL_RE = re.compile(
@@ -639,6 +649,9 @@ def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_de
         ("combinedViews", resolve_views),
         ("feeds", resolve_feeds),
         ("rowSearch", resolve_row_search),
+        ("exactKeyIndex", resolve_exact_key_index),
+        ("graphIndex", resolve_graph_index),
+        ("browserGraph", resolve_browser_graph),
     )
     for field, resolve in offers:
         if field in profile:
