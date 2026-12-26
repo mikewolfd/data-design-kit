@@ -857,7 +857,7 @@ export class CatalogAccess {
     if (decoded.scope !== scope || !Number.isSafeInteger(decoded.offset) || decoded.offset < 0)
       fail(
         'cursor_mismatch',
-        'The page cursor does not match this exact binding, filter and page size.',
+        'The page cursor does not match this request. Send the same columns, filters, sort and limit as for the first page. To count rows, use SQL instead.',
         409,
       );
     return decoded.offset;
