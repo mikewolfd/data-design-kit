@@ -1,3 +1,4 @@
+import { datasetRecordAccess } from '../../lib/content';
 import { isLinking, linkingUse } from '../../lib/linking';
 import { discoverRecordLinks } from '../../server/record-links';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
@@ -128,7 +129,7 @@ export const MCP_TOOLS = [
     name: 'catalog_browse',
     annotations: readsOnly,
     description:
-      'Find tables: pass query with one or two words and no catalogId to look in every catalog, then dataset with its catalogId for one table’s columns, warnings and links. With no arguments, list registered catalogs. With a catalogId, inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links. Follow federation.url when present for pinned catalogs, a downloadable record graph and DuckDB examples.',
+      'Find tables: pass query with one or two words and no catalogId to look in every catalog, then dataset with its catalogId for one table’s columns, warnings and links. rowsOpen false marks a table that is only described: its rows can’t be read here. With no arguments, list registered catalogs. With a catalogId, inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links. Follow federation.url when present for pinned catalogs, a downloadable record graph and DuckDB examples.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -143,7 +144,7 @@ export const MCP_TOOLS = [
   {
     name: 'catalog_read',
     annotations: readsOnly,
-    description: `Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row. ${markWords} whatCountsCount says what each count column counts: say it with the number.`,
+    description: `Read a few rows. To count, total, rank or join, use catalog_query, because reading page by page is slow and can stop early. Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row. ${markWords} whatCountsCount says what each count column counts: say it with the number.`,
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -170,7 +171,7 @@ export const MCP_TOOLS = [
     name: 'catalog_query',
     annotations: readsOnly,
     description:
-      'Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. A column that holds a list of groups is opened with unnest, and names with a hyphen need double quotes: SELECT vote_id, item."yea-total" FROM votes, unnest(party_totals) AS t(item). After SQL, pagesForPeople leads to where a person can see the answer and check the SQL, and whatCountsCount says what its numbers count: say it with the number.',
+      'Count, total, rank, filter and join with DuckDB SQL over whole tables. Execute a pinned prepared catalog recipe (by recipeId or short name, auto-resolving input bindings when omitted) or bounded read-only SELECT/WITH SQL query over bound dataset aliases or versions. A column that holds a list of groups is opened with unnest, and names with a hyphen need double quotes: SELECT vote_id, item."yea-total" FROM votes, unnest(party_totals) AS t(item). After SQL, pagesForPeople leads to where a person can see the answer and check the SQL, and whatCountsCount says what its numbers count: say it with the number.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -291,6 +292,15 @@ function clearFailedCanonicalProbe(store: object, id: string): void {
   failedCanonicalProbes.get(store)?.delete(id);
 }
 
+/** The catalog describes the table, but its rows can't be read here. */
+function onlyDescribed(
+  snapshot: CatalogSnapshot,
+  dataset: CatalogSnapshot['catalog']['datasets'][number],
+) {
+  if (!snapshot.capabilities) return false;
+  return !['available', 'unknown'].includes(datasetRecordAccess(snapshot, dataset).state);
+}
+
 /** The tables of a catalog, as the Find page looks through them. */
 function entriesOf(snapshot: CatalogSnapshot) {
   const states = stateColumnsOf(snapshot);
@@ -308,7 +318,7 @@ function entriesOf(snapshot: CatalogSnapshot) {
         columns,
         states: states(d.alias, columns),
         joins: 0,
-        rows: columns.length > 0,
+        rows: columns.length > 0 && !onlyDescribed(snapshot, d),
       };
     });
 }
@@ -386,14 +396,19 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
     catalogId: item.entry.id.slice(0, item.entry.id.indexOf('/')),
     sql: lookoutSql(item),
   }));
+  /* A table that is only described answers nothing, so it comes after the ones on the subject that open. */
+  const order = ({ entry, passing }: Match) =>
+    (passing ? 2 : 0) + ((entry as (typeof entries)[number]).rows ? 0 : 1);
+  found.sort((a, b) => order(a) - order(b));
   const shown = found.slice(0, mostFound).map(({ entry, passing, why }) => {
-    const { id, catalogId, title, row, limits } = entry as (typeof entries)[number];
+    const { id, catalogId, title, row, limits, rows } = entry as (typeof entries)[number];
     return {
       catalogId,
       dataset: id.slice(catalogId.length + 1),
       title,
       ...(row ? { oneRow: excerptText(row, 160) } : {}),
       ...(limits ? { limitations: limits } : {}),
+      ...(rows ? {} : { rowsOpen: false }),
       ...(passing ? { notAboutIt: why ?? 'The words are only met in passing' } : {}),
     };
   });
@@ -407,6 +422,9 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
     note: [
       matchedWords.length > 0
         ? `No table is about all of these words, so these are about ${matchedWords.join(' or ')}. Look for the rest in their rows.`
+        : '',
+      found.length > 0 && found.every(({ passing }) => passing)
+        ? 'No table is about this. These only mention it, so check that they fit, and say so if they don’t.'
         : '',
       found.length > 0
         ? 'Closest first. Tables on one subject can differ in what they cover, so compare oneRow and limitations before you choose. Then call catalog_browse with the catalogId and dataset.'
@@ -1327,6 +1345,37 @@ function withoutScopes<T extends object>(found: T): T {
   return { ...found, ...(request ? { request: asked } : {}), ...(engine ? { engine: by } : {}) };
 }
 
+/** Past this, an answer crowds out the rest of a chat. */
+const mostInAnswer = 60_000;
+
+/** Cuts the longest texts in the rows of an answer that is too long for a chat, and says how to read the rest. */
+export function withShortValues(answer: Record<string, unknown>): Record<string, unknown> {
+  if (JSON.stringify(answer ?? null).length <= mostInAnswer) return answer;
+  let short = answer;
+  let anyCut = false;
+  for (const most of [4_000, 1_500, 500, 200]) {
+    const cut = (value: unknown): unknown => {
+      if (typeof value === 'string') {
+        if (value.length <= most) return value;
+        anyCut = true;
+        return `${value.slice(0, most)}… (${value.length} characters)`;
+      }
+      if (Array.isArray(value)) return value.map(cut);
+      return value && typeof value === 'object' && !(value as { toJSON?: unknown }).toJSON
+        ? Object.fromEntries(Object.entries(value).map(([key, item]) => [key, cut(item)]))
+        : value;
+    };
+    short = {
+      ...answer,
+      ...(answer.rows ? { rows: cut(answer.rows) } : {}),
+      ...(answer.exactRows ? { exactRows: cut(answer.exactRows) } : {}),
+      cutValues: `Values longer than ${most} characters are cut, and end with their full length. Ask for fewer columns or rows, or read a long text in pieces with catalog_query and substr("column", 1, 4000).`,
+    };
+    if (JSON.stringify(short).length <= mostInAnswer) break;
+  }
+  return anyCut ? short : answer;
+}
+
 export function createCatalogMcpServer(deps: McpDeps): Server {
   const server = new Server(
     { name: 'ddk-catalog-mcp', version: '0.1.0' },
@@ -1545,6 +1594,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(cautions ? { cautions } : {}),
               ...(citation ? { citation } : {}),
               ...(lookupKeys.length > 0 ? { lookupKeys } : {}),
+              ...(onlyDescribed(snapshot, d) ? { rowsOpen: false } : {}),
               ...columnsShown([...(disclosedDatasetColumns(snapshot, d.id) ?? [])], singleDataset),
             };
           };
@@ -1999,9 +2049,13 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           ? ((toolOutput as any).toJSON() as Record<string, unknown>)
           : (toolOutput as Record<string, unknown>);
 
+      const told =
+        toolName === 'catalog_read' || toolName === 'catalog_query'
+          ? withShortValues(structured)
+          : structured;
       const result = {
-        content: [{ type: 'text' as const, text: JSON.stringify(structured) }],
-        structuredContent: structured,
+        content: [{ type: 'text' as const, text: JSON.stringify(told) }],
+        structuredContent: told,
       };
       return result;
     } catch (error) {

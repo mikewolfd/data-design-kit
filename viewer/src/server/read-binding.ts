@@ -199,7 +199,7 @@ export function resolveCatalogDatasetBinding(
     } else {
       fail(
         'binding_mismatch',
-        `No available version could be resolved for dataset '${ds.alias}'.`,
+        `No available version could be resolved for dataset '${ds.alias}'. Its catalog describes it, but its rows can’t be read here. Look for another dataset on the same subject.`,
         409,
       );
     }

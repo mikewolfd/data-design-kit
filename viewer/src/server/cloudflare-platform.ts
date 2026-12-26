@@ -1135,7 +1135,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     if (parsed.s !== expectedScopeDigest) {
       throw new EdgeViewerError(
         'cursor_mismatch',
-        'The page cursor does not match this exact binding, filter and page size.',
+        'The page cursor does not match this request. Send the same columns, filters, sort and limit as for the first page. To count rows, use SQL instead.',
         409,
       );
     }

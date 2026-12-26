@@ -5,7 +5,7 @@ import type { CatalogDataset, CatalogSnapshot } from '../../src/domain/types';
 import { buildCatalogProductIndex } from '../../src/lib/dataset-products';
 import { buildCatalogSeriesIndex, resolveCatalogSeries } from '../../src/lib/dataset-series';
 import { validateJsonSchema } from '../../src/lib/json-schema';
-import { GET as mcpGet, handleMcpRequest, type McpDeps } from '../../src/pages/api/mcp';
+import { GET as mcpGet, handleMcpRequest, withShortValues, type McpDeps } from '../../src/pages/api/mcp';
 import { setTestPlatformContainer } from '../../src/server/container';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { disclosedDatasetColumns } from '../../src/server/read-disclosure';
@@ -1181,6 +1181,9 @@ test('MCP catalog_browse looks for a subject in every catalog when none is named
   assert.deepEqual(either.matchedWords, ['bills']);
   assert.match(either.note, /No table is about all of these words/);
 
+  assert.equal(bills.datasets[0].rowsOpen, false, 'a table with no version is only described');
+  assert.equal((await browse({ catalogId: 'first', dataset: 't-0' })).datasets[0].rowsOpen, false);
+
   const none = await browse({ query: 'zzzz' });
   assert.equal(none.found, 0);
   assert.match(none.note, /broader word/);
@@ -1229,10 +1232,12 @@ test('MCP catalog_browse offers the tables of every subject, and names what only
   assert.match(ai.lookIn[0].sql, /\\bais\?\\b/, 'two letters are looked for as a word, not inside "maintain"');
 
   const insulin = await browse('insulin bills');
+  assert.equal(insulin.datasets[0].rowsOpen, undefined, 'a table with rows to read isn’t marked');
   assert.deepEqual(insulin.matchedWords, ['bills']);
   assert.match(insulin.lookIn[0].sql, /'insulin'/, 'only the word no table is about');
 
   const passing = await browse('water');
+  assert.match(passing.note, /No table is about this\. These only mention it/);
   assert.match(passing.datasets[0].notAboutIt, /description/);
 
   const plain = await browse('jobs at the EPA');
@@ -1240,4 +1245,19 @@ test('MCP catalog_browse offers the tables of every subject, and names what only
 
   const wrong = await ask({ catalogId: snap.id, dataset: 'job' });
   assert.match(wrong.error.message, /was not found.*Close to it: jobs/);
+});
+
+test('MCP answers cut long texts only when the whole is too long for a chat', () => {
+  const small = { rows: [{ text: 'a'.repeat(50_000), n: 1 }] };
+  assert.equal(withShortValues(small), small);
+  const long = withShortValues({ status: 'ok', rows: Array.from({ length: 100 }, (_, n) => ({ n, text: 'a'.repeat(9_000) })) });
+  assert.ok(JSON.stringify(long).length <= 60_000);
+  assert.equal((long.rows as { n: number }[])[99]!.n, 99);
+  assert.match((long.rows as { text: string }[])[0]!.text, /\(9000 characters\)$/);
+  assert.match(String(long.cutValues), /substr/);
+});
+
+test('MCP answers of many short values are left whole', () => {
+  const wide = { rows: Array.from({ length: 5_000 }, (_, n) => ({ n, text: 'short' })) };
+  assert.equal(withShortValues(wide), wide);
 });

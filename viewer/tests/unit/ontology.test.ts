@@ -479,5 +479,7 @@ test('MCP keeps the normal tool response limits for catalog_read', async () => {
   }, {
     access: { read: async () => result } as any, store: { snapshot: async () => snap, list: async () => ({ catalogs: [], unavailable: [] }) },
   }) as any;
-  assert.deepEqual(rpc.result.structuredContent, result);
+  /* Not refused by the ontology's smaller limit, but its long text is cut to fit a chat. */
+  assert.equal(rpc.result.isError, undefined);
+  assert.match(rpc.result.structuredContent.rows[0].note, /^x{4000}… \(307200 characters\)$/);
 });
