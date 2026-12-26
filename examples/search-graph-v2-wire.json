@@ -76,12 +76,21 @@
       "path": "/{catalog}/graph/paths"
     }
   },
+  "graph_temporal_convention": {
+    "interval_semantics": "half_open_years",
+    "open_ended_wire_value": null,
+    "open_ended_binary_sentinel": 65535
+  },
   "viewer_request_translation": {
-    "searchMode_to_mode": {
-      "keyword": "sparse",
-      "lexical": "sparse",
-      "semantic": "dense",
-      "hybrid": "hybrid"
+    "searchMode_to_worker": {
+      "interpreted": "sparse_or_hybrid_when_hybrid_present",
+      "literal": "sparse",
+      "identifier": "exact_resolve_or_sparse"
+    },
+    "hybrid_field": "hybrid.{model,exact}",
+    "cursor_field": {
+      "viewer": "after",
+      "worker": "cursor"
     },
     "date_fields": {
       "viewer": [
@@ -710,7 +719,7 @@
             "quarantined": false
           },
           "startYear": 2024,
-          "endYear": 0,
+          "endYear": null,
           "weight": 1.0
         },
         {
@@ -731,7 +740,7 @@
             "quarantined": false
           },
           "startYear": 2023,
-          "endYear": 0,
+          "endYear": null,
           "weight": 1.0
         }
       ],
@@ -747,9 +756,10 @@
     },
     "graph_paths_request": {
       "start": {
-        "dataset": "vessels",
+        "dataset": "berths",
         "key": [
-          "V-1042"
+          "OSL",
+          14
         ]
       },
       "targetDataset": "insurers",
@@ -767,9 +777,10 @@
       "schema_version": "ddk-search-graph-v2",
       "catalog": "urn:example:harbor:catalog:public",
       "start": {
-        "dataset": "vessels",
+        "dataset": "berths",
         "key": [
-          "V-1042"
+          "OSL",
+          14
         ]
       },
       "paths": [
@@ -777,12 +788,11 @@
           "hops": [
             {
               "edgeId": "urn:example:harbor:rel:voyages:vessels",
-              "direction": "out",
+              "direction": "in",
               "target": {
-                "dataset": "berths",
+                "dataset": "vessels",
                 "key": [
-                  "OSL",
-                  14
+                  "V-1042"
                 ],
                 "external": false
               },
@@ -793,7 +803,7 @@
                 "quarantined": false
               },
               "startYear": 2024,
-              "endYear": 0,
+              "endYear": null,
               "weight": 1.0
             },
             {
@@ -814,7 +824,7 @@
                 "quarantined": false
               },
               "startYear": 2023,
-              "endYear": 0,
+              "endYear": null,
               "weight": 1.0
             }
           ],
