@@ -10,20 +10,39 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const contract = JSON.parse(
   readFileSync(resolve(ROOT, 'examples/search-graph-v2-wire.json'), 'utf8'),
 );
+const STRICT_SNAKE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
 
-test('frozen v2 wire contract matches Viewer/Worker limits, error codes, and lookup rules', () => {
+test('frozen v2 wire contract matches Viewer/Worker routes, limits, error codes, and lookup rules', () => {
   assert.equal(contract.schema_version, 'ddk-search-graph-v2-contract');
   assert.equal(contract.compatibility.legacy_row_search_schema, 'ddk-row-search-v1');
   assert.equal(contract.compatibility.v2_manifest_schema, 'ddk-search-graph-v2');
+
+  assert.equal(contract.routes.capabilities.method, 'GET');
+  assert.equal(contract.routes.search_v1_compat.path, '/{catalog}');
+  assert.equal(contract.routes.search_v2.path, '/{catalog}/search');
+  assert.equal(contract.routes.facets.path, '/{catalog}/facets');
+  assert.equal(contract.routes.resolve.path, '/{catalog}/resolve');
+  assert.equal(contract.routes.graph_neighbors.path, '/{catalog}/graph/neighbors');
+  assert.equal(contract.routes.graph_paths.path, '/{catalog}/graph/paths');
+
+  const nodeTables = contract.bucket_manifest.planes.graph.nodeTables;
+  for (const edge of contract.bucket_manifest.planes.graph.edgeTypes) {
+    assert.ok(edge.sourceNode >= 0 && edge.sourceNode < nodeTables.length);
+    assert.ok(edge.targetNode >= 0 && edge.targetNode < nodeTables.length);
+    assert.equal(edge.crossCatalogStub, nodeTables[edge.targetNode].external);
+  }
 
   const {
     capabilities_response: caps,
     search_v2_request: searchReq,
     search_v2_response: searchRes,
-    resolve_request: resolveReq,
+    facets_response: facetsRes,
+    resolve_single_request: resolveSingle,
+    resolve_composite_request: resolveComposite,
     resolve_response: resolveRes,
     graph_neighbors_request: nbrReq,
     graph_neighbors_response: nbrRes,
+    graph_paths_request: pathsReq,
     graph_paths_response: pathsRes,
     error_envelopes: errors,
   } = contract.wire_examples;
@@ -33,28 +52,37 @@ test('frozen v2 wire contract matches Viewer/Worker limits, error codes, and loo
   assert.notEqual(lookup(searchReq.query), '');
   assert.equal(searchRes.schema_version, 'ddk-search-graph-v2');
   assert.equal(searchRes.catalog, caps.catalog);
-  assert.equal(searchRes.rows.length, 1);
+  assert.equal(typeof searchRes.nextCursor, 'string');
+  assert.equal(facetsRes.totalMatching, 42);
 
-  assert.equal(typeof resolveReq.key, 'string');
+  assert.equal(typeof resolveSingle.key, 'string');
+  assert.ok(Array.isArray(resolveComposite.key));
   assert.equal(resolveRes.schema_version, 'ddk-search-graph-v2');
-  assert.ok(resolveRes.rangeGets <= 2);
-  assert.equal(resolveRes.matches[0].matchKind, 'redirect');
-  assert.ok(Array.isArray(resolveRes.matches[0].successorKey));
+  assert.equal(resolveRes.matches[0].primaryKey, null);
+  assert.ok(Array.isArray(resolveRes.matches[0].matchedKey));
+  assert.equal(resolveRes.matches[0].keyKind, 'alias');
+  assert.equal(resolveRes.matches[0].exactMatchKind, 'normalized');
+  assert.equal(resolveRes.matches[0].recordStatus, 'retired');
+  assert.ok(resolveRes.rangeGets.total <= 3);
 
   assert.equal(nbrReq.node.dataset, 'vessels');
   assert.equal(nbrRes.schema_version, 'ddk-search-graph-v2');
-  assert.ok(nbrRes.rangeGets <= 2);
+  assert.ok(nbrRes.rangeGets.csrPerHop <= 2);
   assert.equal(
     nbrRes.neighbors.filter((n: { target: { external: boolean } }) => n.target.external).length,
     1,
   );
+  assert.equal(nbrRes.neighbors[0].edgeState.current, true);
+  assert.equal(typeof nbrRes.neighbors[0].startYear, 'number');
 
+  assert.equal(pathsReq.maxHops, 2);
   assert.equal(pathsRes.schema_version, 'ddk-search-graph-v2');
-  assert.ok(pathsRes.rangeGets <= 2);
-  assert.equal(pathsRes.paths.length, 1);
+  assert.equal(pathsRes.paths[0].hops.length, 2);
+  assert.ok(pathsRes.rangeGets.csrPerHop <= 2);
+  assert.ok(pathsRes.rangeGets.total <= contract.policy_defaults.worker_max_subrequests);
 
   for (const err of errors) {
-    assert.match(err.code, /^[a-z][a-z0-9_]*$/);
+    assert.match(err.code, STRICT_SNAKE);
     assert.ok([400, 404, 501, 503, 504].includes(err.status));
   }
 });

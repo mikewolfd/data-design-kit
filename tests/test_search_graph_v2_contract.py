@@ -1,5 +1,6 @@
 """Normative validation of the frozen v2 cross-repo search and graph wire contract."""
 
+import importlib.util
 from pathlib import Path
 import re
 
@@ -9,30 +10,85 @@ from ddk.row_search import FORMAT as LEGACY_ROW_SEARCH_FORMAT
 ROOT = Path(__file__).parents[1]
 CONTRACT_PATH = ROOT / "examples/search-graph-v2-wire.json"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
-SNAKE = re.compile(r"^[a-z][a-z0-9_]*$")
+# Matches viewer/tests/unit/code-standard.test.ts C23 strict snake_case error code rule.
+STRICT_SNAKE = re.compile(r"^[a-z][a-z0-9]*(_[a-z0-9]+)*$")
+VALID_CARDINALITIES = {"one-to-one", "one-to-many", "partial", "many-to-many"}
+VALID_KEY_ENCODINGS = {"raw", "at", "hex", "colon"}
+VALID_DIRECTIONS = {"out", "in", "both"}
 
 
 def _load_contract() -> dict:
     return parse_json(CONTRACT_PATH.read_bytes())
 
 
-def test_frozen_v2_wire_contract_structure_and_compatibility():
+def _assert_when_clause(clause: object) -> None:
+    if clause is None:
+        return
+    assert isinstance(clause, dict)
+    if "all" in clause:
+        assert isinstance(clause["all"], list) and clause["all"]
+        for item in clause["all"]:
+            assert isinstance(item, dict) and set(item) == {"field", "equals"}
+    else:
+        assert set(clause) == {"field", "equals"}
+
+
+def _assert_graph_invariants(node_tables: list[dict], edge_types: list[dict]) -> None:
+    indices = [n["nodeIndex"] for n in node_tables]
+    assert indices == list(range(len(node_tables))), f"Non-contiguous nodeIndex: {indices}"
+    for node in node_tables:
+        assert isinstance(node["external"], bool)
+        if node["external"]:
+            assert isinstance(node.get("catalog"), str) and node["catalog"]
+    for edge in edge_types:
+        assert 0 <= edge["sourceNode"] < len(node_tables)
+        assert 0 <= edge["targetNode"] < len(node_tables)
+        _assert_when_clause(edge.get("sourceWhen"))
+        _assert_when_clause(edge.get("targetWhen"))
+        target_node = node_tables[edge["targetNode"]]
+        assert edge["crossCatalogStub"] is target_node["external"]
+
+
+def test_frozen_v2_wire_contract_structure_routes_and_compatibility():
     contract = _load_contract()
     assert contract["schema_version"] == "ddk-search-graph-v2-contract"
     assert contract["compatibility"]["legacy_row_search_schema"] == LEGACY_ROW_SEARCH_FORMAT
     assert contract["planes"] == ["search_bundle", "exact_key", "csr_graph", "olap_only"]
-    assert contract["key_encodings"] == ["raw", "at", "hex", "colon"]
+    assert set(contract["key_encodings"]) == VALID_KEY_ENCODINGS
+    assert set(contract["cardinalities"]) == VALID_CARDINALITIES
+    assert set(contract["graph_directions"]["wire"]) == VALID_DIRECTIONS
 
     defaults = contract["policy_defaults"]
     assert defaults["default_edge_cap"] == 5_000_000
     assert defaults["fail_closed_unknown_table"] is True
     assert defaults["skip_unrepresented_datasets"] is True
     assert defaults["binary_storage_boundary"] == "dedicated_index_bucket_only"
-    assert defaults["max_meta_entries_hint"] >= 1
+    assert defaults["max_row_search_tables_per_query"] == 12
+    assert defaults["worker_max_subrequests"] == 45
+
+    routes = contract["routes"]
+    expected_routes = {
+        "capabilities": ("GET", "/{catalog}/capabilities"),
+        "search_v1_compat": ("POST", "/{catalog}"),
+        "search_v2": ("POST", "/{catalog}/search"),
+        "facets": ("POST", "/{catalog}/facets"),
+        "resolve": ("POST", "/{catalog}/resolve"),
+        "graph_neighbors": ("POST", "/{catalog}/graph/neighbors"),
+        "graph_paths": ("POST", "/{catalog}/graph/paths"),
+    }
+    for name, (method, path) in expected_routes.items():
+        assert routes[name]["method"] == method
+        assert routes[name]["path"] == path
 
 
-def test_frozen_v2_bucket_manifest_and_wire_envelopes():
+def test_frozen_v2_bucket_manifest_offers_and_wire_envelopes():
     contract = _load_contract()
+    offers = contract["federation_offers"]
+    _assert_graph_invariants(
+        offers["graphIndex"][0]["nodeTables"],
+        offers["graphIndex"][0]["edgeTypes"],
+    )
+
     manifest = contract["bucket_manifest"]
     assert manifest["schema_version"] == "ddk-search-graph-v2"
     assert HEX64.match(manifest["catalogSha256"])
@@ -43,29 +99,52 @@ def test_frozen_v2_bucket_manifest_and_wire_envelopes():
         assert HEX64.match(table["index"])
         assert HEX64.match(table["source"])
         assert isinstance(table["key"], list) and table["key"]
+
     for table in planes["exactKeys"]:
         assert HEX64.match(table["index"])
         assert HEX64.match(table["source"])
-        assert table["cardinality"] in {"one-to-one", "one-to-many"}
-        assert isinstance(table["lookupFields"], list) and table["lookupFields"]
+        assert isinstance(table["lookupIndexes"], list) and table["lookupIndexes"]
+        for idx in table["lookupIndexes"]:
+            assert idx["cardinality"] in VALID_CARDINALITIES
+            assert idx["keyEncoding"] in VALID_KEY_ENCODINGS
+            assert isinstance(idx["fields"], list) and idx["fields"]
         assert isinstance(table["payloadFields"], list) and table["payloadFields"]
 
     graph = planes["graph"]
     assert HEX64.match(graph["index"])
     assert HEX64.match(graph["source"])
     assert graph["pinnedDirBytes"] == 0
-    assert any(edge["crossCatalogStub"] is True for edge in graph["edgeTypes"])
+    _assert_graph_invariants(graph["nodeTables"], graph["edgeTypes"])
 
     wire = contract["wire_examples"]
-    assert wire["resolve_response"]["rangeGets"] <= 2
-    assert wire["graph_neighbors_response"]["rangeGets"] <= 2
-    assert wire["graph_paths_response"]["rangeGets"] <= 2
-    assert wire["resolve_response"]["matches"][0]["matchKind"] in {
-        "canonical",
-        "alias",
-        "redirect",
-        "retired",
-    }
+    assert isinstance(wire["search_v2_response"]["nextCursor"], str)
+    assert wire["facets_response"]["totalMatching"] >= 0
+    assert isinstance(wire["resolve_single_request"]["key"], str)
+    assert isinstance(wire["resolve_composite_request"]["key"], list)
+    assert wire["resolve_composite_request"]["keyEncoding"] in VALID_KEY_ENCODINGS
+
+    match0 = wire["resolve_response"]["matches"][0]
+    assert match0["primaryKey"] is None  # keyless table must not fabricate PK length
+    assert isinstance(match0["matchedKey"], list) and len(match0["matchedKey"]) == 2
+    assert match0["keyKind"] in {"canonical", "alias"}
+    assert match0["exactMatchKind"] in {"normalized", "compact"}
+    assert match0["recordStatus"] in {"active", "redirect", "retired"}
+    assert wire["resolve_response"]["rangeGets"]["exactPage"] <= 1
+    assert wire["resolve_response"]["rangeGets"]["total"] <= 3
+
+    nbr = wire["graph_neighbors_response"]
+    assert wire["graph_neighbors_request"]["direction"] in VALID_DIRECTIONS
+    assert nbr["rangeGets"]["csrPerHop"] <= 2
+    for edge in nbr["neighbors"]:
+        assert set(edge["edgeState"]) == {"current", "asserted", "conflict", "quarantined"}
+        assert isinstance(edge["startYear"], int) and isinstance(edge["endYear"], int)
+
+    paths = wire["graph_paths_response"]
+    assert wire["graph_paths_request"]["maxHops"] == 2
+    assert wire["graph_paths_request"]["direction"] in VALID_DIRECTIONS
+    assert len(paths["paths"][0]["hops"]) == 2
+    assert paths["rangeGets"]["csrPerHop"] <= 2
+    assert paths["rangeGets"]["total"] <= contract["policy_defaults"]["worker_max_subrequests"]
 
     errors = wire["error_envelopes"]
     assert {e["problem"] for e in errors} == {
@@ -76,23 +155,25 @@ def test_frozen_v2_bucket_manifest_and_wire_envelopes():
         "interrupted",
     }
     for err in errors:
-        assert SNAKE.match(err["code"]), err["code"]
+        assert STRICT_SNAKE.match(err["code"]), err["code"]
         assert err["status"] in {400, 404, 501, 503, 504}
+
+    ports = contract["python_di_ports"]
+    assert ports["node_id_ownership"] == "ddk_assigns_dense_u32_node_ids_and_passes_nodes_stream"
+    for port_name in ("SearchIndexPackerPort", "ExactKeyPackerPort", "GraphIndexPackerPort"):
+        assert ports[port_name]["required_return_keys"]
 
 
 def test_frozen_v2_contract_has_zero_published_catalog_or_engine_names():
-    import importlib.util
-
     spec = importlib.util.spec_from_file_location(
         "ddk_test_no_catalog_names", ROOT / "tests/test_no_catalog_names.py"
     )
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    named = mod.named
 
     raw = CONTRACT_PATH.read_text(encoding="utf-8")
-    assert not named(raw), f"Published catalog/table names leaked into wire contract: {named(raw)}"
-    assert "fast-search" not in raw.lower()
-    assert "fast_search" not in raw.lower()
-    assert "vpack" not in raw.lower()
+    assert not mod.named(raw), f"Published catalog/table names leaked into wire contract: {mod.named(raw)}"
+    lower = raw.lower()
+    for forbidden in ("fast-search", "fast_search", "fast-graph", "fast_graph", "vpack", "fsek", "fshi", "roaring"):
+        assert forbidden not in lower, f"Engine-specific identifier leaked: {forbidden}"
