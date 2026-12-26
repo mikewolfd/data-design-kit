@@ -48,8 +48,8 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Text | Verdict |
 | --- | --- |
 | Start with the table “…”, at …. What is in it, which tables does it connect to, and what could I use it for? | Keep |
-| Tables to open first | Keep |
-| Read one yourself, or ask your AI about it | Keep |
+| Start exploring the data yourself | Keep |
+| These tables are a good place to start. Open one, or ask your AI about it | Keep |
 | From … | Keep |
 | Explore with AI: … | Keep |
 | Explore with AI | Keep |
@@ -1590,10 +1590,10 @@ Used by: every page.
 | TealWolf Consulting | Keep |
 | Open any table and see how it connects | Keep |
 | Every table in the warehouse in one place. See what a row means, filter the rows, ask a question and follow it to related tables, by yourself or with your own AI assistant. | Keep |
-| Search for a table, or have your own AI assistant find one. | Keep |
+| Search the data directly, or use your own AI assistant to find insights in it. | Keep |
 | Table, subject or column | Keep |
 | How the data connects | Keep |
-| Different tables often mention the same thing…. That is what links them. Start with one table, follow a link to the next, and answer questions that no single table can. | Keep |
+| The whole is worth more than the sum of its parts. Different tables often mention the same thing…. That is what links them. Start with one table, follow a link to the next, and answer questions that no single table can. | Keep |
 | , such as … | Keep |
 | Your own AI assistant can use the same links. It can find the right tables, answer from their real rows and link you to the data behind each answer, so you can check it yourself. | Keep |
 | Copies a prompt so your own AI assistant can open these tables too | Keep |
