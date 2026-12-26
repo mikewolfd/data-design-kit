@@ -108,7 +108,7 @@ test('publisher tags take the typed words along, and filter the search in place'
   await page.goto('/');
   await page.getByRole('searchbox', { name: 'Find data' }).fill('watershed');
   await page
-    .getByRole('list', { name: 'See one publisher’s tables' })
+    .getByRole('list', { name: 'Or see one publisher’s tables' })
     .getByRole('link', { name: 'Public-service grants' })
     .click();
   await expect(page).toHaveURL(/\/find\?catalog=grants&q=watershed/);
@@ -1230,7 +1230,10 @@ test('a question on a button is copied at the end of the prompt', async ({ page,
   await page.keyboard.press('Escape');
 
   /* The plain button starts over, without the last question. */
-  await page.getByRole('main').getByRole('button', { name: 'Explore with AI' }).click();
+  await page
+    .getByRole('main')
+    .getByRole('button', { name: 'Explore with AI', exact: true })
+    .click();
   await expect(box.getByRole('status').first()).toHaveText('Copied');
   await expect(box).toContainText('add your question at the end');
   expect(await copied()).not.toContain('mail ballots');
@@ -1241,7 +1244,10 @@ test('Explore with AI says so when the browser refuses to copy', async ({ page }
     navigator.clipboard.writeText = () => Promise.reject(new Error('refused'));
   });
   await page.goto('/');
-  await page.getByRole('main').getByRole('button', { name: 'Explore with AI' }).click();
+  await page
+    .getByRole('main')
+    .getByRole('button', { name: 'Explore with AI', exact: true })
+    .click();
   const box = page.getByRole('dialog', { name: 'Explore with AI' });
   await expect(box.getByRole('status').first()).toContainText('blocked copying');
   expect(await page.evaluate(() => String(getSelection()))).toContain('My question:');
@@ -2092,4 +2098,32 @@ test('a shared link shows its own title and a picture that opens', async ({ page
   const picture = await request.get((await said('image'))!);
   expect(picture.headers()['content-type']).toBe('image/png');
   expect((await request.get('/apple-touch-icon.png')).ok()).toBe(true);
+});
+
+test('the head of a page gives an assistant the JSON of its catalog, or of every catalog', async ({
+  request,
+}) => {
+  /* The server may name itself localhost where the test says 127.0.0.1. */
+  const addressOf = (href: string) => href.replace(/^https?:\/\/[^/]+/, '');
+  const given = async (path: string) => {
+    const page = await (await request.get(path)).text();
+    const meta = /<meta name="catalog-json" content="([^"]+)"/.exec(page)?.[1]?.split(' ') ?? [];
+    const links = [
+      ...page.matchAll(/<link rel="alternate" type="application\/json"[^>]* href="([^"]+)"/g),
+    ].map(([, href]) => href);
+    expect(links).toEqual(meta);
+    return meta.map(addressOf);
+  };
+  const watershed = '/api/catalogs/watershed?compact=1';
+  for (const path of [
+    `/dataset?${observations}`,
+    `/table?${observations}`,
+    '/find?catalog=watershed',
+  ])
+    expect(await given(path)).toEqual([watershed]);
+  const all = await given('/');
+  expect(all.length).toBeGreaterThan(1);
+  expect(all).toContain(watershed);
+  const { catalog } = await (await request.get(watershed)).json();
+  expect(catalog.datasets.length).toBeGreaterThan(0);
 });

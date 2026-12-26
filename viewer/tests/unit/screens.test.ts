@@ -7,6 +7,7 @@ import {
   linkCounts,
   linkEndsOf,
   fromElsewhere,
+  connectedStart,
   everydayThings,
   leadsHere,
   openers,
@@ -622,6 +623,46 @@ test('the opening picture is chosen by the catalogs, and skipped when they chang
   assert.equal(pick({ columns: ['day', 'seats'] }), 'one/b');
   assert.equal(pick({ columns, leads: false }), 'one/b');
   assert.equal(pick({ columns, kept: true }), 'one/b');
+});
+
+test('the front page draws the links of the chosen table, or of the best connected one', () => {
+  const names = ['states', 'votes', 'grants'];
+  const link = (from: string) => ({
+    from: `one/${from}`,
+    to: 'one/states',
+    fromColumns: ['id'],
+    toColumns: ['id'],
+    thing: 'state',
+  });
+  const start = (linked: string[], more: object = {}, picked = 'votes') =>
+    connectedStart(
+      atlasOf(
+        [
+          catalog('one', names, {
+            entries: names.map((name) => ({ ...entry(`one/${name}`), rows: true, leads: true })),
+            joins: linked.map(link),
+            ...more,
+          }),
+        ],
+        [],
+        {
+          charts: [
+            {
+              id: `one/${picked}`,
+              columns: [],
+              newest: 'day',
+              told: { rows: 'votes', title: [], also: [] },
+            },
+          ],
+          tables: [],
+          subjects: [],
+        },
+      ),
+    )?.id;
+  assert.equal(start(['votes', 'grants']), 'one/votes');
+  assert.equal(start(['grants']), 'one/grants', 'a chosen table without links gives way');
+  assert.equal(start([]), undefined, 'nothing is drawn when nothing connects');
+  assert.equal(start(['votes'], { example: true }), 'one/votes', 'made-up data shows alone');
 });
 
 test('row bookkeeping is never drawn, and two parties face each other', () => {

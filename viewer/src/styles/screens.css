@@ -290,6 +290,42 @@ h1.name {
 }
 .publishers .num {
   flex: none;
+  margin-left: auto;
+}
+.publishers p {
+  margin-top: 4px;
+}
+.publishers p a {
+  font-size: inherit;
+  font-weight: inherit;
+}
+.site {
+  display: flex;
+  gap: 16px;
+  margin-top: 20px;
+}
+.site-logo {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  background: center / contain no-repeat;
+}
+.publishers .site-logo {
+  align-self: flex-start;
+}
+/* A phone has no room for a logo, a description and a count side by side. */
+@media (max-width: 700px) {
+  .publishers li:has(.site-logo) {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr);
+    gap: 4px 16px;
+  }
+  .publishers .site-logo + div + .num {
+    grid-column: 2;
+    justify-self: start;
+    margin-left: 0;
+  }
 }
 .state {
   font-weight: 600;
@@ -313,6 +349,9 @@ h1.name {
 }
 .pane-says {
   padding: 10px 20px;
+}
+.follow .pane-says {
+  padding-inline: 0;
 }
 .pane-by {
   padding: 0 20px 8px;

@@ -5,10 +5,12 @@ import type {
   FederationPin,
   FieldPath,
   PublishedList,
+  Website,
 } from '../domain/types';
 import { isLayerId } from '../lib/dataset-layer';
 import { readOffers, type Offers } from '../lib/offers';
 import { readPicks, type Picks } from '../lib/screens/picks';
+import { readWebsites } from '../lib/websites';
 import type {
   CrossStackConcept,
   CrossStackConceptOccurrence,
@@ -76,6 +78,7 @@ export type Selection = {
   links: FederationLink[];
   picks: Picks;
   offers: Offers;
+  websites: Map<string, Website>;
   ontology?: FederationOntologyLoader;
 };
 
@@ -670,6 +673,7 @@ export async function selectFederation(
     links,
     picks: readPicks(manifest.picks),
     offers: readOffers(manifest),
+    websites: readWebsites(manifest.websites),
     ...(ontology ? { ontology } : {}),
   };
 }

@@ -134,6 +134,7 @@ function remoteFederation(settings: Settings = []) {
         'dct:title': profile.title,
         picks: profile.picks,
         ...offers,
+        websites: { ...profile.websites, refspec: { url: 'javascript:alert(1)', title: 'x' } },
         catalogs,
         graph,
       },
@@ -251,6 +252,17 @@ test('a listed catalog is searched at the address the list gives, and only while
   assert.deepEqual([spicygov.rowSearchUrl, spicygov.capabilities.search], [undefined, false]);
   const { catalogs } = await on.list();
   assert.equal(catalogs.find(({ id }) => id === 'refspec')?.capabilities.search, true);
+});
+
+test('a catalog comes with the website the list states, and opens without one that can’t be trusted', async () => {
+  const { service, release } = remoteFederation();
+  release(1);
+  const selected = await service.forRequest();
+  const stated = profile.websites.spicygov;
+  const { catalogs } = await selected.list();
+  assert.deepEqual(catalogs.find(({ id }) => id === 'spicygov').website, stated);
+  assert.deepEqual((await selected.snapshot('spicygov')).website, stated);
+  assert.equal((await selected.snapshot('refspec')).website, undefined);
 });
 
 test('the catalog list names the published list it came from', async () => {

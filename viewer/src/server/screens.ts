@@ -1,4 +1,4 @@
-import type { CatalogSnapshot, ReadRequest, ReadResult } from '../domain/types';
+import type { CatalogSnapshot, ReadRequest, ReadResult, Website } from '../domain/types';
 import { matchesCatalogPin } from '../lib/catalog-pin';
 import {
   atlasOf,
@@ -64,14 +64,16 @@ export async function compactById(
   return view;
 }
 
-export type Listed = { id: string; title: string };
+export type Listed = { id: string; title: string; website?: Website };
 export type Listing = { catalogs: Listed[]; silent: Silent[]; picks: Picks };
 
 export async function listing(container: ViewerPlatformContainer): Promise<Listing> {
   const { catalogs, unavailable } = await container.catalogService.list();
   const named = new Set(catalogs.map((entry) => entry.id));
   return {
-    catalogs: catalogs.slice(0, LIMITS.catalogs).map(({ id, title }) => ({ id, title })),
+    catalogs: catalogs
+      .slice(0, LIMITS.catalogs)
+      .map(({ id, title, website }) => ({ id, title, ...(website ? { website } : {}) })),
     /* A catalog that failed before is still listed and gets asked again. One that is only in the failures is not. */
     silent: unavailable
       .filter((entry) => !named.has(entry.id))

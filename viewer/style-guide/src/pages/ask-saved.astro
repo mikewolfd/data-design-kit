@@ -27,7 +27,7 @@ const shelves = groups.map(([name, test]) => { const items = [...left].filter((i
       <ul class="rules begin">
         {shelf.items.map((item) => (
           <li><h3>{item.title}</h3>
-            <p class="quiet">{item.asks.length > 0 && `Give it: ${item.asks.map((ask) => `${ask.name.toLowerCase()}${ask.example === undefined ? '' : `, such as ${ask.example}`}`).join('; ')}`}</p>
+            <p class="quiet">{item.asks.length > 0 && `You fill in: ${item.asks.map((ask) => `${ask.name.toLowerCase()}${ask.example === undefined ? '' : `, such as ${ask.example}`}`).join('; ')}`}</p>
             <details class="more"><summary>See the SQL</summary>
               {item.notes.length > 0 && <div class="read" style="margin-bottom:12px"><b>The publisher’s notes</b>{item.notes.map((note) => <p class="quiet">{note}</p>)}</div>}
               <pre class="code" tabindex="0" aria-label={`SQL for ${item.title}`}><code>{item.text}</code></pre>

@@ -57,9 +57,9 @@ const code = (text: string) => text.split('`').map((part, at) => ({ part, code: 
     <table class="say made-places"><thead><tr><th scope="col">Screen</th><th scope="col">What changes</th></tr></thead><tbody>{places.map(([name, href, says]) => <tr><td><a class="link strong" href={href}>{name}</a></td><td data-l="Change">{says}</td></tr>)}</tbody></table>
   </section>
   <section class="wrap section">
-    <div class="head"><h2>Which dataset may lead the front page</h2><p class="quiet">All five must hold</p></div>
+    <div class="head"><h2>Which dataset may be the front page’s example</h2><p class="quiet">All five must hold</p></div>
     <ul class="rules begin">{lead.map(([rule, why]) => <li class="two" style="gap:4px 40px"><b>{rule}</b><p class="quiet">{why}</p></li>)}</ul>
-    <p class="read" style="margin-top:16px">Among those that pass, the site’s own short list goes first, so every visit opens on the same picture. Without one, the best-connected leads. If none does, the page opens on its questions, with no picture. <a href="home.html">See the front page</a></p>
+    <p class="read" style="margin-top:16px">Among those that pass, the site’s own short list goes first, so every visit shows the same picture. Without one, the best-connected is shown. If none can be, the page goes without an example. <a href="home.html">See the front page</a></p>
   </section>
   <section class="wrap section two">
     <div><h2 class="lesser">Never shown</h2><ul class="rules begin">

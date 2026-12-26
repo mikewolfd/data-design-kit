@@ -17,9 +17,10 @@
     //   wrangler secret put DDK_SERENEDB_TOKEN
     //   wrangler secret put CF_ACCESS_CLIENT_ID
     //   wrangler secret put CF_ACCESS_CLIENT_SECRET
-  }
-  // Let AI assistants run SQL, once query-server/ is deployed (docs/adapters.md says what it costs):
-  // "services": [{ "binding": "QUERY_SERVER", "service": "ddk-query-server" }]
+  },
+  // Lets AI assistants run SQL. ddk.spicygov.ai has it, and a deploy without it turns that off.
+  // On your own site, deploy query-server/ first or remove this line (docs/adapters.md says what it costs).
+  "services": [{ "binding": "QUERY_SERVER", "service": "ddk-query-server" }]
   //
   // Search inside rows, when search-server/ runs on this account (docs/adapters.md says what it costs):
   // "services": [{ "binding": "ROW_SEARCH", "service": "ddk-row-search" }]

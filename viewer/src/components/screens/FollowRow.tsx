@@ -2,11 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { exactObjectEntries } from '../../domain/exact';
 import type { ExactBinding, RecordLink } from '../../domain/types';
 import { request } from '../../lib/client';
+import type { ViewOffer } from '../../lib/offers';
 import { available, lookup, type RecordPage } from '../../lib/record-navigation';
+import { listsFrom } from '../../lib/screens/follow';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count, lower } from '../../lib/screens/names';
 import { columnsIn, type Label } from '../../lib/screens/read';
 import { cell, type Row } from '../../lib/screens/rows';
+import { CombinedRows } from './CombinedRows';
 import { Values } from './OpenRow';
 import { sourceOf } from './rowSources';
 
@@ -19,7 +22,12 @@ type Props = {
   /** Where this one row can be followed from dataset to dataset. */
   onward?: string | undefined;
 };
-type Links = { links: RecordLink[]; incomplete: boolean };
+type Links = {
+  links: RecordLink[];
+  incomplete: boolean;
+  /** Lists of records from two catalogs, which this row starts. */
+  views?: ViewOffer[];
+};
 const keyOf = (link: RecordLink) =>
   JSON.stringify([link.direction, link.targetCatalogId, link.relationshipId]);
 const room = 8;
@@ -89,19 +97,33 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
   const unread = links.links.some((link) =>
     link.sourceFields.some((name) => cell(row, name) === undefined),
   );
+  const lists = listsFrom(links.views, row).map(({ view, group }) => (
+    <CombinedRows
+      key={`${view.id} ${group}`}
+      view={view}
+      group={group}
+      read={{ ...binding, catalogId: catalog, catalogSha256: sha256 }}
+    />
+  ));
+  if (!open.length && lists.length && !links.incomplete && !unread)
+    return <div className="follow">{lists}</div>;
   if (!open.length)
     return (
-      <p className="follow quiet">
-        {links.incomplete
-          ? 'Some catalogs did not answer, so there may be links this page can’t show.'
-          : unread
-            ? 'We couldn’t check every link, because some of this row’s values didn’t arrive.'
-            : 'No stated link leads from this row to another dataset.'}
-      </p>
+      <div className="follow">
+        {lists}
+        <p className="quiet">
+          {links.incomplete
+            ? 'Some catalogs did not answer, so there may be links this page can’t show.'
+            : unread
+              ? 'We couldn’t check every link, because some of this row’s values didn’t arrive.'
+              : 'No stated link leads from this row to another dataset.'}
+        </p>
+      </div>
     );
   const first = found?.page?.records[0];
   return (
     <div className="follow">
+      {lists}
       <h3>Find matching rows in other datasets</h3>
       <ul className="web-list" style={{ marginTop: 12 }}>
         {(all ? open : open.slice(0, room)).map((link) => (

@@ -99,7 +99,7 @@ The check fetches only the key and condition columns, by HTTP range, so a link c
 - Where any catalog pins a footer digest or an ETag for a file, the check compares it. A file of 64 KiB or less is read in full and still compared with its SHA-256.
 - For other files this is **not a digest check**. Different bytes of the same size at the same URL would go unnoticed. `checks.json` says so, and lists the pins compared for each file under `checked`.
 
-Before fetching a column, the check reads its size from the file's footer. It stops above 1 GiB of compressed key columns or 8,192 planned requests in total. A partition column that exists only in the path costs no column bytes. [Indexed reads](#declare-a-join-once) are separate: they still read and hash whole files.
+Before fetching a column, the check reads its size from the file's footer. It stops above 1 GiB of compressed key columns or 16,384 planned requests in total. A partition column that exists only in the path costs no column bytes. [Indexed reads](#declare-a-join-once) are separate: they still read and hash whole files.
 
 Register a new publisher by stable ID, title and `current` URL. A viewer that reads this list (`DDK_FEDERATION_URL`) shows the publisher with the next published selection, under the title given here, without a deployment. Titles and `current` addresses are therefore reviewed here. To add row search, register the same ID in the viewer's settings. Declare any additional HTTPS Parquet origins in `parquetOrigins` and list publishers that must advertise discovery in `requiredDiscovery`. Review a new relationship once. Routine member updates need no new viewer build or repinning of other publishers.
 
@@ -207,7 +207,7 @@ web request.
 
 A profile can say which tables a viewer of this federation leads with. The names belong here because the viewer's code knows no catalog. `picks` may hold three lists of at most 24 entries, and every entry names a `catalog` and `dataset`:
 
-- `openingCharts`: tables the front page may open on, best first. `columns` are read, `newest` is the date to sort by, `only` narrows to one value, `told` says each row in words, and `labels` gives columns plainer names. `told` and `labels` may use only the columns listed.
+- `openingCharts`: tables the front page may show as its example, best first. `columns` are read, `newest` is the date to sort by, `only` narrows to one value, `told` says each row in words, and `labels` gives columns plainer names. `told` and `labels` may use only the columns listed.
 - `tablesToOpen`: tables to offer on the front page. `holds` says in a few words what is in it.
 - `everySubject`: tables that take in every subject, for a search no table is about. `column` holds a title in plain words.
 
@@ -216,6 +216,29 @@ The manifest repeats the picks under `picks`. A viewer reads them there, so a ch
 A build or a refresh from a profile file stops when a pick names a table or column that isn't public. The routine refresh of a published federation can't stop there, or one publisher's change would hold back every catalog. It leaves the pick out of the manifest, names it under `leftOut` in `checks.json`, and brings it back when the table returns.
 
 A DDK version older than this feature drops `picks` when it refreshes a federation. Update the job that refreshes yours before you publish the first ones.
+
+## State each catalog's public website
+
+A catalog often has a website of its own beside its data. `websites` names it by registration, so that a viewer can send readers there and an assistant can tell them about it:
+
+```json
+"websites": {
+  "example": {
+    "url": "https://example.org/",
+    "title": "Example",
+    "description": "What the site offers, in its own words.",
+    "logo": "https://example.org/favicon.svg"
+  }
+}
+```
+
+- `url` and `title` are needed. `description` (at most 300 characters) and `logo` are optional. Copy the site's own title and description where they are plain. To link a name in the description to its own site, write `[name](https://…)`. DCAT gets the words without the address.
+- `logo` is the address of a square image. A visitor's browser loads it from there, so use an address the publisher controls.
+- Addresses use HTTPS, with no query or fragment. Two catalogs can't state the same website.
+
+The manifest repeats the entries under `websites`, and gives each as the catalog's `foaf:homepage`, which is where DCAT 3 puts it. `dcat:landingPage` stays the address of the catalog file. DDK never opens the website, so a build doesn't show that it works.
+
+A DDK version older than this feature drops `websites` when it refreshes a federation. Update the job that refreshes yours before you publish the first ones.
 
 ## Let another site read a table
 

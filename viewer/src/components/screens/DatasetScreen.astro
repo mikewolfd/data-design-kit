@@ -22,6 +22,7 @@ import { TableSheet } from './TableSheet';
 import Notices from './Notices.astro';
 import { RowsFront } from './RowsFront';
 import { UseData } from './UseData';
+import { siteName } from '../../lib/websites';
 import Seat from './Seat.astro';
 interface Props { page: DatasetPage }
 const { page } = Astro.props;
@@ -73,7 +74,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
       {view.joins && <p>{joinsWords(view.joins.map(({ title }) => title)) || 'A linking table. The publisher has not stated what it joins'}.{' '}<a href={screenHref('connections', place)}>See the connections</a></p>}
       {(unit || view.size) && <p>{[unit, view.size && `${view.size}.`].filter(Boolean).join(' ')}</p>}
       <Made data={view.made} />
-      <p class="quiet">From <a href={`/find?${new URLSearchParams({ catalog: place.catalog })}`}>{view.publisher}</a>. {view.facts.source.short}. {view.facts.updated.short}.{view.empty ? ' The catalog says it has no rows yet.' : !view.read && !view.rows && (columns.length ? ' Number of rows not stated.' : ' Size not stated.')}</p>
+      <p class="quiet">From <a href={`/find?${new URLSearchParams({ catalog: place.catalog })}`}>{view.publisher}</a>{snapshot.website && <> (<a href={snapshot.website.url}>{siteName(snapshot.website)}</a>)</>}. {view.facts.source.short}. {view.facts.updated.short}.{view.empty ? ' The catalog says it has no rows yet.' : !view.read && !view.rows && (columns.length ? ' Number of rows not stated.' : ' Size not stated.')}</p>
       <div class="actions">{main && besides && main !== besides ? <FirstStep client:load rows={main} besides={besides} /> : main && <a class="main" href={main.href}>{main.says}</a>}<a class="link" href="#use">Use this data</a><a class="link" href="#covers">See where it came from</a></div>
     </div>
   </div>

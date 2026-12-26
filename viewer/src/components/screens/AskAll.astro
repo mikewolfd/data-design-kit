@@ -53,7 +53,7 @@ const idle = lists.every(({ questions }) => questions.every((question) => !quest
               const about = question.inputs.find((input) => input.key);
               const href = about && screenHref('ask', placeOf(about.key), { q: question.id });
               return <li><b>{href ? <a href={href}>{question.title}</a> : question.title}</b><br />
-                <span class="quiet">{question.blanks.length > 0 ? `Give it: ${question.blanks.map((blank) => `${lower(blank.label)}${blank.start ? `, such as ${blank.start}` : ''}`).join('; ')}` : question.says ?? (question.row ? `Each row: ${rowWords(question)}` : 'Nothing to fill in')}</span></li>;
+                <span class="quiet">{question.blanks.length > 0 ? `You fill in: ${question.blanks.map((blank) => `${lower(blank.label)}${blank.start ? `, such as ${blank.start}` : ''}`).join('; ')}` : question.says ?? (question.row ? `Each row: ${rowWords(question)}` : 'Nothing to fill in')}</span></li>;
             })}
           </ul>
         </div>

@@ -121,13 +121,13 @@ To run it, deploy the server first, from `query-server/`. This needs Docker, and
 npx wrangler deploy --config wrangler.jsonc
 ```
 
-Then add the binding to the viewer's Worker and deploy that:
+The viewer's `wrangler.jsonc` already has the binding, so deploy that next:
 
 ```json
 "services": [{ "binding": "QUERY_SERVER", "service": "ddk-query-server" }]
 ```
 
-Remove the binding to turn it off.
+Remove the line to turn it off, or if your site has no query server. A deploy takes bindings from this file alone, and `--keep-vars` keeps settings but not bindings.
 
 ## Search inside a catalog's rows
 

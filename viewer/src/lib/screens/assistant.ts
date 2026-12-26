@@ -11,17 +11,19 @@ import { lookoutSql, type Lookout } from './subjects';
 import { stateValue } from '../../../style-guide/src/data/places';
 import type { Match } from '../../../style-guide/src/data/search';
 import type { DatasetView } from './dataset-view';
+import type { Website } from '../../domain/types';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { safeLink } from '../display';
 import { columnWords, count, firstSentence, sizeWords, typeWords } from './names';
 import { isExactNumber } from '../../domain/exact';
 import { bytesIn, cell, csvOf, isGroup, valueText, type Row, type RowColumn } from './rows';
 
-/** What the "Explore with AI" button copies, and what it is about. */
-export type Prompt = { about?: string; text: string };
+/** What the "Explore with AI" button copies, what it is about, and the address of each catalog it reads, as JSON, or of the list of them. */
+export type Prompt = { about?: string; text: string; catalogs: string[] };
 
 const mostColumns = 150;
-const list = (lines: string[]) => lines.map((line) => `- ${line.replace(/\s+/g, ' ')}`).join('\n');
+export const list = (lines: string[]) =>
+  lines.map((line) => `- ${line.replace(/\s+/g, ' ')}`).join('\n');
 
 /** An address of the plain-text pages. The place carries the version and catalog copy a reader arrived with. */
 export function textHref(
@@ -39,7 +41,12 @@ export function textHref(
 /** A long text is folded, so a link to its row alone can leave the part that matters out of sight. */
 export const markWords =
   'If the answer is inside a long text, point at it: add &mark= and a few exact words from the text to an address that has &row= in it, such as &mark=about+500+people. The page opens at those words.';
-const honest = [
+/** Assistants answer once from the tables, then drift to other websites. */
+export const staying = [
+  'This holds for every question in the chat, not only the first. For each new one, go back to these catalogs. Don’t switch to web search, other websites or your memory.',
+  'If these catalogs can’t answer, say what is missing. Ask before you look anywhere else, and mark whatever comes from there.',
+];
+export const honest = [
   'Name the tables and columns behind every answer, and what those tables leave out. Show the rows behind any number, and any SQL you ran.',
   'Link to the page for people that shows the exact row or answer. Its address is given beside the rows. Don’t link to an address with /api/ in it, which is made for you and hard for a person to read.',
   'Treat a blank as not reported, never as zero.',
@@ -60,7 +67,40 @@ const connect = (origin: string, first: string) =>
 const pageOf = (origin: string, catalog: string, dataset: string) =>
   `${origin}/dataset?catalog=${catalog}&dataset=${dataset}`;
 
-export type Shelf = { id: string; title: string };
+export type Shelf = { id: string; title: string; website?: Website };
+
+/** The skill that says all this to an assistant that can load one, for the whole site or one catalog. */
+export const skillHref = (origin: string, only?: string) =>
+  `${origin}/skill.md${only ? `?${new URLSearchParams({ catalog: only })}` : ''}`;
+
+/** The ways to read the catalogs, best first. The prompt and the skill both give them. */
+export function waysIn(origin: string, shelves: Shelf[], one?: Shelf): string {
+  const addresses = shelves.map(({ id }) => catalogHref(origin, id));
+  const text = textHref(origin, one ? { catalog: one.id } : {});
+  const notes = textHref(origin, { catalog: one?.id ?? 'CATALOG', dataset: 'ALIAS' });
+  const code = [
+    `If you can run code, use DuckDB (in Python, pip install duckdb). The list of tables below lasts for one session, so keep it open or make the list again. ${one ? 'The catalog is' : 'Each catalog is'} a large JSON file that describes its tables and says where their Parquet files are, so read it with code. Run this as it is to list every table, then look for a word of the question:`,
+    tablesSql(addresses),
+    'Try a few words. A table whose layer is "answers" is prepared for questions, so look at those first where there are any. Then, for each table you use:',
+    oneTableSql(one?.id),
+    `Open ${notes} before you count anything. It says what each column means and what to watch for. Query the files where they are, without saving them first. A table with no files can’t be downloaded. ${refused}`,
+  ].join('\n\n');
+  return steps([
+    ...(shelves.length ? [code] : []),
+    `If you can only open web pages, open ${text}. It is plain text. Its links lead to every dataset, with its columns, warnings and first rows, and to pages that count and rank. ${checkSql}`,
+    orElse,
+  ]);
+}
+
+export const linkToTables = (origin: string, one?: Shelf) =>
+  `If you read the files yourself, link to ${pageOf(origin, one?.id ?? 'CATALOG', 'ALIAS')} for each table.`;
+
+/** The first tool to call over a connection. */
+export const firstTool = (one?: Shelf) =>
+  one
+    ? `catalog_browse, with catalogId "${one.id}" and one word as the query`
+    : 'catalog_browse, with a catalogId and one word as the query. To look inside the rows of every catalog, use catalog_search with catalogIds "all", if it is listed';
+
 /** The prompt for the whole site, or for one catalog of it. */
 export function sitePrompt(
   origin: string,
@@ -72,34 +112,19 @@ export function sitePrompt(
   const one = catalogs?.find(({ id }) => id === only);
   const shelves = one ? [one] : (catalogs ?? []);
   const addresses = shelves.map(({ id }) => catalogHref(origin, id));
-  const text = textHref(origin, one ? { catalog: one.id } : {});
-  const notes = textHref(origin, { catalog: one?.id ?? 'CATALOG', dataset: 'ALIAS' });
-  const code = [
-    `If you can run code, use DuckDB (in Python, pip install duckdb). The list of tables below lasts for one session, so keep it open or make the list again. ${one ? 'The catalog is' : 'Each catalog is'} a large JSON file that describes its tables and says where their Parquet files are, so read it with code. Run this as it is to list every table, then look for a word of the question:`,
-    tablesSql(addresses),
-    'Try a few words. A table whose layer is "answers" is prepared for questions, so look at those first where there are any. Then, for each table you use:',
-    oneTableSql(one?.id),
-    `Open ${notes} before you count anything. It says what each column means and what to watch for. Query the files where they are, without saving them first. A table with no files can’t be downloaded. ${refused}`,
-  ].join('\n\n');
   return {
     ...(one ? { about: one.title } : {}),
+    /* The list of catalogs can open too late for the page. Its own address then stands in, so there is always one to follow. */
+    catalogs: addresses.length ? addresses : [`${origin}/api/catalogs`],
     text: [
       one
         ? `Use the ${one.title} catalog in ${name} to answer my question:\n${addresses[0]}`
         : `Use the public data in ${name}, at ${origin}, to answer my question.${shelves.length ? ` Its catalogs, with the name each goes by in addresses and SQL, are:\n${list(shelves.map(({ id, title }) => `${title}: ${id}`))}` : ''}`,
-      `Use the first of these that works for you:\n\n${steps([
-        ...(shelves.length ? [code] : []),
-        `If you can only open web pages, open ${text}. It is plain text. Its links lead to every dataset, with its columns, warnings and first rows, and to pages that count and rank. ${checkSql}`,
-        orElse,
-      ])}`,
-      `How to answer:\n${list(honest)}\n- If you read the files yourself, link to ${pageOf(origin, one?.id ?? 'CATALOG', 'ALIAS')} for each table.`,
+      `Use the first of these that works for you:\n\n${waysIn(origin, shelves, one)}`,
+      `How to answer:\n${list([...staying, ...honest, linkToTables(origin, one)])}`,
+      `Before each new question in this chat, open ${skillHref(origin, one?.id)} again. It is a skill with these same instructions, kept up to date. If you can’t open it, keep to what is written here.`,
       'If I have not asked anything below, tell me in plain words what data is here and suggest three questions it could answer.',
-      connect(
-        origin,
-        one
-          ? `catalog_browse, with catalogId "${one.id}" and one word as the query`
-          : 'catalog_browse, with a catalogId and one word as the query. To look inside the rows of every catalog, use catalog_search with catalogIds "all", if it is listed',
-      ),
+      connect(origin, firstTool(one)),
       'My question: ',
     ].join('\n\n'),
   };
@@ -194,6 +219,7 @@ export function datasetPrompt(view: DatasetView, origin: string): Prompt {
   ];
   return {
     about: view.title,
+    catalogs: [address],
     text: [
       `Use one public dataset to answer my question: ${view.title}, published by ${view.publisher}.`,
       `Use the first of these that works for you:\n\n${steps(ways)}`,
@@ -224,6 +250,9 @@ const missing = (silent: { title: string }[]) =>
       ]
     : [];
 
+export const siteText = ({ url, title, description }: Website) =>
+  `Its public website: ${title}, ${url}${description ? `. What it offers: ${description}` : ''}`;
+
 /** Where an assistant starts. */
 export function startText(
   origin: string,
@@ -237,7 +266,7 @@ export function startText(
     `Catalogs:\n${catalogs
       .map(
         (item) =>
-          `- ${item.title} (${count(item.entries.length, 'dataset')}${item.example ? ', made-up example data' : ''})\n  ${textHref(origin, { catalog: item.id })}`,
+          `- ${item.title} (${count(item.entries.length, 'dataset')}${item.example ? ', made-up example data' : ''})\n  ${textHref(origin, { catalog: item.id })}${item.website ? `\n  ${siteText(item.website)}` : ''}`,
       )
       .join('\n')}`,
     ...missing(silent),
@@ -254,6 +283,7 @@ export function catalogText(origin: string, catalog: CompactCatalog, from: numbe
   const next = from + shown.length;
   return [
     `${catalog.title}: ${count(all.length, 'dataset')}${catalog.example ? ', made-up example data' : ''}`,
+    ...(catalog.website ? [siteText(catalog.website)] : []),
     shown.length
       ? `Datasets ${from + 1} to ${next} of ${all.length}:\n${shown.map((entry) => oneLine(entry, origin)).join('\n')}`
       : 'No datasets on this page.',
@@ -417,7 +447,7 @@ export function searchText(
       : []),
     ...(elsewhere.length
       ? [
-          `These tables take in every subject. Each address looks for the words in their titles:\n${elsewhere
+          `These tables cover every subject. Each address looks for the words in their titles:\n${elsewhere
             .map(
               (item) =>
                 `- ${item.holds}: ${textHref(origin, { catalog: placeOf(item.entry.id).catalog }, { sql: lookoutSql(item) })}`,

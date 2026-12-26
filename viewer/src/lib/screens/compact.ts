@@ -1,5 +1,5 @@
 /** The little that home, search and connections need from a catalog, so a phone never downloads the whole thing. */
-import type { CatalogSnapshot, FieldPath } from '../../domain/types';
+import type { CatalogSnapshot, FieldPath, Website } from '../../domain/types';
 import { isLinking } from '../linking';
 import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
@@ -75,6 +75,7 @@ export type CompactCatalog = {
   id: string;
   catalogId: string;
   title: string;
+  website?: Website;
   example: boolean;
   searchable: boolean;
   entries: Entry[];
@@ -242,6 +243,7 @@ export function compactCatalog(
     id: snapshot.id,
     catalogId: catalog.id,
     title: snapshot.title,
+    ...(snapshot.website ? { website: snapshot.website } : {}),
     example: snapshot.mode === 'fixture' || Boolean(snapshot.exampleData),
     searchable: snapshot.capabilities.search === true,
     entries: datasets.map((dataset) => {
@@ -607,4 +609,17 @@ export function openers(atlas: Atlas): Entry[] {
         b.joins - a.joins ||
         a.title.localeCompare(b.title),
     );
+}
+
+/** The table whose connections the front page draws: the first chosen for it that connects to another, or else the best connected. Real data comes before made-up data. */
+export function connectedStart(atlas: Atlas): Entry | undefined {
+  const example = new Set(atlas.catalogs.filter((item) => item.example).map(({ id }) => id));
+  const isExample = ({ id }: Entry) => [...example].some((catalog) => id.startsWith(`${catalog}/`));
+  const known = openers(atlas);
+  const fit = [
+    ...atlas.picks.charts.flatMap(({ id }) => atlas.entries.get(id) ?? []),
+    ...known.filter(({ leads }) => leads),
+    ...known,
+  ].filter((entry) => entry.joins > 0 && !entry.kept && !entry.linking);
+  return fit.find((entry) => !isExample(entry)) ?? fit[0];
 }

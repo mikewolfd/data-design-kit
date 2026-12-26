@@ -31,7 +31,7 @@ const asks = [
 </section>
 {asks.length > 0 && (
   <section class="section">
-    <div class="head"><h2>Questions that share your words</h2><p class="quiet">Check that one asks what you mean</p></div>
+    <div class="head"><h2>Questions that share your words</h2><p class="quiet">Pick one that asks what you mean</p></div>
     <ul class="rules begin">
       {asks.map(({ title, says, href }) => <li><b><a href={href}>{title}</a></b><br /><span class="quiet">{says}</span></li>)}
     </ul>

@@ -56,9 +56,9 @@ A rule marked **Decided** was asked for or chosen by the product's owner in Dece
 
 | ID | Rule |
 | --- | --- |
-| U16 | **Decided.** Lead with opening a table and seeing how it connects. How the site is built is a reason for publishers to join, so it stays in the invitation and on Add your data. |
-| U17 | **Decided.** Name the publishers under the first line, as tags that open the search on their tables. |
-| U18 | Lead with a table only when its publisher said what a row is, someone other than a computer model made the values, it holds a date and an amount, it isn't a record of how other data was collected, and its rows open. The public site takes its first choice from the published list (`picks.openingCharts` in `deploy/spicygov/federation.json`, see the [federation guide](../../docs/federation.md#choose-what-a-site-shows-first)), newest first, so every visit opens on the same picture. Open the rows on live data before you add to that list. With nothing fit to lead, show no picture. |
+| U16 | **Decided.** Lead with opening a table and seeing how it connects. Search and the reader's own AI assistant come first. Then comes how the data connects, explained and drawn for one real table, with how the reader's own AI assistant uses the same links to find real rows, because that is the main value. Then come tables to open and things people know. One table opened on its rows comes after them and is called an example. How the site is built is a reason for publishers to join, so it stays in the invitation and on Add your data. |
+| U17 | **Decided.** Name the publishers under the search box and the AI button, as tags that open the search on their tables. |
+| U18 | Show a table as the example only when its publisher said what a row is, someone other than a computer model made the values, it holds a date and an amount, it isn't a record of how other data was collected, and its rows open. The public site takes its first choice from the published list (`picks.openingCharts` in `deploy/spicygov/federation.json`, see the [federation guide](../../docs/federation.md#choose-what-a-site-shows-first)), newest first, so every visit shows the same picture. Open the rows on live data before you add to that list. With nothing fit to show, leave the example out. |
 
 ### Tables and values
 

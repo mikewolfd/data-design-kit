@@ -1,5 +1,5 @@
 ---
-/* One table, opened: what it connects to, then its real rows. When none is, the page opens on its questions, with no picture. */
+/* One table, opened on its real rows. It is an example, so it comes after the ways to find a table. When none is worth showing, the page goes without. */
 import type { ReadRequest } from '../../domain/types';
 import { leadsHere, openers, type Atlas } from '../../lib/screens/compact';
 import { datasetHref, placeOf, screenHref } from '../../lib/screens/links';
@@ -9,7 +9,6 @@ import { pictureWorth, type Front, type Told } from '../../lib/screens/rows';
 import { frontInTime, openCatalog } from '../../server/screens';
 import { count } from '../../lib/screens/names';
 import { RowsFront } from './RowsFront';
-import Map from './Map.astro';
 interface Props { atlas: Atlas }
 const { atlas } = Astro.props;
 const example = new Set(atlas.catalogs.filter((catalog) => catalog.example).map((catalog) => catalog.id));
@@ -64,16 +63,14 @@ if (!shown) {
   }
 }
 const table = shown && screenHref('table', shown.view.place);
-const connects = shown && atlas.joins.some(({ from, to }) => from === shown.id || to === shown.id);
 ---
 {shown && (
   <section class="wrap section">
-    <div class="head"><h2><a href={datasetHref(shown.id)}>{shown.view.title}</a></h2><p class="quiet">One table from {shown.view.publisher}{shown.view.rows && `, ${count(Number(shown.view.rows.replaceAll(',', '')), 'row')}`}</p></div>
-    {connects && <Map atlas={atlas} id={shown.id} />}
+    <div class="head"><h2>An example of what’s in a table</h2><p class="quiet"><a href={datasetHref(shown.id)}>{shown.view.title}</a>, from {shown.view.publisher}{shown.view.rows && `, ${count(Number(shown.view.rows.replaceAll(',', '')), 'row')}`}</p></div>
     <div class="picture home-picture">
       <RowsFront client:load read={shown.read} known={shown.known} structured={shown.view.structured} sortable={shown.view.sortable} front={shown.front} tableHref={table!} from={shown.told ? { told: shown.told } : {}} tall="clamp(220px,23vw,330px)" />
       {shown.view.example && <p class="note" style="margin-top:8px">{shown.view.example}</p>}
     </div>
-    <p style="margin-top:12px"><a class="link strong" href={table!}>Browse the rows</a>{connects && <a class="link strong" style="margin-left:24px" href={screenHref('connections', placeOf(shown.id))}>See every connection</a>}</p>
+    <p style="margin-top:12px"><a class="link strong" href={table!}>Browse the rows</a></p>
   </section>
 )}

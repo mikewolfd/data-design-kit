@@ -11,7 +11,7 @@ const short = 12;
 <section class="wrap section" id="missing">
   <div class="head"><h2>What is known to be missing</h2></div>
   {gaps.own.length ? <>
-    <p class="read"><b>{missing ? `${count(missing, 'known gap')} in what this data was made from.` : 'Nothing that should be here is recorded as missing.'}</b> These are the gaps someone wrote down. There may be others.</p>
+    <p class="read"><b>{missing ? `${count(missing, 'known gap')} in what this data was made from.` : 'Nothing is listed as missing.'}</b> {missing ? 'These are the gaps someone wrote down. There may be others.' : 'This is what someone wrote down. There may be gaps they didn’t list.'}</p>
     {[gaps.own.slice(0, first), gaps.own.slice(first)].filter((part) => part.length).map((part, at) => {
       const items = <Fragment>{part.map((gap) => <li><b>{gap.title}{gap.period && `, ${gap.period}`}</b><br />{gap.amount && <>{gap.amount} </>}{gap.says}{gap.checked && <><br /><span class="quiet">Checked {gap.checked}</span></>}{gap.facts.length > 0 && <details class="more"><summary>How this is known</summary><dl class="facts">{gap.facts.map((fact) => <><dt>{fact.name}</dt><dd>{fact.value}</dd></>)}</dl></details>}</li>)}</Fragment>;
       return at ? <details class="more"><summary>{count(part.length, 'more')}</summary><ul class="rules begin">{items}</ul></details> : <ul class="rules begin" style="margin-top:16px">{items}</ul>;
