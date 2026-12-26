@@ -1234,7 +1234,7 @@
             ]
           },
           {
-            "example": "42 U.S.C. 7401",
+            "example": "42 U.S.C. 18001",
             "kind": "U.S. Code section",
             "lists": [
               {
@@ -1252,7 +1252,7 @@
         "between": [
           {
             "catalog": "refspec",
-            "how": "Both tables name U.S. Code sections, but no link between them is stated yet."
+            "how": "The table of where laws went names these sections too, but its link to this list isn’t stated yet."
           }
         ]
       },
