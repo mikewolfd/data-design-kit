@@ -1638,3 +1638,16 @@ def test_wave1a_nits_opted_in_edge_cap_and_multicolumn_lookup_key_encoding(
             })
         assert bad_enc.value.code == "CATALOG-INDEX-POLICY"
 
+    # NIT-3: put_file unlinks its temp file when os.replace raises.
+    src_file = tmp_path / "src.bin"
+    src_file.write_bytes(b"payload")
+    adapter = LocalFilesystemStorageAdapter(tmp_path / "put-fail-bucket")
+
+    def _boom(_src: Path, _dst: Path) -> None:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr("ddk.platform.os.replace", _boom)
+    with pytest.raises(OSError, match="replace failed"):
+        adapter.put_file("idx/item.bin", src_file)
+    assert list((tmp_path / "put-fail-bucket").rglob(".put-*")) == []
+
