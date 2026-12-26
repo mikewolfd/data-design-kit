@@ -205,11 +205,13 @@ web request.
 
 ## Choose what a site shows first
 
-A profile can say which tables a viewer of this federation leads with. The names belong here because the viewer's code knows no catalog. `picks` may hold three lists of at most 24 entries, and every entry names a `catalog` and `dataset`:
+A profile can say which tables a viewer of this federation leads with. The names belong here because the viewer's code knows no catalog. `picks` may hold five lists of at most 24 entries. In the first three, every entry names a `catalog` and `dataset`:
 
 - `openingCharts`: tables the front page may show as its example, best first. `columns` are read, `newest` is the date to sort by, `only` narrows to one value, `told` says each row in words, and `labels` gives columns plainer names. `told` and `labels` may use only the columns listed.
 - `tablesToOpen`: tables to offer on the front page. `holds` says in a few words what is in it.
 - `everySubject`: tables that take in every subject, for a search no table is about. `column` holds a title in plain words.
+- `things`: kinds of thing the Connections page starts from, such as an agency. Each of its `ways` has an `example`, the `kind` of code and the `lists` whose `columns` hold those codes. The viewer finds the datasets that use each list from the catalogs' stated links. `between` has one entry fewer than `ways`. It names the `catalog` that ties each way to the next, and `how` that was established. Where that catalog states no link, the page says so. `care` is what to know first.
+- `questions`: what a `thing` can answer. `uses` lists each table with the `columns` it needs and what it `does`. Give exactly one of `sql`, which reads tables of one catalog by their dataset names, `trail`, the rows to follow from one catalog to the next, or `waits`, why it can't be answered yet. Run every `sql` and open every `trail` on live data before you publish it.
 
 The manifest repeats the picks under `picks`. A viewer reads them there, so a changed pick needs a published federation and no viewer deployment. Open a table's rows on live data before you pick it.
 

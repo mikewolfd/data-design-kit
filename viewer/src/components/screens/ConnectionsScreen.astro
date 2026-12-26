@@ -8,7 +8,9 @@ import type { DatasetPage } from '../../server/page';
 import { loadAtlas } from '../../server/screens';
 import DatasetBar from './DatasetBar.astro';
 import { Both } from '../../../style-guide/src/components/Both';
+import OneThing from '../../../style-guide/src/components/OneThing.astro';
 import { counted, sharedThings } from '../../lib/screens/compact';
+import { oneThing, thingHref, thingsHere, thingsOf } from '../../lib/screens/one-thing';
 import LinkedThrough from './LinkedThrough.astro';
 import Things from './Things.astro';
 import { TrailFinder } from './TrailFinder';
@@ -42,6 +44,11 @@ const things = [...own, ...shared.filter((thing) => !own.includes(thing))].slice
 const pair = own.slice(0, 14).flatMap((one, at) => own.slice(at + 1, 14).map((other) => ({ one, other, n: one.datasets.filter((item) => other.datasets.includes(item)).length }))).filter(({ n }) => n > (here ? 1 : 0)).slice(0, 1).flatMap(({ one, other }) => [one.name, other.name]);
 const start = pair.length ? pair : own.slice(0, 1).map(({ name }) => name);
 const links = Object.fromEntries(names.map((item) => [item.id, datasetHref(item.id)]));
+/* The address names the thing to start from. Without one, the page opens on the first. */
+const starts = here ? thingsOf(atlas, id) : thingsHere(atlas);
+const wanted = Astro.url.searchParams.get('thing');
+const chosen = here ? undefined : starts.find((item) => item.id === wanted) ?? starts[0];
+const lost = !here && wanted && chosen?.id !== wanted;
 const title = here ? `How ${page!.view.title} connects` : 'How the data connects';
 const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => ({ from, to, fromColumns, toColumns, thing }));
 ---
@@ -51,11 +58,15 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
     <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">{here ? (oneStep ? `${count(oneStep, 'dataset')} ${oneStep === 1 ? 'connects' : 'connect'} directly to this one` : made ? 'Built from other data here' : listed ? `Its group of datasets lists ${count(listed, 'source')}` : 'No stated links yet') : atlas.unlisted ? 'We couldn’t open the list of catalogs' : 'The same things turn up across the data'}</h1>
     <p class="lead" style="margin:16px 0 clamp(28px,4vw,56px);max-width:52ch">
       {atlas.unlisted ? <>The links between datasets can’t be shown just now. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></> : here ? (near.size > oneStep ? `${count(near.size - oneStep, 'more dataset')} ${near.size - oneStep === 1 ? 'connects' : 'connect'} through other datasets.` : oneStep ? 'No other datasets connect through these.' : made || listed ? 'No publisher has linked its rows to another dataset.' : 'No publisher here lists a link to this dataset. There may be links they haven’t listed.')
-        : linked ? `${linked} of ${count(total, 'dataset')} are linked to another by something they both mention. Choose one of these to see which datasets mention it.` : total ? `None of the ${count(total, 'dataset')} here has a stated link to another.` : 'No dataset could be read just now.'}
+        : linked ? `${linked} of ${count(total, 'dataset')} are linked to another by something they both mention. ${chosen ? 'Choose a thing to start from.' : 'Choose one of these to see which datasets mention it.'}` : total ? `None of the ${count(total, 'dataset')} here has a stated link to another.` : 'No dataset could be read just now.'}
     </p>
     {here && (oneStep > 0 || made + listed > 0) && <Web atlas={atlas} id={id} />}
-    {!here && atlas.joins.length > 0 && <Things atlas={atlas} show={12} />}
+    {lost && <p class="note" style="margin-bottom:24px"><b>This page has nothing called “{wanted}”.</b>{chosen && ` It shows ${chosen.name} instead.`}</p>}
+    {chosen && <OneThing thing={oneThing(atlas, chosen)} all={starts.map(({ id, name }) => ({ id, name, href: thingHref(id) }))} />}
+    {here && starts.length > 0 && <p class="read" style="margin-top:32px">See how each catalog writes {starts.map((item, at) => <>{at > 0 && ', '}<a href={thingHref(item.id)}>{item.name}</a></>)}, and the questions that answers.</p>}
+    {!here && !chosen && atlas.joins.length > 0 && <Things atlas={atlas} show={12} />}
   </section>
+  {chosen && atlas.joins.length > 0 && <section class="wrap section"><div class="head"><h2>Everything datasets share</h2><p class="quiet">Choose one to see which datasets mention it</p></div><Things atlas={atlas} show={12} /></section>}
   {here && <LinkedThrough atlas={atlas} id={id} />}
   {silent.length > 0 && <p class="wrap read" style="padding-top:24px">{silent.join(' and ')} did not answer, so some links may be missing. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></p>}
   {names.length > 1 && atlas.joins.length > 0 && far && (

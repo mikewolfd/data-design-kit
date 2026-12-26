@@ -1,0 +1,13 @@
+---
+import Page from '../layouts/Page.astro';
+import OneThing from '../components/OneThing.astro';
+import { exampleThing } from '../data/one-thing';
+const all = [['agency', 'Agency'], ['permit', 'Permit'], ['river', 'River']].map(([id, name]) => ({ id: id!, name: name!, href: 'connections-thing.html' }));
+---
+<Page title="Start from one thing" here="connections" says="Connections page of a public data catalog, started from one kind of thing. Shows how each catalog writes it, what ties the ways together and which questions that answers.">
+  <section class="wrap section last">
+    <h1 class="long" style="max-width:24ch;font-size:var(--size-title)">The same things turn up across the data</h1>
+    <p class="note" style="margin:16px 0 28px"><b>Every name here is made up, to show the design.</b></p>
+    <OneThing thing={exampleThing} all={all} />
+  </section>
+</Page>

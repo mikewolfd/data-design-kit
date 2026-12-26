@@ -1,0 +1,44 @@
+---
+/* Starts from one kind of thing. Lines join the ways it is written only where a catalog states the link, and everything drawn is also said in words. */
+import type { OneThing } from '../data/one-thing';
+interface Props { thing: OneThing; /** Every thing to start from, with its address. */ all: { id: string; name: string; href: string }[] }
+const { thing, all } = Astro.props;
+const count = (many: number) => `${many} ${many === 1 ? 'dataset' : 'datasets'}`;
+const status = ({ waits, by }: OneThing['asks'][number]) => waits ? 'Not yet' : by ? `${by} makes this possible` : '';
+---
+<nav aria-label="Things to start from"><ul class="tags">{all.map((item) => <li><a class="tag" href={item.href} {...(item.id === thing.id ? { 'aria-current': 'true' } : {})}>{item.name}</a></li>)}</ul></nav>
+<div class="one-thing">
+  <h2>{thing.head}</h2>
+  <p class="lead">{thing.says}</p>
+  <ol class="strand" aria-label={`How each catalog writes ${thing.name.toLowerCase()}`}>
+    {thing.ways.map((way, at) => {
+      const before = thing.between[at - 1];
+      const stop = before && !before.steps.length;
+      return <li>
+        {before && <div class:list={['tie', { stop }]}>{stop ? 'No stated link' : `Matched by ${before.by}`}</div>}
+        <div class:list={['node', { stop }]}>
+          <b class="one-code">{way.example}</b>
+          <p>{way.kind}</p>
+          <ul class="one-who">{way.who.map(({ publisher, datasets }) => <li><details class="more"><summary>{publisher}, {count(datasets.length)}</summary><ul>{datasets.map((item) => <li><a href={item.href}>{item.title}</a></li>)}</ul></details></li>)}</ul>
+        </div>
+      </li>;
+    })}
+  </ol>
+  {thing.between.some(({ steps }) => steps.length > 0) && <ul class="one-ties">{thing.between.map((tie, at) => tie.steps.length > 0 && <li><details class="more">
+    <summary>How {thing.ways[at]!.example} leads to {thing.ways[at + 1]!.example}</summary>
+    <p>{tie.how} From {tie.by}.</p>
+    <ol>{tie.steps.map((step) => <li>{step.says} <span class="quiet">({step.columns})</span>. {step.measured}</li>)}</ol>
+  </details></li>)}</ul>}
+  {thing.between.map((tie) => !tie.steps.length && tie.how && <p class="read">{tie.how}</p>)}
+  <p class="one-care read"><b>Before you use it</b> {thing.care}</p>
+  {thing.asks.length > 0 && <>
+    <h3 class="begin">{thing.asks.every((ask) => ask.waits) ? 'Questions this could answer' : 'Questions this can answer'}</h3>
+    <ul class="one-asks">{thing.asks.map((ask, at) => <li><details open={at === 0}>
+      <summary><span class="one-ask">{ask.asks}</span>{status(ask) && <span class="quiet">{status(ask)}</span>}</summary>
+      <ol>{ask.steps.map(({ who, does }) => <li><b>{who}</b> {does}</li>)}</ol>
+      <p class="quiet read">{ask.care}</p>
+      {ask.waits && <p class="read">{ask.waits}</p>}
+      {ask.open && <p class="actions"><a class="link strong" href={ask.open.href} aria-label={`${ask.open.label}: ${ask.asks}`}>{ask.open.label}</a></p>}
+    </details></li>)}</ul>
+  </>}
+</div>

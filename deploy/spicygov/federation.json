@@ -1147,6 +1147,580 @@
         "column": "title",
         "holds": "Federal grants on offer"
       }
+    ],
+    "things": [
+      {
+        "id": "agency",
+        "name": "Agency",
+        "head": "The EPA is written three ways",
+        "says": "RefSpec matches them, so a comment on a rule can lead to the agency’s testimony in Congress.",
+        "ways": [
+          {
+            "example": "EPA",
+            "kind": "Regulations.gov code",
+            "lists": [
+              {
+                "catalog": "refspec",
+                "dataset": "agency-projection",
+                "columns": [
+                  "source_value"
+                ]
+              }
+            ]
+          },
+          {
+            "example": "environmental-protection-agency",
+            "kind": "Federal Register web name",
+            "lists": [
+              {
+                "catalog": "refspec",
+                "dataset": "agency-registry-organizations",
+                "columns": [
+                  "slug"
+                ]
+              },
+              {
+                "catalog": "refspec",
+                "dataset": "agency-registry-organizations",
+                "columns": [
+                  "resource_iri"
+                ]
+              }
+            ]
+          },
+          {
+            "example": "fr_agency:145",
+            "kind": "Witness organization key",
+            "lists": [
+              {
+                "catalog": "refspec",
+                "dataset": "agency-anchors",
+                "columns": [
+                  "anchor"
+                ]
+              }
+            ]
+          }
+        ],
+        "between": [
+          {
+            "catalog": "refspec",
+            "how": "Reviewed matches between codes and agencies. Each row names its basis."
+          },
+          {
+            "catalog": "refspec",
+            "how": "Worked out by a rule from the agency’s Federal Register number."
+          }
+        ],
+        "care": "One agency can match several witness organizations. Count agencies, not rows."
+      },
+      {
+        "id": "law",
+        "name": "Law",
+        "head": "A law’s everyday name leads to its sections",
+        "says": "RefSpec ties the name people use to the public law number, and the number to every place the law went in the U.S. Code.",
+        "ways": [
+          {
+            "example": "111-148",
+            "kind": "Public law number",
+            "lists": [
+              {
+                "catalog": "refspec",
+                "dataset": "usc-act-sections",
+                "columns": [
+                  "table3_key"
+                ]
+              }
+            ]
+          },
+          {
+            "example": "42 U.S.C. 18001",
+            "kind": "U.S. Code section",
+            "lists": [
+              {
+                "catalog": "refspec",
+                "dataset": "usc-oracle-sections",
+                "columns": [
+                  "title",
+                  "section"
+                ]
+              }
+            ]
+          }
+        ],
+        "care": "The table shows where each part first went. Later laws may have moved, changed or repealed it.",
+        "between": [
+          {
+            "catalog": "refspec",
+            "how": "The table of where laws went names these sections too, but its link to this list isn’t stated yet."
+          }
+        ]
+      },
+      {
+        "id": "topic",
+        "name": "Topic",
+        "head": "Topics don’t cross catalogs yet",
+        "says": "RefSpec holds the government’s subject lists and the links between their terms. No other catalog here states a link to them.",
+        "ways": [
+          {
+            "example": "Air pollution control",
+            "kind": "Subject term",
+            "lists": [
+              {
+                "catalog": "refspec",
+                "dataset": "atlas-concepts",
+                "columns": [
+                  "resource"
+                ]
+              },
+              {
+                "catalog": "refspec",
+                "dataset": "atlas-schemes",
+                "columns": [
+                  "scheme"
+                ]
+              }
+            ]
+          }
+        ],
+        "care": "Two lists can use the same word for different things. Don’t match on the words alone."
+      },
+      {
+        "id": "bill",
+        "name": "Bill",
+        "head": "These catalogs write a bill the same way",
+        "says": "These datasets use the same ID, so their rows join directly. Nothing has to be translated.",
+        "ways": [
+          {
+            "example": "119-hr-1",
+            "kind": "Congress, type and number",
+            "lists": [
+              {
+                "catalog": "congressional-tech",
+                "dataset": "bills",
+                "columns": [
+                  "bill_id"
+                ]
+              },
+              {
+                "catalog": "spicygov",
+                "dataset": "congress-bills",
+                "columns": [
+                  "bill_id"
+                ]
+              }
+            ]
+          }
+        ],
+        "care": "Bill numbers restart with each Congress, so keep the Congress in the ID."
+      },
+      {
+        "id": "member",
+        "name": "Member of Congress",
+        "head": "These catalogs write a member the same way",
+        "says": "These datasets use the same ID, so their rows join directly. Nothing has to be translated.",
+        "ways": [
+          {
+            "example": "P000197",
+            "kind": "Bioguide ID",
+            "lists": [
+              {
+                "catalog": "congressional-tech",
+                "dataset": "members",
+                "columns": [
+                  "bioguide_id"
+                ]
+              },
+              {
+                "catalog": "spicygov",
+                "dataset": "members",
+                "columns": [
+                  "bioguide_id"
+                ]
+              }
+            ]
+          }
+        ],
+        "care": "A list of ID numbers can hold many kinds of ID. Keep only the ones for people."
+      },
+      {
+        "id": "committee",
+        "name": "Political committee",
+        "head": "These catalogs write a political committee the same way",
+        "says": "These datasets use the same ID, so their rows join directly. Nothing has to be translated.",
+        "ways": [
+          {
+            "example": "C00003418",
+            "kind": "FEC committee ID",
+            "lists": [
+              {
+                "catalog": "spicygov",
+                "dataset": "fec-committees",
+                "columns": [
+                  "committee_id"
+                ]
+              },
+              {
+                "catalog": "spicyregs",
+                "dataset": "fec-committees",
+                "columns": [
+                  "committee_id"
+                ]
+              }
+            ]
+          }
+        ],
+        "care": "This is a campaign committee, not a committee of Congress."
+      },
+      {
+        "id": "company",
+        "name": "Company",
+        "head": "These catalogs write a contractor the same way",
+        "says": "These datasets use the same ID, so their rows join directly. Nothing has to be translated.",
+        "ways": [
+          {
+            "example": "ZFN2JJXBLZT3",
+            "kind": "Unique Entity ID from SAM.gov",
+            "lists": [
+              {
+                "catalog": "spicygov",
+                "dataset": "sam-entities",
+                "columns": [
+                  "uei"
+                ]
+              },
+              {
+                "catalog": "spicygov",
+                "dataset": "usaspending-recipients",
+                "columns": [
+                  "uei"
+                ]
+              },
+              {
+                "catalog": "spicyregs",
+                "dataset": "sam-entities",
+                "columns": [
+                  "uei"
+                ]
+              }
+            ]
+          }
+        ],
+        "care": "One company can hold several IDs, for example one for each location."
+      },
+      {
+        "id": "court",
+        "name": "Court",
+        "head": "These catalogs write a court the same way",
+        "says": "These datasets use the same ID, so their rows join directly. Nothing has to be translated.",
+        "ways": [
+          {
+            "example": "scotus",
+            "kind": "CourtListener court ID",
+            "lists": [
+              {
+                "catalog": "spicygov",
+                "dataset": "court-courts",
+                "columns": [
+                  "court_id"
+                ]
+              },
+              {
+                "catalog": "eavs-clc",
+                "dataset": "courtlistener-purcell-citations",
+                "columns": [
+                  "court_id"
+                ]
+              }
+            ]
+          }
+        ],
+        "care": "The codes come from CourtListener, not from the courts."
+      }
+    ],
+    "questions": [
+      {
+        "thing": "agency",
+        "asks": "How many public comments has the EPA received, and has it testified in Congress?",
+        "uses": [
+          {
+            "catalog": "spicyregs",
+            "dataset": "agency-stats",
+            "columns": [
+              "agency_code"
+            ],
+            "does": "counts dockets and public comments for each agency code."
+          },
+          {
+            "catalog": "refspec",
+            "dataset": "agency-projection",
+            "columns": [
+              "source_value",
+              "org"
+            ],
+            "does": "turns the code, EPA, into one agency."
+          },
+          {
+            "catalog": "refspec",
+            "dataset": "agency-anchors",
+            "columns": [
+              "resource_iri",
+              "anchor"
+            ],
+            "does": "gives that agency’s witness key, fr_agency:145."
+          },
+          {
+            "catalog": "congressional-tech",
+            "dataset": "organizations",
+            "columns": [
+              "anchor"
+            ],
+            "does": "lists the witness organizations under that key."
+          }
+        ],
+        "care": "An agency missing from the witness list may have testified under a name that hasn’t been matched.",
+        "trail": [
+          {
+            "catalog": "spicyregs",
+            "dataset": "agency-stats",
+            "row": {
+              "agency_code": "EPA"
+            }
+          },
+          {
+            "catalog": "refspec",
+            "dataset": "agency-projection",
+            "row": {
+              "source_value": "EPA"
+            }
+          },
+          {
+            "catalog": "refspec",
+            "dataset": "agency-registry-organizations",
+            "row": {
+              "slug": "environmental-protection-agency"
+            }
+          },
+          {
+            "catalog": "refspec",
+            "dataset": "agency-anchors",
+            "row": {
+              "anchor": "fr_agency:145"
+            }
+          },
+          {
+            "catalog": "congressional-tech",
+            "dataset": "organizations",
+            "row": {
+              "anchor": "fr_agency:145"
+            }
+          }
+        ]
+      },
+      {
+        "thing": "agency",
+        "asks": "How long does the EPA take to finish a rule?",
+        "uses": [
+          {
+            "catalog": "spicygov",
+            "dataset": "agency-lifecycle-stats",
+            "columns": [
+              "agency_code",
+              "stratum",
+              "rules",
+              "finals",
+              "median_days"
+            ],
+            "does": "has the median days from proposed to final rule, for each agency and kind of rule."
+          }
+        ],
+        "care": "Only finished rules have a time, so the median says nothing about rules still open.",
+        "sql": "SELECT stratum AS kind_of_rule, rules AS proposed, finals AS finished, median_days\nFROM \"agency-lifecycle-stats\"\nWHERE agency_code = 'EPA'\nORDER BY rules DESC"
+      },
+      {
+        "thing": "law",
+        "asks": "Where did Obamacare go in the U.S. Code?",
+        "uses": [
+          {
+            "catalog": "refspec",
+            "dataset": "usc-popular-names",
+            "columns": [
+              "name",
+              "name_key",
+              "see_also_key",
+              "table3_key"
+            ],
+            "does": "leads from the everyday name to the law’s full name and number."
+          },
+          {
+            "catalog": "refspec",
+            "dataset": "usc-act-sections",
+            "columns": [
+              "table3_key",
+              "act_section",
+              "usc_title",
+              "usc_section",
+              "status"
+            ],
+            "does": "lists where each section of that law went."
+          }
+        ],
+        "care": "“nt” after a section means the text went into a note under it.",
+        "sql": "SELECT s.act_section, s.usc_title, s.usc_section, s.status\nFROM \"usc-popular-names\" AS known\nJOIN \"usc-popular-names\" AS official\n  ON official.name_key = coalesce(known.see_also_key, known.name_key)\nJOIN \"usc-act-sections\" AS s ON s.table3_key = official.table3_key\nWHERE known.name = 'Obamacare'\nGROUP BY s.act_section, s.usc_title, s.usc_section, s.status\nORDER BY try_cast(s.usc_title AS INTEGER), s.usc_section, s.act_section"
+      },
+      {
+        "thing": "topic",
+        "asks": "Which federal regulations cover drinking water?",
+        "uses": [
+          {
+            "catalog": "refspec",
+            "dataset": "atlas-labels",
+            "columns": [
+              "resource"
+            ],
+            "does": "finds the subject term by any of its names."
+          },
+          {
+            "catalog": "refspec",
+            "dataset": "atlas-relations",
+            "columns": [
+              "subject",
+              "predicate",
+              "object"
+            ],
+            "does": "will link subject terms to the regulations about them."
+          }
+        ],
+        "care": "The subjects come from the index to the Code of Federal Regulations, so a part it leaves out won’t appear.",
+        "waits": "The links from subjects to regulations are built but not public yet."
+      },
+      {
+        "thing": "bill",
+        "asks": "Which bills had the most hearings but never a recorded vote?",
+        "uses": [
+          {
+            "catalog": "spicygov",
+            "dataset": "hearing-bill-links",
+            "columns": [
+              "bill_id",
+              "package_id"
+            ],
+            "does": "links each hearing to the bills it covered."
+          },
+          {
+            "catalog": "spicygov",
+            "dataset": "congress-bills",
+            "columns": [
+              "bill_id",
+              "title"
+            ],
+            "does": "has each bill’s title."
+          },
+          {
+            "catalog": "spicygov",
+            "dataset": "roll-call-votes",
+            "columns": [
+              "bill_id"
+            ],
+            "does": "lists recorded votes and the bill each was about."
+          }
+        ],
+        "care": "Many bills pass by voice, with no recorded vote. Check a bill’s actions before you call it stalled.",
+        "sql": "SELECT h.bill_id, any_value(b.title) AS title, count(DISTINCT h.package_id) AS hearings\nFROM \"hearing-bill-links\" AS h\nJOIN \"congress-bills\" AS b ON b.bill_id = h.bill_id\nWHERE NOT EXISTS (SELECT 1 FROM \"roll-call-votes\" AS v WHERE v.bill_id = h.bill_id)\nGROUP BY h.bill_id\nORDER BY hearings DESC, h.bill_id"
+      },
+      {
+        "thing": "member",
+        "asks": "Whose bills get the most hearings?",
+        "uses": [
+          {
+            "catalog": "spicygov",
+            "dataset": "hearing-bill-links",
+            "columns": [
+              "bill_id",
+              "package_id"
+            ],
+            "does": "links each hearing to the bills it covered."
+          },
+          {
+            "catalog": "spicygov",
+            "dataset": "congress-bills",
+            "columns": [
+              "bill_id",
+              "sponsor_bioguide_id",
+              "sponsor_full_name"
+            ],
+            "does": "names each bill’s sponsor."
+          }
+        ],
+        "care": "One hearing can cover many bills, so a sponsor of several related bills can count it once for all of them.",
+        "sql": "SELECT any_value(b.sponsor_full_name) AS sponsor, count(DISTINCT h.package_id) AS hearings, count(DISTINCT h.bill_id) AS bills\nFROM \"hearing-bill-links\" AS h\nJOIN \"congress-bills\" AS b ON b.bill_id = h.bill_id\nWHERE b.sponsor_bioguide_id IS NOT NULL\nGROUP BY b.sponsor_bioguide_id\nORDER BY hearings DESC, sponsor"
+      },
+      {
+        "thing": "committee",
+        "asks": "Which candidates did outside groups spend the most to support or oppose?",
+        "uses": [
+          {
+            "catalog": "spicygov",
+            "dataset": "fec-outside-spending-spenders",
+            "columns": [
+              "spender_id",
+              "spender_name",
+              "candidate_name",
+              "support_oppose",
+              "total",
+              "source_cycle"
+            ],
+            "does": "adds up each group’s spending for or against each candidate."
+          }
+        ],
+        "care": "S means support and O means oppose. Groups report this spending themselves.",
+        "sql": "SELECT source_cycle, spender_name, spender_id, candidate_name, support_oppose, total\nFROM \"fec-outside-spending-spenders\"\nORDER BY try_cast(total AS DOUBLE) DESC NULLS LAST"
+      },
+      {
+        "thing": "company",
+        "asks": "Which large federal recipients are also on the list of those barred from awards?",
+        "uses": [
+          {
+            "catalog": "spicygov",
+            "dataset": "usaspending-recipients",
+            "columns": [
+              "uei",
+              "name",
+              "total_award_amount"
+            ],
+            "does": "has each recipient’s awards over the last 12 months."
+          },
+          {
+            "catalog": "spicygov",
+            "dataset": "sam-exclusion-observations",
+            "columns": [
+              "uei",
+              "excluding_agency_raw",
+              "active_date_raw"
+            ],
+            "does": "lists who is barred, by whom and since when."
+          }
+        ],
+        "care": "An award can come before the bar, and a bar can cover only some awards. Compare the dates, then check SAM.gov.",
+        "sql": "SELECT r.uei, any_value(r.name) AS recipient, max(try_cast(r.total_award_amount AS DOUBLE)) AS awards_last_12_months,\n  any_value(x.excluding_agency_raw) AS barred_by, any_value(x.active_date_raw) AS barred_since\nFROM \"usaspending-recipients\" AS r\nJOIN \"sam-exclusion-observations\" AS x ON x.uei = r.uei\nWHERE r.uei <> ''\nGROUP BY r.uei\nORDER BY awards_last_12_months DESC NULLS LAST, r.uei"
+      },
+      {
+        "thing": "court",
+        "asks": "Which courts most often cite the Supreme Court’s rule against late changes to elections?",
+        "uses": [
+          {
+            "catalog": "eavs-clc",
+            "dataset": "courtlistener-purcell-citations",
+            "columns": [
+              "court_id",
+              "citing_opinion_id"
+            ],
+            "does": "lists the opinions that cite Purcell v. Gonzalez, the case behind the rule."
+          }
+        ],
+        "care": "A citation can disagree with the rule. Read how each court used it.",
+        "sql": "SELECT court_id, count(DISTINCT citing_opinion_id) AS opinions\nFROM \"courtlistener-purcell-citations\"\nGROUP BY court_id\nORDER BY opinions DESC, court_id"
+      }
     ]
   },
   "combinedViews": [
