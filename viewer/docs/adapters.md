@@ -42,6 +42,7 @@ The generic startup-pinned `DocSpecCatalogOwner` (`src/server/docspec-owner.ts` 
 | `POST /api/files` | The public addresses, disclosed columns and sizes of the files behind exact bindings, for [answers worked out in a browser](#answers-worked-out-in-the-readers-browser) |
 | `POST /api/sql` | Authored read-only SQL and exact catalog input bindings, only when the local owner exposes SQL capability |
 | `POST /api/search` | Row search across indexed catalogs (sparse or hybrid, with optional facets and cursor pagination) when a search endpoint is configured |
+| `POST /api/facets` | Facet counts for one indexed dataset in a catalog when the configured search engine supports facets |
 | `POST /api/resolve` | Exact-key lookup against hash-sharded exact-key index tables (including composite keys and retired/successor status) |
 | `POST /api/graph` | Bounded neighbor and path queries (`action: "neighbors"` or `"paths"`, `maxHops <= 2`) over a catalog's graph index |
 | `GET /api/companion` | Requested admitted companion bytes, verified against exact inventory; no arbitrary path traversal |
@@ -171,14 +172,14 @@ Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached
      --output out/indexes
    ```
 
-2. Upload the immutable content-addressed artifacts first, swap `current.json` atomically with `Cache-Control: no-store`, and prune stale prior-release shard objects with `--replace-all` (requires listing and deletion support, such as S3-compatible R2 credentials or `--storage-root`):
+2. Upload the immutable content-addressed artifacts first, swap `current.json` atomically with `Cache-Control: no-store`, and prune stale prior-release shard objects with `--replace-all` (requires listing and deletion support, such as S3-compatible R2 credentials or `--storage-root`). Omit `--prefix` so `<name>/current.json` is written at the bucket root that `searchGraphWorker` reads (pass `--prefix` only for custom bucket layouts):
 
    ```sh
-   ddk index-publish out/indexes --catalog <name> --prefix v2 \
+   ddk index-publish out/indexes --catalog <name> \
      --r2-bucket <index bucket> --replace-all
    ```
 
-   For local development, pass `--storage-root <dir>` to `ddk index-publish` or run `npm run upload` and `npm run dev` from `search-server/`.
+   For v2 local development, pass `--storage-root <dir>` to `ddk index-publish` or upload with `wrangler r2 object put --local`, then run `npm run dev` from `search-server/`. (`npm run upload` is only for legacy v1 `ddk row-search-index` manifests.)
 
 3. Deploy the Worker from `search-server/` (`npm run deploy`) and publish the federation manifest pointing to the Worker's base URL followed by the catalog name.
 
