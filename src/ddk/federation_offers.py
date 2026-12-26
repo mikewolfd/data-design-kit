@@ -13,17 +13,21 @@ from .index_ports import (
     CARDINALITIES,
     EXACT_KEY_SHARD_HASH,
     KEY_ENCODINGS,
+    LEGACY_ROW_SEARCH_SCHEMA,
     MAX_ROW_SEARCH_TABLES_PER_QUERY,
     V1_GRAPH_OFFER_SCHEMA,
+    V2_MANIFEST_SCHEMA,
 )
 
 _MOST = 24
 _MOST_NON_SEARCH_TABLES = 256
+_MAX_HASH_SHARDS = 4096
 # Every search reads the index of each table, so more tables cost more.
 _SEARCHED = MAX_ROW_SEARCH_TABLES_PER_QUERY
 _HTTPS_ENDPOINT_RE = re.compile(r"https://[a-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)+")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _VALID_ORIGINS = frozenset({"catalog", "federation", "derived"})
+_VALID_ROW_SEARCH_SCHEMAS = frozenset({LEGACY_ROW_SEARCH_SCHEMA, V2_MANIFEST_SCHEMA})
 
 Tables = Mapping[tuple[str, str], tuple[Any, Any]]
 
@@ -106,8 +110,10 @@ def resolve_row_search(searches: Any, tables: Tables) -> tuple[list[Any], list[s
             "A row search needs a catalog, the HTTPS address that answers for it, with a path, and tables",
         )
         if "schemaVersion" in search:
-            _require(isinstance(search["schemaVersion"], str) and bool(search["schemaVersion"]),
-                     "A row search schemaVersion must be a non-empty string")
+            _require(
+                isinstance(search["schemaVersion"], str) and search["schemaVersion"] in _VALID_ROW_SEARCH_SCHEMAS,
+                f"A row search schemaVersion must be one of {', '.join(sorted(_VALID_ROW_SEARCH_SCHEMAS))}",
+            )
         if "capabilities" in search:
             _validate_string_list(search["capabilities"], "A row search capabilities field must be a list of strings")
         _require(search["catalog"] not in seen, f"Repeated row search for {search['catalog']}")
@@ -221,12 +227,18 @@ def resolve_exact_key_index(entries: Any, tables: Tables) -> tuple[list[Any], li
                     _require(isinstance(table[opt_id], str) and bool(table[opt_id]),
                              f"exactKeyIndex {opt_id} must be a non-empty string or null")
             shard_count = table.get("hashShardCount", 1)
-            _require(type(shard_count) is int and shard_count >= 1, "hashShardCount must be a positive integer")
+            _require(
+                type(shard_count) is int and 1 <= shard_count <= _MAX_HASH_SHARDS,
+                f"hashShardCount must be an integer between 1 and {_MAX_HASH_SHARDS}",
+            )
             shard_algo = table.get("shardHashAlgorithm", EXACT_KEY_SHARD_HASH)
             _require(shard_algo == EXACT_KEY_SHARD_HASH,
                      f"shardHashAlgorithm must be {EXACT_KEY_SHARD_HASH!r}")
             lookups = table["lookupIndexes"]
-            _require(isinstance(lookups, list) and bool(lookups), "lookupIndexes must be a non-empty list")
+            _require(
+                isinstance(lookups, list) and 0 < len(lookups) <= _MOST_NON_SEARCH_TABLES,
+                f"lookupIndexes must be a list of 1 to {_MOST_NON_SEARCH_TABLES} entries",
+            )
             used_cols: list[str] = []
             seen_idx_names: set[str] = set()
             for idx in lookups:
@@ -239,6 +251,11 @@ def resolve_exact_key_index(entries: Any, tables: Tables) -> tuple[list[Any], li
                 seen_idx_names.add(idx["name"])
                 _validate_string_list(idx["fields"], "lookupIndex fields must be non-empty strings", allow_empty=False)
                 _require(idx["keyEncoding"] in KEY_ENCODINGS, "Invalid lookupIndex keyEncoding")
+                if len(idx["fields"]) > 1:
+                    _require(
+                        idx["keyEncoding"] not in {"raw", "hex"},
+                        f"Multi-column lookupIndex {idx['name']!r} cannot use keyEncoding {idx['keyEncoding']!r}; use 'colon' or 'at'",
+                    )
                 _require(idx["cardinality"] in CARDINALITIES, "Invalid lookupIndex cardinality")
                 used_cols.extend(idx["fields"])
             if "payloadFields" in table:
@@ -311,10 +328,19 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
             _require(isinstance(node.get("dataset"), str) and bool(node["dataset"]),
                      "graphIndex node needs a dataset name")
             _validate_string_list(node.get("key"), "graphIndex node key must be non-empty column names", allow_empty=False)
+            for opt_key in ("datasetId", "versionId"):
+                if opt_key in node:
+                    _require(isinstance(node[opt_key], str) and bool(node[opt_key]),
+                             f"graphIndex node {opt_key} must be a non-empty string")
             if node["external"]:
                 _require(isinstance(node.get("catalog"), str) and bool(node["catalog"]),
                          "External graphIndex node needs a catalog name")
             else:
+                if "catalog" in node:
+                    _require(
+                        isinstance(node["catalog"], str) and node["catalog"] == entry["catalog"],
+                        "Internal graphIndex node catalog must match offer catalog",
+                    )
                 tbl_node, public_cols = tables.get((entry["catalog"], node["dataset"]), ({}, ()))
                 if tbl_node.get("alias") != node["dataset"]:
                     offer_missing.append(f"graphIndex: no public table {entry['catalog']}/{node['dataset']}")
@@ -327,11 +353,14 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
                     else:
                         public_by_idx[expected_idx] = public_cols
 
+        seen_edge_ids: set[str] = set()
         for expected_eid, edge in enumerate(edge_types):
             _require(isinstance(edge, Mapping) and set(edge) == allowed_edge_keys, "Invalid graphIndex edgeType entry")
             _require(type(edge["edgeTypeId"]) is int and edge["edgeTypeId"] == expected_eid,
                      "graphIndex edgeTypeId values must be contiguous starting at 0")
             _require(isinstance(edge["id"], str) and bool(edge["id"]), "graphIndex edge id must be a non-empty string")
+            _require(edge["id"] not in seen_edge_ids, f"Repeated graphIndex edge id {edge['id']!r}")
+            seen_edge_ids.add(edge["id"])
             _require(edge["origin"] in _VALID_ORIGINS, "graphIndex edge origin must be catalog, federation, or derived")
             src_idx = edge["sourceNode"]
             dst_idx = edge["targetNode"]
@@ -340,6 +369,8 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
                 and type(dst_idx) is int and 0 <= dst_idx < len(node_tables),
                 "graphIndex edge node indices must reference nodeTables",
             )
+            _require(not node_tables[src_idx]["external"],
+                     "graphIndex edge sourceNode cannot reference an external stub node")
             _require(type(edge["crossCatalogStub"]) is bool, "crossCatalogStub must be a boolean")
             _require(edge["crossCatalogStub"] is node_tables[dst_idx]["external"],
                      "crossCatalogStub must match target node external flag")

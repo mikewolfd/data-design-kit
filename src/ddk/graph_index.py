@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 import inspect
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -11,7 +12,6 @@ from typing import Any
 from .documents import CodedError, DocumentError, json_dumps, parse_json
 from .index_policy import DEFAULT_EDGE_CAP, RowKeyCodec, _dataset_alias_map
 from .index_ports import (
-    GRAPH_PACKER_RETURN_KEYS,
     GraphEdgeSpec,
     GraphEdgeStreamItem,
     GraphNodeRecord,
@@ -25,10 +25,22 @@ from .index_ports import (
 from .platform import ObjectStoragePort
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
+_CATALOG_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MAX_U32 = 0xFFFFFFFF
 _IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 _ORIGINS = frozenset({"catalog", "federation", "derived"})
-_NULL_MODES = frozenset({"skip", "reject", "match"})
+_NULL_MODES = frozenset({"skip", "reject"})
+_OPTIONAL_EDGE_STATE_FIELDS = ("current", "asserted", "conflict", "quarantined")
+_OPTIONAL_EDGE_TEMPORAL_FIELDS = ("start_year", "end_year", "weight")
+_NUMERIC_RETURN_KEYS = frozenset({
+    "rows",
+    "nodes",
+    "edges",
+    "pinned_meta_bytes",
+    "pinned_dir_bytes",
+    "pinned_node_key_meta_bytes",
+    "total_bytes",
+})
 
 
 def _require(condition: object, message: str, code: str = "CATALOG-GRAPH-INDEX") -> None:
@@ -130,30 +142,42 @@ def extract_endpoint_values(
 
 
 def _endpoint_fields_and_each(endpoint: Mapping[str, Any]) -> tuple[tuple[str, ...], bool]:
-    each = bool(endpoint.get("each", False))
-    if isinstance(endpoint.get("fields"), list):
-        fields = tuple(str(f) for f in endpoint["fields"])
-        _require(bool(fields) and all(fields), "Graph endpoint fields must be non-empty strings.")
-        return fields, each
+    each = False
+    if "each" in endpoint:
+        raw_each = endpoint["each"]
+        _require(type(raw_each) is bool, "Graph endpoint 'each' flag must be a boolean.")
+        each = raw_each
+    if "fields" in endpoint:
+        raw_fields = endpoint["fields"]
+        _require(
+            isinstance(raw_fields, list) and bool(raw_fields) and all(isinstance(f, str) and bool(f) for f in raw_fields),
+            "Graph endpoint 'fields' must be a non-empty list of non-empty strings.",
+        )
+        return tuple(raw_fields), each
     paths = endpoint.get("paths")
     _require(isinstance(paths, list) and bool(paths), "Graph endpoint needs 'fields' or 'paths'.")
     extracted: list[str] = []
+    path_each = False
     for path in paths:
         _require(isinstance(path, list) and bool(path), "Invalid graph endpoint path.")
         first = path[0]
-        _require(isinstance(first, Mapping) and isinstance(first.get("field"), str) and bool(first["field"]),
-                 "Graph endpoint path must start with a field name.")
+        _require(
+            isinstance(first, Mapping) and isinstance(first.get("field"), str) and bool(first["field"]),
+            "Graph endpoint path must start with a field name.",
+        )
         if len(path) == 1:
             extracted.append(first["field"])
         elif len(path) == 2 and isinstance(path[1], Mapping) and path[1].get("each") is True:
             extracted.append(first["field"])
-            each = True
+            path_each = True
         else:
             raise CodedError(
                 "CATALOG-GRAPH-INDEX",
                 "Graph endpoint paths must be flat fields or single-level array 'each: true' paths.",
             )
-    return tuple(extracted), each
+    if "each" in endpoint and endpoint["each"] is False and path_each:
+        raise CodedError("CATALOG-GRAPH-INDEX", "Graph endpoint 'each: false' contradicts path-level 'each: true'.")
+    return tuple(extracted), (each or path_each)
 
 
 def _edge_spec_lookup_map(
@@ -171,20 +195,63 @@ def _edge_spec_lookup_map(
     return out
 
 
+def graph_row_columns(
+    node_tables: Sequence[GraphNodeTableSpec],
+    edge_specs: Sequence[GraphEdgeSpec],
+    public_columns_by_dataset: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, list[str]]:
+    """Return the exact public columns needed per internal node table (for Parquet reads and ``source_files``)."""
+    by_dataset: dict[str, list[str]] = {}
+    for nt in node_tables:
+        if nt.external:
+            continue
+        cols: list[str] = list(nt.key_columns)
+        for es in edge_specs:
+            if es.source_node == nt.node_index:
+                cols.extend(es.source_fields)
+                cols.extend(when_clause_fields(es.source_when))
+                cols.extend(_OPTIONAL_EDGE_TEMPORAL_FIELDS)
+                cols.extend(_OPTIONAL_EDGE_STATE_FIELDS)
+            if es.target_node == nt.node_index:
+                cols.extend(es.target_fields)
+                cols.extend(when_clause_fields(es.target_when))
+        deduped = list(dict.fromkeys(cols))
+        if public_columns_by_dataset is not None:
+            public_cols = public_columns_by_dataset.get(nt.dataset, {})
+            deduped = [col for col in deduped if col in public_cols]
+        by_dataset[nt.dataset] = deduped
+    return by_dataset
+
+
+def _validate_null_mode(nulls: Any, edge_id: str) -> str:
+    if nulls == "match":
+        raise CodedError(
+            "CATALOG-GRAPH-INDEX",
+            f"Edge {edge_id!r} uses nulls='match', which CSR graph indexing does not support; use 'skip' or 'reject'.",
+        )
+    _require(nulls in _NULL_MODES, f"Unsupported nulls mode {nulls!r} on edge {edge_id!r}.")
+    return str(nulls)
+
+
 def resolve_graph_specs(
     catalog: Mapping[str, Any],
     public_tables: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any]]],
     *,
+    catalog_alias: str | None = None,
     federation_links: Sequence[Mapping[str, Any]] = (),
     include_external_stubs: bool = True,
     edge_cap: int = DEFAULT_EDGE_CAP,
     edge_cap_opt_in: Container[str] = (),
     edge_counts: Mapping[str, int] | None = None,
     graph_offer: Mapping[str, Any] | None = None,
+    excluded_datasets: Container[str] = (),
 ) -> tuple[list[GraphNodeTableSpec], list[GraphEdgeSpec]]:
     """Resolve contiguous ``GraphNodeTableSpec`` and ``GraphEdgeSpec`` lists for one catalog."""
     alias_map = _dataset_alias_map(catalog)
     counts = edge_counts or {}
+    opt_in = {alias_map.get(name, name) for name in edge_cap_opt_in}
+    excluded = {alias_map.get(name, name) for name in excluded_datasets}
+    same_catalog_names = {n for n in (catalog.get("id"), catalog_alias) if isinstance(n, str) and n}
     rel_map = _edge_spec_lookup_map(catalog, federation_links)
 
     node_tables: list[GraphNodeTableSpec] = []
@@ -218,8 +285,10 @@ def resolve_graph_specs(
         key = (True, ext_catalog, ext_dataset)
         if key in node_pos:
             return node_pos[key]
-        _require(bool(ext_catalog) and bool(ext_dataset) and bool(key_cols),
-                 "External graph stub node requires catalog, dataset, and key columns.")
+        _require(
+            bool(ext_catalog) and bool(ext_dataset) and bool(key_cols),
+            "External graph stub node requires catalog, dataset, and key columns.",
+        )
         idx = len(node_tables)
         node_pos[key] = idx
         node_tables.append(
@@ -237,23 +306,32 @@ def resolve_graph_specs(
 
     if graph_offer is not None:
         raw_nodes = graph_offer.get("nodeTables", ())
-        for item in raw_nodes:
+        old_to_new: dict[int, int] = {}
+        seen_offer_edges: set[str] = set()
+        for expected_idx, item in enumerate(raw_nodes):
             idx = item["nodeIndex"]
-            _require(idx == len(node_tables), f"Non-contiguous graph nodeIndex {idx}.")
+            _require(idx == expected_idx, f"Non-contiguous graph nodeIndex {idx}.")
             if item["external"]:
-                ensure_external(item["catalog"], item["dataset"], tuple(item["key"]))
+                if not include_external_stubs:
+                    continue
+                new_idx = ensure_external(item["catalog"], item["dataset"], tuple(item["key"]))
+                old_to_new[idx] = new_idx
             else:
                 alias = alias_map.get(item["dataset"], item["dataset"])
+                if alias in excluded:
+                    continue
                 _require(alias in public_tables, f"Graph offer node {alias!r} is not public.")
                 node_meta, public_cols = public_tables[alias]
                 key_cols = tuple(item["key"])
                 for col in key_cols:
                     _require(col in public_cols, f"Graph offer key column {col!r} is not public on {alias!r}.")
                 binding = node_meta.get("binding") or {}
-                node_pos[(False, None, alias)] = idx
+                new_idx = len(node_tables)
+                node_pos[(False, None, alias)] = new_idx
+                old_to_new[idx] = new_idx
                 node_tables.append(
                     GraphNodeTableSpec(
-                        node_index=idx,
+                        node_index=new_idx,
                         external=False,
                         dataset=alias,
                         key_columns=key_cols,
@@ -264,29 +342,42 @@ def resolve_graph_specs(
                 )
         for et in graph_offer.get("edgeTypes", ()):
             edge_id = et["id"]
-            src_idx = et["sourceNode"]
-            dst_idx = et["targetNode"]
-            _require(0 <= src_idx < len(node_tables) and 0 <= dst_idx < len(node_tables),
+            _require(edge_id not in seen_offer_edges, f"Duplicate relationship IRI {edge_id!r}.")
+            seen_offer_edges.add(edge_id)
+            raw_src_idx = et["sourceNode"]
+            raw_dst_idx = et["targetNode"]
+            _require(0 <= raw_src_idx < len(raw_nodes) and 0 <= raw_dst_idx < len(raw_nodes),
                      f"Graph edge {edge_id!r} references an out-of-range node index.")
+            if raw_src_idx not in old_to_new or raw_dst_idx not in old_to_new:
+                continue
+            src_idx = old_to_new[raw_src_idx]
+            dst_idx = old_to_new[raw_dst_idx]
             src_nt = node_tables[src_idx]
             dst_nt = node_tables[dst_idx]
-            if dst_nt.external and not include_external_stubs:
-                continue
+            _require(not src_nt.external, f"Graph edge {edge_id!r} sourceNode cannot be an external stub node.")
             est = counts.get(src_nt.dataset)
-            if est is not None and est > edge_cap and src_nt.dataset not in edge_cap_opt_in:
+            if est is not None and est > edge_cap and src_nt.dataset not in opt_in:
                 continue
+            _, src_public = public_tables[src_nt.dataset]
+            dst_public = None if dst_nt.external else public_tables[dst_nt.dataset][1]
             rel_entry = rel_map.get(edge_id)
             if rel_entry is not None:
                 rel_doc, _ = rel_entry
                 src_fields, src_each = _endpoint_fields_and_each(rel_doc["source"])
                 dst_fields, dst_each = _endpoint_fields_and_each(rel_doc["target"])
-                nulls = rel_doc.get("nulls", "skip")
+                for col in src_fields:
+                    _require(col in src_public, f"Graph edge {edge_id!r} references non-public source field {col!r}.")
+                if dst_public is not None:
+                    for col in dst_fields:
+                        _require(col in dst_public, f"Graph edge {edge_id!r} references non-public target field {col!r}.")
+                nulls = _validate_null_mode(rel_doc.get("nulls", "skip"), edge_id)
             else:
                 src_fields, src_each = src_nt.key_columns, False
                 dst_fields, dst_each = dst_nt.key_columns, False
                 nulls = "skip"
-            _require(nulls in _NULL_MODES, f"Unsupported nulls mode {nulls!r} on edge {edge_id!r}.")
             _require(et["origin"] in _ORIGINS, f"Unsupported edge origin {et['origin']!r}.")
+            src_when = validate_when_clause(et.get("sourceWhen"), field_names=src_public)
+            dst_when = validate_when_clause(et.get("targetWhen"), field_names=dst_public)
             edge_specs.append(
                 GraphEdgeSpec(
                     edge_type_id=len(edge_specs),
@@ -297,8 +388,8 @@ def resolve_graph_specs(
                     source_fields=src_fields,
                     target_fields=dst_fields,
                     nulls=nulls,
-                    source_when=validate_when_clause(et.get("sourceWhen")),
-                    target_when=validate_when_clause(et.get("targetWhen")),
+                    source_when=src_when,
+                    target_when=dst_when,
                     cross_catalog_stub=dst_nt.external,
                     source_each=src_each,
                     target_each=dst_each,
@@ -319,9 +410,7 @@ def resolve_graph_specs(
         match_mode = rel.get("match", "equal")
         if match_mode != "equal":
             continue
-        nulls = rel.get("nulls", "skip")
-        if nulls not in _NULL_MODES:
-            continue
+        nulls = _validate_null_mode(rel.get("nulls", "skip"), edge_id)
         src = rel.get("source")
         dst = rel.get("target")
         if not isinstance(src, Mapping) or not isinstance(dst, Mapping):
@@ -331,10 +420,10 @@ def resolve_graph_specs(
         if not isinstance(src_ref, str) or not isinstance(dst_ref, str):
             continue
         src_alias = alias_map.get(src_ref, src_ref)
-        if src_alias not in public_tables:
+        if src_alias in excluded or src_alias not in public_tables:
             continue
         est = counts.get(src_alias)
-        if est is not None and est > edge_cap and src_alias not in edge_cap_opt_in:
+        if est is not None and est > edge_cap and src_alias not in opt_in:
             continue
 
         src_fields, src_each = _endpoint_fields_and_each(src)
@@ -343,19 +432,20 @@ def resolve_graph_specs(
         if not all(f in src_public for f in src_fields):
             continue
         src_when = validate_when_clause(src.get("when"), field_names=src_public)
+        dst_catalog = dst.get("catalog")
         dst_is_external = bool(dst.get("external")) or (
-            isinstance(dst.get("catalog"), str) and dst["catalog"] != catalog.get("id")
+            isinstance(dst_catalog, str) and dst_catalog not in same_catalog_names
         )
         if dst_is_external:
             if not include_external_stubs:
                 continue
-            ext_catalog = str(dst.get("catalog") or "external")
+            ext_catalog = str(dst_catalog or "external")
             dst_idx = ensure_external(ext_catalog, dst_ref, dst_fields)
             dst_when = validate_when_clause(dst.get("when"))
             origin = rel.get("origin") if rel.get("origin") in _ORIGINS else "federation"
         else:
             dst_alias = alias_map.get(dst_ref, dst_ref)
-            if dst_alias not in public_tables:
+            if dst_alias in excluded or dst_alias not in public_tables:
                 continue
             _, dst_public = public_tables[dst_alias]
             if not all(f in dst_public for f in dst_fields):
@@ -388,9 +478,14 @@ def resolve_graph_specs(
 
 def _normalize_temporal(row: Mapping[str, Any]) -> tuple[int, int | None]:
     raw_start = row.get("start_year")
-    start_year = 0 if raw_start is None else raw_start
-    _require(type(start_year) is int and 0 <= start_year <= OPEN_ENDED_BINARY_SENTINEL,
-             f"Invalid start_year {start_year!r}; expected integer in 0..{OPEN_ENDED_BINARY_SENTINEL}.")
+    if raw_start is None:
+        start_year = 0
+    else:
+        _require(
+            type(raw_start) is int and 0 <= raw_start <= OPEN_ENDED_BINARY_SENTINEL,
+            f"Invalid start_year {raw_start!r}; expected integer in 0..{OPEN_ENDED_BINARY_SENTINEL}.",
+        )
+        start_year = raw_start
     raw_end = row.get("end_year")
     if raw_end is None:
         return start_year, None
@@ -401,6 +496,25 @@ def _normalize_temporal(row: Mapping[str, Any]) -> tuple[int, int | None]:
     return start_year, raw_end
 
 
+def _normalize_weight(row: Mapping[str, Any]) -> float:
+    raw = row.get("weight")
+    if raw is None:
+        return 1.0
+    _require(
+        not isinstance(raw, bool) and isinstance(raw, (int, float)) and math.isfinite(float(raw)),
+        f"Invalid edge weight {raw!r}; expected a finite number.",
+    )
+    return float(raw)
+
+
+def _normalize_bool_flag(row: Mapping[str, Any], field_name: str, default: bool) -> bool:
+    raw = row.get(field_name)
+    if raw is None:
+        return default
+    _require(type(raw) is bool, f"Edge state field {field_name!r} must be a boolean (got {raw!r}).")
+    return raw
+
+
 def _tuple_hash_key(values: tuple[Any, ...]) -> str:
     encoding = "raw" if len(values) == 1 else "colon"
     try:
@@ -409,18 +523,21 @@ def _tuple_hash_key(values: tuple[Any, ...]) -> str:
         return json_dumps(list(values), compact=True)
 
 
-def build_graph_streams(
+def iter_graph_streams(
     node_tables: Sequence[GraphNodeTableSpec],
     edge_specs: Sequence[GraphEdgeSpec],
     row_loader: Any,
     *,
     include_external_stubs: bool = True,
-) -> tuple[list[GraphNodeRecord], list[GraphEdgeStreamItem]]:
-    """Assign dense ``u32`` node IDs and assemble validated node and edge streams.
+    edge_cap: int = DEFAULT_EDGE_CAP,
+    max_rows: int = 5_000_000,
+    edge_cap_opt_in: Container[str] = (),
+) -> tuple[list[GraphNodeRecord], Iterator[GraphEdgeStreamItem]]:
+    """Assign dense ``u32`` node IDs and return ``(nodes, lazy_edges_iterator)``."""
+    _require(type(edge_cap) is int and edge_cap >= 0, "edge_cap must be a non-negative integer.")
+    _require(type(max_rows) is int and max_rows > 0, "max_rows must be a positive integer.")
+    opt_in = set(edge_cap_opt_in)
 
-    ``row_loader(dataset_alias: str, columns: list[str]) -> Iterable[Mapping[str, Any]]``
-    supplies rows for each internal public node table.
-    """
     node_by_key: dict[int, dict[str, int]] = {nt.node_index: {} for nt in node_tables}
     nodes: list[GraphNodeRecord] = []
     next_id = 0
@@ -433,6 +550,7 @@ def build_graph_streams(
         if existing is not None:
             return existing
         _require(next_id <= _MAX_U32, "Graph node count exceeded dense u32 capacity.")
+        _require(len(nodes) < max_rows, f"Graph node count exceeded max_rows={max_rows}.")
         assigned = next_id
         next_id += 1
         bucket[encoded] = assigned
@@ -447,22 +565,7 @@ def build_graph_streams(
         )
         return assigned
 
-    # Determine required columns per internal node table once so Parquet reads stay narrow.
-    needed_cols: dict[int, list[str]] = {}
-    for nt in node_tables:
-        if nt.external:
-            continue
-        cols: list[str] = list(nt.key_columns)
-        for es in edge_specs:
-            if es.source_node == nt.node_index:
-                cols.extend(es.source_fields)
-                cols.extend(when_clause_fields(es.source_when))
-                cols.extend(("start_year", "end_year", "weight", "current", "asserted", "conflict", "quarantined"))
-            if es.target_node == nt.node_index:
-                cols.extend(es.target_fields)
-                cols.extend(when_clause_fields(es.target_when))
-        needed_cols[nt.node_index] = list(dict.fromkeys(cols))
-
+    needed_cols_by_ds = graph_row_columns(node_tables, edge_specs)
     target_lookup: dict[int, dict[str, list[int]]] = {es.edge_type_id: {} for es in edge_specs}
     target_eligible: dict[int, set[int]] = {es.edge_type_id: set() for es in edge_specs}
     target_edges_by_node: dict[int, list[GraphEdgeSpec]] = {}
@@ -476,7 +579,7 @@ def build_graph_streams(
         if nt.external:
             continue
         t_edges = target_edges_by_node.get(nt.node_index, ())
-        for row in row_loader(nt.dataset, needed_cols[nt.node_index]):
+        for row in row_loader(nt.dataset, needed_cols_by_ds[nt.dataset]):
             pk_tuple = RowKeyCodec.extract_key_tuple(row, nt.key_columns)
             if pk_tuple is None:
                 continue
@@ -502,49 +605,96 @@ def build_graph_streams(
                     t_key = _tuple_hash_key(normalized_target)
                     target_lookup[es.edge_type_id].setdefault(t_key, []).append(nid)
 
-    # Pass 2: stream source tables, mint external stub nodes, and assemble typed directed edges.
-    edges: list[GraphEdgeStreamItem] = []
-    for nt in node_tables:
-        if nt.external:
-            continue
-        s_edges = source_edges_by_node.get(nt.node_index, ())
-        if not s_edges:
-            continue
-        for row in row_loader(nt.dataset, needed_cols[nt.node_index]):
-            pk_tuple = RowKeyCodec.extract_key_tuple(row, nt.key_columns)
-            if pk_tuple is None:
+    # Pre-register external stub nodes if needed so callers consuming ``nodes`` first receive all dense u32 IDs.
+    has_external_edges = include_external_stubs and any(
+        node_tables[es.target_node].external for es in edge_specs
+    )
+    if has_external_edges:
+        for nt in node_tables:
+            if nt.external:
                 continue
-            src_nid = node_by_key[nt.node_index][_tuple_hash_key(pk_tuple)]
-            start_year, end_year = _normalize_temporal(row)
-            weight = float(row.get("weight", 1.0)) if row.get("weight") is not None else 1.0
-            current = bool(row.get("current", True)) if row.get("current") is not None else True
-            asserted = bool(row.get("asserted", True)) if row.get("asserted") is not None else True
-            conflict = bool(row.get("conflict", False)) if row.get("conflict") is not None else False
-            quarantined = bool(row.get("quarantined", False)) if row.get("quarantined") is not None else False
-            for es in s_edges:
-                if not when_clause_matches(row, es.source_when):
+            ext_edges = [
+                es for es in source_edges_by_node.get(nt.node_index, ())
+                if node_tables[es.target_node].external
+            ]
+            if not ext_edges:
+                continue
+            stub_cols = list(dict.fromkeys([
+                *nt.key_columns,
+                *(col for es in ext_edges for col in (*es.source_fields, *when_clause_fields(es.source_when))),
+            ]))
+            for row in row_loader(nt.dataset, stub_cols):
+                if RowKeyCodec.extract_key_tuple(row, nt.key_columns) is None:
                     continue
-                target_nt = node_tables[es.target_node]
-                for src_vals in extract_endpoint_values(row, es.source_fields, each=es.source_each):
-                    if any(v is None for v in src_vals):
-                        if es.nulls == "reject":
-                            raise CodedError(
-                                "CATALOG-GRAPH-INDEX",
-                                f"Null source key on edge {es.edge_id!r} for dataset {nt.dataset!r}.",
-                            )
+                for es in ext_edges:
+                    if not when_clause_matches(row, es.source_when):
                         continue
-                    normalized_vals = RowKeyCodec.extract_key_tuple(
-                        {f"_{i}": val for i, val in enumerate(src_vals)},
-                        [f"_{i}" for i in range(len(src_vals))],
-                    )
-                    if normalized_vals is None:
-                        continue
-                    if target_nt.external:
-                        if not include_external_stubs:
+                    target_nt = node_tables[es.target_node]
+                    for src_vals in extract_endpoint_values(row, es.source_fields, each=es.source_each):
+                        if any(v is None for v in src_vals):
+                            if es.nulls == "reject":
+                                raise CodedError(
+                                    "CATALOG-GRAPH-INDEX",
+                                    f"Null source key on edge {es.edge_id!r} for dataset {nt.dataset!r}.",
+                                )
                             continue
-                        dst_nid = register_node(target_nt, normalized_vals)
-                        edges.append(
-                            GraphEdgeStreamItem(
+                        normalized_vals = RowKeyCodec.extract_key_tuple(
+                            {f"_{i}": val for i, val in enumerate(src_vals)},
+                            [f"_{i}" for i in range(len(src_vals))],
+                        )
+                        if normalized_vals is not None:
+                            register_node(target_nt, normalized_vals)
+
+    def _edge_generator() -> Iterator[GraphEdgeStreamItem]:
+        emitted_total = 0
+        for nt in node_tables:
+            if nt.external:
+                continue
+            s_edges = source_edges_by_node.get(nt.node_index, ())
+            if not s_edges:
+                continue
+            enforce_cap = nt.dataset not in opt_in
+            for row in row_loader(nt.dataset, needed_cols_by_ds[nt.dataset]):
+                pk_tuple = RowKeyCodec.extract_key_tuple(row, nt.key_columns)
+                if pk_tuple is None:
+                    continue
+                src_nid = node_by_key[nt.node_index][_tuple_hash_key(pk_tuple)]
+                start_year, end_year = _normalize_temporal(row)
+                weight = _normalize_weight(row)
+                current = _normalize_bool_flag(row, "current", True)
+                asserted = _normalize_bool_flag(row, "asserted", True)
+                conflict = _normalize_bool_flag(row, "conflict", False)
+                quarantined = _normalize_bool_flag(row, "quarantined", False)
+                for es in s_edges:
+                    if not when_clause_matches(row, es.source_when):
+                        continue
+                    target_nt = node_tables[es.target_node]
+                    for src_vals in extract_endpoint_values(row, es.source_fields, each=es.source_each):
+                        if any(v is None for v in src_vals):
+                            if es.nulls == "reject":
+                                raise CodedError(
+                                    "CATALOG-GRAPH-INDEX",
+                                    f"Null source key on edge {es.edge_id!r} for dataset {nt.dataset!r}.",
+                                )
+                            continue
+                        normalized_vals = RowKeyCodec.extract_key_tuple(
+                            {f"_{i}": val for i, val in enumerate(src_vals)},
+                            [f"_{i}" for i in range(len(src_vals))],
+                        )
+                        if normalized_vals is None:
+                            continue
+                        lookup_key = _tuple_hash_key(normalized_vals)
+                        if target_nt.external:
+                            if not include_external_stubs:
+                                continue
+                            dst_nid = node_by_key[target_nt.node_index][lookup_key]
+                            emitted_total += 1
+                            if enforce_cap:
+                                _require(
+                                    emitted_total <= edge_cap,
+                                    f"Graph edge count exceeded edge_cap={edge_cap}.",
+                                )
+                            yield GraphEdgeStreamItem(
                                 edge_type_id=es.edge_type_id,
                                 src_node_id=src_nid,
                                 dst_node_id=dst_nid,
@@ -556,15 +706,18 @@ def build_graph_streams(
                                 end_year=end_year,
                                 weight=weight,
                             )
-                        )
-                        continue
-                    lookup_key = _tuple_hash_key(normalized_vals)
-                    matched_targets = target_lookup[es.edge_type_id].get(lookup_key, ())
-                    for dst_nid in dict.fromkeys(matched_targets):
-                        if dst_nid not in target_eligible[es.edge_type_id]:
                             continue
-                        edges.append(
-                            GraphEdgeStreamItem(
+                        matched_targets = target_lookup[es.edge_type_id].get(lookup_key, ())
+                        for dst_nid in dict.fromkeys(matched_targets):
+                            if dst_nid not in target_eligible[es.edge_type_id]:
+                                continue
+                            emitted_total += 1
+                            if enforce_cap:
+                                _require(
+                                    emitted_total <= edge_cap,
+                                    f"Graph edge count exceeded edge_cap={edge_cap}.",
+                                )
+                            yield GraphEdgeStreamItem(
                                 edge_type_id=es.edge_type_id,
                                 src_node_id=src_nid,
                                 dst_node_id=dst_nid,
@@ -576,8 +729,42 @@ def build_graph_streams(
                                 end_year=end_year,
                                 weight=weight,
                             )
-                        )
-    return nodes, edges
+
+    return nodes, _edge_generator()
+
+
+def build_graph_streams(
+    node_tables: Sequence[GraphNodeTableSpec],
+    edge_specs: Sequence[GraphEdgeSpec],
+    row_loader: Any,
+    *,
+    include_external_stubs: bool = True,
+    edge_cap: int = DEFAULT_EDGE_CAP,
+    max_rows: int = 5_000_000,
+    edge_cap_opt_in: Container[str] = (),
+) -> tuple[list[GraphNodeRecord], list[GraphEdgeStreamItem]]:
+    """Assign dense ``u32`` node IDs and return materialized ``(nodes, edges)`` lists."""
+    nodes, edges_iter = iter_graph_streams(
+        node_tables,
+        edge_specs,
+        row_loader,
+        include_external_stubs=include_external_stubs,
+        edge_cap=edge_cap,
+        max_rows=max_rows,
+        edge_cap_opt_in=edge_cap_opt_in,
+    )
+    return nodes, list(edges_iter)
+
+
+def _check_relative_output_file(entry: Any, resolved_root: Path, port_name: str, label: str) -> None:
+    _require(isinstance(entry, str) and bool(entry), f"{port_name} reported an invalid {label} path.", "DDK-INDEX-ENGINE")
+    _require(not Path(entry).is_absolute(), f"{port_name} {label} {entry!r} must be a relative path.", "DDK-INDEX-ENGINE")
+    candidate = (resolved_root / entry).resolve()
+    _require(
+        candidate.is_relative_to(resolved_root) and candidate.is_file(),
+        f"{port_name} {label} {entry!r} is missing or escapes output_dir.",
+        "DDK-INDEX-ENGINE",
+    )
 
 
 def verify_packer_return(
@@ -590,6 +777,21 @@ def verify_packer_return(
     _require(isinstance(result, Mapping), f"{port_name} must return a mapping.", "DDK-INDEX-ENGINE")
     missing = [key for key in required_keys if key not in result]
     _require(not missing, f"{port_name} return value missing required key(s): {', '.join(missing)}.", "DDK-INDEX-ENGINE")
+    _require(
+        isinstance(result["engine_id"], str) and bool(result["engine_id"].strip()),
+        f"{port_name} must report a non-empty engine_id string.",
+        "DDK-INDEX-ENGINE",
+    )
+    for num_key in _NUMERIC_RETURN_KEYS:
+        if num_key in required_keys or num_key in result:
+            val = result[num_key]
+            _require(
+                type(val) is int and val >= 0,
+                f"{port_name} field {num_key!r} must be a non-negative integer (got {val!r}).",
+                "DDK-INDEX-ENGINE",
+            )
+    resolved_root = output_dir.resolve()
+    _check_relative_output_file(result["manifest_file"], resolved_root, port_name, "manifest_file")
     files = result["files"]
     _require(
         isinstance(files, (list, tuple, Mapping)) and bool(files),
@@ -597,18 +799,11 @@ def verify_packer_return(
         "DDK-INDEX-ENGINE",
     )
     file_names = list(files.keys()) if isinstance(files, Mapping) else list(files)
-    resolved_root = output_dir.resolve()
     for entry in file_names:
-        _require(isinstance(entry, str) and bool(entry), f"{port_name} reported an invalid file path.", "DDK-INDEX-ENGINE")
-        candidate = (resolved_root / entry).resolve()
+        _check_relative_output_file(entry, resolved_root, port_name, "file")
+    if "pinned_dir_bytes" in required_keys:
         _require(
-            candidate.is_relative_to(resolved_root) and candidate.is_file(),
-            f"{port_name} file {entry!r} is missing or escapes output_dir.",
-            "DDK-INDEX-ENGINE",
-        )
-    if required_keys == GRAPH_PACKER_RETURN_KEYS:
-        _require(
-            type(result["pinned_dir_bytes"]) is int and result["pinned_dir_bytes"] == 0,
+            result["pinned_dir_bytes"] == 0,
             f"{port_name} must keep pinned_dir_bytes == 0 (got {result['pinned_dir_bytes']!r}).",
         )
 
@@ -622,7 +817,13 @@ def _manifest_digests(manifest: Mapping[str, Any]) -> list[str]:
             if isinstance(entry, Mapping) and isinstance(entry.get("index"), str):
                 found.append(entry["index"])
         for entry in planes.get("exactKeys") or ():
-            if isinstance(entry, Mapping) and isinstance(entry.get("index"), str):
+            if not isinstance(entry, Mapping):
+                continue
+            shards = entry.get("shards") or ()
+            for shard in shards:
+                if isinstance(shard, Mapping) and isinstance(shard.get("index"), str):
+                    found.append(shard["index"])
+            if isinstance(entry.get("index"), str):
                 found.append(entry["index"])
         graph = planes.get("graph")
         if isinstance(graph, Mapping) and isinstance(graph.get("index"), str):
@@ -673,6 +874,39 @@ def _content_type_for(path: Path) -> str:
     return "application/octet-stream"
 
 
+def _validate_publish_prefix(prefix: str, catalog_name: str) -> str:
+    _require(
+        isinstance(catalog_name, str)
+        and catalog_name not in {"", ".", ".."}
+        and bool(_CATALOG_NAME_RE.fullmatch(catalog_name)),
+        f"Invalid catalog_name {catalog_name!r}; expected one safe path segment matching [A-Za-z0-9._-]+.",
+        "DDK-INDEX-PUBLISH",
+    )
+    _require(isinstance(prefix, str), "prefix must be a string.", "DDK-INDEX-PUBLISH")
+    if prefix:
+        _require(
+            "\\" not in prefix
+            and "?" not in prefix
+            and "#" not in prefix
+            and "//" not in prefix
+            and not any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in prefix),
+            f"Invalid publish prefix {prefix!r}.",
+            "DDK-INDEX-PUBLISH",
+        )
+        parts = prefix.strip("/").split("/") if prefix.strip("/") else []
+        for part in parts:
+            _require(
+                part not in {"", ".", ".."} and bool(_CATALOG_NAME_RE.fullmatch(part)),
+                f"Invalid publish prefix segment {part!r}.",
+                "DDK-INDEX-PUBLISH",
+            )
+    else:
+        parts = []
+    clean_prefix = "/".join([*parts, catalog_name])
+    _require(bool(clean_prefix), "Resolved publish prefix cannot be empty.", "DDK-INDEX-PUBLISH")
+    return clean_prefix
+
+
 def publish_catalog_indexes(
     output_dir: Path | str,
     catalog_name: str,
@@ -682,7 +916,16 @@ def publish_catalog_indexes(
     replace_all: bool = False,
 ) -> dict[str, Any]:
     """Upload immutable index files before atomically swapping ``current.json`` with ``no-store``."""
-    _require(isinstance(catalog_name, str) and bool(catalog_name.strip()), "catalog_name must be non-empty.", "DDK-INDEX-PUBLISH")
+    clean_prefix = _validate_publish_prefix(prefix, catalog_name)
+    list_keys = getattr(storage, "list_keys", None)
+    delete_object = getattr(storage, "delete_object", None)
+    if replace_all:
+        _require(
+            callable(list_keys) and callable(delete_object),
+            "replace_all=True requires storage.list_keys() and storage.delete_object() before uploading.",
+            "DDK-INDEX-PUBLISH",
+        )
+
     catalog_dir = Path(output_dir) / catalog_name
     current_path = catalog_dir / "current.json"
     _require(current_path.is_file(), f"Missing index manifest at {current_path}.", "DDK-INDEX-PUBLISH")
@@ -690,28 +933,29 @@ def publish_catalog_indexes(
     manifest = parse_json(manifest_bytes)
     digests = _manifest_digests(manifest)
 
-    parts = [part.strip("/") for part in (prefix, catalog_name) if part and part.strip("/")]
-    clean_prefix = "/".join(parts)
-    current_key = f"{clean_prefix}/current.json"
+    prefix_slash = f"{clean_prefix}/"
+    current_key = f"{prefix_slash}current.json"
+    shard_key_re = re.compile(rf"^{re.escape(prefix_slash)}[0-9a-f]{{64}}/.+$")
 
+    prior_exists = False
     prior_etag: str | None = None
-    prior_keys: set[str] = set()
-    prior_digests: set[str] = set()
     try:
         head = storage.head_object(current_key)
+        prior_exists = True
         prior_etag = head.get("etag") if isinstance(head, Mapping) else None
-        if replace_all:
-            prior_raw = storage.get_bytes(current_key)
-            prior_doc = parse_json(prior_raw)
-            prior_digests.update(_manifest_digests(prior_doc))
     except (CodedError, DocumentError) as exc:
         if exc.code != "CATALOG-OBJECT-MISSING":
             raise
 
-    list_keys = getattr(storage, "list_keys", None)
-    if replace_all and callable(list_keys):
-        for existing_key in list_keys(f"{clean_prefix}/"):
-            if existing_key != current_key:
+    prior_keys: set[str] = set()
+    if replace_all:
+        for existing_key in list_keys(prefix_slash):  # type: ignore[misc]
+            _require(
+                isinstance(existing_key, str) and existing_key.startswith(prefix_slash),
+                f"storage.list_keys({prefix_slash!r}) returned out-of-prefix key {existing_key!r}.",
+                "DDK-INDEX-PUBLISH",
+            )
+            if existing_key != current_key and shard_key_re.fullmatch(existing_key):
                 prior_keys.add(existing_key)
 
     uploaded: list[str] = []
@@ -722,7 +966,7 @@ def publish_catalog_indexes(
         _require(folder.is_dir(), f"Missing index artifact directory {folder}.", "DDK-INDEX-PUBLISH")
         for file_path in sorted(p for p in folder.rglob("*") if p.is_file()):
             rel = file_path.relative_to(folder).as_posix()
-            key = f"{clean_prefix}/{digest}/{rel}"
+            key = f"{prefix_slash}{digest}/{rel}"
             new_keys.add(key)
             size = file_path.stat().st_size
             try:
@@ -746,7 +990,7 @@ def publish_catalog_indexes(
     swap_kwargs: dict[str, Any] = {"content_type": "application/json"}
     if prior_etag is not None:
         swap_kwargs["if_match"] = prior_etag
-    else:
+    elif not prior_exists:
         swap_kwargs["if_none_match"] = True
     if _accepts_kwarg(storage.put_bytes, "cache_control"):
         swap_kwargs["cache_control"] = MANIFEST_CACHE_CONTROL
@@ -755,21 +999,9 @@ def publish_catalog_indexes(
     deleted: list[str] = []
     if replace_all:
         stale_keys = sorted(k for k in prior_keys if k not in new_keys and k != current_key)
-        if not callable(list_keys) and prior_digests:
-            raise CodedError(
-                "DDK-INDEX-PUBLISH",
-                "replace_all=True requires storage.list_keys() and storage.delete_object() to purge prior shard objects.",
-            )
-        if stale_keys:
-            delete_object = getattr(storage, "delete_object", None)
-            _require(
-                callable(delete_object),
-                "replace_all=True requires storage.delete_object() to purge prior release objects.",
-                "DDK-INDEX-PUBLISH",
-            )
-            for key in stale_keys:
-                delete_object(key)
-                deleted.append(key)
+        for key in stale_keys:
+            delete_object(key)  # type: ignore[misc]
+            deleted.append(key)
 
     return {
         "catalog": catalog_name,

@@ -7,7 +7,9 @@ small one, and a new release rebuilds only the tables that changed.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import replace
 import datetime
 from importlib import import_module
 from pathlib import Path
@@ -25,7 +27,8 @@ from .federation_offers import (
     searched_columns,
 )
 from .graph_index import (
-    build_graph_streams,
+    graph_row_columns,
+    iter_graph_streams,
     resolve_graph_specs,
     verify_packer_return,
 )
@@ -33,6 +36,7 @@ from .index_policy import (
     IndexRoutingPolicy,
     RowKeyCodec,
     SearchDescriptorResolver,
+    _dataset_alias_map,
     resolve_catalog_planes,
 )
 from .index_ports import (
@@ -303,6 +307,77 @@ def _load_table_rows(
         yield from _rows(path, columns, fixed)
 
 
+_MAX_SPILL_HANDLES = 64
+
+
+def _check_offer_missing(
+    missing: list[str],
+    *,
+    catalog_name: str,
+    known_aliases: set[str],
+    public_aliases: set[str],
+    alias_map: Mapping[str, str],
+    policy: IndexRoutingPolicy,
+    code: str,
+) -> None:
+    """Fail closed on disclosure violations and unknown tables; skip only unrepresented declared datasets."""
+    prefix_pat = re.compile(rf"no public table {re.escape(catalog_name)}/([^\s,;]+)")
+    for message in missing:
+        if "has no public " in message:
+            raise CodedError(code, message)
+        match = prefix_pat.search(message)
+        if match is not None:
+            ref = match.group(1)
+            alias = alias_map.get(ref, ref)
+            if alias not in known_aliases and alias not in public_aliases:
+                if policy.fail_closed_unknown_table:
+                    raise CodedError("CATALOG-INDEX-POLICY", message)
+                continue
+            if alias not in public_aliases:
+                if policy.skip_unrepresented_datasets:
+                    continue
+                raise CodedError(code, message)
+        raise CodedError(code, message)
+
+
+def _iter_spilled_shard(path: Path) -> Iterator[ExactKeyRecord]:
+    with path.open("rb") as stream:
+        for raw_line in stream:
+            if not raw_line:
+                continue
+            obj = parse_json(raw_line)
+            yield ExactKeyRecord(
+                primary_key=tuple(obj["pk"]) if obj["pk"] is not None else None,
+                lookup_values={k: tuple(v) for k, v in obj["lookups"].items()},
+                payload=obj["payload"],
+                status=obj["status"],
+                successor_key=tuple(obj["successor"]) if obj["successor"] is not None else None,
+            )
+
+
+def _write_spill_line(
+    handles: OrderedDict[int, Any],
+    spill_paths: dict[int, Path],
+    scratch_path: Path,
+    shard_id: int,
+    line: str,
+) -> None:
+    fh = handles.get(shard_id)
+    if fh is None:
+        if len(handles) >= _MAX_SPILL_HANDLES:
+            _, evicted = handles.popitem(last=False)
+            evicted.close()
+        shard_path = spill_paths.get(shard_id)
+        if shard_path is None:
+            shard_path = scratch_path / f"shard-{shard_id:04d}.jsonl"
+            spill_paths[shard_id] = shard_path
+        fh = shard_path.open("a", encoding="utf-8")
+        handles[shard_id] = fh
+    else:
+        handles.move_to_end(shard_id)
+    fh.write(line)
+
+
 def build_catalog_indexes(
     profile: Mapping[str, Any],
     peers: Mapping[str, Any],
@@ -328,20 +403,49 @@ def build_catalog_indexes(
     catalog = catalogs[name]
     catalog_id = catalog["id"]
     catalog_sha = members[name]["catalogSha256"]
+    alias_map = _dataset_alias_map(catalog)
+    known_aliases = {
+        ds["alias"]
+        for ds in catalog.get("datasets", ())
+        if isinstance(ds, Mapping) and isinstance(ds.get("alias"), str) and ds["alias"]
+    }
     public_by_alias: dict[str, tuple[Mapping[str, Any], Mapping[str, Any]]] = {
         alias: pair
         for (cat, alias), pair in index.items()
         if cat == name and alias == pair[0].get("alias")
     }
+    public_aliases = set(public_by_alias)
+
+    raw_search_entries = [e for e in profile.get("rowSearch", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
+    raw_exact_entries = [e for e in profile.get("exactKeyIndex", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
+    raw_graph_entries = [e for e in profile.get("graphIndex", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
+    requested_tables: list[str] = []
+    for entry in raw_search_entries:
+        requested_tables.extend(
+            t["dataset"] for t in entry.get("tables", ()) if isinstance(t, Mapping) and isinstance(t.get("dataset"), str)
+        )
+    for entry in raw_exact_entries:
+        requested_tables.extend(
+            t["dataset"] for t in entry.get("tables", ()) if isinstance(t, Mapping) and isinstance(t.get("dataset"), str)
+        )
+    for entry in raw_graph_entries:
+        requested_tables.extend(
+            n["dataset"]
+            for n in entry.get("nodeTables", ())
+            if isinstance(n, Mapping) and not n.get("external") and isinstance(n.get("dataset"), str)
+        )
+
     descriptor = SearchDescriptorResolver.resolve(catalog)
     routing_plan = resolve_catalog_planes(
         catalog,
         public_by_alias,
         policy=active_policy,
         edge_counts=edge_counts,
+        requested_tables=requested_tables,
         descriptor=descriptor,
     )
     route_by_dataset = {route.dataset: route for route in routing_plan.routes}
+    explicit_aliases = {alias_map.get(k, k) for k in active_policy.explicit_planes}
 
     files = files or PublicFiles()
     folder = Path(output) / name
@@ -368,13 +472,19 @@ def build_catalog_indexes(
     rebuilt_exact: list[str] = []
     rebuilt_graph = False
 
-    # Plane 1: Search bundle tables.
+    # Plane 1: Search bundle tables (streaming row generator).
     if search_packer is not None:
-        raw_entries = [e for e in profile.get("rowSearch", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
-        if raw_entries:
-            resolved_search, missing = resolve_row_search(raw_entries, index)
-            if missing and not active_policy.skip_unrepresented_datasets:
-                _require(False, "; ".join(missing), "CATALOG-ROW-SEARCH")
+        if raw_search_entries:
+            resolved_search, missing = resolve_row_search(raw_search_entries, index)
+            _check_offer_missing(
+                missing,
+                catalog_name=name,
+                known_aliases=known_aliases,
+                public_aliases=public_aliases,
+                alias_map=alias_map,
+                policy=active_policy,
+                code="CATALOG-ROW-SEARCH",
+            )
             search_tables_cfg = resolved_search[0]["tables"] if resolved_search else []
         else:
             search_tables_cfg = []
@@ -383,7 +493,9 @@ def build_catalog_indexes(
         sources_search: dict[str, dict[str, Any]] = {}
         specs_search: list[tuple[dict[str, Any], SearchTableSpec]] = []
         for table_cfg in search_tables_cfg:
-            alias = table_cfg["dataset"]
+            alias = alias_map.get(table_cfg["dataset"], table_cfg["dataset"])
+            if alias in explicit_aliases and "search_bundle" not in route_by_dataset[alias].planes:
+                continue
             node, public = public_by_alias[alias]
             key = RowKeyCodec.resolve_primary_key(catalog, alias, public)
             _require(bool(key), f"{alias} has no public key, so a found row could not be opened.", "CATALOG-ROW-SEARCH")
@@ -415,6 +527,7 @@ def build_catalog_indexes(
             )
             entry_doc: dict[str, Any] = {
                 **table_cfg,
+                "dataset": alias,
                 "datasetId": spec.dataset_id,
                 "versionId": spec.version_id,
                 "key": list(spec.key),
@@ -427,39 +540,62 @@ def build_catalog_indexes(
         for entry_doc, spec in specs_search:
             alias = spec.dataset
             files_read = {k: v for k, v in sources_search[alias].items() if k != "catalogSha256"}
-            source_digest = _sha(_bytes({"format": V2_MANIFEST_SCHEMA, "plane": "search", "table": entry_doc, "files": files_read}))
+            source_digest = _sha(_bytes({
+                "format": V2_MANIFEST_SCHEMA,
+                "plane": "search",
+                "engineId": search_packer.engine_id,
+                "capabilities": sorted(search_packer.capabilities),
+                "table": entry_doc,
+                "files": files_read,
+            }))
             old = kept_search.get(source_digest)
             if old and (folder / old["index"]).is_dir():
                 search_manifest.append({**old})
                 continue
             with TemporaryDirectory(dir=folder, prefix=".building-search-") as scratch:
                 scratch_path = Path(scratch)
-                records: list[SearchRowRecord] = []
-                cut = 0
-                for row in _load_table_rows(files, sources_search[alias], scratch_path, wanted_search[alias], alias, max_bytes):
-                    _require(len(records) < max_rows, f"{alias} has more than {max_rows} rows.", "CATALOG-ROW-SEARCH")
-                    rec = _search_row_record(row, spec)
-                    records.append(rec)
-                    cut += int(rec.long)
-                _require(bool(records), f"{alias} has no rows to search.", "CATALOG-ROW-SEARCH")
+                counters = {"rows": 0, "long": 0}
+
+                def _search_stream(
+                    _src: Mapping[str, Any] = sources_search[alias],
+                    _scratch: Path = scratch_path,
+                    _cols: list[str] = wanted_search[alias],
+                    _alias: str = alias,
+                    _spec: SearchTableSpec = spec,
+                    _counters: dict[str, int] = counters,
+                ) -> Iterator[SearchRowRecord]:
+                    for row in _load_table_rows(files, _src, _scratch, _cols, _alias, max_bytes):
+                        _require(_counters["rows"] < max_rows, f"{_alias} has more than {max_rows} rows.", "CATALOG-ROW-SEARCH")
+                        rec = _search_row_record(row, _spec)
+                        _counters["rows"] += 1
+                        _counters["long"] += int(rec.long)
+                        yield rec
+
                 packed = scratch_path / "index"
                 packed.mkdir(parents=True, exist_ok=True)
-                result = search_packer.pack_table(spec, records, packed)
+                result = search_packer.pack_table(spec, _search_stream(), packed)
+                _require(counters["rows"] > 0, f"{alias} has no rows to search.", "CATALOG-ROW-SEARCH")
                 verify_packer_return(result, SEARCH_PACKER_RETURN_KEYS, packed, "SearchIndexPackerPort")
                 digest = _tree_sha(packed, entry_doc)
                 if not (folder / digest).exists():
                     packed.rename(folder / digest)
-            entry_doc.update(index=digest, source=source_digest, rows=int(result["rows"]), long=cut)
+            entry_doc.update(index=digest, source=source_digest, rows=int(result["rows"]), long=counters["long"])
             search_manifest.append(entry_doc)
             rebuilt_search.append(alias)
 
-    # Plane 2: Exact-key resolution tables (hash-sharded with sha256_be_u32_mod).
+    # Plane 2: Exact-key resolution tables (hash-sharded with sha256_be_u32_mod, streamed/spilled).
     if exact_key_packer is not None:
-        raw_exact = [e for e in profile.get("exactKeyIndex", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
-        if raw_exact:
-            resolved_exact, missing = resolve_exact_key_index(raw_exact, index)
-            if missing and not active_policy.skip_unrepresented_datasets:
-                _require(False, "; ".join(missing), "CATALOG-EXACT-KEY")
+        if raw_exact_entries:
+            resolved_exact, missing = resolve_exact_key_index(raw_exact_entries, index)
+            _check_offer_missing(
+                missing,
+                catalog_name=name,
+                known_aliases=known_aliases,
+                public_aliases=public_aliases,
+                alias_map=alias_map,
+                policy=active_policy,
+                code="CATALOG-EXACT-KEY",
+            )
             exact_tables_cfg = resolved_exact[0]["tables"] if resolved_exact else []
         else:
             exact_tables_cfg = [
@@ -486,7 +622,9 @@ def build_catalog_indexes(
         sources_exact: dict[str, dict[str, Any]] = {}
         specs_exact: list[tuple[dict[str, Any], ExactKeyTableSpec]] = []
         for table_cfg in exact_tables_cfg:
-            alias = table_cfg["dataset"]
+            alias = alias_map.get(table_cfg["dataset"], table_cfg["dataset"])
+            if alias in explicit_aliases and "exact_key" not in route_by_dataset[alias].planes:
+                continue
             node, public = public_by_alias[alias]
             pk = RowKeyCodec.resolve_primary_key(catalog, alias, public)
             lookups = tuple(
@@ -554,88 +692,155 @@ def build_catalog_indexes(
         for entry_doc, spec in specs_exact:
             alias = spec.dataset
             files_read = {k: v for k, v in sources_exact[alias].items() if k != "catalogSha256"}
-            source_digest = _sha(_bytes({"format": V2_MANIFEST_SCHEMA, "plane": "exactKeys", "table": entry_doc, "files": files_read}))
+            source_digest = _sha(_bytes({
+                "format": V2_MANIFEST_SCHEMA,
+                "plane": "exactKeys",
+                "engineId": exact_key_packer.engine_id,
+                "capabilities": sorted(exact_key_packer.capabilities),
+                "table": entry_doc,
+                "files": files_read,
+            }))
             old = kept_exact.get(source_digest)
-            if old and (folder / old["index"]).is_dir():
+            old_shards = old.get("shards") if isinstance(old, Mapping) else None
+            if (
+                old
+                and isinstance(old_shards, list)
+                and bool(old_shards)
+                and (folder / old["index"]).is_dir()
+                and all(isinstance(s, Mapping) and isinstance(s.get("index"), str) and (folder / s["index"]).is_dir() for s in old_shards)
+            ):
                 exact_manifest.append({**old})
                 continue
             with TemporaryDirectory(dir=folder, prefix=".building-exact-") as scratch:
                 scratch_path = Path(scratch)
-                shard_buckets: dict[int, list[ExactKeyRecord]] = {}
-                seen_rows = 0
-                for row in _load_table_rows(files, sources_exact[alias], scratch_path, wanted_exact[alias], alias, max_bytes):
-                    _require(seen_rows < max_rows, f"{alias} has more than {max_rows} rows.", "CATALOG-EXACT-KEY")
-                    seen_rows += 1
-                    pk_tuple = RowKeyCodec.extract_key_tuple(row, spec.key) if spec.key else None
-                    lookup_values: dict[str, str | tuple[str | int, ...]] = {}
-                    target_shards: set[int] = set()
-                    for lk in spec.lookup_indexes:
-                        vals = RowKeyCodec.extract_key_tuple(row, lk.fields)
-                        if vals is None:
-                            continue
-                        encoded = canonical_encode_key(vals, lk.key_encoding)
-                        lookup_values[lk.name] = str(vals[0]) if len(vals) == 1 and isinstance(vals[0], str) else vals
-                        target_shards.add(exact_key_shard_id(encoded, spec.hash_shard_count))
-                    if not target_shards:
-                        if pk_tuple is None:
-                            continue
-                        encoded_pk = canonical_encode_key(pk_tuple, "raw" if len(pk_tuple) == 1 else "colon")
-                        target_shards.add(exact_key_shard_id(encoded_pk, spec.hash_shard_count))
-                    payload = {col: _metadata_scalar(row.get(col)) for col in spec.payload_fields}
-                    status_val = None
-                    if spec.status_field and row.get(spec.status_field) is not None:
-                        status_val = str(row[spec.status_field])
-                    successor_val = _successor_tuple(row.get(spec.successor_field)) if spec.successor_field else None
-                    record = ExactKeyRecord(
-                        primary_key=pk_tuple,
-                        lookup_values=lookup_values,
-                        payload=payload,
-                        status=status_val,
-                        successor_key=successor_val,
-                    )
-                    for sid in sorted(target_shards):
-                        shard_buckets.setdefault(sid, []).append(record)
-                _require(bool(shard_buckets), f"{alias} has no exact-key records to index.", "CATALOG-EXACT-KEY")
-                packed = scratch_path / "index"
-                packed.mkdir(parents=True, exist_ok=True)
-                shards_out: list[dict[str, Any]] = []
-                total_rows = 0
-                total_meta_bytes = 0
                 if spec.hash_shard_count == 1:
-                    result = exact_key_packer.pack_exact_keys(spec, shard_buckets.get(0, ()), packed)
+                    counters = {"rows": 0, "indexed": 0}
+
+                    def _single_exact_stream(
+                        _src: Mapping[str, Any] = sources_exact[alias],
+                        _scratch: Path = scratch_path,
+                        _cols: list[str] = wanted_exact[alias],
+                        _alias: str = alias,
+                        _spec: ExactKeyTableSpec = spec,
+                        _counters: dict[str, int] = counters,
+                    ) -> Iterator[ExactKeyRecord]:
+                        for row in _load_table_rows(files, _src, _scratch, _cols, _alias, max_bytes):
+                            _require(_counters["rows"] < max_rows, f"{_alias} has more than {max_rows} rows.", "CATALOG-EXACT-KEY")
+                            _counters["rows"] += 1
+                            pk_tuple = RowKeyCodec.extract_key_tuple(row, _spec.key) if _spec.key else None
+                            lookup_values: dict[str, tuple[str | int, ...]] = {}
+                            for lk in _spec.lookup_indexes:
+                                vals = RowKeyCodec.extract_key_tuple(row, lk.fields)
+                                if vals is None:
+                                    continue
+                                canonical_encode_key(vals, lk.key_encoding)
+                                lookup_values[lk.name] = vals
+                            if not lookup_values and pk_tuple is None:
+                                continue
+                            payload = {col: _metadata_scalar(row.get(col)) for col in _spec.payload_fields}
+                            status_val = None
+                            if _spec.status_field and row.get(_spec.status_field) is not None:
+                                status_val = str(row[_spec.status_field])
+                            successor_val = _successor_tuple(row.get(_spec.successor_field)) if _spec.successor_field else None
+                            _counters["indexed"] += 1
+                            yield ExactKeyRecord(
+                                primary_key=pk_tuple,
+                                lookup_values=lookup_values,
+                                payload=payload,
+                                status=status_val,
+                                successor_key=successor_val,
+                            )
+
+                    packed = scratch_path / "index"
+                    packed.mkdir(parents=True, exist_ok=True)
+                    result = exact_key_packer.pack_exact_keys(spec, _single_exact_stream(), packed)
+                    _require(counters["indexed"] > 0, f"{alias} has no exact-key records to index.", "CATALOG-EXACT-KEY")
                     verify_packer_return(result, EXACT_KEY_PACKER_RETURN_KEYS, packed, "ExactKeyPackerPort")
                     digest = _tree_sha(packed, entry_doc)
-                    shards_out.append({
+                    if not (folder / digest).exists():
+                        packed.rename(folder / digest)
+                    shards_out = [{
                         "shardId": 0,
                         "index": digest,
                         "rows": int(result["rows"]),
                         "pinnedMetaBytes": int(result["pinned_meta_bytes"]),
-                    })
-                    total_rows = int(result["rows"])
+                    }]
+                    seen_rows = counters["rows"]
                     total_meta_bytes = int(result["pinned_meta_bytes"])
                 else:
-                    for sid in sorted(shard_buckets):
-                        shard_dir = packed / f"shard-{sid:04d}"
+                    spill_handles: OrderedDict[int, Any] = OrderedDict()
+                    spill_paths: dict[int, Path] = {}
+                    seen_rows = 0
+                    try:
+                        for row in _load_table_rows(files, sources_exact[alias], scratch_path, wanted_exact[alias], alias, max_bytes):
+                            _require(seen_rows < max_rows, f"{alias} has more than {max_rows} rows.", "CATALOG-EXACT-KEY")
+                            seen_rows += 1
+                            pk_tuple = RowKeyCodec.extract_key_tuple(row, spec.key) if spec.key else None
+                            shard_to_lookups: dict[int, dict[str, list[str | int]]] = {}
+                            for lk in spec.lookup_indexes:
+                                vals = RowKeyCodec.extract_key_tuple(row, lk.fields)
+                                if vals is None:
+                                    continue
+                                encoded = canonical_encode_key(vals, lk.key_encoding)
+                                sid = exact_key_shard_id(encoded, spec.hash_shard_count)
+                                shard_to_lookups.setdefault(sid, {})[lk.name] = list(vals)
+                            if not shard_to_lookups:
+                                if pk_tuple is None:
+                                    continue
+                                encoded_pk = canonical_encode_key(pk_tuple, "raw" if len(pk_tuple) == 1 else "colon")
+                                shard_to_lookups[exact_key_shard_id(encoded_pk, spec.hash_shard_count)] = {}
+                            payload = {col: _metadata_scalar(row.get(col)) for col in spec.payload_fields}
+                            status_val = None
+                            if spec.status_field and row.get(spec.status_field) is not None:
+                                status_val = str(row[spec.status_field])
+                            successor_val = _successor_tuple(row.get(spec.successor_field)) if spec.successor_field else None
+                            pk_json = list(pk_tuple) if pk_tuple is not None else None
+                            succ_json = list(successor_val) if successor_val is not None else None
+                            for sid, filtered_lookups in sorted(shard_to_lookups.items()):
+                                line = json_dumps(
+                                    {
+                                        "pk": pk_json,
+                                        "lookups": filtered_lookups,
+                                        "payload": payload,
+                                        "status": status_val,
+                                        "successor": succ_json,
+                                    },
+                                    compact=True,
+                                ) + "\n"
+                                _write_spill_line(spill_handles, spill_paths, scratch_path, sid, line)
+                    finally:
+                        while spill_handles:
+                            _, fh = spill_handles.popitem()
+                            fh.close()
+                    _require(bool(spill_paths), f"{alias} has no exact-key records to index.", "CATALOG-EXACT-KEY")
+                    shards_out = []
+                    total_meta_bytes = 0
+                    shard_spec = replace(spec, hash_shard_count=1)
+                    for sid in sorted(spill_paths):
+                        shard_dir = scratch_path / f"packed-shard-{sid:04d}"
                         shard_dir.mkdir(parents=True, exist_ok=True)
-                        shard_res = exact_key_packer.pack_exact_keys(spec, shard_buckets[sid], shard_dir)
+                        shard_res = exact_key_packer.pack_exact_keys(
+                            shard_spec,
+                            _iter_spilled_shard(spill_paths[sid]),
+                            shard_dir,
+                        )
                         verify_packer_return(shard_res, EXACT_KEY_PACKER_RETURN_KEYS, shard_dir, "ExactKeyPackerPort")
-                        shard_digest = _tree_sha(shard_dir, {"dataset": alias, "shardId": sid})
+                        shard_digest = _tree_sha(shard_dir, {"dataset": alias, "shardId": sid, "table": entry_doc})
+                        if not (folder / shard_digest).exists():
+                            shard_dir.rename(folder / shard_digest)
                         shards_out.append({
                             "shardId": sid,
                             "index": shard_digest,
                             "rows": int(shard_res["rows"]),
                             "pinnedMetaBytes": int(shard_res["pinned_meta_bytes"]),
                         })
-                        total_rows += int(shard_res["rows"])
                         total_meta_bytes += int(shard_res["pinned_meta_bytes"])
-                    digest = _tree_sha(packed, entry_doc)
-                if not (folder / digest).exists():
-                    packed.rename(folder / digest)
+                    digest = shards_out[0]["index"]
             entry_doc.update(
                 shards=shards_out,
                 index=digest,
                 source=source_digest,
-                rows=total_rows,
+                rows=seen_rows,
                 pinnedMetaBytes=total_meta_bytes,
             )
             exact_manifest.append(entry_doc)
@@ -643,13 +848,28 @@ def build_catalog_indexes(
 
     # Plane 3: CSR graph index with DDK-assigned dense u32 node IDs.
     if graph_packer is not None:
-        raw_graph = [e for e in profile.get("graphIndex", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
+        excluded_from_graph = {
+            ds for ds in explicit_aliases
+            if ds in route_by_dataset and "csr_graph" not in route_by_dataset[ds].planes
+        }
         graph_offer = None
-        if raw_graph:
-            resolved_graph, missing = resolve_graph_index(raw_graph, index)
-            if missing and not active_policy.skip_unrepresented_datasets:
-                _require(False, "; ".join(missing), "CATALOG-GRAPH-INDEX")
-            graph_offer = resolved_graph[0] if resolved_graph else None
+        should_build_graph = True
+        if raw_graph_entries:
+            resolved_graph, missing = resolve_graph_index(raw_graph_entries, index)
+            _check_offer_missing(
+                missing,
+                catalog_name=name,
+                known_aliases=known_aliases,
+                public_aliases=public_aliases,
+                alias_map=alias_map,
+                policy=active_policy,
+                code="CATALOG-GRAPH-INDEX",
+            )
+            if resolved_graph:
+                graph_offer = resolved_graph[0]
+            else:
+                # Never fall back silently to raw catalog relationships when an explicit graphIndex offer was supplied.
+                should_build_graph = False
         fed_links = [
             link
             for link in profile.get("relationships", ())
@@ -657,22 +877,30 @@ def build_catalog_indexes(
             and isinstance(link.get("source"), Mapping)
             and link["source"].get("catalog") == name
         ]
-        node_tables, edge_specs = resolve_graph_specs(
-            catalog,
-            public_by_alias,
-            federation_links=fed_links,
-            include_external_stubs=active_policy.include_external_graph_stubs,
-            edge_cap=active_policy.edge_cap,
-            edge_cap_opt_in=active_policy.edge_cap_opt_in,
-            edge_counts=edge_counts,
-            graph_offer=graph_offer,
+        node_tables, edge_specs = (
+            resolve_graph_specs(
+                catalog,
+                public_by_alias,
+                catalog_alias=name,
+                federation_links=fed_links,
+                include_external_stubs=active_policy.include_external_graph_stubs,
+                edge_cap=active_policy.edge_cap,
+                edge_cap_opt_in=active_policy.edge_cap_opt_in,
+                edge_counts=edge_counts,
+                graph_offer=graph_offer,
+                excluded_datasets=excluded_from_graph,
+            )
+            if should_build_graph
+            else ([], [])
         )
         if node_tables and edge_specs:
+            public_cols_by_ds = {ds: cols for ds, (_, cols) in public_by_alias.items()}
+            required_graph_cols = graph_row_columns(node_tables, edge_specs, public_cols_by_ds)
             graph_sources: dict[str, dict[str, Any]] = {}
             for nt in node_tables:
                 if not nt.external:
                     node_meta, _ = public_by_alias[nt.dataset]
-                    graph_sources[nt.dataset] = source_files(dict(node_meta), catalog, list(nt.key_columns))
+                    graph_sources[nt.dataset] = source_files(dict(node_meta), catalog, required_graph_cols[nt.dataset])
             graph_sources = _pin(graph_sources, files, max_bytes)
             node_tables_doc = [
                 (
@@ -717,7 +945,14 @@ def build_catalog_indexes(
                 "nodeTables": node_tables_doc,
                 "edgeTypes": edge_types_doc,
             }
-            graph_source_digest = _sha(_bytes({"format": V2_MANIFEST_SCHEMA, "plane": "graph", "meta": graph_meta, "files": files_read}))
+            graph_source_digest = _sha(_bytes({
+                "format": V2_MANIFEST_SCHEMA,
+                "plane": "graph",
+                "engineId": graph_packer.engine_id,
+                "capabilities": sorted(graph_packer.capabilities),
+                "meta": graph_meta,
+                "files": files_read,
+            }))
             if kept_graph and kept_graph.get("source") == graph_source_digest and (folder / kept_graph["index"]).is_dir():
                 graph_manifest = dict(kept_graph)
             else:
@@ -729,15 +964,18 @@ def build_catalog_indexes(
                         selected = [col for col in columns if col in public_cols]
                         return _load_table_rows(files, graph_sources[alias], scratch_path, selected, alias, max_bytes)
 
-                    nodes, edges = build_graph_streams(
+                    nodes, edges_iter = iter_graph_streams(
                         node_tables,
                         edge_specs,
                         row_loader,
                         include_external_stubs=active_policy.include_external_graph_stubs,
+                        edge_cap=active_policy.edge_cap,
+                        max_rows=max_rows,
+                        edge_cap_opt_in=active_policy.edge_cap_opt_in,
                     )
                     packed = scratch_path / "index"
                     packed.mkdir(parents=True, exist_ok=True)
-                    graph_res = graph_packer.pack_graph(catalog_id, node_tables, nodes, edge_specs, edges, packed)
+                    graph_res = graph_packer.pack_graph(catalog_id, node_tables, nodes, edge_specs, edges_iter, packed)
                     verify_packer_return(graph_res, GRAPH_PACKER_RETURN_KEYS, packed, "GraphIndexPackerPort")
                     digest = _tree_sha(packed, graph_meta)
                     if not (folder / digest).exists():

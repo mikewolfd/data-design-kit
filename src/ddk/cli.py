@@ -940,17 +940,26 @@ def _index_publish(args):
     import os
 
     from .graph_index import publish_catalog_indexes
-    from .platform import CloudflareR2StorageAdapter, LocalFilesystemStorageAdapter
+    from .platform import CloudflareR2StorageAdapter, LocalFilesystemStorageAdapter, R2S3StorageAdapter
 
     if args.storage_root:
         storage = LocalFilesystemStorageAdapter(args.storage_root)
     else:
-        token = os.environ.get(args.r2_bearer_token_env) if args.r2_bearer_token_env else None
-        storage = CloudflareR2StorageAdapter(
-            bucket=args.r2_bucket,
-            public_base_url=args.r2_endpoint_url,
-            bearer_token=token,
+        has_s3_creds = bool(
+            os.environ.get("R2_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID")
         )
+        if args.replace_all or (has_s3_creds and not args.r2_bearer_token_env):
+            storage = R2S3StorageAdapter(
+                bucket=args.r2_bucket,
+                endpoint_url=args.r2_endpoint_url,
+            )
+        else:
+            token = os.environ.get(args.r2_bearer_token_env) if args.r2_bearer_token_env else None
+            storage = CloudflareR2StorageAdapter(
+                bucket=args.r2_bucket,
+                public_base_url=args.r2_endpoint_url,
+                bearer_token=token,
+            )
     return publish_catalog_indexes(
         args.output_dir,
         args.catalog,

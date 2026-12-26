@@ -96,8 +96,12 @@ class _FakeV2Engine:
         self.search_calls: list[tuple[SearchTableSpec, list[SearchRowRecord]]] = []
         self.exact_calls: list[tuple[ExactKeyTableSpec, list[ExactKeyRecord]]] = []
         self.graph_calls: list[tuple[str, list[GraphNodeTableSpec], list[GraphNodeRecord], list[GraphEdgeSpec], list[GraphEdgeStreamItem]]] = []
+        self.search_is_list: list[bool] = []
+        self.exact_is_list: list[bool] = []
+        self.graph_edges_is_list: list[bool] = []
 
     def pack_table(self, spec: SearchTableSpec, rows: Any, output_dir: Path) -> dict[str, Any]:
+        self.search_is_list.append(isinstance(rows, list))
         captured = list(rows)
         self.search_calls.append((spec, captured))
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -115,6 +119,7 @@ class _FakeV2Engine:
         }
 
     def pack_exact_keys(self, spec: ExactKeyTableSpec, records: Any, output_dir: Path) -> dict[str, Any]:
+        self.exact_is_list.append(isinstance(records, list))
         captured = list(records)
         self.exact_calls.append((spec, captured))
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -122,7 +127,7 @@ class _FakeV2Engine:
             [
                 {
                     "primaryKey": list(r.primary_key) if r.primary_key is not None else None,
-                    "lookupValues": {k: list(v) if isinstance(v, tuple) else v for k, v in r.lookup_values.items()},
+                    "lookupValues": {k: list(v) for k, v in r.lookup_values.items()},
                     "status": r.status,
                     "successorKey": list(r.successor_key) if r.successor_key is not None else None,
                     "payload": dict(r.payload),
@@ -149,6 +154,7 @@ class _FakeV2Engine:
         edges: Any,
         output_dir: Path,
     ) -> dict[str, Any]:
+        self.graph_edges_is_list.append(isinstance(edges, list))
         nt_list = list(node_tables)
         n_list = list(nodes)
         es_list = list(edge_specs)
@@ -913,3 +919,629 @@ def test_cli_index_build_and_index_publish(monkeypatch: pytest.MonkeyPatch, tmp_
     pub_out = parse_json(capsys.readouterr().out.encode("utf-8"))
     assert pub_out["currentKey"] == "idx/harbor/current.json"
     assert (bucket_dir / "idx/harbor/current.json").is_file()
+
+
+def test_multishard_exact_keys_streaming_no_double_shard_and_engine_swap_invalidation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    files_map = {
+        "vessels": _parquet(
+            vessel_id=["V-1042", "V-2000"],
+            name=["Aurora Borealis", "Polar Star"],
+            summary=["Icebreaker hull", "Research vessel"],
+            vessel_class=["icebreaker", "research"],
+            visibility_rank=[0, 1],
+            berth_ids=[["OSL:14"], ["OSL:14"]],
+        ),
+        "berths": _parquet(
+            berth_key=["OSL:14"],
+            status=["active"],
+            berth_kind=["commercial"],
+        ),
+        "vessel-codes": _parquet(
+            external_code=["IMO-9876543", "IMO-1111111", "MMSI-555"],
+            scheme=["IMO", "IMO", "MMSI"],
+            vessel_id=["V-1042", "V-2000", "V-1042"],
+            status=["retired", "active", "active"],
+            successor_id=["V-1042", None, None],
+        ),
+    }
+    files = _MemoryFiles(files_map)
+
+    def fake_index(*_: Any) -> tuple[dict[str, Any], dict[str, Any], dict[tuple[str, str], Any]]:
+        catalog = {
+            "id": "urn:example:harbor:catalog:public",
+            "datasets": [{"alias": "vessels"}, {"alias": "berths"}, {"alias": "vessel-codes"}],
+            "identities": [
+                {"dataset": "vessels", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "vessel_id"}]}]},
+                {"dataset": "berths", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "berth_key"}]}]},
+            ],
+            "relationships": [
+                {
+                    "id": "urn:example:harbor:rel:berth",
+                    "match": "equal",
+                    "nulls": "skip",
+                    "source": {"dataset": "vessels", "paths": [[{"field": "berth_ids"}, {"each": True}]]},
+                    "target": {"catalog": "harbor", "dataset": "berths", "fields": ["berth_key"]},
+                }
+            ],
+        }
+        members = {"harbor": {"catalogSha256": "c" * 64}}
+        tables = {}
+        for ds, raw in files_map.items():
+            digest = sha256(raw).hexdigest()
+            meta = {
+                "alias": ds,
+                "location": ds,
+                "sha256": digest,
+                "byteSize": len(raw),
+                "catalogSha256": "c" * 64,
+                "binding": {"datasetId": f"urn:example:harbor:dataset:{ds}", "versionId": digest[:8]},
+            }
+            cols = dict.fromkeys(pq.read_schema(BytesIO(raw)).names)
+            tables[("harbor", ds)] = (meta, cols)
+        return {"harbor": catalog}, members, tables
+
+    monkeypatch.setattr(row_search, "_catalog_index", fake_index)
+    engine = _FakeV2Engine()
+    profile = {
+        "catalogs": {"harbor": {}},
+        "rowSearch": [
+            {
+                "catalog": "harbor",
+                "url": "https://index.example/harbor",
+                "schemaVersion": V2_MANIFEST_SCHEMA,
+                "tables": [{"dataset": "vessels", "title": "name", "text": ["summary"]}],
+            }
+        ],
+        "exactKeyIndex": [
+            {
+                "catalog": "harbor",
+                "url": "https://index.example/harbor",
+                "tables": [
+                    {
+                        "dataset": "vessel-codes",
+                        "hashShardCount": 4,
+                        "shardHashAlgorithm": "sha256_be_u32_mod",
+                        "lookupIndexes": [
+                            {"name": "by_external_code", "fields": ["external_code"], "keyEncoding": "raw", "cardinality": "one-to-many"},
+                            {"name": "by_scheme_and_code", "fields": ["scheme", "external_code"], "keyEncoding": "colon", "cardinality": "one-to-many"},
+                        ],
+                        "statusField": "status",
+                        "successorField": "successor_id",
+                        "payloadFields": ["vessel_id", "scheme", "external_code", "status", "successor_id"],
+                    }
+                ],
+            }
+        ],
+    }
+    out_dir = tmp_path / "indexes"
+    res = row_search.build_catalog_indexes(
+        profile, {"harbor": tmp_path}, "harbor", out_dir,
+        search_packer=engine, exact_key_packer=engine, graph_packer=engine, files=files,
+    )
+
+    # All three planes streamed generators rather than materialized lists.
+    assert engine.search_is_list == [False]
+    assert engine.exact_is_list and all(flag is False for flag in engine.exact_is_list)
+    assert engine.graph_edges_is_list == [False]
+
+    # Plane 2: no double-sharding, materialized directly at folder/shard_digest, filtered per-shard lookup tuples, exact row count.
+    exact_entry = res["planes"]["exactKeys"][0]
+    assert exact_entry["rows"] == 3
+    for shard in exact_entry["shards"]:
+        assert (out_dir / "harbor" / shard["index"]).is_dir()
+    assert exact_entry["index"] == exact_entry["shards"][0]["index"]
+    for spec_seen, recs in engine.exact_calls:
+        assert spec_seen.hash_shard_count == 1
+        for rec in recs:
+            for lk_name, vals in rec.lookup_values.items():
+                assert isinstance(vals, tuple)
+                lk_spec = next(lk for lk in spec_seen.lookup_indexes if lk.name == lk_name)
+                expected_sids = {
+                    exact_key_shard_id(canonical_encode_key(v, lk.key_encoding), 4)
+                    for lk in spec_seen.lookup_indexes
+                    if (v := rec.lookup_values.get(lk.name)) is not None
+                }
+                assert len(expected_sids) == 1
+
+    # Plane 3: same-catalog alias link is NOT misclassified as external.
+    graph_entry = res["planes"]["graph"]
+    assert all(nt["external"] is False for nt in graph_entry["nodeTables"])
+
+    # Deleting one non-first shard dir invalidates cache reuse.
+    if len(exact_entry["shards"]) > 1:
+        victim = out_dir / "harbor" / exact_entry["shards"][-1]["index"]
+        shutil.rmtree(victim)
+        rebuilt = row_search.build_catalog_indexes(
+            profile, {"harbor": tmp_path}, "harbor", out_dir,
+            search_packer=engine, exact_key_packer=engine, graph_packer=engine, files=files,
+        )
+        assert rebuilt["rebuilt"]["exactKeys"] == ["vessel-codes"]
+        assert victim.is_dir()
+
+    # Swapping engine_id forces rebuild of all three planes even with identical Parquet files.
+    engine2 = _FakeV2Engine()
+    engine2.engine_id = "example.fake-engine.v3"
+    swapped = row_search.build_catalog_indexes(
+        profile, {"harbor": tmp_path}, "harbor", out_dir,
+        search_packer=engine2, exact_key_packer=engine2, graph_packer=engine2, files=files,
+    )
+    assert swapped["rebuilt"] == {"search": ["vessels"], "exactKeys": ["vessel-codes"], "graph": True}
+
+    # Publish uploads every shard digest directly and calls put_file on LocalFilesystemStorageAdapter.
+    bucket_root = tmp_path / "bucket"
+    put_file_calls: list[str] = []
+
+    class _SpyLocal(LocalFilesystemStorageAdapter):
+        def put_file(self, key: str, path: Path | str, **kwargs: Any) -> dict[str, Any]:
+            put_file_calls.append(key)
+            return super().put_file(key, path, **kwargs)
+
+    spy = _SpyLocal(bucket_root)
+    # Seed sibling catalog and browser-graph/current.json that replace_all MUST preserve.
+    spy.put_bytes("v2/other-cat/current.json", b"{}")
+    spy.put_bytes("v2/harbor/browser-graph/current.json", b'{"format":"compact-csr-v1"}')
+    pub = publish_catalog_indexes(out_dir, "harbor", spy, prefix="v2", replace_all=True)
+    assert put_file_calls
+    for shard in exact_entry["shards"]:
+        assert any(k.startswith(f"v2/harbor/{shard['index']}/") for k in pub["uploaded"])
+    assert "v2/other-cat/current.json" in spy.list_keys("")
+    assert "v2/harbor/browser-graph/current.json" in spy.list_keys("")
+
+
+def test_publish_security_preflight_and_null_etag_swap(tmp_path: Path) -> None:
+    cat_dir = tmp_path / "out" / "harbor"
+    idx = "2" * 64
+    (cat_dir / idx).mkdir(parents=True)
+    (cat_dir / idx / "data.bin").write_bytes(b"payload")
+    manifest = {
+        "schema_version": V2_MANIFEST_SCHEMA,
+        "catalog": "urn:example:harbor:catalog:public",
+        "catalogSha256": "a" * 64,
+        "engineId": "e",
+        "capabilities": [],
+        "planes": {"search": [{"index": idx}], "exactKeys": [], "graph": None},
+    }
+    (cat_dir / "current.json").write_bytes(json_dumps(manifest).encode("utf-8"))
+
+    # Path traversal refused.
+    bucket = LocalFilesystemStorageAdapter(tmp_path / "bucket")
+    for bad_name in ("/", "../other", ".", "..", "a/b"):
+        with pytest.raises(CodedError) as bad:
+            publish_catalog_indexes(tmp_path / "out", bad_name, bucket, prefix="v2")
+        assert bad.value.code == "DDK-INDEX-PUBLISH"
+    with pytest.raises(CodedError) as bad_pfx:
+        publish_catalog_indexes(tmp_path / "out", "harbor", bucket, prefix="v2/../evil")
+    assert bad_pfx.value.code == "DDK-INDEX-PUBLISH"
+
+    # Preflight refuses replace_all BEFORE uploading or swapping current.json.
+    uploaded_before_fail: list[str] = []
+
+    class _NoPurgeStorage:
+        def get_bytes(self, key: str, **kwargs: Any) -> bytes:
+            raise AssertionError("should not read")
+
+        def head_object(self, key: str) -> dict[str, Any]:
+            uploaded_before_fail.append(f"head:{key}")
+            raise CodedError("CATALOG-OBJECT-MISSING", "missing")
+
+        def put_bytes(self, key: str, data: bytes, **kwargs: Any) -> dict[str, Any]:
+            uploaded_before_fail.append(f"put:{key}")
+            return {"key": key, "etag": None}
+
+    with pytest.raises(CodedError) as preflight:
+        publish_catalog_indexes(tmp_path / "out", "harbor", _NoPurgeStorage(), prefix="v2", replace_all=True)
+    assert preflight.value.code == "DDK-INDEX-PUBLISH"
+    assert uploaded_before_fail == []
+
+    # Out-of-prefix key from list_keys fails closed before any deletion.
+    class _EscapingListStorage(LocalFilesystemStorageAdapter):
+        def list_keys(self, prefix: str = "") -> list[str]:
+            return ["v2/other-cat/" + "3" * 64 + "/x.bin"]
+
+    with pytest.raises(CodedError) as escaped:
+        publish_catalog_indexes(tmp_path / "out", "harbor", _EscapingListStorage(tmp_path / "esc"), prefix="v2", replace_all=True)
+    assert escaped.value.code == "DDK-INDEX-PUBLISH"
+
+    # Existing current.json with etag=None must NOT pass if_none_match=True.
+    seen_swap_kwargs: list[dict[str, Any]] = []
+
+    class _NullEtagStorage(LocalFilesystemStorageAdapter):
+        def head_object(self, key: str) -> dict[str, Any]:
+            info = super().head_object(key)
+            if key.endswith("/current.json"):
+                info["etag"] = None
+            return info
+
+        def put_bytes(self, key: str, data: bytes, **kwargs: Any) -> dict[str, Any]:
+            if key.endswith("/current.json"):
+                seen_swap_kwargs.append(dict(kwargs))
+            return super().put_bytes(key, data, **kwargs)
+
+    null_etag_bucket = _NullEtagStorage(tmp_path / "null-etag")
+    null_etag_bucket.put_bytes("v2/harbor/current.json", b"{}")
+    publish_catalog_indexes(tmp_path / "out", "harbor", null_etag_bucket, prefix="v2")
+    assert seen_swap_kwargs and seen_swap_kwargs[0].get("if_none_match") is not True
+    assert "if_match" not in seen_swap_kwargs[0]
+
+
+def test_load_index_engine_instantiates_class_and_rejects_duplicate_entry_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _FakeEP:
+        def __init__(self, target: Any) -> None:
+            self._target = target
+
+        def load(self) -> Any:
+            return self._target
+
+    monkeypatch.setattr(
+        "ddk.index_ports.entry_points",
+        lambda group, name: [_FakeEP(_FakeV2Engine)] if name == "cls-ep" else [_FakeEP(_FakeV2Engine()), _FakeEP(_FakeV2Engine())],
+    )
+    loaded = load_index_engine("cls-ep")
+    assert isinstance(loaded, _FakeV2Engine)
+
+    with pytest.raises(CodedError) as dup:
+        load_index_engine("dup-ep")
+    assert dup.value.code == "DDK-INDEX-ENGINE"
+
+
+def test_descriptor_conflicts_graph_hardening_and_partitioned_parquet(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # SearchDescriptorResolver fails closed on malformed maps and conflicts.
+    with pytest.raises(CodedError) as bad_map:
+        SearchDescriptorResolver.resolve({"datasets": [], "searchSourceMap": ["not-a-map"]})
+    assert bad_map.value.code == "CATALOG-INDEX-POLICY"
+
+    with pytest.raises(CodedError) as bad_col:
+        SearchDescriptorResolver.resolve({
+            "datasets": [],
+            "searchCollection": "harbor_a",
+            "extensions": {"urn:ddk:search:collection": "harbor_b"},
+        })
+    assert bad_col.value.code == "CATALOG-INDEX-POLICY"
+
+    with pytest.raises(CodedError) as bad_enc:
+        SearchDescriptorResolver.resolve({
+            "datasets": [{"alias": "vessels"}],
+            "extensions": {"urn:ddk:search:source-map": {"v": {"dataset": "vessels", "keyEncoding": "raw"}}},
+            "searchSourceMap": {"v": {"dataset": "vessels", "keyEncoding": "colon"}},
+        })
+    assert bad_enc.value.code == "CATALOG-INDEX-POLICY"
+
+    # nulls='match' rejected fail-closed; strict temporal/weight/state validation.
+    nt_v = GraphNodeTableSpec(0, False, "vessels", ("vessel_id",))
+    nt_b = GraphNodeTableSpec(1, False, "berths", ("berth_id",))
+    es = GraphEdgeSpec(0, "urn:rel:1", "catalog", 0, 1, ("berth_id",), ("berth_id",))
+    with pytest.raises(CodedError) as bad_match:
+        resolve_graph_specs(
+            {"id": "urn:cat", "datasets": [{"alias": "vessels"}, {"alias": "berths"}],
+             "relationships": [{"id": "urn:r", "nulls": "match", "source": {"dataset": "vessels", "fields": ["berth_id"]}, "target": {"dataset": "berths", "fields": ["berth_id"]}}]},
+            {"vessels": ({"alias": "vessels"}, {"vessel_id": {}, "berth_id": {}}),
+             "berths": ({"alias": "berths"}, {"berth_id": {}})},
+        )
+    assert bad_match.value.code == "CATALOG-GRAPH-INDEX"
+
+    with pytest.raises(CodedError) as bad_bool:
+        build_graph_streams([nt_v, nt_b], [es], lambda ds, cols: [{"vessel_id": "V1", "berth_id": "B1", "current": "false"}] if ds == "vessels" else [{"berth_id": "B1"}])
+    assert bad_bool.value.code == "CATALOG-GRAPH-INDEX"
+
+    with pytest.raises(CodedError) as bad_weight:
+        build_graph_streams([nt_v, nt_b], [es], lambda ds, cols: [{"vessel_id": "V1", "berth_id": "B1", "weight": float("nan")}] if ds == "vessels" else [{"berth_id": "B1"}])
+    assert bad_weight.value.code == "CATALOG-GRAPH-INDEX"
+
+    with pytest.raises(CodedError) as bad_cap:
+        build_graph_streams(
+            [nt_v, nt_b],
+            [es],
+            lambda ds, cols: [{"vessel_id": "V1", "berth_id": "B1"}, {"vessel_id": "V2", "berth_id": "B1"}] if ds == "vessels" else [{"berth_id": "B1"}],
+            edge_cap=1,
+        )
+    assert bad_cap.value.code == "CATALOG-GRAPH-INDEX"
+
+    # Partitioned Parquet preserves partitionValues for Plane 3 edge/when fields (P0-3).
+    part_url = "https://files.example/status=active/part-0.parquet"
+    part_bytes = _parquet(berth_id=["B1"])
+    vessel_bytes = _parquet(vessel_id=["V1"], berth_id=["B1"])
+    part_files = _MemoryFiles({part_url: part_bytes, "vessels": vessel_bytes})
+
+    def part_index(*_: Any) -> tuple[dict[str, Any], dict[str, Any], dict[tuple[str, str], Any]]:
+        b_sha = sha256(part_bytes).hexdigest()
+        v_sha = sha256(vessel_bytes).hexdigest()
+        catalog = {
+            "id": "urn:example:harbor:catalog:public",
+            "datasets": [{"alias": "vessels"}, {"alias": "berths"}],
+            "identities": [
+                {"dataset": "vessels", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "vessel_id"}]}]},
+                {"dataset": "berths", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "berth_id"}]}]},
+            ],
+            "representations": [
+                {
+                    "id": "urn:rep:berths",
+                    "members": [{"path": part_url, "sha256": b_sha, "byteSize": len(part_bytes), "partitionValues": {"status": "active"}}],
+                }
+            ],
+            "relationships": [
+                {
+                    "id": "urn:rel:part",
+                    "match": "equal",
+                    "nulls": "skip",
+                    "source": {"dataset": "vessels", "fields": ["berth_id"]},
+                    "target": {"dataset": "berths", "fields": ["berth_id"], "when": {"field": "status", "equals": "active"}},
+                }
+            ],
+        }
+        tables = {
+            ("harbor", "vessels"): (
+                {"alias": "vessels", "location": "vessels", "sha256": v_sha, "byteSize": len(vessel_bytes), "catalogSha256": "a" * 64, "binding": {"datasetId": "urn:v", "versionId": "v1"}},
+                {"vessel_id": {}, "berth_id": {}},
+            ),
+            ("harbor", "berths"): (
+                {"alias": "berths", "members": [{"path": part_url, "sha256": b_sha, "byteSize": len(part_bytes)}], "catalogSha256": "a" * 64, "binding": {"datasetId": "urn:b", "versionId": "b1", "representationId": "urn:rep:berths"}},
+                {"berth_id": {}, "status": {}},
+            ),
+        }
+        return {"harbor": catalog}, {"harbor": {"catalogSha256": "a" * 64}}, tables
+
+    monkeypatch.setattr(row_search, "_catalog_index", part_index)
+    engine = _FakeV2Engine()
+    built = row_search.build_catalog_indexes(
+        {"catalogs": {"harbor": {}}}, {"harbor": tmp_path}, "harbor", tmp_path / "pout",
+        graph_packer=engine, files=part_files,
+    )
+    assert built["planes"]["graph"]["edges"] == 1
+
+    # Non-public column in rowSearch fails closed even with skip_unrepresented_datasets=True.
+    with pytest.raises(CodedError) as leaked_col:
+        row_search.build_catalog_indexes(
+            {
+                "catalogs": {"harbor": {}},
+                "rowSearch": [{"catalog": "harbor", "url": "https://index.example/harbor", "tables": [{"dataset": "vessels", "title": "secret_col", "text": []}]}],
+            },
+            {"harbor": tmp_path}, "harbor", tmp_path / "leak", search_packer=engine, files=part_files,
+            policy=IndexRoutingPolicy(skip_unrepresented_datasets=True),
+        )
+    assert leaked_col.value.code == "CATALOG-ROW-SEARCH"
+
+    # Explicit graphIndex offer failing validation MUST NOT fall back silently to raw catalog relationships.
+    with pytest.raises(CodedError) as bad_graph_offer:
+        row_search.build_catalog_indexes(
+            {
+                "catalogs": {"harbor": {}},
+                "graphIndex": [
+                    {
+                        "catalog": "harbor",
+                        "url": "https://index.example/harbor",
+                        "nodeTables": [{"nodeIndex": 0, "external": False, "dataset": "vessels", "key": ["vessel_id"]}],
+                        "edgeTypes": [{"edgeTypeId": 0, "id": "urn:r", "origin": "catalog", "sourceNode": 0, "targetNode": 0, "sourceWhen": {"field": "secret_col", "equals": "x"}, "targetWhen": None, "crossCatalogStub": False}],
+                    }
+                ],
+            },
+            {"harbor": tmp_path}, "harbor", tmp_path / "bgo", graph_packer=engine, files=part_files,
+            policy=IndexRoutingPolicy(skip_unrepresented_datasets=True),
+        )
+    assert bad_graph_offer.value.code == "CATALOG-GRAPH-INDEX"
+
+
+def test_federation_offers_p2_hardening_and_refresh_left_out(
+    federation: Any,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    tables = {("harbor", "vessels"): ({"alias": "vessels"}, dict.fromkeys(["a", "b", "c"]))}
+    with pytest.raises(CodedError):
+        resolve_exact_key_index(
+            [{"catalog": "harbor", "url": "https://index.example/harbor", "tables": [
+                {"dataset": "vessels", "lookupIndexes": [{"name": "bad", "fields": ["a", "b"], "keyEncoding": "raw", "cardinality": "one-to-one"}]}
+            ]}],
+            tables,
+        )
+    with pytest.raises(CodedError):
+        resolve_row_search(
+            [{"catalog": "harbor", "url": "https://index.example/harbor", "schemaVersion": "unknown-v99", "tables": [{"dataset": "vessels", "title": "a", "text": []}]}],
+            tables,
+        )
+    with pytest.raises(CodedError):
+        resolve_graph_index(
+            [{"catalog": "harbor", "url": "https://index.example/harbor", "nodeTables": [
+                {"nodeIndex": 0, "external": True, "catalog": "ext", "dataset": "items", "key": ["a"]},
+                {"nodeIndex": 1, "external": False, "dataset": "vessels", "key": ["a"]},
+            ], "edgeTypes": [
+                {"edgeTypeId": 0, "id": "urn:r", "origin": "federation", "sourceNode": 0, "targetNode": 1, "sourceWhen": None, "targetWhen": None, "crossCatalogStub": False}
+            ]}],
+            tables,
+        )
+    with pytest.raises(CodedError):
+        resolve_graph_index(
+            [{"catalog": "harbor", "url": "https://index.example/harbor", "nodeTables": [
+                {"nodeIndex": 0, "external": False, "dataset": "vessels", "key": ["a"]},
+            ], "edgeTypes": [
+                {"edgeTypeId": 0, "id": "urn:dup", "origin": "catalog", "sourceNode": 0, "targetNode": 0, "sourceWhen": None, "targetWhen": None, "crossCatalogStub": False},
+                {"edgeTypeId": 1, "id": "urn:dup", "origin": "catalog", "sourceNode": 0, "targetNode": 0, "sourceWhen": None, "targetWhen": None, "crossCatalogStub": False},
+            ]}],
+            tables,
+        )
+
+    # Real end-to-end refresh_published_federation leftOut test for exactKeyIndex and graphIndex.
+    from ddk.federation_publish import publish_federation
+    from ddk.publication import ExpectedPointer
+    from test_federation import BASE, URL, _publish_catalog_to_store, refresh_published_federation
+
+    profile, peers, store = federation
+    fetch = lambda url: store.get_bytes(url.removeprefix(BASE))
+    notes = _publish_catalog_to_store(
+        store, tmp_path / "notes-1", "notes", rows={"code": ["A"], "text": ["x"]}, parquet_filename="1.parquet"
+    )
+    offer_exact = {
+        "catalog": "notes",
+        "url": "https://index.example/notes",
+        "tables": [
+            {
+                "dataset": "notes",
+                "hashShardCount": 2,
+                "shardHashAlgorithm": "sha256_be_u32_mod",
+                "lookupIndexes": [{"name": "by_text", "fields": ["text"], "keyEncoding": "raw", "cardinality": "one-to-many"}],
+                "payloadFields": ["code", "text"],
+            }
+        ],
+    }
+    offer_graph = {
+        "catalog": "notes",
+        "url": "https://index.example/notes",
+        "schemaVersion": "ddk-graph-index-v1",
+        "nodeTables": [{"nodeIndex": 0, "external": False, "dataset": "notes", "key": ["code"]}],
+        "edgeTypes": [
+            {
+                "edgeTypeId": 0,
+                "id": "urn:example:notes:self",
+                "origin": "catalog",
+                "sourceNode": 0,
+                "targetNode": 0,
+                "sourceWhen": {"field": "text", "equals": "x"},
+                "targetWhen": None,
+                "crossCatalogStub": False,
+            }
+        ],
+    }
+    offer_bg = {
+        "catalog": "notes",
+        "url": "https://index.example/notes/browser-graph/current.json",
+        "format": "compact-csr-v1",
+    }
+    fed_profile = {
+        **profile,
+        "catalogs": {**profile["catalogs"], "notes": notes},
+        "exactKeyIndex": [offer_exact],
+        "graphIndex": [offer_graph],
+        "browserGraph": [offer_bg],
+    }
+    publish_federation(
+        fed_profile, {**peers, "notes": tmp_path / "notes-1"}, storage=store,
+        expected_pointer=ExpectedPointer.absent(), read_public=fetch,
+    )
+    _publish_catalog_to_store(
+        store, tmp_path / "notes-2", "notes", rows={"code": ["A"]}, parquet_filename="2.parquet"
+    )
+    receipt = refresh_published_federation(
+        URL, tmp_path / "refreshed", fetch=fetch, storage=store, allowed_origins=[BASE.rstrip("/")]
+    )
+    assert receipt["status"] == "published"
+    assert "exactKeyIndex: notes" in receipt["leftOut"]
+    assert "graphIndex: notes" in receipt["leftOut"]
+    assert "browserGraph: notes" not in receipt["leftOut"]
+
+
+def test_r2_s3_list_keys_bounds_put_file_and_cli_edge_cap(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from ddk.catalog_access import CatalogError
+    from ddk.platform import R2S3StorageAdapter
+
+    class _LoopClient:
+        def __init__(self, responses: list[dict[str, Any]]) -> None:
+            self._responses = responses
+            self._idx = 0
+            self.uploaded: list[tuple[str, str, str, dict[str, Any]]] = []
+
+        def list_objects_v2(self, **kwargs: Any) -> dict[str, Any]:
+            resp = self._responses[min(self._idx, len(self._responses) - 1)]
+            self._idx += 1
+            return resp
+
+        def upload_file(self, filename: str, bucket: str, key: str, ExtraArgs: dict[str, Any]) -> None:
+            self.uploaded.append((filename, bucket, key, ExtraArgs))
+
+    # Duplicate continuation token stops cleanly instead of looping forever.
+    dup_client = _LoopClient([
+        {"Contents": [{"Key": "v2/harbor/a"}], "IsTruncated": True, "NextContinuationToken": "tok-1"},
+        {"Contents": [{"Key": "v2/harbor/b"}], "IsTruncated": True, "NextContinuationToken": "tok-1"},
+    ])
+    adapter = R2S3StorageAdapter(bucket="idx-bucket", endpoint_url="https://r2.example", client=dup_client)
+    with pytest.raises(CatalogError) as dup_err:
+        adapter.list_keys("v2/harbor/")
+    assert dup_err.value.code == "CATALOG-STORAGE-IO"
+
+    # max_pages bound stops runaway pagination.
+    page_client = _LoopClient([
+        {"Contents": [{"Key": "v2/harbor/a"}], "IsTruncated": True, "NextContinuationToken": "t1"},
+        {"Contents": [{"Key": "v2/harbor/b"}], "IsTruncated": True, "NextContinuationToken": "t2"},
+    ])
+    adapter_pages = R2S3StorageAdapter(bucket="idx-bucket", endpoint_url="https://r2.example", client=page_client)
+    with pytest.raises(CatalogError) as page_err:
+        adapter_pages.list_keys("v2/harbor/", max_pages=1)
+    assert page_err.value.code == "CATALOG-STORAGE-IO"
+
+    # Multipart put_file forwards ContentType and CacheControl via ExtraArgs.
+    blob = tmp_path / "shard.bin"
+    blob.write_bytes(b"hello-world")
+    res = adapter.put_file(
+        "v2/harbor/shard.bin",
+        blob,
+        content_type="application/octet-stream",
+        cache_control="public, max-age=31536000, immutable",
+    )
+    assert res["bytes"] == 11
+    assert dup_client.uploaded == [
+        (str(blob), "idx-bucket", "v2/harbor/shard.bin", {"ContentType": "application/octet-stream", "CacheControl": "public, max-age=31536000, immutable"})
+    ]
+
+    # Real CLI index-build --edge-cap enforces edge cap and returns error exit code 3.
+    v_bytes = _parquet(vessel_id=["V1", "V2"], berth_id=["B1", "B1"])
+    b_bytes = _parquet(berth_id=["B1"])
+    raw_files = {"vessels": v_bytes, "berths": b_bytes}
+
+    def cap_index(*_: Any) -> tuple[dict[str, Any], dict[str, Any], dict[tuple[str, str], Any]]:
+        catalog = {
+            "id": "urn:example:harbor:catalog:public",
+            "datasets": [{"alias": "vessels"}, {"alias": "berths"}],
+            "identities": [
+                {"dataset": "vessels", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "vessel_id"}]}]},
+                {"dataset": "berths", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "berth_id"}]}]},
+            ],
+            "relationships": [
+                {"id": "urn:rel:cap", "match": "equal", "nulls": "skip", "source": {"dataset": "vessels", "fields": ["berth_id"]}, "target": {"dataset": "berths", "fields": ["berth_id"]}},
+            ],
+        }
+        tables = {
+            ("harbor", ds): (
+                {"alias": ds, "location": ds, "sha256": sha256(data).hexdigest(), "byteSize": len(data), "catalogSha256": "a" * 64, "binding": {"datasetId": f"urn:{ds}", "versionId": "v1"}},
+                dict.fromkeys(pq.read_schema(BytesIO(data)).names),
+            )
+            for ds, data in raw_files.items()
+        }
+        return {"harbor": catalog}, {"harbor": {"catalogSha256": "a" * 64}}, tables
+
+    monkeypatch.setattr(row_search, "_catalog_index", cap_index)
+    monkeypatch.setattr(row_search, "PublicFiles", lambda: _MemoryFiles(raw_files))
+    mod = ModuleType("cli_cap_engine")
+    mod.engine = _FakeV2Engine()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "cli_cap_engine", mod)
+    profile_path = tmp_path / "cap-profile.json"
+    profile_path.write_text(json_dumps({"catalogs": {"harbor": {}}}))
+    rc = cli.main([
+        "index-build",
+        str(profile_path),
+        "--catalog", "harbor",
+        "--peer-catalog", f"harbor={tmp_path}",
+        "--engine", "cli_cap_engine",
+        "--output", str(tmp_path / "cap-out"),
+        "--edge-cap", "1",
+    ])
+    assert rc == 3
+    report = parse_json(capsys.readouterr().out.encode("utf-8"))
+    assert report["operationalErrors"][0]["code"] == "CATALOG-GRAPH-INDEX"
+
+    # Explicit olap_only policy excludes a table from all three planes.
+    olap_res = row_search.build_catalog_indexes(
+        {"catalogs": {"harbor": {}}, "rowSearch": [{"catalog": "harbor", "url": "https://index.example/harbor", "tables": [{"dataset": "vessels", "title": "vessel_id", "text": []}]}]},
+        {"harbor": tmp_path}, "harbor", tmp_path / "olap-out",
+        search_packer=mod.engine, graph_packer=mod.engine, files=_MemoryFiles(raw_files),
+        policy=IndexRoutingPolicy(explicit_planes={"vessels": ("olap_only",)}),
+    )
+    assert olap_res["planes"]["search"] == []
+    assert olap_res["planes"]["graph"] is None
+    assert "vessels" in olap_res["olapOnly"]
+
