@@ -371,6 +371,8 @@ interface CachedCloudflareBundle {
   pointerCheckedAt?: number;
 }
 
+const undescribed = 'This catalog doesn’t say what it holds. Look for a subject in its tables.';
+
 export class CloudflareEdgeCatalogService implements CatalogServicePort {
   private active?: { service: CloudflareEdgeCatalogService; checked: number };
   private readonly registrations = new Map<string, CloudflareCatalogRegistrationConfig>();
@@ -518,7 +520,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
             cached?.description ??
             reg.navigationDescription ??
             reg.website?.description ??
-            'This catalog doesn’t say what it holds. Look for a subject in its tables.',
+            undescribed,
           ...(reg.website ? { website: reg.website } : {}),
           mode: 'application' as const,
           audience: cached?.audience ?? reg.audience ?? this.defaultAudience,
@@ -785,7 +787,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       id: reg.id,
       catalogId: catalog.id,
       title: reg.navigationLabel ?? catalog.project.id,
-      description: reg.navigationDescription ?? 'Cloudflare R2 edge-served DDK catalog.',
+      description: reg.navigationDescription ?? reg.website?.description ?? undescribed,
       ...(reg.website ? { website: reg.website } : {}),
       mode: 'application',
       audience: catalog.audience,

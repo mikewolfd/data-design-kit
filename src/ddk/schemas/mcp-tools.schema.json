@@ -4,6 +4,7 @@
   "core": [
     {
       "name": "catalog_browse",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "description": "List registered catalogs or inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, relationships, and recipes. Pass optional dataset or query to narrow large catalogs.",
       "inputSchema": {
         "type": "object",
@@ -18,6 +19,7 @@
     },
     {
       "name": "catalog_read",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "description": "Read or point-lookup rows from a disclosed dataset (by alias like 'source/bills' or datasetId) with column projection, typed filters, deterministic sort, and bound continuation cursor.",
       "inputSchema": {
         "type": "object",
@@ -46,6 +48,7 @@
     },
     {
       "name": "catalog_query",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "description": "Run a pinned prepared catalog recipe (by recipeId/recipe) or bounded read-only SELECT/WITH SQL query over bound versions or dataset aliases.",
       "inputSchema": {
         "type": "object",
@@ -68,6 +71,7 @@
     },
     {
       "name": "catalog_row_action",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "description": "Execute a version-scoped compound-key row action (inspect_row, follow_relationship, or related_rows recipe) using dataset aliases, explicit IDs, or RowActionDefinition objects.",
       "inputSchema": {
         "type": "object",
@@ -104,6 +108,7 @@
     },
     {
       "name": "catalog_ontology",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "description": "Inspect canonical DDK semantic concepts, SKOS exactMatch/closeMatch mappings, IRI templates, peer imports, and dataset occurrences across catalogs.",
       "inputSchema": {
         "type": "object",
@@ -128,6 +133,7 @@
   "search": [
     {
       "name": "catalog_search",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "description": "Search full-text and identifier fields via SereneDB (spicyengine), returning BM25/hybrid/RRF ranked hits, safe snippets, DDK primary-key locators, and completeness disclosures. Request named collections together, or omit scope for a broad question. Defaults to five results.",
       "inputSchema": {
         "type": "object",
@@ -170,6 +176,7 @@
     },
     {
       "name": "catalog_facets",
+      "annotations": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false },
       "description": "Compute matching value counts and missing-value counts across facet fields via SereneDB (spicyengine).",
       "inputSchema": {
         "type": "object",
