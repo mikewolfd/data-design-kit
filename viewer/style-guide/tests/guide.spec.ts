@@ -5,7 +5,7 @@ const pages = [
   'index', 'home', 'search', 'search-none', 'search-unfinished', 'search-long', 'dataset', 'dataset-bills', 'dataset-plain', 'dataset-undescribed',
   'dataset-long-title', 'dataset-wide', 'dataset-generators', 'table', 'table-wide', 'table-amounts', 'connections', 'connections-source', 'sources', 'sources-checked',
   'whole', 'ask', 'ask-saved', 'follow', 'changes', 'dataset-matches', 'search-id', 'search-rows',
-  'ask-tables', 'ask-guide', 'sources-gaps', 'states', 'parts', 'made', 'dataset-model', 'connections-model', 'connections-thing', 'search-made', 'search-supporting', 'sources-inputs', 'add-data', 'how-it-works',
+  'ask-tables', 'ask-guide', 'sources-gaps', 'states', 'parts', 'made', 'dataset-model', 'connections-model', 'search-made', 'search-supporting', 'sources-inputs', 'add-data', 'how-it-works',
 ];
 /** Pages open light, so a test of dark first asks for the device's setting. */
 const followDevice = (context: BrowserContext) => context.addInitScript(() => localStorage.setItem('ddk-guide-mode', 'auto'));

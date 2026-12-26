@@ -69,7 +69,7 @@ Each thing has one parent and one home. Everything else links to that home.
 
 | ID | Rule |
 | --- | --- |
-| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. A question (`q`, `with.…`, and `sql` with each added `table`), a value looked up in a table (`find`, with `is` for the whole value or `has` for part of it, and `as` where the rows hold another kind of value than the catalog says), the order of its rows (`sort`, `order`), words to open a long text at (`mark`) a followed row (`row`, `then`) and the kind of thing Connections starts from (`thing`) are in it too. |
+| I14 | What a reader is looking at must be in the address, so that a shared link opens the same thing. Use `catalog`, `dataset`, `version`, `resource`, `release` and `snapshot`, spelled the same on every page. A question (`q`, `with.…`, and `sql` with each added `table`), a value looked up in a table (`find`, with `is` for the whole value or `has` for part of it, and `as` where the rows hold another kind of value than the catalog says), the order of its rows (`sort`, `order`), words to open a long text at (`mark`) and a followed row (`row`, `then`) are in it too. |
 | I15 | A link to a version that is gone must say so. Never show a different version silently. |
 | I16 | A published address must keep working. When a page moves, redirect the old address and keep its choices. |
 
