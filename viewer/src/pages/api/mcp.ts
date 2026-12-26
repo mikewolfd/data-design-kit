@@ -64,6 +64,11 @@ export interface McpDeps {
   requestUrl?: string;
 }
 
+/** Datasets of a search told in full. */
+const mostInFull = 12;
+/** Past this, a list of names is cut to the ones asked about. */
+const mostListed = 60;
+
 export const MCP_TOOLS = [
   {
     name: 'catalog_browse',
@@ -1029,16 +1034,22 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             }).sort((a, b) => rankOf(a) - rankOf(b));
           }
           const singleDataset = Boolean(datasetFilter) && selectedDatasets.length === 1;
+          const narrowed = Boolean(datasetFilter || queryFilter);
+          /* The best matches in full and the others by name, so that one look-up can't fill a chat. */
+          const inFull = narrowed ? mostInFull : selectedDatasets.length > mostListed ? 0 : selectedDatasets.length;
+          const byName = selectedDatasets.slice(inFull);
+          selectedDatasets = selectedDatasets.slice(0, inFull);
+          const brief = narrowed || inFull === 0;
           const selectedAliases = new Set(selectedDatasets.map((d) => d.alias));
           const selectedIds = new Set(selectedDatasets.map((d) => d.id));
-          const filteredVersions = (datasetFilter || queryFilter)
+          const filteredVersions = brief
             ? catalog.versions.filter((v) => selectedAliases.has(v.dataset) || selectedIds.has(v.dataset))
             : catalog.versions;
           const filteredVersionIds = new Set(filteredVersions.map((v) => v.id));
-          const filteredRepresentations = (datasetFilter || queryFilter)
+          const filteredRepresentations = brief
             ? catalog.representations.filter((r) => filteredVersionIds.has(r.version))
             : catalog.representations;
-          const filteredRecipes = (datasetFilter || queryFilter)
+          const filteredRecipes = brief
             ? catalog.recipes.filter((rec) =>
                 Object.values(rec.inputs ?? {}).some((inp) => {
                   const ref = typeof inp === 'string' ? inp : inp?.dataset;
@@ -1107,11 +1118,17 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               disclosedColumns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
             };
           };
-          const filteredProducts = (datasetFilter || queryFilter)
-            ? productIndex.disclosedProducts
-                .filter((entry) => [...entry.datasetIds].some((id) => selectedIds.has(id)))
-                .map((entry) => entry.summary)
-            : productIndex.disclosedProducts.map((entry) => entry.summary);
+          const filteredProducts = productIndex.disclosedProducts
+            .filter((entry) => !narrowed || [...entry.datasetIds].some((id) => selectedIds.has(id)))
+            .map(({ summary }) =>
+              brief && summary.datasets.length > mostListed
+                ? {
+                    ...summary,
+                    datasets: summary.datasets.filter((alias) => selectedAliases.has(alias)),
+                    datasetCount: summary.datasets.length,
+                  }
+                : summary,
+            );
           const filteredSeries = seriesIndex.filterDeclaredSeries(selectedDatasets);
           const singleReadPresets = singleDataset
             ? extractReadPresets(snapshot, selectedDatasets[0]!)
@@ -1121,13 +1138,27 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             federation: publishedList(snapshot),
             audience: catalog.audience,
             ...catalogRouteMetadata(snapshot),
-            releases: catalog.releases ?? [],
+            releases: (catalog.releases ?? []).map((release) =>
+              brief && release.members.length > mostListed
+                ? {
+                    ...release,
+                    members: release.members.filter((id) => filteredVersionIds.has(id)),
+                    memberCount: release.members.length,
+                  }
+                : release,
+            ),
             selections: catalog.selections ?? [],
             catalogSha256: snapshot.identity.catalogSha256,
             lockSha256: snapshot.identity.lockSha256,
             ...(filteredProducts.length > 0 ? { products: filteredProducts } : {}),
             ...(filteredSeries.length > 0 ? { series: filteredSeries } : {}),
             datasets: selectedDatasets.map(describeDataset),
+            ...(byName.length > 0
+              ? {
+                  otherDatasets: byName.map((d) => ({ alias: d.alias, title: plainTitle(snapshot, d).title })),
+                  note: `${narrowed ? `The ${inFull} closest matches are in datasets. The other ${byName.length} are` : `All ${byName.length} datasets are`} in otherDatasets, by name only. Call catalog_browse again with one of their aliases as dataset, or with a narrower query, to see what it holds.`,
+                }
+              : {}),
             ...(singleDataset && deps.access.rowAction ? {
               recordLinks: await discoverRecordLinks(deps.store, snapshot, selectedDatasets[0]!.id, undefined, deps.signal),
             } : {}),

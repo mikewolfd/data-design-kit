@@ -91,7 +91,18 @@ test('every address in the prompt for code opens, and the SQL finds each tableâ€
     for (const { version } of catalog.representations)
       assert.ok(aliases.has(versions.get(version)), `${id}: ${version}`);
   }
-  assert.ok(text.indexOf('/api/mcp') > text.indexOf('How to answer'));
+  /* Doing the work itself comes first, then a connection, then pages, and carrying them across by hand last. */
+  const order = [
+    'If you can run code',
+    '/api/mcp',
+    'If you can only open web pages',
+    'If you can do none',
+  ];
+  const places = order.map((words) => text.indexOf(words));
+  assert.ok(
+    places.every((at, i) => at > (places[i - 1] ?? 0)),
+    String(places),
+  );
   assert.match(text, /My question: $/);
 });
 
@@ -109,7 +120,7 @@ test('a prompt can be about one catalog, and still helps when the list did not o
   assert.deepEqual(sitePrompt(site, 'Sample Warehouse').catalogs, [`${site}/api/catalogs`]);
   const none = sitePrompt(site, 'Sample Warehouse').text;
   assert.doesNotMatch(none, /```sql|CATALOG'/);
-  assert.match(none, /1\. If you can only open web pages/);
+  assert.match(none, /1\. If you canâ€™t run code[\s\S]*2\. If you can only open web pages/);
 });
 
 test('an assistant that can open nothing learns how to write an address for the person', () => {

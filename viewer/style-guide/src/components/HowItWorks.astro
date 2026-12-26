@@ -1,7 +1,7 @@
 ---
 /* For someone who has never been here, and may never have used an AI assistant with data. */
 import { product } from '../data/brand';
-import { byHand, example, next, people, tries, troubles, withAi } from '../data/start';
+import { byHand, connecting, example, next, people, tries, troubles, withAi } from '../data/start';
 interface Props { name?: string; /** Where searches go. */ find?: string; add?: string }
 const { name = product.name, find = '/find', add = '/add-data' } = Astro.props;
 const most = Math.max(...example.amounts.map(([, amount]) => amount));
@@ -69,6 +69,14 @@ const found = `${find}?${new URLSearchParams({ q: example.search })}`;
   <ul class="rules begin asks">
     {tries.map(([question, needs]) => <li><button type="button" class="link start-try" data-explore-ai data-question={question}>{question}</button><span class="quiet">{needs}</span></li>)}
   </ul>
+</section>
+<section class="wrap section" id="connect">
+  <div class="head"><h2>Ask often? Connect it once</h2><p class="quiet">Steps from each maker’s help pages, December 2026</p></div>
+  <div class="two">
+    <p class="read">You can add this site to some assistants, so they look things up here by themselves and you don’t have to copy the message each time. It needs a sign-in to the assistant, but not to this site.</p>
+    <p class="read">First press “Explore with AI”, open “Connect your assistant instead” and copy the address there. If you are asked how to sign in, choose no sign-in. Then add {name} to your question by name, or type @ and pick it.</p>
+  </div>
+  <ul class="gaps">{connecting.map(([assistant, does]) => <li><div><h3>{assistant}</h3></div><div><p>{does}</p></div></li>)}</ul>
 </section>
 <section class="wrap section last" id="trouble">
   <div class="head"><h2>If it doesn’t go to plan</h2></div>

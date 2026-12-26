@@ -66,12 +66,15 @@ const checkSql =
  * right rows once they were told what an address looks like and the person carried the pages across.
  */
 const carry =
-  'If you can do neither, or a page won’t open, tell me that first. Then give me one address at a time to open, and ask for what the page says. If the page is long, its first part is enough.';
+  'If you can do none of these, or a page won’t open, tell me that first. Then give me one address at a time to open, and ask for what the page says. If the page is long, its first part is enough.';
 /** Shows how an address is written, so an assistant that has seen none can write one. */
 const sqlForm = (origin: string, catalog: string, dataset: string) =>
   `${textHref(origin, { catalog })}&sql=SELECT+COLUMN+FROM+%22${dataset}%22+LIMIT+20`;
-const connect = (origin: string, first: string) =>
-  `If I have connected you to ${origin}/api/mcp, its tools do the same without code. Start with ${first}.`;
+/** Chat apps run code that can't go online, though some can fetch a file for it first. */
+const offline =
+  'If your code can’t go online, use any tool you have that downloads files, and query the copies.';
+const connected = (origin: string, first: string) =>
+  `If you can’t run code, or it can’t reach the files, use the tools from ${origin}/api/mcp if I have connected you to them. Start with ${first}. Then catalog_query answers SQL over a whole table.`;
 const pageOf = (origin: string, catalog: string, dataset: string) =>
   `${origin}/dataset?catalog=${catalog}&dataset=${dataset}`;
 
@@ -91,10 +94,11 @@ export function waysIn(origin: string, shelves: Shelf[], one?: Shelf): string {
     tablesSql(addresses),
     'Try a few words. A table whose layer is "answers" is prepared for questions, so look at those first where there are any. Then, for each table you use:',
     oneTableSql(one?.id),
-    `Open ${notes} before you count anything. It says what each column means and what to watch for. Query the files where they are, without saving them first. A table with no files can’t be downloaded. ${refused}`,
+    `Open ${notes} before you count anything. It says what each column means and what to watch for. Query the files where they are, without saving them first. A table with no files can’t be downloaded. ${refused} ${offline}`,
   ].join('\n\n');
   return steps([
     ...(shelves.length ? [code] : []),
+    connected(origin, firstTool(one)),
     `If you can only open web pages, open ${text}. It is plain text. Its links lead to every dataset, with its columns, warnings and first rows, and to pages that count and rank. ${checkSql}`,
     `${carry} Start with a search for the subject in one or two words, such as ${textHref(origin, {}, { q: 'voting equipment' })}. Next, ask for the page of the table that fits. Then write an address that works out the answer from the whole table, in this form: ${sqlForm(origin, one?.id ?? 'CATALOG', 'ALIAS')}`,
   ]);
@@ -132,7 +136,6 @@ export function sitePrompt(
       `How to answer:\n${list([...staying, ...honest, linkToTables(origin, one)])}`,
       `Before each new question in this chat, open ${skillHref(origin, one?.id)} again. It is a skill with these same instructions, kept up to date. If you can’t open it, keep to what is written here.`,
       'If I have not asked anything below, tell me in plain words what data is here and suggest three questions it could answer.',
-      connect(origin, firstTool(one)),
       'My question: ',
     ].join('\n\n'),
   };
@@ -217,15 +220,19 @@ export function datasetPrompt(view: DatasetView, origin: string): Prompt {
   const ways = [
     ...(files
       ? [
-          `If you can run code, query the whole dataset with DuckDB where it is (${count(files.urls.length, 'Parquet file')}${size}):\n\n${filesSql(files.urls, address, files.resource)}\n\n${refused}`,
+          `If you can run code, query the whole dataset with DuckDB where it is (${count(files.urls.length, 'Parquet file')}${size}):\n\n${filesSql(files.urls, address, files.resource)}\n\n${refused} ${offline}`,
         ]
       : file && view.downloads.length === 1
         ? [`If you can run code, the whole file is at ${file.url} (${file.says}). ${refused}`]
         : []),
+    connected(
+      origin,
+      `catalog_browse${view.read ? ', then catalog_read,' : ''} with catalogId "${catalog}" and dataset "${dataset}"`,
+    ),
     `If you can only open web pages, open ${textHref(origin, view.place)}. It is plain text${view.read ? ', with the first rows, a way to look up a value, and addresses that count and rank' : ''}. ${checkSql}`,
     view.read
       ? `${carry} The columns are below, so write an address that works out the answer from the whole table, in this form: ${sqlForm(origin, catalog, dataset!)}`
-      : 'If you can do neither, tell me that first, then use only the description below.',
+      : 'If you can do none of these, tell me that first, then use only the description below.',
   ];
   return {
     about: view.title,
@@ -238,10 +245,6 @@ export function datasetPrompt(view: DatasetView, origin: string): Prompt {
       `To join it to other tables of the same publisher, find them in this catalog. It is a large JSON file, so read it with code:\n${address}`,
       `How to answer:\n${list(honest)}\n- If you read the files yourself, link to ${view.page}.`,
       'If I have not asked anything below, tell me in plain words what this data is and suggest three questions it could answer.',
-      connect(
-        origin,
-        `catalog_browse${view.read ? ', then catalog_read,' : ''} with catalogId "${catalog}" and dataset "${dataset}"`,
-      ),
       'My question: ',
     ].join('\n\n'),
   };

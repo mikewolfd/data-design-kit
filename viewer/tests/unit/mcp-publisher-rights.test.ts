@@ -148,8 +148,10 @@ test('catalog_browse exposes urn:ddk:publisher:discovery terms, cautions, publis
   });
 
   // Multi-dataset browse keeps terms + summary cautions, omits verbose details/citation, and never fabricates terms
-  const all = await callBrowse(deps, { catalogId: 'test-rights' });
-  const datasets = all.datasets as Array<Record<string, unknown>>;
+  /* Asked for by a word, because a catalog this large is listed by name only. */
+  const datasets: Array<Record<string, unknown>> = [];
+  for (const query of [targetAlias, plainAlias])
+    datasets.push(...((await callBrowse(deps, { catalogId: 'test-rights', query })).datasets as typeof datasets));
   const foundTarget = datasets.find((d) => d.alias === targetAlias)!;
   const foundPlain = datasets.find((d) => d.alias === plainAlias)!;
   assert.equal((foundTarget.terms as unknown[]).length, 1);

@@ -90,6 +90,22 @@ export const next = [
   'What else could I ask about this?',
 ];
 
+/** Adding the site's own address to an assistant, from each maker's help pages in December 2026. */
+export const connecting: [assistant: string, does: string][] = [
+  [
+    'Claude',
+    'Works on the free plan, which allows one. On the website, choose Customize, then Connectors, then “Add custom connector”. Paste the address and press Add.',
+  ],
+  [
+    'Gemini',
+    'For adults in the US, in English, with a personal Google account and History turned on. On the website, open Settings, then Connected Apps, then “Add a custom app”. Paste the address.',
+  ],
+  [
+    'ChatGPT',
+    'Needs a Pro, Business, Enterprise or Edu plan. On the website, open Plugins, press the plus button, then “Add custom MCP server”. Give it a name and paste the address.',
+  ],
+];
+
 export const troubles: [problem: string, does: string][] = [
   [
     'It says it can’t open the site',

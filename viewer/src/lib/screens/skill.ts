@@ -28,7 +28,10 @@ const slug = (text: string) =>
     .replace(/^-+|-+$/g, '') || 'public-data';
 
 /** The prompt speaks as the person who pastes it. A skill speaks about them. */
-const aboutThem = (text: string) => text.replace(/\b(give|tell) me\b/g, '$1 the person');
+const aboutThem = (text: string) =>
+  text
+    .replace(/\b(give|tell) me\b/g, '$1 the person')
+    .replace(/\bif I have connected you\b/g, 'if the person has connected you');
 
 /** An assistant sees only the description until it loads the skill, so it says which subjects are here. */
 function describe(origin: string, name: string, shelves: Shelf[], one?: Shelf): string {
@@ -70,7 +73,7 @@ export function siteSkill(origin: string, brand: string, catalogs: Shelf[], only
             `- ${title}: \`${id}\`${website ? `. ${siteText(website).replace(/\s+/g, ' ')}` : ''}`,
         )
         .join('\n')}`,
-      `## How to read them\n\nIf you have tools from ${origin}/api/mcp, use those. They need no code. Start with ${firstTool(one)}.\n\nOtherwise, use the first of these that works for you:\n\n${aboutThem(waysIn(origin, shelves, one))}`,
+      `## How to read them\n\nUse the first of these that works for you:\n\n${aboutThem(waysIn(origin, shelves, one))}`,
       `## How to answer\n\n${list([...staying, ...honest, markWords, linkToTables(origin, one)])}`,
       'If the person has not asked anything yet, tell them in plain words what data is here and suggest three questions it could answer.',
     ].join('\n\n'),
