@@ -1,0 +1,590 @@
+{
+  "schema_version": "ddk-search-graph-v2-contract",
+  "description": "Normative engine-agnostic wire and port contract shared by DDK Python index builders (Wave 1A), DDK Viewer and searchGraphWorker (Wave 1B), and injected external search/graph adapters (Wave 1C).",
+  "compatibility": {
+    "legacy_row_search_schema": "ddk-row-search-v1",
+    "v2_manifest_schema": "ddk-search-graph-v2",
+    "v1_graph_offer_schema": "ddk-graph-index-v1"
+  },
+  "planes": [
+    "search_bundle",
+    "exact_key",
+    "csr_graph",
+    "olap_only"
+  ],
+  "policy_defaults": {
+    "default_edge_cap": 5000000,
+    "fail_closed_unknown_table": true,
+    "skip_unrepresented_datasets": true,
+    "include_external_graph_stubs": true,
+    "binary_storage_boundary": "dedicated_index_bucket_only",
+    "max_meta_entries_hint": 12
+  },
+  "key_encodings": [
+    "raw",
+    "at",
+    "hex",
+    "colon"
+  ],
+  "federation_offers": {
+    "rowSearch": [
+      {
+        "catalog": "harbor",
+        "url": "https://index.example/harbor",
+        "schemaVersion": "ddk-search-graph-v2",
+        "capabilities": [
+          "sparse",
+          "hybrid",
+          "facets",
+          "dates",
+          "cursors",
+          "exact_resolve",
+          "graph_neighbors",
+          "graph_paths"
+        ],
+        "tables": [
+          {
+            "dataset": "vessels",
+            "title": "name",
+            "text": [
+              "summary",
+              "operator_name"
+            ],
+            "date": "commissioned_on",
+            "link": "registry_url",
+            "facets": [
+              "vessel_class",
+              "flag_code"
+            ]
+          }
+        ]
+      }
+    ],
+    "exactKeyIndex": [
+      {
+        "catalog": "harbor",
+        "url": "https://index.example/harbor",
+        "tables": [
+          {
+            "dataset": "vessel-codes",
+            "datasetId": "urn:example:harbor:dataset:vessel-codes",
+            "versionId": "urn:example:harbor:version:vessel-codes:1",
+            "lookupFields": [
+              "scheme",
+              "external_code"
+            ],
+            "cardinality": "one-to-many",
+            "payloadFields": [
+              "vessel_id",
+              "scheme",
+              "external_code",
+              "status",
+              "successor_id"
+            ]
+          }
+        ]
+      }
+    ],
+    "graphIndex": [
+      {
+        "catalog": "harbor",
+        "url": "https://index.example/harbor",
+        "schemaVersion": "ddk-graph-index-v1",
+        "nodeTables": [
+          {
+            "nodeIndex": 0,
+            "dataset": "vessels",
+            "datasetId": "urn:example:harbor:dataset:vessels",
+            "versionId": "urn:example:harbor:version:vessels:1",
+            "key": [
+              "vessel_id"
+            ]
+          },
+          {
+            "nodeIndex": 1,
+            "dataset": "berths",
+            "datasetId": "urn:example:harbor:dataset:berths",
+            "versionId": "urn:example:harbor:version:berths:1",
+            "key": [
+              "port_code",
+              "berth_number"
+            ]
+          }
+        ],
+        "edgeTypes": [
+          {
+            "id": "urn:example:harbor:rel:voyages:vessels",
+            "origin": "catalog",
+            "sourceDataset": "vessels",
+            "targetDataset": "berths",
+            "when": {
+              "field": "status",
+              "equals": "active"
+            },
+            "crossCatalogStub": false
+          },
+          {
+            "id": "urn:example:federation:rel:vessels:insurers",
+            "origin": "federation",
+            "sourceDataset": "vessels",
+            "targetDataset": "insurers",
+            "targetCatalog": "maritime-registry",
+            "crossCatalogStub": true
+          }
+        ]
+      }
+    ]
+  },
+  "bucket_manifest": {
+    "schema_version": "ddk-search-graph-v2",
+    "catalog": "urn:example:harbor:catalog:public",
+    "catalogSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "engineId": "example.range-bundle.v2",
+    "capabilities": [
+      "sparse",
+      "hybrid",
+      "facets",
+      "dates",
+      "cursors",
+      "exact_resolve",
+      "graph_neighbors",
+      "graph_paths"
+    ],
+    "planes": {
+      "search": [
+        {
+          "dataset": "vessels",
+          "datasetId": "urn:example:harbor:dataset:vessels",
+          "versionId": "urn:example:harbor:version:vessels:1",
+          "key": [
+            "vessel_id"
+          ],
+          "title": "name",
+          "text": [
+            "summary",
+            "operator_name"
+          ],
+          "date": "commissioned_on",
+          "link": "registry_url",
+          "facets": [
+            "vessel_class",
+            "flag_code"
+          ],
+          "vectorSpace": {
+            "vectorSpaceId": "example-mrl-512-v1",
+            "encoderModel": "@example/embedder-mrl",
+            "dim": 512,
+            "metric": "cosine",
+            "mrlTrained": true
+          },
+          "index": "1111111111111111111111111111111111111111111111111111111111111111",
+          "source": "2222222222222222222222222222222222222222222222222222222222222222",
+          "rows": 4200,
+          "long": 3,
+          "live": false
+        }
+      ],
+      "exactKeys": [
+        {
+          "dataset": "vessel-codes",
+          "datasetId": "urn:example:harbor:dataset:vessel-codes",
+          "versionId": "urn:example:harbor:version:vessel-codes:1",
+          "key": [],
+          "lookupFields": [
+            "scheme",
+            "external_code"
+          ],
+          "cardinality": "one-to-many",
+          "payloadFields": [
+            "vessel_id",
+            "scheme",
+            "external_code",
+            "status",
+            "successor_id"
+          ],
+          "index": "3333333333333333333333333333333333333333333333333333333333333333",
+          "source": "4444444444444444444444444444444444444444444444444444444444444444",
+          "rows": 18500,
+          "live": false
+        }
+      ],
+      "graph": {
+        "index": "5555555555555555555555555555555555555555555555555555555555555555",
+        "source": "6666666666666666666666666666666666666666666666666666666666666666",
+        "nodes": 5400,
+        "edges": 19200,
+        "pinnedDirBytes": 0,
+        "includeExternalStubs": true,
+        "nodeTables": [
+          {
+            "nodeIndex": 0,
+            "dataset": "vessels",
+            "datasetId": "urn:example:harbor:dataset:vessels",
+            "versionId": "urn:example:harbor:version:vessels:1",
+            "key": [
+              "vessel_id"
+            ]
+          },
+          {
+            "nodeIndex": 1,
+            "dataset": "berths",
+            "datasetId": "urn:example:harbor:dataset:berths",
+            "versionId": "urn:example:harbor:version:berths:1",
+            "key": [
+              "port_code",
+              "berth_number"
+            ]
+          }
+        ],
+        "edgeTypes": [
+          {
+            "edgeTypeId": 0,
+            "id": "urn:example:harbor:rel:voyages:vessels",
+            "origin": "catalog",
+            "sourceNode": 0,
+            "targetNode": 1,
+            "crossCatalogStub": false
+          },
+          {
+            "edgeTypeId": 1,
+            "id": "urn:example:federation:rel:vessels:insurers",
+            "origin": "federation",
+            "sourceNode": 0,
+            "targetNode": 2,
+            "targetCatalog": "maritime-registry",
+            "targetDataset": "insurers",
+            "crossCatalogStub": true
+          }
+        ]
+      }
+    }
+  },
+  "wire_examples": {
+    "capabilities_response": {
+      "schema_version": "ddk-search-graph-v2",
+      "catalog": "urn:example:harbor:catalog:public",
+      "catalogSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "capabilities": [
+        "sparse",
+        "hybrid",
+        "facets",
+        "dates",
+        "cursors",
+        "exact_resolve",
+        "graph_neighbors",
+        "graph_paths"
+      ],
+      "vectorSpaces": {
+        "vessels": {
+          "vectorSpaceId": "example-mrl-512-v1",
+          "dim": 512,
+          "metric": "cosine"
+        }
+      },
+      "planes": {
+        "searchTables": [
+          "vessels"
+        ],
+        "exactKeyTables": [
+          "vessel-codes"
+        ],
+        "graphEdgeTypes": [
+          "urn:example:harbor:rel:voyages:vessels",
+          "urn:example:federation:rel:vessels:insurers"
+        ]
+      }
+    },
+    "search_v2_request": {
+      "query": "icebreaker hull",
+      "mode": "hybrid",
+      "matching": "all",
+      "dataset": "vessels",
+      "filters": {
+        "vessel_class": [
+          "icebreaker"
+        ]
+      },
+      "dateRange": {
+        "from": "2020-01-01",
+        "to": "2026-12-31"
+      },
+      "limit": 20,
+      "page": 1
+    },
+    "search_v2_response": {
+      "schema_version": "ddk-search-graph-v2",
+      "catalog": "urn:example:harbor:catalog:public",
+      "tables": [
+        {
+          "dataset": "vessels",
+          "datasetId": "urn:example:harbor:dataset:vessels",
+          "versionId": "urn:example:harbor:version:vessels:1",
+          "key": [
+            "vessel_id"
+          ],
+          "title": "name",
+          "text": [
+            "summary",
+            "operator_name"
+          ],
+          "date": "commissioned_on",
+          "link": "registry_url",
+          "facets": [
+            "vessel_class",
+            "flag_code"
+          ],
+          "index": "1111111111111111111111111111111111111111111111111111111111111111",
+          "rows": 4200,
+          "long": 3
+        }
+      ],
+      "rows": [
+        {
+          "dataset": "vessels",
+          "key": [
+            "V-1042"
+          ],
+          "title": "Aurora Borealis",
+          "date": "2023-05-14",
+          "link": "https://harbor.example/vessels/V-1042",
+          "score": 0.9125,
+          "snippet": {
+            "text": "Polar icebreaker hull rated for winter transit.",
+            "spans": [
+              [
+                6,
+                16
+              ],
+              [
+                17,
+                21
+              ]
+            ]
+          },
+          "facets": {
+            "vessel_class": "icebreaker",
+            "flag_code": "NO"
+          }
+        }
+      ],
+      "more": false,
+      "unread": false,
+      "degraded": false,
+      "subrequests": 8
+    },
+    "resolve_request": {
+      "dataset": "vessel-codes",
+      "field": "external_code",
+      "key": "IMO-9876543",
+      "limit": 10
+    },
+    "resolve_response": {
+      "schema_version": "ddk-search-graph-v2",
+      "catalog": "urn:example:harbor:catalog:public",
+      "tables": [
+        {
+          "dataset": "vessel-codes",
+          "datasetId": "urn:example:harbor:dataset:vessel-codes",
+          "versionId": "urn:example:harbor:version:vessel-codes:1",
+          "lookupFields": [
+            "scheme",
+            "external_code"
+          ],
+          "cardinality": "one-to-many",
+          "payloadFields": [
+            "vessel_id",
+            "scheme",
+            "external_code",
+            "status",
+            "successor_id"
+          ],
+          "index": "3333333333333333333333333333333333333333333333333333333333333333",
+          "rows": 18500
+        }
+      ],
+      "matches": [
+        {
+          "dataset": "vessel-codes",
+          "key": [
+            "IMO",
+            "IMO-9876543"
+          ],
+          "matchKind": "redirect",
+          "ambiguous": false,
+          "successorKey": [
+            "V-1042"
+          ],
+          "payload": {
+            "vessel_id": "V-1042",
+            "scheme": "IMO",
+            "external_code": "IMO-9876543",
+            "status": "retired",
+            "successor_id": "V-1042"
+          }
+        }
+      ],
+      "more": false,
+      "unread": false,
+      "rangeGets": 2
+    },
+    "graph_neighbors_request": {
+      "node": {
+        "dataset": "vessels",
+        "key": [
+          "V-1042"
+        ]
+      },
+      "direction": "out",
+      "edgeIds": [
+        "urn:example:harbor:rel:voyages:vessels",
+        "urn:example:federation:rel:vessels:insurers"
+      ],
+      "currentOnly": true,
+      "limit": 20
+    },
+    "graph_neighbors_response": {
+      "schema_version": "ddk-search-graph-v2",
+      "catalog": "urn:example:harbor:catalog:public",
+      "node": {
+        "dataset": "vessels",
+        "key": [
+          "V-1042"
+        ]
+      },
+      "neighbors": [
+        {
+          "edgeId": "urn:example:harbor:rel:voyages:vessels",
+          "direction": "out",
+          "target": {
+            "dataset": "berths",
+            "key": [
+              "OSL",
+              14
+            ],
+            "external": false
+          },
+          "flags": 1,
+          "validFrom": "2024-01-01",
+          "weight": 1.0
+        },
+        {
+          "edgeId": "urn:example:federation:rel:vessels:insurers",
+          "direction": "out",
+          "target": {
+            "dataset": "insurers",
+            "key": [
+              "INS-77"
+            ],
+            "external": true,
+            "externalCatalog": "maritime-registry"
+          },
+          "flags": 1,
+          "weight": 1.0
+        }
+      ],
+      "more": false,
+      "unread": false,
+      "rangeGets": 2
+    },
+    "graph_paths_request": {
+      "start": {
+        "dataset": "vessels",
+        "key": [
+          "V-1042"
+        ]
+      },
+      "targetDataset": "berths",
+      "currentOnly": true,
+      "limit": 10
+    },
+    "graph_paths_response": {
+      "schema_version": "ddk-search-graph-v2",
+      "catalog": "urn:example:harbor:catalog:public",
+      "start": {
+        "dataset": "vessels",
+        "key": [
+          "V-1042"
+        ]
+      },
+      "paths": [
+        {
+          "hops": [
+            {
+              "edgeId": "urn:example:harbor:rel:voyages:vessels",
+              "direction": "out",
+              "target": {
+                "dataset": "berths",
+                "key": [
+                  "OSL",
+                  14
+                ],
+                "external": false
+              },
+              "flags": 1,
+              "weight": 1.0
+            }
+          ],
+          "score": 1.0
+        }
+      ],
+      "more": false,
+      "unread": false,
+      "rangeGets": 2
+    },
+    "error_envelopes": [
+      {
+        "problem": "question",
+        "code": "invalid_search_request",
+        "status": 400,
+        "message": "The request parameter failed validation."
+      },
+      {
+        "problem": "missing",
+        "code": "search_not_indexed",
+        "status": 404,
+        "message": "No index exists for the requested catalog or dataset."
+      },
+      {
+        "problem": "unsupported",
+        "code": "search_not_supported",
+        "status": 501,
+        "message": "The configured engine does not support this capability."
+      },
+      {
+        "problem": "broken",
+        "code": "search_unavailable",
+        "status": 503,
+        "message": "The index worker failed to answer the request."
+      },
+      {
+        "problem": "interrupted",
+        "code": "search_interrupted",
+        "status": 504,
+        "message": "The index request exceeded its bounded latency or subrequest budget."
+      }
+    ]
+  },
+  "python_di_ports": {
+    "SearchIndexPackerPort": {
+      "attributes": [
+        "engine_id",
+        "capabilities"
+      ],
+      "method": "pack_table(spec: SearchTableSpec, rows: Iterable[SearchRowRecord], output_dir: Path) -> Mapping[str, Any]"
+    },
+    "ExactKeyPackerPort": {
+      "attributes": [
+        "engine_id",
+        "capabilities"
+      ],
+      "method": "pack_exact_keys(spec: ExactKeyTableSpec, records: Iterable[ExactKeyRecord], output_dir: Path) -> Mapping[str, Any]"
+    },
+    "GraphIndexPackerPort": {
+      "attributes": [
+        "engine_id",
+        "capabilities"
+      ],
+      "method": "pack_graph(catalog_id: str, node_tables: Sequence[GraphNodeTableSpec], edge_specs: Sequence[GraphEdgeSpec], edges: Iterable[GraphEdgeStreamItem], output_dir: Path) -> Mapping[str, Any]"
+    }
+  }
+}
