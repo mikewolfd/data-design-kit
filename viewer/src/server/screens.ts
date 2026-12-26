@@ -29,10 +29,14 @@ function compact(snapshot: CatalogSnapshot): CompactCatalog {
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The store opens only two catalogs at a time and refuses a third, so a refusal means "ask again shortly". */
-async function snapshotWhenFree(service: CatalogServicePort, id: string): Promise<CatalogSnapshot> {
+export async function snapshotWhenFree(
+  service: Pick<CatalogServicePort, 'snapshot'>,
+  id: string,
+  signal?: AbortSignal,
+): Promise<CatalogSnapshot> {
   for (let turn = 0; ; turn += 1)
     try {
-      return await service.snapshot(id);
+      return await service.snapshot(id, signal);
     } catch (error) {
       if (!isHttpErrorLike(error) || error.code !== 'server_busy' || turn >= 20) throw error;
       await wait(100);

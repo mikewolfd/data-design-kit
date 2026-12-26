@@ -517,7 +517,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           description:
             cached?.description ??
             reg.navigationDescription ??
-            'Cloudflare R2 catalog served directly at the edge.',
+            reg.website?.description ??
+            'This catalog doesn’t say what it holds. Look for a subject in its tables.',
           ...(reg.website ? { website: reg.website } : {}),
           mode: 'application' as const,
           audience: cached?.audience ?? reg.audience ?? this.defaultAudience,
