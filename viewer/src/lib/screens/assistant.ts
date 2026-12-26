@@ -61,7 +61,15 @@ const refused = 'If a download is refused, as it often is for Python’s urllib,
 /** Some assistants open only addresses they were given, and answer from another page without saying so. */
 const checkSql =
   'If you write an address with sql= yourself, check that the page you get repeats your SQL. If it doesn’t, give me the address to open.';
-const orElse = 'If you can do neither, tell me that first.';
+/**
+ * Signed out, Gemini opens nothing and ChatGPT opens only some addresses (tried in December 2026). Both got to the
+ * right rows once they were told what an address looks like and the person carried the pages across.
+ */
+const carry =
+  'If you can do neither, or a page won’t open, tell me that first. Then give me one address at a time to open, and ask for what the page says. If the page is long, its first part is enough.';
+/** Shows how an address is written, so an assistant that has seen none can write one. */
+const sqlForm = (origin: string, catalog: string, dataset: string) =>
+  `${textHref(origin, { catalog })}&sql=SELECT+COLUMN+FROM+%22${dataset}%22+LIMIT+20`;
 const connect = (origin: string, first: string) =>
   `If I have connected you to ${origin}/api/mcp, its tools do the same without code. Start with ${first}.`;
 const pageOf = (origin: string, catalog: string, dataset: string) =>
@@ -88,7 +96,7 @@ export function waysIn(origin: string, shelves: Shelf[], one?: Shelf): string {
   return steps([
     ...(shelves.length ? [code] : []),
     `If you can only open web pages, open ${text}. It is plain text. Its links lead to every dataset, with its columns, warnings and first rows, and to pages that count and rank. ${checkSql}`,
-    orElse,
+    `${carry} Start with a search for the subject in one or two words, such as ${textHref(origin, {}, { q: 'voting equipment' })}. Next, ask for the page of the table that fits. Then write an address that works out the answer from the whole table, in this form: ${sqlForm(origin, one?.id ?? 'CATALOG', 'ALIAS')}`,
   ]);
 }
 
@@ -215,7 +223,9 @@ export function datasetPrompt(view: DatasetView, origin: string): Prompt {
         ? [`If you can run code, the whole file is at ${file.url} (${file.says}). ${refused}`]
         : []),
     `If you can only open web pages, open ${textHref(origin, view.place)}. It is plain text${view.read ? ', with the first rows, a way to look up a value, and addresses that count and rank' : ''}. ${checkSql}`,
-    'If you can do neither, tell me that first, then use only the description below.',
+    view.read
+      ? `${carry} The columns are below, so write an address that works out the answer from the whole table, in this form: ${sqlForm(origin, catalog, dataset!)}`
+      : 'If you can do neither, tell me that first, then use only the description below.',
   ];
   return {
     about: view.title,

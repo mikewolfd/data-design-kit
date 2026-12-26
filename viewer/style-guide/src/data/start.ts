@@ -93,11 +93,11 @@ export const next = [
 export const troubles: [problem: string, does: string][] = [
   [
     'It says it can’t open the site',
-    'Some assistants need web search turned on first. If yours still can’t, try another one, or find the table here and read it yourself.',
+    'This is common, even with well-known assistants. Reply: “Give me an address to open.” Open it, copy what the page says and paste it into the chat. It can take two or three rounds.',
   ],
   [
-    'It gives you a link and asks you to open it',
-    'It couldn’t open that page itself. Open the link, copy what the page says and paste it into the chat.',
+    'It asks you to sign in',
+    'Some won’t start, or won’t take a long page, until you do. Use your own account, or paste only the first part of the page. This site never asks you to sign in.',
   ],
   [
     'It answers without naming a table',
