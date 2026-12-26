@@ -72,6 +72,9 @@ def test_frozen_v2_wire_contract_structure_routes_and_compatibility():
     assert defaults["binary_storage_boundary"] == "dedicated_index_bucket_only"
     assert defaults["max_row_search_tables_per_query"] == 12
     assert defaults["worker_max_subrequests"] == 45
+    assert defaults["manifest_revalidation_ttl_ms"] <= 30_000
+    assert defaults["manifest_cache_control"] == "no-store"
+    assert defaults["exact_key_shard_hash"] == "sha256_be_u32_mod"
 
     routes = contract["routes"]
     expected_routes = {
@@ -95,6 +98,10 @@ def test_frozen_v2_bucket_manifest_offers_and_wire_envelopes():
         offers["graphIndex"][0]["nodeTables"],
         offers["graphIndex"][0]["edgeTypes"],
     )
+    assert offers["browserGraph"][0]["url"].startswith("https://")
+    assert HEX64.match(offers["browserGraph"][0]["sha256"])
+    assert offers["exactKeyIndex"][0]["tables"][0]["hashShardCount"] >= 1
+    assert offers["rowSearch"][0]["tables"][0]["metadataFields"]
 
     manifest = contract["bucket_manifest"]
     assert manifest["schema_version"] == "ddk-search-graph-v2"
@@ -110,6 +117,9 @@ def test_frozen_v2_bucket_manifest_offers_and_wire_envelopes():
     for table in planes["exactKeys"]:
         assert HEX64.match(table["index"])
         assert HEX64.match(table["source"])
+        assert table["hashShardCount"] >= 1
+        assert table["shardHashAlgorithm"] == "sha256_be_u32_mod"
+        assert table["shards"] and HEX64.match(table["shards"][0]["index"])
         assert isinstance(table["lookupIndexes"], list) and table["lookupIndexes"]
         for idx in table["lookupIndexes"]:
             assert idx["cardinality"] in VALID_CARDINALITIES
@@ -125,6 +135,7 @@ def test_frozen_v2_bucket_manifest_offers_and_wire_envelopes():
 
     wire = contract["wire_examples"]
     assert isinstance(wire["search_v2_response"]["nextCursor"], str)
+    assert isinstance(wire["search_v2_response"]["rows"][0]["metadata"], dict)
     assert wire["facets_response"]["totalMatching"] >= 0
     assert isinstance(wire["resolve_single_request"]["key"], str)
     assert isinstance(wire["resolve_composite_request"]["key"], list)
