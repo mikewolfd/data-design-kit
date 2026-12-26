@@ -1,10 +1,19 @@
 import { isLinking, linkingUse } from '../../lib/linking';
 import { discoverRecordLinks } from '../../server/record-links';
 import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catalog-routes';
-import { findDatasetByAliasOrId, inferSqlDatasetBindings, resolveCatalogDatasetBinding } from '../../server/read-binding';
+import {
+  findDatasetByAliasOrId,
+  inferSqlDatasetBindings,
+  resolveCatalogDatasetBinding,
+} from '../../server/read-binding';
 import { isBinaryField } from '../../domain/exact';
 import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
-import { datasetBriefSummary, excerptText, extractLookupKeys, extractReadPresets } from '../../domain/read-presets';
+import {
+  datasetBriefSummary,
+  excerptText,
+  extractLookupKeys,
+  extractReadPresets,
+} from '../../domain/read-presets';
 import { publisherMetadata } from '../../features/publisher-metadata';
 import { publishedList } from '../../lib/catalog-pin';
 import { datasetLayer } from '../../lib/dataset-layer';
@@ -38,9 +47,23 @@ import type { CatalogRecipe, CatalogSnapshot, ExactBinding } from '../../domain/
 import type { CatalogAccess } from '../../server/access';
 import { disclosedDatasetColumns } from '../../server/read-disclosure';
 import type { CatalogStore } from '../../server/catalog-store';
-import { resolveRequestContainer, resolveSearchConfigured } from '../../server/container';
+import {
+  resolveExactResolveConfigured,
+  resolveGraphConfigured,
+  resolveRequestContainer,
+  resolveSearchConfigured,
+} from '../../server/container';
 import { body, json, withApi } from '../../server/http';
-import type { CatalogServicePort, SearchEnginePort, SereneDbSearchRequestInput } from '../../server/ports';
+import type {
+  CatalogServicePort,
+  ExactResolvePort,
+  ExactResolveRequestInput,
+  GraphNeighborsRequestInput,
+  GraphPathsRequestInput,
+  GraphQueryPort,
+  SearchEnginePort,
+  SereneDbSearchRequestInput,
+} from '../../server/ports';
 import { MAX_FEDERATED_COLLECTIONS } from '../../server/serenedb-policy';
 import {
   fail,
@@ -58,8 +81,23 @@ export interface McpDeps {
   };
   store: Pick<CatalogStore, 'snapshot'> &
     Pick<CatalogServicePort, 'list'> &
-    Partial<Pick<CatalogServicePort, 'verifiedCatalogId' | 'ontologySlices' | 'isFederated'>>;
+    Partial<
+      Pick<
+        CatalogServicePort,
+        | 'verifiedCatalogId'
+        | 'ontologySlices'
+        | 'isFederated'
+        | 'hasRowSearch'
+        | 'hasExactKeyIndex'
+        | 'hasGraphIndex'
+      >
+    >;
   searchEngine?: SearchEnginePort;
+  exactResolve?: ExactResolvePort;
+  graphQuery?: GraphQueryPort;
+  searchConfigured?: boolean;
+  exactResolveConfigured?: boolean;
+  graphConfigured?: boolean;
   signal?: AbortSignal;
   requestUrl?: string;
 }
@@ -82,8 +120,7 @@ export const MCP_TOOLS = [
   },
   {
     name: 'catalog_read',
-    description:
-      `Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row. ${markWords} whatCountsCount says what each count column counts: say it with the number.`,
+    description: `Read or compound-key point-lookup rows from a disclosed dataset (by dataset alias or datasetId; auto-resolves active version & Parquet representation when omitted) with column projection, typed filters, deterministic sort, and bound continuation cursor. Outcome "incomplete" with rows means the read stopped before every file was checked: more rows may match. rowPages gives, for the first 20 rows in order, the page that shows that row to a person: link to it when you tell someone about the row. ${markWords} whatCountsCount says what each count column counts: say it with the number.`,
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -165,7 +202,8 @@ export const MCP_TOOLS = [
         limit: { type: 'integer', minimum: 1, maximum: 100 },
         cursor: {
           type: 'string',
-          description: 'Continue a followed relationship: the cursor from its last page, with the same arguments and row.',
+          description:
+            'Continue a followed relationship: the cursor from its last page, with the same arguments and row.',
         },
       },
       additionalProperties: false,
@@ -197,10 +235,7 @@ function rpcError(code: number, message: string, data?: Record<string, unknown>)
   });
 }
 
-function findRecipeByIdOrAlias(
-  snapshot: CatalogSnapshot,
-  ref: string,
-): CatalogRecipe | undefined {
+function findRecipeByIdOrAlias(snapshot: CatalogSnapshot, ref: string): CatalogRecipe | undefined {
   const exact = snapshot.catalog.recipes.find((r) => r.id === ref);
   if (exact) return exact;
   const suffixMatches = snapshot.catalog.recipes.filter(
@@ -250,32 +285,39 @@ async function resolveCatalogSnapshot(
         signal.throwIfAborted();
         let abort: () => void = () => {};
         try {
-          return await Promise.race([new Promise<never>((_, reject) => {
-            abort = () => reject(signal.reason);
-            signal.addEventListener('abort', abort, { once: true });
-          }), load()]);
+          return await Promise.race([
+            new Promise<never>((_, reject) => {
+              abort = () => reject(signal.reason);
+              signal.addEventListener('abort', abort, { once: true });
+            }),
+            load(),
+          ]);
         } finally {
           signal.removeEventListener('abort', abort);
         }
       }
       try {
         const listed = await beforeDeadline(() => deps.store.list(signal));
-        const catalogList = Array.isArray(listed) ? listed : listed?.catalogs ?? [];
+        const catalogList = Array.isArray(listed) ? listed : (listed?.catalogs ?? []);
         const hints = catalogList.filter((entry) => entry.catalogId === rawCatalogId);
-        const unhinted = catalogList.filter((entry) =>
-          entry.catalogId !== rawCatalogId && deps.store.verifiedCatalogId?.(entry.id) === undefined);
+        const unhinted = catalogList.filter(
+          (entry) =>
+            entry.catalogId !== rawCatalogId &&
+            deps.store.verifiedCatalogId?.(entry.id) === undefined,
+        );
         const failedMap = failedCanonicalProbes.get(deps.store);
-        const prioritizedUnhinted = failedMap && failedMap.size > 0
-          ? [...unhinted].sort((a, b) => (failedMap.get(a.id) ?? 0) - (failedMap.get(b.id) ?? 0))
-          : unhinted;
+        const prioritizedUnhinted =
+          failedMap && failedMap.size > 0
+            ? [...unhinted].sort((a, b) => (failedMap.get(a.id) ?? 0) - (failedMap.get(b.id) ?? 0))
+            : unhinted;
         const cold = prioritizedUnhinted.slice(0, LIMITS.catalogs);
         let failedProbe = false;
         for (const candidates of [hints, cold]) {
           for (let i = 0; i < candidates.length; i += LIMITS.parsedCatalogs) {
             const batch = candidates.slice(i, i + LIMITS.parsedCatalogs);
-            const matches = await beforeDeadline(() => Promise.allSettled(
-              batch.map(({ id }) => deps.store.snapshot(id, signal)),
-            ));
+            const matches = await beforeDeadline(() =>
+              Promise.allSettled(batch.map(({ id }) => deps.store.snapshot(id, signal))),
+            );
             for (let j = 0; j < matches.length; j++) {
               const result = matches[j]!;
               const entryId = batch[j]!.id;
@@ -286,18 +328,34 @@ async function resolveCatalogSnapshot(
                 recordFailedCanonicalProbe(deps.store, entryId);
               }
             }
-            const match = matches.find((result) => result.status === 'fulfilled' && result.value?.catalog?.id === rawCatalogId);
-            if (match?.status === 'fulfilled') return { catalogId: match.value.id, snapshot: match.value };
+            const match = matches.find(
+              (result) =>
+                result.status === 'fulfilled' && result.value?.catalog?.id === rawCatalogId,
+            );
+            if (match?.status === 'fulfilled')
+              return { catalogId: match.value.id, snapshot: match.value };
           }
         }
         if (prioritizedUnhinted.length > cold.length)
-          fail('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its probe budget.', 503);
+          fail(
+            'catalog_lookup_incomplete',
+            'Canonical catalog lookup exceeded its probe budget.',
+            503,
+          );
         if (failedProbe)
-          fail('catalog_lookup_incomplete', 'A catalog snapshot could not be checked during canonical lookup.', 503);
+          fail(
+            'catalog_lookup_incomplete',
+            'A catalog snapshot could not be checked during canonical lookup.',
+            503,
+          );
       } catch (error) {
         deps.signal?.throwIfAborted();
         if (!timeout.aborted) throw error;
-        fail('catalog_lookup_incomplete', 'Canonical catalog lookup exceeded its time budget.', 503);
+        fail(
+          'catalog_lookup_incomplete',
+          'Canonical catalog lookup exceeded its time budget.',
+          503,
+        );
       }
     }
     throw err;
@@ -319,11 +377,7 @@ async function resolveReadArguments(
         ? args.datasetId.trim()
         : '';
   if (!datasetRef) {
-    fail(
-      'invalid_request',
-      'catalog_read requires dataset (alias) or datasetId.',
-      400,
-    );
+    fail('invalid_request', 'catalog_read requires dataset (alias) or datasetId.', 400);
   }
 
   const hasExplicitFullBinding =
@@ -356,8 +410,7 @@ async function resolveReadArguments(
   const binding = resolveCatalogDatasetBinding(snapshot, {
     datasetRef,
     versionId: typeof args.versionId === 'string' ? args.versionId : undefined,
-    representationId:
-      typeof args.representationId === 'string' ? args.representationId : undefined,
+    representationId: typeof args.representationId === 'string' ? args.representationId : undefined,
     releaseId: typeof args.releaseId === 'string' ? args.releaseId : undefined,
   });
 
@@ -401,8 +454,7 @@ function resolveBindingEntry(
       versionId: typeof entry.versionId === 'string' ? entry.versionId : undefined,
       representationId:
         typeof entry.representationId === 'string' ? entry.representationId : undefined,
-      releaseId:
-        typeof entry.releaseId === 'string' ? entry.releaseId : defaultReleaseId,
+      releaseId: typeof entry.releaseId === 'string' ? entry.releaseId : defaultReleaseId,
     });
   }
   return resolveCatalogDatasetBinding(snapshot, {
@@ -431,11 +483,7 @@ async function resolveQueryArguments(
         : undefined;
 
   if (rawSql === undefined && rawRecipeRef === undefined) {
-    fail(
-      'invalid_request',
-      'catalog_query requires either sql or recipeId.',
-      400,
-    );
+    fail('invalid_request', 'catalog_query requires either sql or recipeId.', 400);
   }
 
   const { snapshot, catalogId } = await resolveCatalogSnapshot(deps, rawCatalogId);
@@ -457,8 +505,7 @@ async function resolveQueryArguments(
       }
     } else if (typeof args.dataset === 'string' && args.dataset.trim()) {
       const ds = findDatasetByAliasOrId(snapshot, args.dataset.trim());
-      const sqlAlias =
-        ds && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(ds.alias) ? ds.alias : 'records';
+      const sqlAlias = ds && /^[A-Za-z_][A-Za-z0-9_-]*$/.test(ds.alias) ? ds.alias : 'records';
       resolvedBindings[sqlAlias] = resolveCatalogDatasetBinding(snapshot, {
         datasetRef: args.dataset.trim(),
         releaseId: defaultReleaseId,
@@ -503,17 +550,13 @@ async function resolveQueryArguments(
       .filter((rel) => recipe.relationships.includes(rel.id))
       .some((rel) => rel.scope === 'same_release');
     if (requiresSameRelease) {
-      const completeReleases = snapshot.catalog.releases.filter(
-        (r) => r.membership === 'complete',
-      );
+      const completeReleases = snapshot.catalog.releases.filter((r) => r.membership === 'complete');
       if (snapshot.catalog.currentSelection) {
         const { authority, purpose } = snapshot.catalog.currentSelection;
         const sel = snapshot.catalog.selections.find(
           (s) => s.authority === authority && s.purpose === purpose,
         );
-        const selectedRel = sel
-          ? completeReleases.find((r) => r.id === sel.release)
-          : undefined;
+        const selectedRel = sel ? completeReleases.find((r) => r.id === sel.release) : undefined;
         if (selectedRel) effectiveReleaseId = selectedRel.id;
       }
       if (!effectiveReleaseId && completeReleases.length === 1) {
@@ -627,7 +670,12 @@ async function resolveRowActionArguments(
       keyIdent?.fields
         ?.map((f) => (f.path.length === 1 && 'field' in f.path[0] ? f.path[0].field : ''))
         .filter((f) => f.length > 0) ?? [];
-    const paramNames = rawKind === 'follow_relationship' ? [] : keyFields.length > 0 ? keyFields : Object.keys(rowInput);
+    const paramNames =
+      rawKind === 'follow_relationship'
+        ? []
+        : keyFields.length > 0
+          ? keyFields
+          : Object.keys(rowInput);
     const dsDef = matchedDs ? (snapshot.definitions?.[matchedDs.alias] as any) : undefined;
     const propTypes = new Map<string, string>();
     if (Array.isArray(dsDef?.properties)) {
@@ -777,18 +825,39 @@ export const MCP_SEARCH_TOOLS = [
         catalogId: {
           type: 'string',
           pattern: '\\S',
-          description: 'Viewer registration ID or canonical catalog ID (supply either catalogId or catalogIds, not both).',
+          description:
+            'Viewer registration ID or canonical catalog ID (supply either catalogId or catalogIds, not both).',
         },
         catalogIds: {
           oneOf: [
             { const: 'all' },
-            { type: 'array', items: { type: 'string', pattern: '\\S' }, minItems: 1, maxItems: MAX_FEDERATED_COLLECTIONS },
+            {
+              type: 'array',
+              items: { type: 'string', pattern: '\\S' },
+              minItems: 1,
+              maxItems: MAX_FEDERATED_COLLECTIONS,
+            },
           ],
           description: `Cross-catalog search scope: "all" or 1 to ${MAX_FEDERATED_COLLECTIONS} catalog IDs (mutually exclusive with catalogId).`,
         },
         collection: { type: 'string', description: 'One mounted search collection ID.' },
-        collections: { oneOf: [{ const: 'all' }, { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_FEDERATED_COLLECTIONS, uniqueItems: true }] },
-        resultMode: { type: 'string', enum: ['ranked', 'by_collection'], description: 'Use by_collection only for explicitly requested separate lists.' },
+        collections: {
+          oneOf: [
+            { const: 'all' },
+            {
+              type: 'array',
+              items: { type: 'string' },
+              minItems: 1,
+              maxItems: MAX_FEDERATED_COLLECTIONS,
+              uniqueItems: true,
+            },
+          ],
+        },
+        resultMode: {
+          type: 'string',
+          enum: ['ranked', 'by_collection'],
+          description: 'Use by_collection only for explicitly requested separate lists.',
+        },
         dataset: { type: 'string' },
         query: { type: 'string' },
         identifier: { type: ['string', 'null'] },
@@ -803,14 +872,16 @@ export const MCP_SEARCH_TOOLS = [
         filters: { type: 'object' },
         filters_all: {
           type: 'object',
-          description: 'Facet filter map requiring every listed value to match (AND semantics), e.g. cited_reference.',
+          description:
+            'Facet filter map requiring every listed value to match (AND semantics), e.g. cited_reference.',
         },
         citation_roles: {
           type: 'array',
           items: { type: 'string', enum: ['defining', 'value', 'amending', 'guard'] },
           minItems: 1,
           maxItems: 4,
-          description: 'Optional semantic citation roles to prioritize when filtering by cited_reference.',
+          description:
+            'Optional semantic citation roles to prioritize when filtering by cited_reference.',
         },
         configVersion: { type: ['string', 'null'] },
       },
@@ -851,14 +922,146 @@ export const MCP_SEARCH_TOOLS = [
   },
 ] as const;
 
+export const MCP_EXACT_RESOLVE_TOOLS = [
+  {
+    name: 'catalog_resolve_key',
+    description:
+      'Resolve exact single or composite secondary keys (including alias, retired, and keyless rows) via the catalog exact-key index plane.',
+    inputSchema: {
+      type: 'object' as const,
+      required: ['catalogId', 'dataset', 'key'],
+      properties: {
+        catalogId: { type: 'string', pattern: '\\S' },
+        dataset: { type: 'string', pattern: '\\S' },
+        indexName: { type: 'string', pattern: '\\S' },
+        fields: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 16 },
+        key: {
+          oneOf: [
+            { type: 'string' },
+            { type: 'integer' },
+            { type: 'array', items: { type: ['string', 'integer'] }, minItems: 1, maxItems: 16 },
+          ],
+        },
+        keyEncoding: { type: 'string', enum: ['raw', 'at', 'hex', 'colon'] },
+        limit: { type: 'integer', minimum: 1, maximum: LIMITS.exactResolveMaxMatches },
+      },
+      additionalProperties: false,
+    },
+  },
+] as const;
+
+export const MCP_GRAPH_TOOLS = [
+  {
+    name: 'catalog_graph_neighbors',
+    description:
+      'List bounded 1-hop incoming, outgoing, or bidirectional neighbors for a disclosed record node via the catalog graph index plane. External cross-catalog targets remain tagged as external stubs.',
+    inputSchema: {
+      type: 'object' as const,
+      required: ['catalogId', 'node'],
+      properties: {
+        catalogId: { type: 'string', pattern: '\\S' },
+        node: {
+          type: 'object' as const,
+          required: ['dataset', 'key'],
+          properties: {
+            dataset: { type: 'string', pattern: '\\S' },
+            key: {
+              type: 'array',
+              items: { type: ['string', 'integer'] },
+              minItems: 1,
+              maxItems: 16,
+            },
+          },
+          additionalProperties: false,
+        },
+        direction: { type: 'string', enum: ['out', 'in', 'both'] },
+        edgeIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+        currentOnly: { type: 'boolean' },
+        asOfYear: { type: ['integer', 'null'], minimum: 0, maximum: 9999 },
+        limit: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxNeighbors },
+        cursor: { type: ['string', 'null'] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'catalog_graph_paths',
+    description:
+      'Find bounded paths (up to 2 hops) from a disclosed record node via the catalog graph index plane. Paths traversing undisclosed local datasets are withheld.',
+    inputSchema: {
+      type: 'object' as const,
+      required: ['catalogId', 'start'],
+      properties: {
+        catalogId: { type: 'string', pattern: '\\S' },
+        start: {
+          type: 'object' as const,
+          required: ['dataset', 'key'],
+          properties: {
+            dataset: { type: 'string', pattern: '\\S' },
+            key: {
+              type: 'array',
+              items: { type: ['string', 'integer'] },
+              minItems: 1,
+              maxItems: 16,
+            },
+          },
+          additionalProperties: false,
+        },
+        targetDataset: { type: 'string', pattern: '\\S' },
+        direction: { type: 'string', enum: ['out', 'in', 'both'] },
+        edgeIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+        maxHops: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxHops },
+        currentOnly: { type: 'boolean' },
+        asOfYear: { type: ['integer', 'null'], minimum: 0, maximum: 9999 },
+        limit: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxNeighbors },
+      },
+      additionalProperties: false,
+    },
+  },
+] as const;
+
 const textEncoder = new TextEncoder();
 const utf8ByteLength = (text: string): number => textEncoder.encode(text).byteLength;
 const noEvalJsonSchemaValidator = createNoEvalJsonSchemaValidator();
 
-function activeToolsForDeps(deps: Pick<McpDeps, 'searchEngine'>) {
-  return deps.searchEngine?.isConfigured()
-    ? [...MCP_TOOLS, ...MCP_SEARCH_TOOLS]
-    : MCP_TOOLS;
+function activeToolsForCapabilities(caps: {
+  search: boolean;
+  exactResolve: boolean;
+  graph: boolean;
+}) {
+  return [
+    ...MCP_TOOLS,
+    ...(caps.search ? MCP_SEARCH_TOOLS : []),
+    ...(caps.exactResolve ? MCP_EXACT_RESOLVE_TOOLS : []),
+    ...(caps.graph ? MCP_GRAPH_TOOLS : []),
+  ];
+}
+
+function activeToolsForDeps(
+  deps: Pick<
+    McpDeps,
+    | 'searchEngine'
+    | 'exactResolve'
+    | 'graphQuery'
+    | 'store'
+    | 'searchConfigured'
+    | 'exactResolveConfigured'
+    | 'graphConfigured'
+  >,
+) {
+  return activeToolsForCapabilities({
+    search: Boolean(
+      deps.searchEngine?.isConfigured() || deps.searchConfigured || deps.store.hasRowSearch?.(),
+    ),
+    exactResolve: Boolean(
+      deps.exactResolve?.isConfigured() ||
+      deps.exactResolveConfigured ||
+      deps.store.hasExactKeyIndex?.(),
+    ),
+    graph: Boolean(
+      deps.graphQuery?.isConfigured() || deps.graphConfigured || deps.store.hasGraphIndex?.(),
+    ),
+  });
 }
 
 /** Rows past this many get no address, so that addresses never outweigh the rows. */
@@ -898,7 +1101,11 @@ function withRowPages(
         ...read,
         ...(pages.some(Boolean) ? { rowPages: pages } : {}),
         ...(counts.length
-          ? { whatCountsCount: Object.fromEntries(counts.map((note) => [note.name, countWords(note)])) }
+          ? {
+              whatCountsCount: Object.fromEntries(
+                counts.map((note) => [note.name, countWords(note)]),
+              ),
+            }
           : {}),
       }
     : result;
@@ -924,7 +1131,9 @@ function saidCounts(
 function withHitPages(result: unknown, origin: string | undefined): unknown {
   const found = plainJson(result);
   if (!origin || !Array.isArray(found?.results)) return result;
-  const results = (found.results as { locator?: { catalogId?: string; dataset?: string; primaryKey?: Row } }[]).map((hit) => {
+  const results = (
+    found.results as { locator?: { catalogId?: string; dataset?: string; primaryKey?: Row } }[]
+  ).map((hit) => {
     const { catalogId, dataset, primaryKey } = hit?.locator ?? {};
     const where = primaryKey && whereOf(primaryKey, Object.keys(primaryKey));
     return catalogId && dataset && where
@@ -966,8 +1175,14 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           const snapshot = resolvedSnap ?? (await deps.store.snapshot(args.catalogId));
           const catalog = snapshot.catalog;
           const isPublic = catalog.audience === 'public';
-          const datasetFilter = typeof args.dataset === 'string' && args.dataset.trim() ? args.dataset.trim() : undefined;
-          const queryFilter = typeof args.query === 'string' && args.query.trim() ? args.query.trim().toLowerCase() : undefined;
+          const datasetFilter =
+            typeof args.dataset === 'string' && args.dataset.trim()
+              ? args.dataset.trim()
+              : undefined;
+          const queryFilter =
+            typeof args.query === 'string' && args.query.trim()
+              ? args.query.trim().toLowerCase()
+              : undefined;
           const visibleDatasets = catalog.datasets.filter((d) => !isWithheldDataset(d));
           const seriesIndex = buildCatalogSeriesIndex(catalog);
           const productIndex = buildCatalogProductIndex(catalog);
@@ -976,7 +1191,11 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           if (datasetFilter) {
             const matched = findDatasetByAliasOrId(snapshot, datasetFilter);
             if (!matched || isWithheldDataset(matched)) {
-              fail('not_found', `Dataset '${datasetFilter}' was not found in catalog '${snapshot.id}'.`, 404);
+              fail(
+                'not_found',
+                `Dataset '${datasetFilter}' was not found in catalog '${snapshot.id}'.`,
+                404,
+              );
             }
             selectedDatasets = [matched];
           } else if (queryFilter) {
@@ -1001,60 +1220,74 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             );
             const rank = new Map(found.map(({ entry }, at) => [entry.id, at]));
             foundBy = new Map(found.map((match) => [match.entry.id, match]));
-            const rankOf = (d: (typeof visibleDatasets)[number]) => rank.get(`${snapshot.id}/${d.alias}`) ?? found.length;
-            selectedDatasets = visibleDatasets.filter((d) => {
-              if (rankOf(d) < found.length) return true;
-              const intro = datasetBriefSummary(snapshot, d);
-              const dsLayer = datasetLayer(d);
-              const dsProducts = productIndex.productBadgesForDataset(d.id);
-              const dsSeries = seriesIndex.seriesRefFor(d);
-              const haystack = [
-                d.alias,
-                d.id,
-                d.title,
-                dsLayer,
-                d.role,
-                ...dsProducts.flatMap((p) => [p.alias, p.name]),
-                dsSeries?.id,
-                dsSeries?.title,
-                intro.purpose,
-                intro.limitations,
-                intro.rowMeaning,
-                ...(disclosedDatasetColumns(snapshot, d.id) ?? []),
-              ]
-                .filter((part): part is string => typeof part === 'string' && part.length > 0)
-                .join(' ')
-                .toLowerCase();
-              return haystack.includes(queryFilter);
-            }).sort((a, b) => rankOf(a) - rankOf(b));
+            const rankOf = (d: (typeof visibleDatasets)[number]) =>
+              rank.get(`${snapshot.id}/${d.alias}`) ?? found.length;
+            selectedDatasets = visibleDatasets
+              .filter((d) => {
+                if (rankOf(d) < found.length) return true;
+                const intro = datasetBriefSummary(snapshot, d);
+                const dsLayer = datasetLayer(d);
+                const dsProducts = productIndex.productBadgesForDataset(d.id);
+                const dsSeries = seriesIndex.seriesRefFor(d);
+                const haystack = [
+                  d.alias,
+                  d.id,
+                  d.title,
+                  dsLayer,
+                  d.role,
+                  ...dsProducts.flatMap((p) => [p.alias, p.name]),
+                  dsSeries?.id,
+                  dsSeries?.title,
+                  intro.purpose,
+                  intro.limitations,
+                  intro.rowMeaning,
+                  ...(disclosedDatasetColumns(snapshot, d.id) ?? []),
+                ]
+                  .filter((part): part is string => typeof part === 'string' && part.length > 0)
+                  .join(' ')
+                  .toLowerCase();
+                return haystack.includes(queryFilter);
+              })
+              .sort((a, b) => rankOf(a) - rankOf(b));
           }
           const singleDataset = Boolean(datasetFilter) && selectedDatasets.length === 1;
           const selectedAliases = new Set(selectedDatasets.map((d) => d.alias));
           const selectedIds = new Set(selectedDatasets.map((d) => d.id));
-          const filteredVersions = (datasetFilter || queryFilter)
-            ? catalog.versions.filter((v) => selectedAliases.has(v.dataset) || selectedIds.has(v.dataset))
-            : catalog.versions;
+          const filteredVersions =
+            datasetFilter || queryFilter
+              ? catalog.versions.filter(
+                  (v) => selectedAliases.has(v.dataset) || selectedIds.has(v.dataset),
+                )
+              : catalog.versions;
           const filteredVersionIds = new Set(filteredVersions.map((v) => v.id));
-          const filteredRepresentations = (datasetFilter || queryFilter)
-            ? catalog.representations.filter((r) => filteredVersionIds.has(r.version))
-            : catalog.representations;
-          const filteredRecipes = (datasetFilter || queryFilter)
-            ? catalog.recipes.filter((rec) =>
-                Object.values(rec.inputs ?? {}).some((inp) => {
-                  const ref = typeof inp === 'string' ? inp : inp?.dataset;
-                  return typeof ref === 'string' && (selectedAliases.has(ref) || selectedIds.has(ref));
-                }),
-              )
-            : catalog.recipes;
+          const filteredRepresentations =
+            datasetFilter || queryFilter
+              ? catalog.representations.filter((r) => filteredVersionIds.has(r.version))
+              : catalog.representations;
+          const filteredRecipes =
+            datasetFilter || queryFilter
+              ? catalog.recipes.filter((rec) =>
+                  Object.values(rec.inputs ?? {}).some((inp) => {
+                    const ref = typeof inp === 'string' ? inp : inp?.dataset;
+                    return (
+                      typeof ref === 'string' && (selectedAliases.has(ref) || selectedIds.has(ref))
+                    );
+                  }),
+                )
+              : catalog.recipes;
           const describeDataset = (d: (typeof catalog.datasets)[number]) => {
             const intro = datasetBriefSummary(snapshot, d);
             const rawDesc = intro.purpose ?? d.description;
             const description = singleDataset ? rawDesc : excerptText(rawDesc, 160);
-            const limitations = singleDataset ? intro.limitations : excerptText(intro.limitations, 180);
+            const limitations = singleDataset
+              ? intro.limitations
+              : excerptText(intro.limitations, 180);
             const lookupKeys = extractLookupKeys(snapshot, d).map((k) => ({
               fields: k.fields,
               cardinality: k.cardinality,
-              ...(k.meaning ? { meaning: singleDataset ? k.meaning : excerptText(k.meaning, 140) } : {}),
+              ...(k.meaning
+                ? { meaning: singleDataset ? k.meaning : excerptText(k.meaning, 140) }
+                : {}),
             }));
             const pubMeta =
               snapshot.catalog.project && snapshot.catalog.extensions
@@ -1084,18 +1317,52 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(isLinking(d)
                 ? {
                     linkingTable: singleDataset
-                      ? { use: linkingUse, joins: datasetView(snapshot, d, { catalog: snapshot.id, dataset: d.alias }, 'https://ddk.invalid').joins }
+                      ? {
+                          use: linkingUse,
+                          joins: datasetView(
+                            snapshot,
+                            d,
+                            { catalog: snapshot.id, dataset: d.alias },
+                            'https://ddk.invalid',
+                          ).joins,
+                        }
                       : true,
                   }
                 : {}),
               /* The table was found by its column for the state, not because it is about that state. */
-              ...(within ? { narrowTo: { state: within.state.name, column: within.column.column, ...(within.column.holds ? { value: stateValue(within.state, within.column) } : {}), note: 'Not checked for rows of this state.' } } : {}),
+              ...(within
+                ? {
+                    narrowTo: {
+                      state: within.state.name,
+                      column: within.column.column,
+                      ...(within.column.holds
+                        ? { value: stateValue(within.state, within.column) }
+                        : {}),
+                      note: 'Not checked for rows of this state.',
+                    },
+                  }
+                : {}),
               ...(products.length > 0 ? { products } : {}),
               ...(series ? { series } : {}),
               ...(description ? { description } : {}),
               /* The same facts, in the same words, as the pages and /api/ai. A blank one says so. */
-              ...(singleDataset ? { tableFacts: factsText(datasetView(snapshot, d, { catalog: snapshot.id, dataset: d.alias }, 'https://ddk.invalid').facts) } : {}),
-              ...(singleDataset && origin ? { pageForPeople: `${origin}${screenHref('dataset', { catalog: snapshot.id, dataset: d.alias })}` } : {}),
+              ...(singleDataset
+                ? {
+                    tableFacts: factsText(
+                      datasetView(
+                        snapshot,
+                        d,
+                        { catalog: snapshot.id, dataset: d.alias },
+                        'https://ddk.invalid',
+                      ).facts,
+                    ),
+                  }
+                : {}),
+              ...(singleDataset && origin
+                ? {
+                    pageForPeople: `${origin}${screenHref('dataset', { catalog: snapshot.id, dataset: d.alias })}`,
+                  }
+                : {}),
               ...(singleDataset && intro.usage ? { usage: intro.usage } : {}),
               ...(limitations ? { limitations } : {}),
               ...(singleDataset && intro.rowMeaning ? { rowMeaning: intro.rowMeaning } : {}),
@@ -1107,11 +1374,12 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               disclosedColumns: [...(disclosedDatasetColumns(snapshot, d.id) ?? [])],
             };
           };
-          const filteredProducts = (datasetFilter || queryFilter)
-            ? productIndex.disclosedProducts
-                .filter((entry) => [...entry.datasetIds].some((id) => selectedIds.has(id)))
-                .map((entry) => entry.summary)
-            : productIndex.disclosedProducts.map((entry) => entry.summary);
+          const filteredProducts =
+            datasetFilter || queryFilter
+              ? productIndex.disclosedProducts
+                  .filter((entry) => [...entry.datasetIds].some((id) => selectedIds.has(id)))
+                  .map((entry) => entry.summary)
+              : productIndex.disclosedProducts.map((entry) => entry.summary);
           const filteredSeries = seriesIndex.filterDeclaredSeries(selectedDatasets);
           const singleReadPresets = singleDataset
             ? extractReadPresets(snapshot, selectedDatasets[0]!)
@@ -1128,9 +1396,17 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             ...(filteredProducts.length > 0 ? { products: filteredProducts } : {}),
             ...(filteredSeries.length > 0 ? { series: filteredSeries } : {}),
             datasets: selectedDatasets.map(describeDataset),
-            ...(singleDataset && deps.access.rowAction ? {
-              recordLinks: await discoverRecordLinks(deps.store, snapshot, selectedDatasets[0]!.id, undefined, deps.signal),
-            } : {}),
+            ...(singleDataset && deps.access.rowAction
+              ? {
+                  recordLinks: await discoverRecordLinks(
+                    deps.store,
+                    snapshot,
+                    selectedDatasets[0]!.id,
+                    undefined,
+                    deps.signal,
+                  ),
+                }
+              : {}),
             ...(singleReadPresets.length > 0 ? { readPresets: singleReadPresets } : {}),
             versions: filteredVersions.map((v) => ({
               id: v.id,
@@ -1185,12 +1461,19 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const resolved = await resolveQueryArguments(args, deps);
         if (resolved.mode === 'sql') {
           const answer = await deps.access.sql(resolved.req);
-          const { snapshot } = origin ? await resolveCatalogSnapshot(deps, resolved.req.catalogId) : {};
+          const { snapshot } = origin
+            ? await resolveCatalogSnapshot(deps, resolved.req.catalogId)
+            : {};
           toolOutput =
             origin && snapshot
               ? {
                   ...plainJson(answer),
-                  pagesForPeople: answerPages(origin, snapshot, resolved.req.sql, resolved.req.bindings).pages,
+                  pagesForPeople: answerPages(
+                    origin,
+                    snapshot,
+                    resolved.req.sql,
+                    resolved.req.bindings,
+                  ).pages,
                   ...saidCounts(origin, snapshot, resolved.req, plainJson(answer)?.columns),
                 }
               : answer;
@@ -1208,25 +1491,27 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const actionReq = await resolveRowActionArguments(args, deps);
         toolOutput = await deps.access.rowAction(actionReq);
       } else if (toolName === 'catalog_ontology') {
-        if (args.concept !== undefined && (typeof args.concept !== 'string' || args.concept.length > 2048)) {
+        if (
+          args.concept !== undefined &&
+          (typeof args.concept !== 'string' || args.concept.length > 2048)
+        ) {
           fail(
             'invalid_request',
             "catalog_ontology 'concept' must be a string of at most 2048 characters.",
             400,
           );
         }
-        if (args.catalogId !== undefined && (typeof args.catalogId !== 'string' || args.catalogId.length > 2048)) {
+        if (
+          args.catalogId !== undefined &&
+          (typeof args.catalogId !== 'string' || args.catalogId.length > 2048)
+        ) {
           fail(
             'invalid_request',
             "catalog_ontology 'catalogId' must be a string of at most 2048 characters.",
             400,
           );
         }
-        if (
-          args.kind !== undefined &&
-          args.kind !== 'identifier' &&
-          args.kind !== 'attribute'
-        ) {
+        if (args.kind !== undefined && args.kind !== 'identifier' && args.kind !== 'attribute') {
           fail(
             'invalid_request',
             "catalog_ontology 'kind' must be 'identifier' or 'attribute'.",
@@ -1234,18 +1519,10 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           );
         }
         if (args.sharedOnly !== undefined && typeof args.sharedOnly !== 'boolean') {
-          fail(
-            'invalid_request',
-            "catalog_ontology 'sharedOnly' must be a boolean.",
-            400,
-          );
+          fail('invalid_request', "catalog_ontology 'sharedOnly' must be a boolean.", 400);
         }
         if (args.view !== undefined && args.view !== 'index') {
-          fail(
-            'invalid_request',
-            "catalog_ontology 'view' must be 'index'.",
-            400,
-          );
+          fail('invalid_request', "catalog_ontology 'view' must be 'index'.", 400);
         }
         let conceptsArg: string[] | undefined;
         if (args.concepts !== undefined) {
@@ -1274,15 +1551,23 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const sharedOnly = args.sharedOnly === true;
         const viewArg = args.view === 'index' ? ('index' as const) : undefined;
 
-        const { allFailed, result, unavailable } = await loadCrossStackOntologyData(deps.store, {
-          concept: conceptArg,
-          concepts: conceptsArg,
-          catalogId: catalogArg,
-          kind: kindArg,
-          sharedOnly,
-          view: viewArg,
-        }, { signal: deps.signal });
-        const structuredContent = { status: allFailed ? 'unavailable' : 'ok', ...result, unavailable };
+        const { allFailed, result, unavailable } = await loadCrossStackOntologyData(
+          deps.store,
+          {
+            concept: conceptArg,
+            concepts: conceptsArg,
+            catalogId: catalogArg,
+            kind: kindArg,
+            sharedOnly,
+            view: viewArg,
+          },
+          { signal: deps.signal },
+        );
+        const structuredContent = {
+          status: allFailed ? 'unavailable' : 'ok',
+          ...result,
+          unavailable,
+        };
         const response = {
           content: [{ type: 'text' as const, text: JSON.stringify(structuredContent) }],
           structuredContent,
@@ -1311,20 +1596,12 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         return resultBudget(response);
       } else if (toolName === 'catalog_search') {
         if (!deps.searchEngine?.isConfigured()) {
-          fail(
-            'search_unavailable',
-            'SereneDB search is not configured on this instance.',
-            503,
-          );
+          fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
         }
         const hasCatalogId = args.catalogId !== undefined;
         const hasCatalogIds = args.catalogIds !== undefined;
         if (hasCatalogId && hasCatalogIds) {
-          fail(
-            'invalid_search_request',
-            'Specify either catalogId or catalogIds, not both.',
-            400,
-          );
+          fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
         }
         if (!hasCatalogId && !hasCatalogIds) {
           fail(
@@ -1343,7 +1620,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           let explicitCatalogIds = false;
           if (rawIds === 'all') {
             const listed = await deps.store.list(deps.signal);
-            const allListed = Array.isArray(listed) ? listed : listed?.catalogs ?? [];
+            const allListed = Array.isArray(listed) ? listed : (listed?.catalogs ?? []);
             const searchable: typeof allListed = [];
             for (const entry of allListed) {
               if (entry?.capabilities?.search === false) {
@@ -1360,7 +1637,8 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             settled.forEach((res, idx) => {
               const id = entries[idx]!.id;
               if (res.status === 'fulfilled') snapshots.push(res.value);
-              else if (isHttpErrorLike(res.reason) && res.reason.code === 'server_busy') busyRetries.push(id);
+              else if (isHttpErrorLike(res.reason) && res.reason.code === 'server_busy')
+                busyRetries.push(id);
               else preSkipped.push({ catalogId: id, reason: 'snapshot_unavailable' });
             });
             for (const id of busyRetries) {
@@ -1379,7 +1657,11 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 entries.length > 0 ? 503 : 400,
               );
             }
-          } else if (Array.isArray(rawIds) && rawIds.length >= 1 && rawIds.length <= MAX_FEDERATED_COLLECTIONS) {
+          } else if (
+            Array.isArray(rawIds) &&
+            rawIds.length >= 1 &&
+            rawIds.length <= MAX_FEDERATED_COLLECTIONS
+          ) {
             explicitCatalogIds = true;
             const seen = new Set<string>();
             for (const item of rawIds) {
@@ -1428,41 +1710,86 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         } else {
           const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
           if (!rawCatalogId) {
-            fail(
-              'invalid_search_request',
-              'catalogId is required for catalog_search.',
-              400,
-            );
+            fail('invalid_search_request', 'catalogId is required for catalog_search.', 400);
           }
           const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
           const targetSnap = resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId));
-          toolOutput = await withSearchReadFallback(targetSnap, args.dataset, () => deps.searchEngine!.search(args as SereneDbSearchRequestInput, {
-            snapshot: targetSnap,
-            audience: targetSnap.audience,
-            signal: deps.signal,
-          }));
+          toolOutput = await withSearchReadFallback(targetSnap, args.dataset, () =>
+            deps.searchEngine!.search(args as SereneDbSearchRequestInput, {
+              snapshot: targetSnap,
+              audience: targetSnap.audience,
+              signal: deps.signal,
+            }),
+          );
         }
       } else if (toolName === 'catalog_facets') {
         if (!deps.searchEngine?.isConfigured()) {
-          fail(
-            'search_unavailable',
-            'SereneDB search is not configured on this instance.',
-            503,
-          );
+          fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
         }
         const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
         if (!rawCatalogId) {
-          fail(
-            'invalid_search_request',
-            'catalogId is required for catalog_facets.',
-            400,
-          );
+          fail('invalid_search_request', 'catalogId is required for catalog_facets.', 400);
         }
         const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
         const targetSnap = resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId));
         toolOutput = await deps.searchEngine.facets(args as SereneDbSearchRequestInput, {
           snapshot: targetSnap,
           audience: targetSnap.audience,
+        });
+      } else if (toolName === 'catalog_resolve_key') {
+        if (!deps.exactResolve) {
+          fail(
+            'search_not_supported',
+            'Exact-key resolution is not configured on this instance.',
+            501,
+          );
+        }
+        const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
+        if (!rawCatalogId) {
+          fail('invalid_search_request', 'catalogId is required for catalog_resolve_key.', 400);
+        }
+        const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
+        const targetSnap =
+          resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId, deps.signal));
+        toolOutput = await deps.exactResolve.resolve(args as unknown as ExactResolveRequestInput, {
+          snapshot: targetSnap,
+          audience: targetSnap.audience,
+          signal: deps.signal,
+        });
+      } else if (toolName === 'catalog_graph_neighbors') {
+        if (!deps.graphQuery) {
+          fail('search_not_supported', 'Graph query is not configured on this instance.', 501);
+        }
+        const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
+        if (!rawCatalogId) {
+          fail('invalid_search_request', 'catalogId is required for catalog_graph_neighbors.', 400);
+        }
+        const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
+        const targetSnap =
+          resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId, deps.signal));
+        toolOutput = await deps.graphQuery.neighbors(
+          args as unknown as GraphNeighborsRequestInput,
+          {
+            snapshot: targetSnap,
+            audience: targetSnap.audience,
+            signal: deps.signal,
+          },
+        );
+      } else if (toolName === 'catalog_graph_paths') {
+        if (!deps.graphQuery) {
+          fail('search_not_supported', 'Graph query is not configured on this instance.', 501);
+        }
+        const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
+        if (!rawCatalogId) {
+          fail('invalid_search_request', 'catalogId is required for catalog_graph_paths.', 400);
+        }
+        const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
+        const targetSnap =
+          resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId, deps.signal));
+        toolOutput = await deps.graphQuery.paths(args as unknown as GraphPathsRequestInput, {
+          snapshot: targetSnap,
+          audience: targetSnap.audience,
+          signal: deps.signal,
         });
       } else {
         throw rpcError(ErrorCode.MethodNotFound, `Unknown MCP tool: ${String(toolName)}`);
@@ -1584,8 +1911,16 @@ export const GET: APIRoute = ({ request, locals }) =>
     /* A client that asks to listen for events is told there are none, as the MCP transport requires. */
     if (request?.headers.get('accept')?.includes('text/event-stream'))
       return new Response(null, { status: 405, headers: { allow: 'POST' } });
-    const searchConfigured = await resolveSearchConfigured(locals);
-    const activeTools = searchConfigured ? [...MCP_TOOLS, ...MCP_SEARCH_TOOLS] : MCP_TOOLS;
+    const [searchConfigured, exactResolveConfigured, graphConfigured] = await Promise.all([
+      resolveSearchConfigured(locals),
+      resolveExactResolveConfigured(locals),
+      resolveGraphConfigured(locals),
+    ]);
+    const activeTools = activeToolsForCapabilities({
+      search: searchConfigured,
+      exactResolve: exactResolveConfigured,
+      graph: graphConfigured,
+    });
     return json({
       protocol: 'mcp',
       protocolVersion: '2024-11-05',
@@ -1599,16 +1934,31 @@ export const GET: APIRoute = ({ request, locals }) =>
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
-    const container = await resolveRequestContainer(locals);
+    const [container, searchConfigured, exactResolveConfigured, graphConfigured] =
+      await Promise.all([
+        resolveRequestContainer(locals),
+        resolveSearchConfigured(locals),
+        resolveExactResolveConfigured(locals),
+        resolveGraphConfigured(locals),
+      ]);
     const message: unknown = await body(request);
     const reply = await handleMcpRequest(message, {
       access: container.catalogService as unknown as McpDeps['access'],
       store: container.catalogService,
       searchEngine: container.searchEngine,
+      exactResolve: container.exactResolve,
+      graphQuery: container.graphQuery,
+      searchConfigured,
+      exactResolveConfigured,
+      graphConfigured,
       signal: request.signal,
       requestUrl: request.url,
     });
     /* A notification has no id and gets no answer, only word that it arrived. */
-    const heard = !reply.error && message !== null && typeof message === 'object' && !Object.hasOwn(message, 'id');
+    const heard =
+      !reply.error &&
+      message !== null &&
+      typeof message === 'object' &&
+      !Object.hasOwn(message, 'id');
     return heard ? new Response(null, { status: 202 }) : json(reply);
   });

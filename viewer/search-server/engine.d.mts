@@ -1,3 +1,3 @@
-import type { Engine } from './serve';
+import type { Engine, SearchGraphWorkerEngine } from './serve';
 
-export const engine: Engine;
+export const engine: Engine | SearchGraphWorkerEngine;

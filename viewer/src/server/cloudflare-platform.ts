@@ -9,17 +9,22 @@ import {
 import { prepareRowAction, readRowAction } from './row-action-read';
 import { RowActionOutcome } from '../domain/row-actions';
 import { catalogRouteMetadata } from './catalog-routes';
-import { enforceReadDisclosure, omitExactColumns, projectExactRowByFieldPaths } from './read-disclosure';
+import {
+  enforceReadDisclosure,
+  omitExactColumns,
+  projectExactRowByFieldPaths,
+} from './read-disclosure';
 import {
   isValidConfiguredCollectionName,
   parseSearchSourceTarget,
   resolveEffectiveSearchSources,
   SOURCE_ID_RE,
 } from '../domain/search-source';
-import { isRowSearchUrl, type Offers } from '../lib/offers';
+import { isBrowserGraphOffer, isRowSearchUrl, type Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
 import { isObject, parseMetadata } from '../domain/exact';
 import type {
+  BrowserGraphOffer,
   Catalog,
   CatalogAudience,
   CatalogField,
@@ -101,20 +106,32 @@ export interface CloudflareCatalogRegistrationConfig {
   searchSourceMap?: Record<string, string | SearchSourceMapTarget>;
   /** The address of the catalog's own row search. */
   rowSearchUrl?: string;
+  /** The address of the catalog's exact-key lookup index. */
+  exactKeyUrl?: string;
+  /** The address of the catalog's graph traversal index. */
+  graphIndexUrl?: string;
+  /** Optional HTTPS-only downloadable browser graph descriptor. */
+  browserGraph?: BrowserGraphOffer;
   allowInsecureRemoteHttp?: boolean;
 }
 
-function normalizeSearchSourceMap(
-  raw: unknown,
-): Record<string, SearchSourceMapTarget> | undefined {
+function normalizeSearchSourceMap(raw: unknown): Record<string, SearchSourceMapTarget> | undefined {
   if (raw === undefined) return undefined;
   if (!isObject(raw) || Array.isArray(raw)) {
-    throw new EdgeViewerError('invalid_config', 'Registration searchSourceMap must be an object.', 500);
+    throw new EdgeViewerError(
+      'invalid_config',
+      'Registration searchSourceMap must be an object.',
+      500,
+    );
   }
   const out: Record<string, SearchSourceMapTarget> = {};
   for (const [sourceId, target] of Object.entries(raw)) {
     if (!SOURCE_ID_RE.test(sourceId)) {
-      throw new EdgeViewerError('invalid_config', 'searchSourceMap keys must be exact native source IDs.', 500);
+      throw new EdgeViewerError(
+        'invalid_config',
+        'searchSourceMap keys must be exact native source IDs.',
+        500,
+      );
     }
     const parsed = parseSearchSourceTarget(target);
     if (parsed) {
@@ -130,13 +147,21 @@ function normalizeSearchSourceMap(
   return out;
 }
 
-function validateRegistrationConfig(reg: CloudflareCatalogRegistrationConfig): CloudflareCatalogRegistrationConfig {
+function validateRegistrationConfig(
+  reg: CloudflareCatalogRegistrationConfig,
+): CloudflareCatalogRegistrationConfig {
   const id = typeof reg.id === 'string' ? reg.id.trim() : '';
   if (!id) {
-    throw new EdgeViewerError('invalid_config', 'Catalog registration requires a non-empty id.', 500);
+    throw new EdgeViewerError(
+      'invalid_config',
+      'Catalog registration requires a non-empty id.',
+      500,
+    );
   }
-  const lockSha256 = typeof reg.lockSha256 === 'string' && reg.lockSha256.trim() ? reg.lockSha256.trim() : undefined;
-  const pointerKey = typeof reg.pointerKey === 'string' && reg.pointerKey.trim() ? reg.pointerKey.trim() : undefined;
+  const lockSha256 =
+    typeof reg.lockSha256 === 'string' && reg.lockSha256.trim() ? reg.lockSha256.trim() : undefined;
+  const pointerKey =
+    typeof reg.pointerKey === 'string' && reg.pointerKey.trim() ? reg.pointerKey.trim() : undefined;
   if (!lockSha256 && !pointerKey) {
     throw new EdgeViewerError(
       'invalid_config',
@@ -180,6 +205,27 @@ function validateRegistrationConfig(reg: CloudflareCatalogRegistrationConfig): C
     throw new EdgeViewerError(
       'invalid_config',
       `Catalog registration '${id}' needs an https rowSearchUrl with a path.`,
+      500,
+    );
+  }
+  if (reg.exactKeyUrl !== undefined && !isRowSearchUrl(String(reg.exactKeyUrl))) {
+    throw new EdgeViewerError(
+      'invalid_config',
+      `Catalog registration '${id}' needs an https exactKeyUrl with a path.`,
+      500,
+    );
+  }
+  if (reg.graphIndexUrl !== undefined && !isRowSearchUrl(String(reg.graphIndexUrl))) {
+    throw new EdgeViewerError(
+      'invalid_config',
+      `Catalog registration '${id}' needs an https graphIndexUrl with a path.`,
+      500,
+    );
+  }
+  if (reg.browserGraph !== undefined && !isBrowserGraphOffer(reg.browserGraph)) {
+    throw new EdgeViewerError(
+      'invalid_config',
+      `Catalog registration '${id}' browserGraph must use an https url, format, maxBytes, and sha256.`,
       500,
     );
   }
@@ -254,9 +300,14 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
       if (target.search || target.hash || target.origin !== base.origin) return undefined;
       if (!target.pathname.startsWith(basePath)) return undefined;
       const rawRel = target.pathname.slice(basePath.length);
-      if (!rawRel || rawRel.startsWith('/') || rawRel.includes('//') || rawRel.includes('\\')) return undefined;
+      if (!rawRel || rawRel.startsWith('/') || rawRel.includes('//') || rawRel.includes('\\'))
+        return undefined;
       const decoded = decodeURIComponent(rawRel);
-      if (decoded.includes('//') || decoded.includes('\\') || decoded.split('/').some((p) => !p || p === '.' || p === '..')) {
+      if (
+        decoded.includes('//') ||
+        decoded.includes('\\') ||
+        decoded.split('/').some((p) => !p || p === '.' || p === '..')
+      ) {
         return undefined;
       }
       return this.cleanKey(rawRel);
@@ -265,7 +316,10 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
     }
   }
 
-  async head(key: string, signal?: AbortSignal): Promise<{ etag?: string; size?: number; contentType?: string }> {
+  async head(
+    key: string,
+    signal?: AbortSignal,
+  ): Promise<{ etag?: string; size?: number; contentType?: string }> {
     signal?.throwIfAborted();
     const clean = this.cleanKey(key);
     if (this.options.bucket) {
@@ -279,7 +333,11 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
       };
     }
     if (!this.options.publicBaseUrl) {
-      throw new EdgeViewerError('r2_unconfigured', 'Bind DDK_R2_BUCKET or set DDK_R2_PUBLIC_URL on Cloudflare.', 503);
+      throw new EdgeViewerError(
+        'r2_unconfigured',
+        'Bind DDK_R2_BUCKET or set DDK_R2_PUBLIC_URL on Cloudflare.',
+        503,
+      );
     }
     const fetchFn = this.options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     const url = `${this.options.publicBaseUrl.replace(/\/+$/, '')}/${encodeObjectKeyPath(clean)}`;
@@ -289,8 +347,10 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
       redirect: 'manual',
       ...(signal ? { signal } : {}),
     });
-    if (resp.status === 404) throw new EdgeViewerError('object_missing', `R2 object not found: ${clean}`, 404);
-    if (!resp.ok) throw new EdgeViewerError('storage_error', `R2 HEAD failed (${resp.status})`, 502);
+    if (resp.status === 404)
+      throw new EdgeViewerError('object_missing', `R2 object not found: ${clean}`, 404);
+    if (!resp.ok)
+      throw new EdgeViewerError('storage_error', `R2 HEAD failed (${resp.status})`, 502);
     const len = resp.headers.get('content-length');
     return {
       etag: resp.headers.get('etag') ?? undefined,
@@ -301,7 +361,13 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
 
   async getBytes(
     key: string,
-    opts: { offset?: number; length?: number; ifMatch?: string; signal?: AbortSignal; maxBytes?: number } = {},
+    opts: {
+      offset?: number;
+      length?: number;
+      ifMatch?: string;
+      signal?: AbortSignal;
+      maxBytes?: number;
+    } = {},
   ): Promise<Uint8Array> {
     opts.signal?.throwIfAborted();
     const clean = this.cleanKey(key);
@@ -319,13 +385,19 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
       if (!obj || typeof obj.arrayBuffer !== 'function') {
         throw new EdgeViewerError(
           opts.ifMatch ? 'upstream_mutated' : 'object_missing',
-          opts.ifMatch ? `R2 object ${clean} failed ETag precondition.` : `R2 object not found: ${clean}`,
+          opts.ifMatch
+            ? `R2 object ${clean} failed ETag precondition.`
+            : `R2 object not found: ${clean}`,
           opts.ifMatch ? 412 : 404,
         );
       }
       opts.signal?.throwIfAborted();
       if (opts.maxBytes !== undefined) {
-        if (obj.body) return await awaitWithAbort(readBoundedBody(obj.body, opts.maxBytes, opts.signal), opts.signal);
+        if (obj.body)
+          return await awaitWithAbort(
+            readBoundedBody(obj.body, opts.maxBytes, opts.signal),
+            opts.signal,
+          );
         if (!Number.isSafeInteger(obj.size) || obj.size > opts.maxBytes)
           throw new EdgeViewerError('file_budget', 'The R2 object exceeds its byte budget.', 413);
       }
@@ -333,7 +405,11 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
     }
 
     if (!this.options.publicBaseUrl) {
-      throw new EdgeViewerError('r2_unconfigured', 'Bind DDK_R2_BUCKET or set DDK_R2_PUBLIC_URL on Cloudflare.', 503);
+      throw new EdgeViewerError(
+        'r2_unconfigured',
+        'Bind DDK_R2_BUCKET or set DDK_R2_PUBLIC_URL on Cloudflare.',
+        503,
+      );
     }
     const fetchFn = this.options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     const headers: Record<string, string> = {
@@ -346,9 +422,18 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
       headers['if-match'] = opts.ifMatch;
     }
     const url = `${this.options.publicBaseUrl.replace(/\/+$/, '')}/${encodeObjectKeyPath(clean)}`;
-    const resp = await fetchFn(url, { method: 'GET', headers, redirect: 'manual', signal: opts.signal });
+    const resp = await fetchFn(url, {
+      method: 'GET',
+      headers,
+      redirect: 'manual',
+      signal: opts.signal,
+    });
     if (resp.status === 412) {
-      throw new EdgeViewerError('upstream_mutated', `R2 object ${clean} ETag precondition failed (412).`, 412);
+      throw new EdgeViewerError(
+        'upstream_mutated',
+        `R2 object ${clean} ETag precondition failed (412).`,
+        412,
+      );
     }
     if (resp.status === 404) {
       throw new EdgeViewerError('object_missing', `R2 object not found: ${clean}`, 404);
@@ -356,8 +441,7 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
     if (resp.status !== 200 && resp.status !== 206) {
       throw new EdgeViewerError('storage_error', `R2 GET failed with HTTP ${resp.status}.`, 502);
     }
-    if (opts.maxBytes !== undefined)
-      return readBoundedBody(resp.body, opts.maxBytes, opts.signal);
+    if (opts.maxBytes !== undefined) return readBoundedBody(resp.body, opts.maxBytes, opts.signal);
     return new Uint8Array(await resp.arrayBuffer());
   }
 }
@@ -393,7 +477,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   ) {
     if (federationUrl) federationBase(federationUrl);
     if (registrations.length > LIMITS.files)
-      throw new EdgeViewerError('invalid_config', 'Catalog registrations exceed the discovery budget.', 500);
+      throw new EdgeViewerError(
+        'invalid_config',
+        'Catalog registrations exceed the discovery budget.',
+        500,
+      );
     for (const rawReg of registrations) {
       const reg = validateRegistrationConfig(rawReg);
       this.registrations.set(reg.id, reg);
@@ -407,19 +495,33 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const last = this.active;
     if (last && Date.now() - last.checked < this.pointerTtlMs) return last.service;
     const store = new CloudflareR2ObjectStore({
-      publicBaseUrl: new URL(this.federationUrl).origin, fetchImpl: this.fetchImpl,
+      publicBaseUrl: new URL(this.federationUrl).origin,
+      fetchImpl: this.fetchImpl,
     });
     try {
       const selected = await selectFederation(store, this.federationUrl, last?.service.selection);
-      const service = last?.service.selection === selected ? last.service :
-        new CloudflareEdgeCatalogService(this.store, this.registrationsWith(selected),
-          this.defaultAudience, this.searchConfigured, this.fetchImpl, this.pointerTtlMs, selected,
-          this.queryServer, this.federationUrl);
+      const service =
+        last?.service.selection === selected
+          ? last.service
+          : new CloudflareEdgeCatalogService(
+              this.store,
+              this.registrationsWith(selected),
+              this.defaultAudience,
+              this.searchConfigured,
+              this.fetchImpl,
+              this.pointerTtlMs,
+              selected,
+              this.queryServer,
+              this.federationUrl,
+            );
       if (this.active === last) this.active = { service, checked: Date.now() };
       return service;
     } catch (error) {
       if (!last) throw error;
-      console.warn('DDK federation refresh failed, retaining verified release', last.service.selection?.digest);
+      console.warn(
+        'DDK federation refresh failed, retaining verified release',
+        last.service.selection?.digest,
+      );
       return last.service;
     }
   }
@@ -446,11 +548,19 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         audience: 'public' as const,
         navigationLabel: title,
         ...(website ? { website } : {}),
-        ...(here?.navigationDescription ? { navigationDescription: here.navigationDescription } : {}),
+        ...(here?.navigationDescription
+          ? { navigationDescription: here.navigationDescription }
+          : {}),
         ...(here?.searchCollection ? { searchCollection: here.searchCollection } : {}),
         ...(here?.searchSourceMap ? { searchSourceMap: here.searchSourceMap } : {}),
         rowSearchUrl:
           here?.rowSearchUrl ?? offers.rowSearch.find(({ catalog }) => catalog === id)?.url,
+        exactKeyUrl:
+          here?.exactKeyUrl ?? offers.exactKeyIndex.find(({ catalog }) => catalog === id)?.url,
+        graphIndexUrl:
+          here?.graphIndexUrl ?? offers.graphIndex.find(({ catalog }) => catalog === id)?.url,
+        browserGraph:
+          here?.browserGraph ?? offers.browserGraph.find(({ catalog }) => catalog === id),
       };
     });
     return [...listed, ...[...this.registrations.values()].filter(({ id }) => !members.has(id))];
@@ -495,6 +605,14 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     return [...this.registrations.values()].some(({ rowSearchUrl }) => rowSearchUrl);
   }
 
+  hasExactKeyIndex(): boolean {
+    return [...this.registrations.values()].some(({ exactKeyUrl }) => exactKeyUrl);
+  }
+
+  hasGraphIndex(): boolean {
+    return [...this.registrations.values()].some(({ graphIndexUrl }) => graphIndexUrl);
+  }
+
   isFederated(): boolean {
     return Boolean(this.selection || (this.defaultAudience === 'public' && this.federationUrl));
   }
@@ -510,9 +628,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         const catalogId = this.canonicalCatalogIds.get(reg.id) ?? reg.catalogId;
         const configuredSearchHint = Boolean(
           reg.rowSearchUrl ||
-            (this.searchConfigured &&
-              reg.searchSourceMap &&
-              Object.keys(reg.searchSourceMap).length > 0),
+          (this.searchConfigured &&
+            reg.searchSourceMap &&
+            Object.keys(reg.searchSourceMap).length > 0),
         );
         return {
           id: reg.id,
@@ -527,10 +645,19 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           audience: cached?.audience ?? reg.audience ?? this.defaultAudience,
           admission: cached ? ('admitted' as const) : ('not_loaded' as const),
           ...(reg.searchCollection ? { searchCollection: reg.searchCollection } : {}),
+          ...(reg.exactKeyUrl ? { exactKeyUrl: reg.exactKeyUrl } : {}),
+          ...(reg.graphIndexUrl ? { graphIndexUrl: reg.graphIndexUrl } : {}),
+          ...(reg.browserGraph ? { browserGraph: reg.browserGraph } : {}),
           ...(cached
             ? catalogRouteMetadata(cached)
-            : configuredSearchHint
-              ? { capabilities: { search: true } }
+            : configuredSearchHint || reg.exactKeyUrl || reg.graphIndexUrl
+              ? {
+                  capabilities: {
+                    ...(configuredSearchHint ? { search: true } : {}),
+                    ...(reg.exactKeyUrl ? { exactResolve: true } : {}),
+                    ...(reg.graphIndexUrl ? { graph: true } : {}),
+                  },
+                }
               : {}),
         };
       });
@@ -542,8 +669,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   }
 
   private async loadPinnedKey<T>(
-    store: ObjectByteStorePort, key: string, expectedSha256: string,
-    signal?: AbortSignal, maxBytes = LIMITS.fileBytes,
+    store: ObjectByteStorePort,
+    key: string,
+    expectedSha256: string,
+    signal?: AbortSignal,
+    maxBytes = LIMITS.fileBytes,
   ): Promise<{ document: T; sourceBytes: number }> {
     signal?.throwIfAborted();
     const parse = (bytes: Uint8Array) => ({
@@ -571,7 +701,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     signal?.throwIfAborted();
     const actual = await sha256HexWeb(bytes);
     if (actual !== expectedSha256) {
-      throw new EdgeViewerError('digest_mismatch', `R2 artifact ${cleanKey} SHA-256 mismatch against lock pin.`, 409);
+      throw new EdgeViewerError(
+        'digest_mismatch',
+        `R2 artifact ${cleanKey} SHA-256 mismatch against lock pin.`,
+        409,
+      );
     }
     if (cacheStorage) {
       try {
@@ -592,13 +726,21 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     return parse(bytes);
   }
 
-  private async loadBundle(id: string, pinnedCatalogSha256?: string, signal?: AbortSignal): Promise<CachedCloudflareBundle> {
+  private async loadBundle(
+    id: string,
+    pinnedCatalogSha256?: string,
+    signal?: AbortSignal,
+  ): Promise<CachedCloudflareBundle> {
     signal?.throwIfAborted();
     const reg = this.registrations.get(id);
     if (!reg) throw new EdgeViewerError('unknown_catalog', `Unknown catalog ${id}`, 404);
     const store = this.storeFor(reg);
     const existing = this.cache.get(id);
-    if (pinnedCatalogSha256 && existing && existing.snapshot.identity.catalogSha256 === pinnedCatalogSha256) {
+    if (
+      pinnedCatalogSha256 &&
+      existing &&
+      existing.snapshot.identity.catalogSha256 === pinnedCatalogSha256
+    ) {
       this.cache.delete(id);
       this.cache.set(id, existing);
       return existing;
@@ -618,7 +760,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       lockKey = this.resolveKey(resolvedPrefix, 'catalog.lock.json');
       effectiveLockSha = member.pin.lockSha256;
       manifestArtifacts.set('catalog.ddk.json', {
-        remoteKey: this.resolveKey(resolvedPrefix, 'catalog.ddk.json'), sha256: member.catalogSha256,
+        remoteKey: this.resolveKey(resolvedPrefix, 'catalog.ddk.json'),
+        sha256: member.catalogSha256,
       });
     } else if (reg.pointerKey) {
       if (
@@ -632,12 +775,14 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         this.cache.set(id, existing);
         return existing;
       }
-      const pointerBytes = await store.getBytes(reg.pointerKey, { signal, maxBytes: LIMITS.lockBytes });
+      const pointerBytes = await store.getBytes(reg.pointerKey, {
+        signal,
+        maxBytes: LIMITS.lockBytes,
+      });
       pointerCheckedAt = Date.now();
-      const pointer = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(pointerBytes)) as Record<
-        string,
-        any
-      >;
+      const pointer = parseMetadata(
+        new TextDecoder('utf-8', { fatal: true }).decode(pointerBytes),
+      ) as Record<string, any>;
       const releaseManifest = pointer?.release_manifest;
       if (
         !isObject(pointer) ||
@@ -670,7 +815,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         pointerManifestSha256,
         signal,
       );
-      if (!isObject(manifest) || !Array.isArray(manifest.catalog_artifacts) || manifest.catalog_artifacts.length > LIMITS.files) {
+      if (
+        !isObject(manifest) ||
+        !Array.isArray(manifest.catalog_artifacts) ||
+        manifest.catalog_artifacts.length > LIMITS.files
+      ) {
         throw new EdgeViewerError(
           'invalid_manifest',
           `Release manifest ${releaseManifest.remote_key} is missing catalog_artifacts.`,
@@ -721,7 +870,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const catArt = manifestArtifacts.get('catalog.ddk.json');
     const repArt = manifestArtifacts.get('catalog.report.json');
     const lockPromise = this.loadPinnedKey<CatalogLock>(
-      store, lockKey, effectiveLockSha, signal, LIMITS.lockBytes,
+      store,
+      lockKey,
+      effectiveLockSha,
+      signal,
+      LIMITS.lockBytes,
     );
     const prefetchedCatalogPromise = catArt
       ? this.loadPinnedKey<Catalog>(store, catArt.remoteKey, catArt.sha256, signal)
@@ -740,7 +893,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       role: string;
     }>;
     if (!Array.isArray(manifestRows) || manifestRows.length > LIMITS.files)
-      throw new EdgeViewerError('invalid_inventory', 'Catalog lock inventory exceeds its file budget.', 409);
+      throw new EdgeViewerError(
+        'invalid_inventory',
+        'Catalog lock inventory exceeds its file budget.',
+        409,
+      );
     const outputFiles = new Map<string, { path: string; sha256: string; role: string }>();
     for (const row of manifestRows) {
       outputFiles.set(row.path, row);
@@ -748,29 +905,60 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const catPin = outputFiles.get('catalog.ddk.json');
     const repPin = outputFiles.get('catalog.report.json');
     if (!catPin || !repPin) {
-      throw new EdgeViewerError('invalid_catalog', 'Catalog lock is missing catalog.ddk.json or catalog.report.json pin.', 409);
+      throw new EdgeViewerError(
+        'invalid_catalog',
+        'Catalog lock is missing catalog.ddk.json or catalog.report.json pin.',
+        409,
+      );
     }
 
     if (catArt && catArt.sha256 !== catPin.sha256) {
-      throw new EdgeViewerError('digest_mismatch', 'catalog.ddk.json SHA-256 differs between release manifest and lock.', 409);
+      throw new EdgeViewerError(
+        'digest_mismatch',
+        'catalog.ddk.json SHA-256 differs between release manifest and lock.',
+        409,
+      );
     }
     if (repArt && repArt.sha256 !== repPin.sha256) {
-      throw new EdgeViewerError('digest_mismatch', 'catalog.report.json SHA-256 differs between release manifest and lock.', 409);
+      throw new EdgeViewerError(
+        'digest_mismatch',
+        'catalog.report.json SHA-256 differs between release manifest and lock.',
+        409,
+      );
     }
 
-    const [{ document: catalog, sourceBytes: catalogBytes }, { document: report, sourceBytes: reportBytes }] =
-      await Promise.all([
-        prefetchedCatalogPromise ??
-          this.loadPinnedKey<Catalog>(store, this.resolveKey(resolvedPrefix, 'catalog.ddk.json'), catPin.sha256, signal),
-        prefetchedReportPromise ??
-          this.loadPinnedKey<CatalogReport>(store, this.resolveKey(resolvedPrefix, 'catalog.report.json'), repPin.sha256, signal),
-      ]);
+    const [
+      { document: catalog, sourceBytes: catalogBytes },
+      { document: report, sourceBytes: reportBytes },
+    ] = await Promise.all([
+      prefetchedCatalogPromise ??
+        this.loadPinnedKey<Catalog>(
+          store,
+          this.resolveKey(resolvedPrefix, 'catalog.ddk.json'),
+          catPin.sha256,
+          signal,
+        ),
+      prefetchedReportPromise ??
+        this.loadPinnedKey<CatalogReport>(
+          store,
+          this.resolveKey(resolvedPrefix, 'catalog.report.json'),
+          repPin.sha256,
+          signal,
+        ),
+    ]);
     const regAudience = reg.audience ?? this.defaultAudience;
     const lockAudience = (lock as any)?.catalogOptions?.audience;
     if (lockAudience && lockAudience !== catalog.audience) {
-      throw new EdgeViewerError('audience_refused', 'The catalog audience differs from its pinned lock.', 403);
+      throw new EdgeViewerError(
+        'audience_refused',
+        'The catalog audience differs from its pinned lock.',
+        403,
+      );
     }
-    if ((this.defaultAudience === 'public' || regAudience === 'public') && catalog.audience !== 'public') {
+    if (
+      (this.defaultAudience === 'public' || regAudience === 'public') &&
+      catalog.audience !== 'public'
+    ) {
       throw new EdgeViewerError(
         'audience_refused',
         `Catalog '${id}' has audience '${catalog.audience}' and cannot be served in public mode.`,
@@ -781,7 +969,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const sourceGaps = ext['urn:ddk:source-gaps'];
     const availabilitySummaries = ext['urn:ddk:availability'];
     const searchSourceMap = normalizeSearchSourceMap(reg.searchSourceMap);
-    const hasOwnSearchMap = resolveEffectiveSearchSources({ catalog, searchSourceMap }, catalog.audience).targets.size > 0;
+    const hasOwnSearchMap =
+      resolveEffectiveSearchSources({ catalog, searchSourceMap }, catalog.audience).targets.size >
+      0;
     const searchEnabled = Boolean(reg.rowSearchUrl || (this.searchConfigured && hasOwnSearchMap));
 
     const snapshot: CatalogSnapshot = {
@@ -807,6 +997,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         inBrowser: true,
         ...(this.queryServer ? { assistantSql: true } : {}),
         search: searchEnabled,
+        ...(reg.exactKeyUrl ? { exactResolve: true } : {}),
+        ...(reg.graphIndexUrl ? { graph: true } : {}),
         rowAction: true,
         rowActionKinds: ['inspect_row', 'follow_relationship'],
       },
@@ -814,15 +1006,24 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       ...(reg.searchCollection ? { searchCollection: reg.searchCollection } : {}),
       ...(searchSourceMap ? { searchSourceMap } : {}),
       ...(reg.rowSearchUrl ? { rowSearchUrl: reg.rowSearchUrl } : {}),
+      ...(reg.exactKeyUrl ? { exactKeyUrl: reg.exactKeyUrl } : {}),
+      ...(reg.graphIndexUrl ? { graphIndexUrl: reg.graphIndexUrl } : {}),
+      ...(reg.browserGraph ? { browserGraph: reg.browserGraph } : {}),
       ...(sourceGaps ? { sourceGaps } : {}),
       ...(availabilitySummaries ? { availabilitySummaries } : {}),
     };
 
     if (member && this.selection) {
       if (member.pin.id !== catalog.id || member.releaseId !== activeCatalogReleaseId(snapshot))
-        throw new EdgeViewerError('catalog_mismatch', 'The selected federation member differs from its catalog.', 409);
+        throw new EdgeViewerError(
+          'catalog_mismatch',
+          'The selected federation member differs from its catalog.',
+          409,
+        );
       snapshot.federation = {
-        digest: this.selection.digest, pin: member.pin, links: this.selection.links,
+        digest: this.selection.digest,
+        pin: member.pin,
+        links: this.selection.links,
         list: this.selection.list,
       };
     }
@@ -838,7 +1039,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     let retainedBytes = bundle.sourceBytes;
     for (const cached of this.cache.values()) retainedBytes += cached.sourceBytes;
     for (const [oldestKey, oldest] of this.cache) {
-      if (this.cache.size < Math.max(EDGE_PARSED_CATALOGS, this.selection?.members.size ?? 0) && retainedBytes <= EDGE_RETAINED_BYTES) break;
+      if (
+        this.cache.size < Math.max(EDGE_PARSED_CATALOGS, this.selection?.members.size ?? 0) &&
+        retainedBytes <= EDGE_RETAINED_BYTES
+      )
+        break;
       this.cache.delete(oldestKey);
       retainedBytes -= oldest.sourceBytes;
     }
@@ -862,7 +1067,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const key = this.resolveKey(bundle.resolvedPrefix, path);
     const bytes = await this.storeFor(reg).getBytes(key);
     if ((await sha256HexWeb(bytes)) !== pin.sha256) {
-      throw new EdgeViewerError('digest_mismatch', `Companion ${path} failed SHA-256 verification.`, 409);
+      throw new EdgeViewerError(
+        'digest_mismatch',
+        `Companion ${path} failed SHA-256 verification.`,
+        409,
+      );
     }
     return bytes;
   }
@@ -893,14 +1102,22 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     }
     let parsed: any;
     try {
-      const padded = cursor.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (cursor.length % 4)) % 4);
+      const padded =
+        cursor.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (cursor.length % 4)) % 4);
       const bin = atob(padded);
       const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
       parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
     } catch {
       throw new EdgeViewerError('invalid_cursor', 'The page cursor is invalid.', 400);
     }
-    if (!isObject(parsed) || parsed.v !== 1 || typeof parsed.s !== 'string' || typeof parsed.o !== 'number' || !Number.isSafeInteger(parsed.o) || parsed.o < 0) {
+    if (
+      !isObject(parsed) ||
+      parsed.v !== 1 ||
+      typeof parsed.s !== 'string' ||
+      typeof parsed.o !== 'number' ||
+      !Number.isSafeInteger(parsed.o) ||
+      parsed.o < 0
+    ) {
       throw new EdgeViewerError('invalid_cursor', 'The page cursor is invalid.', 400);
     }
     if (parsed.s !== expectedScopeDigest) {
@@ -914,7 +1131,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   }
 
   /** Unified edge Parquet reader delegating to Web-Standard `queryRemoteRows()`. */
-  async read(body: unknown, options?: CatalogReadOptions): Promise<ReadResult & { fileVersion?: string }> {
+  async read(
+    body: unknown,
+    options?: CatalogReadOptions,
+  ): Promise<ReadResult & { fileVersion?: string }> {
     if (!isObject(body) || typeof body.catalogId !== 'string') {
       throw new EdgeViewerError('invalid_request', 'Read request requires catalogId.', 400);
     }
@@ -928,7 +1148,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const reg = this.registrations.get(body.catalogId)!;
     const store = this.storeFor(reg);
 
-    if (typeof req.catalogSha256 === 'string' && req.catalogSha256 !== snapshot.identity.catalogSha256) {
+    if (
+      typeof req.catalogSha256 === 'string' &&
+      req.catalogSha256 !== snapshot.identity.catalogSha256
+    ) {
       throw new EdgeViewerError('catalog_mismatch', 'Catalog SHA-256 mismatch.', 409);
     }
 
@@ -966,19 +1189,39 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       const filter = req.filter;
       const first = Array.isArray(filter?.path) ? filter.path[0] : undefined;
       if (filter?.path?.length > 1 && isObject(first) && typeof first.field === 'string') {
-        enforceReadDisclosure(snapshot, binding.datasetId, undefined, [{ column: first.field, op: 'eq', value: filter.equals }], undefined);
+        enforceReadDisclosure(
+          snapshot,
+          binding.datasetId,
+          undefined,
+          [{ column: first.field, op: 'eq', value: filter.equals }],
+          undefined,
+        );
       }
-      const step = isObject(filter) && Array.isArray(filter.path) && filter.path.length === 1
-        ? filter.path[0]
-        : undefined;
-      if (!isObject(step) || Object.keys(step).length !== 1 || typeof step.field !== 'string' ||
-          !Object.hasOwn(filter, 'equals') || filter.equals === undefined) {
-        throw new EdgeViewerError('invalid_filter', 'The edge reader requires a single top-level equality filter.', 400);
+      const step =
+        isObject(filter) && Array.isArray(filter.path) && filter.path.length === 1
+          ? filter.path[0]
+          : undefined;
+      if (
+        !isObject(step) ||
+        Object.keys(step).length !== 1 ||
+        typeof step.field !== 'string' ||
+        !Object.hasOwn(filter, 'equals') ||
+        filter.equals === undefined
+      ) {
+        throw new EdgeViewerError(
+          'invalid_filter',
+          'The edge reader requires a single top-level equality filter.',
+          400,
+        );
       }
       reqFilters.push(...checkedFilters([{ column: step.field, op: 'eq', value: filter.equals }])!);
     }
     if (isPointLookup && reqFilters.length === 0) {
-      throw new EdgeViewerError('invalid_filter', 'pointLookup requires key filter predicates.', 400);
+      throw new EdgeViewerError(
+        'invalid_filter',
+        'pointLookup requires key filter predicates.',
+        400,
+      );
     }
 
     const scopeObj = {
@@ -992,36 +1235,51 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       ...(options?.link ? { link: options.link } : {}),
     };
     const cursorScope = async (fileVersion?: string) =>
-      (await sha256HexWeb(new TextEncoder().encode(JSON.stringify({ ...scopeObj, fileVersion })))).slice(0, 32);
+      (
+        await sha256HexWeb(new TextEncoder().encode(JSON.stringify({ ...scopeObj, fileVersion })))
+      ).slice(0, 32);
     let scopeDigest: string | undefined;
 
     let offset = 0;
     if (req.cursor !== undefined) {
       if (req.offset !== undefined) {
-        throw new EdgeViewerError('invalid_request', 'Supply either cursor or offset, not both.', 400);
+        throw new EdgeViewerError(
+          'invalid_request',
+          'Supply either cursor or offset, not both.',
+          400,
+        );
       }
       scopeDigest = await cursorScope(options?.liveFile?.expectedVersion);
       offset = this.decodeCursor(req.cursor, scopeDigest);
     } else if (req.offset !== undefined) {
       if (typeof req.offset !== 'number' || !Number.isSafeInteger(req.offset) || req.offset < 0) {
-        throw new EdgeViewerError('invalid_request', 'offset must be a non-negative safe integer.', 400);
+        throw new EdgeViewerError(
+          'invalid_request',
+          'offset must be a non-negative safe integer.',
+          400,
+        );
       }
       offset = req.offset;
     }
 
     if (reqSort?.length && offset + limit > LIMITS.rows) {
-      throw new EdgeViewerError('offset_budget', 'The sorted page exceeds the supported row window.', 400);
+      throw new EdgeViewerError(
+        'offset_budget',
+        'The sorted page exceeds the supported row window.',
+        400,
+      );
     }
 
-    const { disclosedCols, withheldSet, emptyRefusal, allowedPaths, datasetDefinition } = enforceReadDisclosure(
-      snapshot,
-      binding.datasetId,
-      reqColumns,
-      reqFilters,
-      reqSort,
-      undefined,
-      { deferCatalogKindCheck: true },
-    );
+    const { disclosedCols, withheldSet, emptyRefusal, allowedPaths, datasetDefinition } =
+      enforceReadDisclosure(
+        snapshot,
+        binding.datasetId,
+        reqColumns,
+        reqFilters,
+        reqSort,
+        undefined,
+        { deferCatalogKindCheck: true },
+      );
     if (emptyRefusal) {
       return {
         ...emptyReadResult(
@@ -1046,7 +1304,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     };
 
     const shards = representationFiles(snapshot, rep).map((m) => {
-      if (rep.members?.length && !isLiveExternal && (typeof m.sha256 !== 'string' || !SHA256_HEX_RE.test(m.sha256))) {
+      if (
+        rep.members?.length &&
+        !isLiveExternal &&
+        (typeof m.sha256 !== 'string' || !SHA256_HEX_RE.test(m.sha256))
+      ) {
         throw new EdgeViewerError(
           'invalid_catalog',
           `Pinned representation member '${m.path}' is missing a valid SHA-256 digest.`,
@@ -1088,7 +1350,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
 
     const unfinished = out.outcome === 'incomplete' || out.outcome === 'interrupted';
     if (unfinished && !out.rows.length) {
-      const errorCode = out.errorCode ?? (out.outcome === 'interrupted' ? 'read_interrupted' : 'remote_budget');
+      const errorCode =
+        out.errorCode ?? (out.outcome === 'interrupted' ? 'read_interrupted' : 'remote_budget');
       const reason = out.reason ?? 'The bounded read did not complete.';
       const suggestion =
         errorCode === 'remote_budget'
@@ -1114,13 +1377,18 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       };
     }
     const readRows =
-      allowedPaths !== undefined ? out.rows.map((row) => projectExactRowByFieldPaths(row, allowedPaths, datasetDefinition))
-      : !disclosedCols && withheldSet.size > 0
-        ? out.rows.map((r) => omitExactColumns(r, withheldSet))
-        : out.rows;
+      allowedPaths !== undefined
+        ? out.rows.map((row) => projectExactRowByFieldPaths(row, allowedPaths, datasetDefinition))
+        : !disclosedCols && withheldSet.size > 0
+          ? out.rows.map((r) => omitExactColumns(r, withheldSet))
+          : out.rows;
     // Looking for part of a text a second time, for a smaller page, takes as long as the first time.
     const inside = reqFilters.some(({ op }) => op === 'contains');
-    const finalRows = options?.link ? fittingRows(readRows) : reqSort?.length || inside ? fittingSorted(readRows) : readRows;
+    const finalRows = options?.link
+      ? fittingRows(readRows)
+      : reqSort?.length || inside
+        ? fittingSorted(readRows)
+        : readRows;
     const cut = finalRows.length < readRows.length;
     const hasMore = out.hasMore || cut;
     const finalColumns =
@@ -1146,19 +1414,23 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       });
     }
 
-    const rowOrder = reqSort?.length || out.reordered
-      ? ('query-result' as const)
-      : ('source-row' as const);
+    const rowOrder =
+      reqSort?.length || out.reordered ? ('query-result' as const) : ('source-row' as const);
     const nextOffset = offset + finalRows.length;
     const canContinue = hasMore && (!reqSort?.length || nextOffset + limit <= LIMITS.rows);
     // Rows were found, but not every file was read. Never state a total or an end.
-    const continuation = unfinished && !cut ? 'unknown' as const : hasMore ? 'more' as const : 'complete' as const;
+    const continuation =
+      unfinished && !cut
+        ? ('unknown' as const)
+        : hasMore
+          ? ('more' as const)
+          : ('complete' as const);
     const nextCursor = canContinue
-      ? this.encodeCursor(scopeDigest ?? await cursorScope(out.fileVersion), nextOffset)
+      ? this.encodeCursor(scopeDigest ?? (await cursorScope(out.fileVersion)), nextOffset)
       : undefined;
     return rowsBudget({
       status: 'ok' as const,
-      outcome: cut ? 'more' as const : unfinished ? 'incomplete' as const : out.outcome,
+      outcome: cut ? ('more' as const) : unfinished ? ('incomplete' as const) : out.outcome,
       ...(unfinished ? { reason: out.reason ?? 'The bounded read did not complete.' } : {}),
       binding,
       rows: finalRows,
@@ -1200,18 +1472,27 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       return new RowActionOutcome({
         status: 'refused',
         refusalCode: 'ACTION-QUERY-UNAVAILABLE',
-        refusalReason: 'Edge cannot run recipe queries. Use catalog_read with the target dataset and disclosed key filters.',
+        refusalReason:
+          'Edge cannot run recipe queries. Use catalog_read with the target dataset and disclosed key filters.',
       });
     }
     const outcome = await readRowAction(
-      snapshot, prepared, row, (input, options) => this.read(input, options), this, request,
+      snapshot,
+      prepared,
+      row,
+      (input, options) => this.read(input, options),
+      this,
+      request,
       { store: this.store, fetchHead: this.fetchImpl },
     );
-    return outcome ?? new RowActionOutcome({
-      status: 'refused',
-      refusalCode: 'ACTION-KIND-UNSUPPORTED',
-      refusalReason: `Edge does not support ${prepared.action.kind}.`,
-    });
+    return (
+      outcome ??
+      new RowActionOutcome({
+        status: 'refused',
+        refusalCode: 'ACTION-KIND-UNSUPPORTED',
+        refusalReason: `Edge does not support ${prepared.action.kind}.`,
+      })
+    );
   }
 
   async query(body: unknown): Promise<unknown> {
@@ -1231,35 +1512,55 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   }
 
   async evidence(_body: unknown): Promise<unknown> {
-    throw new EdgeViewerError('evidence_unavailable', 'Local file evidence inspection is not mounted on Cloudflare Edge.', 404);
+    throw new EdgeViewerError(
+      'evidence_unavailable',
+      'Local file evidence inspection is not mounted on Cloudflare Edge.',
+      404,
+    );
   }
 
   async impact(_catalogId: string, _catalogSha256: string): Promise<unknown> {
-    throw new EdgeViewerError('impact_unavailable', 'No impact comparison pin is registered for this Cloudflare catalog.', 404);
+    throw new EdgeViewerError(
+      'impact_unavailable',
+      'No impact comparison pin is registered for this Cloudflare catalog.',
+      404,
+    );
   }
 }
 
-export function parseCloudflareRegistrations(env?: CloudflareWorkerEnv): CloudflareCatalogRegistrationConfig[] {
+export function parseCloudflareRegistrations(
+  env?: CloudflareWorkerEnv,
+): CloudflareCatalogRegistrationConfig[] {
   const raw = env?.DDK_CATALOG_REGISTRATIONS?.trim();
   if (!raw) return [];
   const parsed = JSON.parse(raw);
   if (!Array.isArray(parsed)) {
-    throw new EdgeViewerError('invalid_config', 'DDK_CATALOG_REGISTRATIONS must be a JSON array.', 500);
+    throw new EdgeViewerError(
+      'invalid_config',
+      'DDK_CATALOG_REGISTRATIONS must be a JSON array.',
+      500,
+    );
   }
   return parsed.map((item: any) =>
     validateRegistrationConfig({
       id: typeof item?.id === 'string' ? item.id : '',
-      catalogId: typeof item?.catalogId === 'string' ? item.catalogId.trim() || undefined : undefined,
+      catalogId:
+        typeof item?.catalogId === 'string' ? item.catalogId.trim() || undefined : undefined,
       prefix: typeof item?.prefix === 'string' ? item.prefix : '',
       lockSha256: typeof item?.lockSha256 === 'string' ? item.lockSha256 : undefined,
       pointerKey: typeof item?.pointerKey === 'string' ? item.pointerKey : undefined,
       publicBaseUrl: typeof item?.publicBaseUrl === 'string' ? item.publicBaseUrl : undefined,
       navigationLabel: item?.navigationLabel ? String(item.navigationLabel) : undefined,
-      navigationDescription: item?.navigationDescription ? String(item.navigationDescription) : undefined,
+      navigationDescription: item?.navigationDescription
+        ? String(item.navigationDescription)
+        : undefined,
       audience: item?.audience === 'local' ? 'local' : 'public',
       ...(item?.searchCollection !== undefined ? { searchCollection: item.searchCollection } : {}),
       searchSourceMap: item?.searchSourceMap,
       ...(item?.rowSearchUrl !== undefined ? { rowSearchUrl: item.rowSearchUrl } : {}),
+      ...(item?.exactKeyUrl !== undefined ? { exactKeyUrl: item.exactKeyUrl } : {}),
+      ...(item?.graphIndexUrl !== undefined ? { graphIndexUrl: item.graphIndexUrl } : {}),
+      ...(item?.browserGraph !== undefined ? { browserGraph: item.browserGraph } : {}),
       ...(item?.allowInsecureRemoteHttp === true ? { allowInsecureRemoteHttp: true } : {}),
     }),
   );
