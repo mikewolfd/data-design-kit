@@ -604,7 +604,14 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         if (route === 'search_v2') {
           const body = parsedBody as Record<string, unknown>;
           if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
-            return say(await engine.searchV2(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx));
+            return say(
+              await engine.searchV2(
+                env.ROW_SEARCH_BUCKET,
+                manifest,
+                { ...body, matching: body.matching ?? 'all' },
+                workerCtx,
+              ),
+            );
           }
           const sparseOnly =
             (body.mode === undefined || body.mode === 'sparse') &&

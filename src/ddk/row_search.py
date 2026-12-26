@@ -964,6 +964,7 @@ def build_catalog_indexes(
                         selected = [col for col in columns if col in public_cols]
                         return _load_table_rows(files, graph_sources[alias], scratch_path, selected, alias, max_bytes)
 
+                    normalized_opt_in = {alias_map.get(ds, ds) for ds in active_policy.edge_cap_opt_in}
                     nodes, edges_iter = iter_graph_streams(
                         node_tables,
                         edge_specs,
@@ -971,7 +972,7 @@ def build_catalog_indexes(
                         include_external_stubs=active_policy.include_external_graph_stubs,
                         edge_cap=active_policy.edge_cap,
                         max_rows=max_rows,
-                        edge_cap_opt_in=active_policy.edge_cap_opt_in,
+                        edge_cap_opt_in=normalized_opt_in,
                     )
                     packed = scratch_path / "index"
                     packed.mkdir(parents=True, exist_ok=True)

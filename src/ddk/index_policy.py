@@ -77,6 +77,11 @@ def _normalize_lookup_keys(catalog: Mapping[str, Any], alias_map: Mapping[str, s
                 "CATALOG-INDEX-POLICY",
                 f"Invalid keyEncoding {encoding!r} in {LOOKUP_KEYS_EXT} for {alias!r}.",
             )
+        if len(clean_fields) > 1 and encoding in {"raw", "hex"}:
+            raise CodedError(
+                "CATALOG-INDEX-POLICY",
+                f"Multi-column lookup key in {LOOKUP_KEYS_EXT} for {alias!r} cannot use keyEncoding {encoding!r}; use 'colon' or 'at'.",
+            )
         raw_name = entry.get("name")
         if raw_name is None:
             idx_name = "by_" + "_and_".join(clean_fields)

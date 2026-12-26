@@ -41,6 +41,9 @@ The generic startup-pinned `DocSpecCatalogOwner` (`src/server/docspec-owner.ts` 
 | `POST /api/query` | Explicit recipe, exact execution inputs, parameter values and optional complete release |
 | `POST /api/files` | The public addresses, disclosed columns and sizes of the files behind exact bindings, for [answers worked out in a browser](#answers-worked-out-in-the-readers-browser) |
 | `POST /api/sql` | Authored read-only SQL and exact catalog input bindings, only when the local owner exposes SQL capability |
+| `POST /api/search` | Row search across indexed catalogs (sparse or hybrid, with optional facets and cursor pagination) when a search endpoint is configured |
+| `POST /api/resolve` | Exact-key lookup against hash-sharded exact-key index tables (including composite keys and retired/successor status) |
+| `POST /api/graph` | Bounded neighbor and path queries (`action: "neighbors"` or `"paths"`, `maxHops <= 2`) over a catalog's graph index |
 | `GET /api/companion` | Requested admitted companion bytes, verified against exact inventory; no arbitrary path traversal |
 | `POST /api/evidence` | Exact registered owner record, verified against its retained digest |
 | `GET /api/impact` | Registered owner analysis bound to exact base/candidate/report; explicit unavailable otherwise |
@@ -129,16 +132,28 @@ The viewer's `wrangler.jsonc` already has the binding, so deploy that next:
 
 Remove the line to turn it off, or if your site has no query server. A deploy takes bindings from this file alone, and `--keep-vars` keeps settings but not bindings.
 
-## Search inside a catalog's rows
+## Search, exact-key lookup, and graph queries
 
-A site can look for words inside the rows of a catalog, such as a name, a title or a bill number. This is off unless the published list gives the catalog a [`rowSearch`](../../docs/federation.md#let-readers-search-inside-rows). Catalogs without one work as before. Find, `/api/ai`, `/api/search` and the MCP tool `catalog_search` then answer from these rows.
+A site can answer full-text or hybrid row searches, exact-key resolutions, and bounded graph traversals from prebuilt index files stored in R2. Each plane is off unless configured in the federation profile (`rowSearch`, `exactKeyIndex`, `graphIndex`) or in the viewer's environment. When enabled, `/api/search`, `/api/resolve`, `/api/graph`, and the MCP tools (`catalog_search`, `catalog_facets`, `catalog_resolve_key`, `catalog_graph_neighbors`, `catalog_graph_paths`) serve results from those indexes while enforcing column- and dataset-level disclosure fail-closed.
 
-[`search-server/`](../search-server) answers. It is a Cloudflare Worker that reads index files in an R2 bucket. **DDK doesn't include a search engine.** You supply one that can read its files in parts from a bucket. It has two halves:
+[`search-server/`](../search-server) serves the index bucket through `searchGraphWorker` (with `rowSearchWorker` kept as a backward-compatible alias). **DDK doesn't include a search or graph engine.** You supply a pluggable engine implementing both halves:
 
-- a Python module with `pack(documents, folder)`, which writes one index. `documents` is a list of texts.
-- `search-server/engine.mjs`, which exports `engine(bucket, folder, words, limit, context)` and returns the texts that have any of the words, best first. The type is `Engine` in [`serve.ts`](../search-server/serve.ts). Git ignores this file and the folder `.engine`.
+- **Build time (Python):** a `ddk.index_engines` entry point or Python module implementing the v2 packer ports (`SearchIndexPackerPort`, `ExactKeyPackerPort`, `GraphIndexPackerPort`). Legacy v1 sparse-only modules exporting `pack(documents, folder)` remain supported via `ddk row-search-index`.
+- **Serve time (TypeScript/ESM):** a `SearchGraphWorkerEngine` object implementing the capabilities you expose (`capabilities`, `search`, `searchV2`, `facets`, `resolve`, `graphNeighbors`, `graphPaths`). A bare legacy `Engine` function `(bucket, folder, words, limit, context) => Promise<string[]>` is still accepted for v1 sparse-only deployments. Git ignores `search-server/engine.mjs` and `.engine`.
 
-**Cost.** Nothing runs while nobody searches. Prices were read on December 24, 2026. What you pay depends on your tables and your engine:
+`searchGraphWorker` exposes seven routes, all returning `Cache-Control: no-store`:
+
+- `GET /:catalog/capabilities` — supported capabilities, vector spaces, and indexed plane tables
+- `POST /:catalog` — legacy v1 sparse row-search compatibility route
+- `POST /:catalog/search` — v2 row search (`sparse` or `hybrid`, filters, date ranges, cursors; omitted `matching` normalizes to `"all"`)
+- `POST /:catalog/facets` — facet counts for one indexed dataset
+- `POST /:catalog/resolve` — exact-key lookup against hash-sharded lookup tables
+- `POST /:catalog/graph/neighbors` — bounded one-hop neighbor traversal (`out`, `in`, or `both`)
+- `POST /:catalog/graph/paths` — bounded path traversal (`maxHops <= 2`)
+
+Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached in memory before revalidation; values are strictly capped at `30_000` ms (30 seconds). When a caller sends `x-ddk-catalog-sha256`, the Worker verifies it against the manifest, performs at most one TTL bypass refresh on a mismatch, and returns HTTP `409` if the live manifest still differs.
+
+**Cost.** Nothing runs while nobody queries. Prices were read on December 24, 2026. What you pay depends on your tables and your engine:
 
 | What | Price |
 | --- | --- |
@@ -146,55 +161,50 @@ A site can look for words inside the rows of a catalog, such as a name, a title 
 | [R2 storage](https://developers.cloudflare.com/r2/pricing/) for the indexes | $0.015 per GB a month, first 10 GB free |
 | R2 reads. Each search reads the index of every table it covers | $0.36 per million, first 10 million a month free |
 
-**To turn it on**, from `search-server/`, with your Cloudflare login:
+**To build and publish v2 indexes**, with your Cloudflare login (or `--storage-root` for a local test bucket):
 
-1. Add the `rowSearch` entry to the federation's profile, and build the indexes on your computer. A table's rows are held in memory while it is indexed.
-
-   ```sh
-   ddk row-search-index profile.json --engine <python module> \
-     --catalog <name> --peer-catalog <name>=<catalog folder> --output out/row-search
-   ```
-
-2. Put `engine.mjs` in place and try everything here. Without `--remote`, the upload goes to Wrangler's local copy of the bucket.
+1. Add the relevant `rowSearch`, `exactKeyIndex`, and `graphIndex` entries to the federation profile, then build the artifacts locally. Unchanged plane outputs are reused across catalog releases. Pass `--edge-cap` to bound graph edge counts or `--no-include-external-stubs` to omit cross-catalog stub nodes.
 
    ```sh
-   npm run upload -- <full path>/out/row-search/<name> ddk-row-search
-   npm run dev
+   ddk index-build profile.json --catalog <name> \
+     --peer-catalog <name>=<catalog folder> --engine <engine module or entry point> \
+     --output out/indexes
    ```
 
-3. Create the bucket, upload the same folder with `--remote`, and deploy.
+2. Upload the immutable content-addressed artifacts first, swap `current.json` atomically with `Cache-Control: no-store`, and prune stale prior-release shard objects with `--replace-all` (requires listing and deletion support, such as S3-compatible R2 credentials or `--storage-root`):
 
    ```sh
-   npx wrangler r2 bucket create ddk-row-search
-   npm run upload -- <full path>/out/row-search/<name> ddk-row-search --remote
-   npm run deploy
+   ddk index-publish out/indexes --catalog <name> --prefix v2 \
+     --r2-bucket <index bucket> --replace-all
    ```
 
-4. Publish the federation. Its `url` is the Worker's address followed by the catalog's name.
+   For local development, pass `--storage-root <dir>` to `ddk index-publish` or run `npm run upload` and `npm run dev` from `search-server/`.
 
-If the viewer runs on the same Cloudflare account and the Worker has a `workers.dev` address, the viewer can't call that address. Add a binding to the viewer's Worker. It is then used in place of the address:
+3. Deploy the Worker from `search-server/` (`npm run deploy`) and publish the federation manifest pointing to the Worker's base URL followed by the catalog name.
 
-```json
-"services": [{ "binding": "ROW_SEARCH", "service": "ddk-row-search" }]
-```
+**Connecting the viewer (Cloudflare and Node parity).** Both `cloudflare` and `node-local` viewer containers share the same client wiring for `rowSearch`, `exactResolve`, and `graphQuery`:
 
-For a catalog that is not on a list, put `rowSearchUrl` in its entry of `DDK_CATALOG_REGISTRATIONS`. `http://localhost` works there too.
+- Set `DDK_ROW_SEARCH_URL` to the Worker base URL to enable all three clients across catalogs on both Cloudflare and Node.
+- On Cloudflare, bind the Worker via a `ROW_SEARCH` Service Binding so same-account requests bypass public `workers.dev` routing. When present, the binding takes precedence over `DDK_ROW_SEARCH_URL`:
 
-**To keep it current**, run steps 1 and 3 after a release, without creating the bucket again. Only tables that changed are rebuilt. Until then hits still open their rows, and the answer says that the table's index is older. When a release hides a column or removes rows for privacy, rebuild at once and delete the old index folder from the bucket: the viewer stops showing the table, but the Worker still answers anyone who asks it directly.
+  ```json
+  "services": [{ "binding": "ROW_SEARCH", "service": "ddk-row-search" }]
+  ```
 
-**To turn it off**, remove the `rowSearch` entry and publish. Then delete the Worker and the bucket.
+- For an individual catalog not on a federation list, set `rowSearchUrl`, `exactKeyUrl`, or `graphIndexUrl` on its entry in `DDK_CATALOG_REGISTRATIONS` (`http://localhost` works there too).
 
-**What it finds, and what it doesn't**
+**To keep it current**, re-run `ddk index-build` and `ddk index-publish --replace-all` after each release. Only tables whose inputs or engine changed are rebuilt; immutable artifact objects carry `public, max-age=31536000, immutable` while `current.json` carries `no-store`. When a release hides a column or removes rows for privacy, rebuild and publish with `--replace-all` immediately so stale shards are deleted from the bucket: the viewer enforces disclosure fail-closed, but the Worker answers direct callers from whatever shards remain.
 
-- A title or key that is exactly the search comes first, then rows that have every word. With `matching=any`, rows with some of the words follow. Accents and case don't matter, and `106-hr-3244` and `106hr3244` find the same bill.
-- With `matching=all`, a row needs each whole word. Part of a word or a typing mistake finds nothing.
-- It reads the 50 best candidates of each table. If a table had more, `hasMore` stays true, and a search without a match says `similar_rows_unread` instead of "none".
-- It takes words, a dataset and a page. Filters, dates, sorting, counts and facets are refused.
-- A search is 300 characters at most. A row's text is cut after 8,000 characters, and the answer names such tables.
-- A table needs a public key of text, dates or whole numbers, or a found row could not be opened. A catalog can have 12 tables.
-- The Node server reads catalogs from disk and doesn't offer this.
+**To turn it off**, remove the profile entries and publish, then unset `DDK_ROW_SEARCH_URL` / remove the `ROW_SEARCH` binding and delete the Worker and bucket.
 
-DDK's part of the Worker writes no search words to its log.
+**Query limits and behavior**
+
+- Sparse matching places exact title or key matches first, then rows containing every word. With `matching=any`, rows with some of the words follow; omitted `matching` defaults to `"all"`. Accents and case don't matter, and codes such as `106-hr-3244` and `106hr3244` match alike.
+- Sparse search reads the 50 best candidates per table (`unread` stays true when a table hits that cap), queries are capped at 300 characters, row text is cut after 8,000 characters, and `rowSearch` allows up to 12 tables per catalog.
+- Exact-key lookups and graph traversals enforce bounded result limits (`50` matches for `/resolve`, `100` neighbors and `maxHops <= 2` for `/graph`).
+- The viewer strips withheld columns, skips tables with withheld declared `metadataFields` or lookup keys, and drops graph neighbors or paths touching withheld local datasets while preserving external stub references.
+
+DDK's part of the Worker writes no search words or lookup keys to its log.
 
 ## Finding tables by meaning
 

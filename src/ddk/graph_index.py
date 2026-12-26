@@ -688,8 +688,8 @@ def iter_graph_streams(
                             if not include_external_stubs:
                                 continue
                             dst_nid = node_by_key[target_nt.node_index][lookup_key]
-                            emitted_total += 1
                             if enforce_cap:
+                                emitted_total += 1
                                 _require(
                                     emitted_total <= edge_cap,
                                     f"Graph edge count exceeded edge_cap={edge_cap}.",
@@ -711,8 +711,8 @@ def iter_graph_streams(
                         for dst_nid in dict.fromkeys(matched_targets):
                             if dst_nid not in target_eligible[es.edge_type_id]:
                                 continue
-                            emitted_total += 1
                             if enforce_cap:
+                                emitted_total += 1
                                 _require(
                                     emitted_total <= edge_cap,
                                     f"Graph edge count exceeded edge_cap={edge_cap}.",

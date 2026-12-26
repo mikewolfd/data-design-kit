@@ -1545,3 +1545,96 @@ def test_r2_s3_list_keys_bounds_put_file_and_cli_edge_cap(
     assert olap_res["planes"]["graph"] is None
     assert "vessels" in olap_res["olapOnly"]
 
+
+def test_wave1a_nits_opted_in_edge_cap_and_multicolumn_lookup_key_encoding(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    # NIT-1: opted-in giant dataset preceding a small dataset must not trip edge_cap on the small dataset,
+    # and build_catalog_indexes must normalize URN/alias entries in policy.edge_cap_opt_in.
+    nt_giant = GraphNodeTableSpec(0, False, "giant", ("gid",))
+    nt_small = GraphNodeTableSpec(1, False, "small", ("sid",))
+    nt_target = GraphNodeTableSpec(2, False, "targets", ("tid",))
+    es_giant = GraphEdgeSpec(0, "urn:rel:giant", "catalog", 0, 2, ("tid",), ("tid",))
+    es_small = GraphEdgeSpec(1, "urn:rel:small", "catalog", 1, 2, ("tid",), ("tid",))
+    rows_by_ds = {
+        "giant": [{"gid": "G1", "tid": "T1"}, {"gid": "G2", "tid": "T1"}],
+        "small": [{"sid": "S1", "tid": "T1"}],
+        "targets": [{"tid": "T1"}],
+    }
+    nodes, edges = build_graph_streams(
+        [nt_giant, nt_small, nt_target],
+        [es_giant, es_small],
+        lambda ds, cols: rows_by_ds[ds],
+        edge_cap=1,
+        edge_cap_opt_in={"giant"},
+    )
+    assert len(nodes) == 4
+    assert len(edges) == 3
+
+    parquet_files = {
+        "giant": _parquet(gid=["G1", "G2"], tid=["T1", "T1"]),
+        "small": _parquet(sid=["S1"], tid=["T1"]),
+        "targets": _parquet(tid=["T1"]),
+    }
+
+    def urn_opt_in_index(*_: Any) -> tuple[dict[str, Any], dict[str, Any], dict[tuple[str, str], Any]]:
+        catalog = {
+            "id": "urn:example:harbor:catalog:public",
+            "datasets": [
+                {"alias": "giant", "id": "urn:example:harbor:dataset:giant"},
+                {"alias": "small", "id": "urn:example:harbor:dataset:small"},
+                {"alias": "targets", "id": "urn:example:harbor:dataset:targets"},
+            ],
+            "identities": [
+                {"dataset": "giant", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "gid"}]}]},
+                {"dataset": "small", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "sid"}]}]},
+                {"dataset": "targets", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "tid"}]}]},
+            ],
+            "relationships": [
+                {"id": "urn:rel:giant", "match": "equal", "nulls": "skip", "source": {"dataset": "giant", "fields": ["tid"]}, "target": {"dataset": "targets", "fields": ["tid"]}},
+                {"id": "urn:rel:small", "match": "equal", "nulls": "skip", "source": {"dataset": "small", "fields": ["tid"]}, "target": {"dataset": "targets", "fields": ["tid"]}},
+            ],
+        }
+        tables = {
+            ("harbor", ds): (
+                {"alias": ds, "location": ds, "sha256": sha256(data).hexdigest(), "byteSize": len(data), "catalogSha256": "a" * 64, "binding": {"datasetId": f"urn:example:harbor:dataset:{ds}", "versionId": "v1"}},
+                dict.fromkeys(pq.read_schema(BytesIO(data)).names),
+            )
+            for ds, data in parquet_files.items()
+        }
+        return {"harbor": catalog}, {"harbor": {"catalogSha256": "a" * 64}}, tables
+
+    monkeypatch.setattr(row_search, "_catalog_index", urn_opt_in_index)
+    engine = _FakeV2Engine()
+    built = row_search.build_catalog_indexes(
+        {"catalogs": {"harbor": {}}},
+        {"harbor": tmp_path},
+        "harbor",
+        tmp_path / "opt-in-out",
+        graph_packer=engine,
+        files=_MemoryFiles(parquet_files),
+        policy=IndexRoutingPolicy(
+            edge_cap=1,
+            edge_cap_opt_in=frozenset({"urn:example:harbor:dataset:giant"}),
+        ),
+    )
+    assert built["planes"]["graph"]["edges"] == 3
+
+    # NIT-2: multi-column lookup keys reject 'raw' and 'hex' in _normalize_lookup_keys.
+    for bad_encoding in ("raw", "hex"):
+        with pytest.raises(CodedError) as bad_enc:
+            SearchDescriptorResolver.resolve({
+                "datasets": [{"alias": "vessel-codes"}],
+                "extensions": {
+                    LOOKUP_KEYS_EXT: [
+                        {
+                            "dataset": "vessel-codes",
+                            "fields": ["scheme", "external_code"],
+                            "keyEncoding": bad_encoding,
+                        }
+                    ]
+                },
+            })
+        assert bad_enc.value.code == "CATALOG-INDEX-POLICY"
+
