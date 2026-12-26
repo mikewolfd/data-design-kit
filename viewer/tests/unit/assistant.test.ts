@@ -104,6 +104,9 @@ test('a prompt can be about one catalog, and still helps when the list did not o
   assert.equal(one.about, 'Beta');
   assert.match(one.text, /catalogs\/b\?compact=1/);
   assert.doesNotMatch(one.text, /catalogs\/a|CATALOG/);
+  assert.deepEqual(one.catalogs, [`${site}/api/catalogs/b?compact=1`]);
+  assert.equal(sitePrompt(site, 'Sample Warehouse', shelves).catalogs.length, shelves.length);
+  assert.deepEqual(sitePrompt(site, 'Sample Warehouse').catalogs, []);
   const none = sitePrompt(site, 'Sample Warehouse').text;
   assert.doesNotMatch(none, /```sql|CATALOG'/);
   assert.match(none, /1\. If you can only open web pages/);

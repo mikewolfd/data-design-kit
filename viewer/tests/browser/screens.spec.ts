@@ -2099,3 +2099,31 @@ test('a shared link shows its own title and a picture that opens', async ({ page
   expect(picture.headers()['content-type']).toBe('image/png');
   expect((await request.get('/apple-touch-icon.png')).ok()).toBe(true);
 });
+
+test('the head of a page gives an assistant the JSON of its catalog, or of every catalog', async ({
+  request,
+}) => {
+  /* The server may name itself localhost where the test says 127.0.0.1. */
+  const addressOf = (href: string) => href.replace(/^https?:\/\/[^/]+/, '');
+  const given = async (path: string) => {
+    const page = await (await request.get(path)).text();
+    const meta = /<meta name="catalog-json" content="([^"]+)"/.exec(page)?.[1]?.split(' ') ?? [];
+    const links = [
+      ...page.matchAll(/<link rel="alternate" type="application\/json"[^>]* href="([^"]+)"/g),
+    ].map(([, href]) => href);
+    expect(links).toEqual(meta);
+    return meta.map(addressOf);
+  };
+  const watershed = '/api/catalogs/watershed?compact=1';
+  for (const path of [
+    `/dataset?${observations}`,
+    `/table?${observations}`,
+    '/find?catalog=watershed',
+  ])
+    expect(await given(path)).toEqual([watershed]);
+  const all = await given('/');
+  expect(all.length).toBeGreaterThan(1);
+  expect(all).toContain(watershed);
+  const { catalog } = await (await request.get(watershed)).json();
+  expect(catalog.datasets.length).toBeGreaterThan(0);
+});
