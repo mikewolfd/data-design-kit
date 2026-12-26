@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 import json
+from pathlib import Path
 
 import pytest
 
@@ -20,10 +21,28 @@ CHART = {
              "explain": [{"column": "kind", "has": "firm", "says": "Made by a company"}]},
     "labels": {"code": "Work"},
 }
+THING = {
+    "id": "work", "name": "Work", "head": "A work is written two ways", "says": "One list matches them.",
+    "ways": [{"example": "A1", "kind": "Work code", "lists": [{"catalog": "works", "dataset": "works", "columns": ["code"]}]},
+             {"example": "a-one", "kind": "Short name",
+              "lists": [{"catalog": "authors", "dataset": "authors", "columns": ["code"]}]}],
+    "between": [{"catalog": "works", "how": "Reviewed by a person."}],
+    "care": "One work can have two codes.",
+}
+QUESTION = {
+    "thing": "work", "asks": "Which works are by a company?", "care": "Some have no kind.",
+    "uses": [{"catalog": "works", "dataset": "works", "columns": ["code", "kind"], "does": "says what kind each is."}],
+    "sql": "SELECT code FROM works WHERE kind = 'firm'",
+}
+UNANSWERED = {key: value for key, value in QUESTION.items() if key != "sql"}
+TRAIL = {**UNANSWERED, "trail": [{"catalog": "works", "dataset": "works", "row": {"code": "A1"}},
+                                 {"catalog": "authors", "dataset": "authors", "row": {"code": "a-one"}}]}
 PICKS = {
     "openingCharts": [CHART],
     "tablesToOpen": [{"catalog": "authors", "dataset": "authors", "holds": "Who wrote what"}],
     "everySubject": [{"catalog": "works", "dataset": "works", "column": "kind", "holds": "Works"}],
+    "things": [THING],
+    "questions": [QUESTION],
 }
 TABLES = {(n, n): ({"alias": n}, {"code": "string", "kind": "string"}) for n in ("authors", "works")}
 
@@ -46,6 +65,9 @@ def test_picks_reach_the_manifest_and_the_pinned_profile(federation):
     ("tablesToOpen", {"catalog": "gone"}, "no public table gone/authors"),
     ("everySubject", {"column": "gone"}, "works/works has no public column gone"),
     ("openingCharts", {"only": {"column": "gone", "value": "x"}}, "works/works has no public column gone"),
+    ("things", {"ways": [{**THING["ways"][0], "lists": [{"catalog": "works", "dataset": "works", "columns": ["gone"]}]},
+                         THING["ways"][1]]}, "works/works has no public column gone"),
+    ("questions", {"uses": [{**QUESTION["uses"][0], "columns": ["gone"]}]}, "works/works has no public column gone"),
 ])
 def test_a_pick_that_is_not_published_stops_a_reviewed_build(federation, kind, change, says):
     profile, peers, _ = federation
@@ -69,6 +91,20 @@ def test_a_pick_that_is_not_published_stops_a_reviewed_build(federation, kind, c
     {"openingCharts": [{**CHART, "columns": []}]},
     {"openingCharts": [{**CHART, "told": {**CHART["told"], "title": ["day"]}}]},
     {"openingCharts": [{**CHART, "told": {**CHART["told"], "also": [{"column": "kind", "numbered": 1}]}}]},
+    {"things": [THING, THING]},
+    {"things": [{**THING, "between": []}]},
+    {"things": [{**THING, "ways": []}]},
+    {"things": [{**THING, "ways": [{**THING["ways"][0], "lists": []}, THING["ways"][1]]}]},
+    {"questions": [QUESTION]},
+    {"things": [THING], "questions": [{**QUESTION, "thing": "other"}]},
+    {"things": [THING], "questions": [QUESTION, QUESTION]},
+    {"things": [THING], "questions": [UNANSWERED]},
+    {"things": [THING], "questions": [{**QUESTION, "waits": "Not public yet."}]},
+    {"things": [THING], "questions": [{**QUESTION, "uses": []}]},
+    {"things": [THING], "questions": [{**QUESTION, "sql": "x" * 2001}]},
+    {"things": [THING], "questions": [{**QUESTION, "uses": [
+        *QUESTION["uses"], {**QUESTION["uses"][0], "catalog": "authors", "dataset": "authors"}]}]},
+    {"things": [THING], "questions": [{**TRAIL, "trail": [{**TRAIL["trail"][0], "row": {}}]}]},
 ])
 def test_a_misshapen_pick_is_always_refused(picks):
     with pytest.raises(ValueError, match="Invalid picks"):
@@ -106,3 +142,30 @@ def test_a_table_its_publisher_removes_leaves_the_front_page_and_nothing_else(fe
                               parquet_filename="3.parquet")
     assert "leftOut" not in refresh("back")
     assert shown() == chosen
+
+
+def test_a_followed_row_needs_its_table_and_columns():
+    picks = {"things": [THING], "questions": [TRAIL]}
+    assert resolve_picks(picks, TABLES) == (picks, [])
+    gone = {**TRAIL, "trail": [TRAIL["trail"][0], {**TRAIL["trail"][1], "row": {"slug": "a-one"}}]}
+    kept, missing = resolve_picks({"things": [THING], "questions": [gone]}, TABLES)
+    assert kept["questions"] == [] and missing == ["questions[0]: authors/authors has no public column slug"]
+
+
+REVIEWED = json.loads((Path(__file__).parents[1] / "deploy/spicygov/federation.json").read_bytes())["picks"]
+
+
+@pytest.mark.parametrize("question", [item for item in REVIEWED["questions"] if "sql" in item],
+                         ids=lambda item: item["asks"])
+def test_reviewed_sql_reads_only_the_columns_it_names(question):
+    """The build checks that the named columns are public, so SQL that needs no others can run on the public tables."""
+    duckdb = pytest.importorskip("duckdb")
+    with duckdb.connect() as database:
+        for use in question["uses"]:
+            columns = ", ".join(f'"{name}" VARCHAR' for name in use["columns"])
+            database.execute(f'CREATE TABLE "{use["dataset"]}" ({columns})')
+        assert database.execute(question["sql"]).fetchall() == []
+
+
+def test_every_reviewed_thing_has_a_question():
+    assert {item["id"] for item in REVIEWED["things"]} == {item["thing"] for item in REVIEWED["questions"]}

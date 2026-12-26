@@ -1189,3 +1189,86 @@
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 16px 72px;
 }
+
+/* One kind of thing, and the ways catalogs write it. */
+.tag[aria-current] {
+  background: var(--picked);
+  border-color: var(--mark);
+  box-shadow: inset 0 0 0 1px var(--mark);
+  font-weight: 600;
+}
+.one-thing {
+  display: grid;
+  gap: var(--s5);
+  margin-top: var(--s6);
+}
+.one-thing > * {
+  min-width: 0;
+}
+.one-thing > .lead {
+  max-width: 60ch;
+}
+.node > .one-code {
+  overflow-wrap: anywhere;
+}
+.one-who .more > summary {
+  font-size: var(--size-small);
+}
+.one-who .more ul {
+  padding-bottom: 8px;
+}
+.one-who .more ul li {
+  padding: 6px 0;
+  line-height: 1.35;
+}
+.one-ties ol,
+.one-asks ol {
+  list-style: decimal;
+  padding-left: 1.5em;
+  max-width: 72ch;
+}
+.one-ties ol li,
+.one-asks ol li {
+  padding: 4px 0;
+}
+.one-ties span {
+  overflow-wrap: anywhere;
+}
+.one-care b {
+  display: block;
+}
+.one-asks > li {
+  border-bottom: var(--line-divide);
+}
+.one-asks summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 32px;
+  align-items: baseline;
+  justify-content: space-between;
+  min-height: 60px;
+  padding: 16px 0;
+  cursor: pointer;
+  list-style: none;
+}
+.one-asks summary::-webkit-details-marker {
+  display: none;
+}
+.one-ask {
+  flex: 1 1 320px;
+  font-size: var(--size-item);
+  font-weight: 600;
+  line-height: 1.3;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 4px;
+}
+.one-asks summary:hover .one-ask {
+  text-decoration-thickness: 3px;
+}
+.one-asks details[open] {
+  padding-bottom: 24px;
+}
+.one-asks details > p {
+  margin-top: 12px;
+}

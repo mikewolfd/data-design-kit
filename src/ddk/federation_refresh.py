@@ -15,6 +15,7 @@ from .catalog_delivery import OUTPUT_SET
 from .catalog_review import review_shared_titles
 from .documents import CodedError, DocumentError, ResourceLimit, parse_json, read_json
 from .federation import _bytes, _https, _require, build_federation, write_federation
+from .federation_picks import pick_name
 from .federation_publish import _key, _publish_files, _verify
 from .publication import ExpectedPointer, POINTER_SCHEMA_VERSION, _NoRedirectHttpHandler, _safe_rel_path
 
@@ -536,7 +537,7 @@ def _refresh(
         _require(allowed <= set(removed),
                  f"allow_removed_joins includes joins that were not removed: {sorted(allowed - set(removed))}")
         shown = parse_json(files[candidate["federation"]["url"].removeprefix(base)])
-        left_out = [f"{kind}: {pick['catalog']}/{pick['dataset']}"
+        left_out = [f"{kind}: {pick_name(pick)}"
                     for kind, chosen in profile.get("picks", {}).items()
                     for pick in chosen if pick not in shown["picks"][kind]]
         left_out += [f"{field}: {offer.get('id') or offer['catalog']}" for field in ("combinedViews", "feeds")
