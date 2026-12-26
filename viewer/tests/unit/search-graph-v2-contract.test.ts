@@ -53,7 +53,12 @@ test('frozen v2 wire contract matches Viewer/Worker routes, limits, and error co
   assert.equal(searchRes.schema_version, 'ddk-search-graph-v2');
   assert.equal(searchRes.catalog, caps.catalog);
   assert.equal(typeof searchRes.nextCursor, 'string');
+  assert.equal(searchRes.rows[0].metadata.visibility_rank, 0);
   assert.equal(facetsRes.totalMatching, 42);
+  assert.ok(contract.policy_defaults.manifest_revalidation_ttl_ms <= 30_000);
+  assert.equal(contract.policy_defaults.manifest_cache_control, 'no-store');
+  assert.equal(contract.bucket_manifest.planes.exactKeys[0].hashShardCount, 16);
+  assert.equal(contract.federation_offers.browserGraph.length, 1);
 
   assert.equal(typeof resolveSingle.key, 'string');
   assert.ok(Array.isArray(resolveComposite.key));

@@ -20,7 +20,10 @@
     "binary_storage_boundary": "dedicated_index_bucket_only",
     "max_row_search_tables_per_query": 12,
     "max_meta_entries_hint": 12,
-    "worker_max_subrequests": 45
+    "worker_max_subrequests": 45,
+    "manifest_revalidation_ttl_ms": 30000,
+    "manifest_cache_control": "no-store",
+    "exact_key_shard_hash": "sha256_be_u32_mod"
   },
   "key_encodings": [
     "raw",
@@ -130,7 +133,16 @@
             "facets": [
               "vessel_class",
               "flag_code"
-            ]
+            ],
+            "metadataFields": [
+              "visibility_rank",
+              "attribution_group"
+            ],
+            "suggestFilters": {
+              "visibility_rank": [
+                "0"
+              ]
+            }
           }
         ]
       }
@@ -144,6 +156,8 @@
             "dataset": "vessel-codes",
             "datasetId": "urn:example:harbor:dataset:vessel-codes",
             "versionId": "urn:example:harbor:version:vessel-codes:1",
+            "hashShardCount": 16,
+            "shardHashAlgorithm": "sha256_be_u32_mod",
             "lookupIndexes": [
               {
                 "name": "by_external_code",
@@ -250,6 +264,15 @@
           }
         ]
       }
+    ],
+    "browserGraph": [
+      {
+        "catalog": "harbor",
+        "url": "https://index.example/harbor/browser-graph/current.json",
+        "format": "compact-csr-v1",
+        "maxBytes": 50331648,
+        "sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+      }
     ]
   },
   "bucket_manifest": {
@@ -287,6 +310,10 @@
             "vessel_class",
             "flag_code"
           ],
+          "metadataFields": [
+            "visibility_rank",
+            "attribution_group"
+          ],
           "vectorSpace": {
             "vectorSpaceId": "example-mrl-512-v1",
             "encoderModel": "@example/embedder-mrl",
@@ -307,6 +334,16 @@
           "datasetId": "urn:example:harbor:dataset:vessel-codes",
           "versionId": "urn:example:harbor:version:vessel-codes:1",
           "key": [],
+          "hashShardCount": 16,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "shards": [
+            {
+              "shardId": 0,
+              "index": "3333333333333333333333333333333333333333333333333333333333333333",
+              "rows": 1156,
+              "pinnedMetaBytes": 16384
+            }
+          ],
           "lookupIndexes": [
             {
               "name": "by_external_code",
@@ -528,6 +565,10 @@
           "facets": {
             "vessel_class": "icebreaker",
             "flag_code": "NO"
+          },
+          "metadata": {
+            "visibility_rank": 0,
+            "attribution_group": "open-public"
           }
         }
       ],
@@ -609,6 +650,16 @@
           "datasetId": "urn:example:harbor:dataset:vessel-codes",
           "versionId": "urn:example:harbor:version:vessel-codes:1",
           "key": [],
+          "hashShardCount": 16,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "shards": [
+            {
+              "shardId": 0,
+              "index": "3333333333333333333333333333333333333333333333333333333333333333",
+              "rows": 1156,
+              "pinnedMetaBytes": 16384
+            }
+          ],
           "lookupIndexes": [
             {
               "name": "by_external_code",
