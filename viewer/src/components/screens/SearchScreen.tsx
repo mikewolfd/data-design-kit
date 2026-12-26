@@ -18,7 +18,7 @@ import { columnWords, count, namedForComputers } from '../../lib/screens/names';
 import { eachRow } from '../../lib/screens/plainly';
 import { visit } from '../../lib/screens/place';
 import type { SubjectPick } from '../../lib/screens/picks';
-import { lookoutHref, lookouts } from '../../lib/screens/subjects';
+import { lookoutHref, lookouts, lookoutSays } from '../../lib/screens/subjects';
 import { searchTitle } from '../../lib/screens/titles';
 import { closestSays } from '../../lib/screens/closest';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
@@ -180,6 +180,9 @@ const folded = (list: Match[], query: string) =>
     ({ entry }) => Boolean(query) && named(entry, query),
   );
 
+/** Earlier copies of a table are listed apart, and never counted as datasets of their own. */
+const withoutCopies = (list: Match[]) => list.filter(({ entry }) => !(entry as Entry).kept);
+
 /** Finished with nothing, and not finished, are two different answers. They never share a heading, a line or a button. */
 export function SearchScreen({ shelves, subjects, start, only: startOnly }: Props) {
   const [query, setQuery] = useState(start);
@@ -297,7 +300,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   const topic = topicOf(query);
   /* "Leases in Texas" asks for leases, and "Texas" for the state alone. */
   const asksMore = triedAlone(query).length > statesIn(query).length;
-  const offered = matches.filter((match) => !(match.entry as Entry).kept);
+  const offered = withoutCopies(matches);
   /* Records of how other data was collected or matched wait below the rest, unless one was asked for by name. */
   const records = offered.filter(
     ({ entry }) => entry.role === 'evidence' && !(query && named(entry, query)),
@@ -313,7 +316,10 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
           if (answer === 'failed') return [];
           const here = answer.entries.filter((entry) => !rowsOnly || entry.rows);
           return [
-            [id, folded(query ? search(here, query) : inOrder(here), query).main.length] as const,
+            [
+              id,
+              withoutCopies(folded(query ? search(here, query) : inOrder(here), query).main).length,
+            ] as const,
           ];
         }),
       ),
@@ -322,7 +328,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   const looking = looks.some((look) => look.state === 'looking');
   const missing = asked.filter((shelf) => found[shelf.id] === 'failed');
   const names = missing.map((shelf) => shelf.title).join(' and ');
-  const total = answers.reduce((sum, answer) => sum + answer.entries.length, 0);
+  const total = answers.reduce((sum, answer) => sum + answer.entries.filter(counted).length, 0);
   const tried =
     every.length || looking || missing.length || !query
       ? []
@@ -416,7 +422,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             </>
           ) : every.length > 0 ? (
             <>
-              {count(matches.length || inState.length, 'dataset')}
+              {count(offered.length || matches.length || inState.length, 'dataset')}
               {said}
               {looking || missing.length > 0 ? ' so far' : ''}
             </>
@@ -527,14 +533,14 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       )}
       {elsewhere.length > 0 && (
         <section className="outcome" style={{ paddingTop: 12 }}>
-          <h2 style={{ fontSize: 'var(--size-record)' }}>These tables cover every subject</h2>
-          <p>Look for “{topic}” in their titles:</p>
+          <h2 style={{ fontSize: 'var(--size-record)' }}>
+            {elsewhere[0]!.person ? 'Look inside these tables' : 'These tables cover every subject'}
+          </h2>
+          {!elsewhere[0]!.person && <p>Look for “{topic}” in their titles:</p>}
           <ul>
             {elsewhere.map((item) => (
               <li key={item.entry.id}>
-                <a href={lookoutHref(item)}>
-                  {item.holds} with “{item.text}” in the title
-                </a>
+                <a href={lookoutHref(item)}>{lookoutSays(item)}</a>
               </li>
             ))}
           </ul>
@@ -543,7 +549,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       {behind.length > 0 && (
         <details className="more behind">
           <summary>
-            {behind.length} of the {matches.length} {behind.length === 1 ? 'shows' : 'show'} how
+            {behind.length} of the {offered.length} {behind.length === 1 ? 'shows' : 'show'} how
             other data was collected or matched
           </summary>
           <List key={`behind|${query}|${only}|${rowsOnly}`} matches={behind} query={query} />

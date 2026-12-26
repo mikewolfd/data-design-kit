@@ -151,6 +151,8 @@ export function Ask({
   const sqlBox = useRef<HTMLTextAreaElement>(null);
   /** Set while the reader waits for SQL they ran themselves. */
   const follow = useRef(false);
+  /** The question in the address has been read. Until then, an answer would be to a question with nothing filled in. */
+  const [settled, setSettled] = useState(false);
   const [here, setHere] = useState('');
   const [lost, setLost] = useState(false);
   const { answer, ask, stop } = useAnswer();
@@ -355,6 +357,7 @@ export function Ask({
       setTyped(choice);
       setLost(Boolean(wanted) && !known(wanted));
       setHere(location.href);
+      setSettled(true);
       setRan(false);
       const changed = canChange ? asked.get('sql')?.trim() || undefined : undefined;
       setDraft(changed);
@@ -612,7 +615,7 @@ export function Ask({
                 );
               })}
               {question.run && free && (
-                <button type="submit" className="main" disabled={missing.length > 0}>
+                <button type="submit" className="main" disabled={!settled || missing.length > 0}>
                   Show the answer
                 </button>
               )}
@@ -652,7 +655,12 @@ export function Ask({
               {/* A question with something to type has this button beside it already. */}
               {(offer || !(question && free)) && (
                 <div className="actions" style={{ marginTop: 12 }}>
-                  <button type="button" className="main" onClick={() => start()}>
+                  <button
+                    type="button"
+                    className="main"
+                    disabled={!settled}
+                    onClick={() => start()}
+                  >
                     Show the answer
                   </button>
                 </div>

@@ -6,6 +6,7 @@ import type { CatalogSnapshot } from '../../src/domain/types';
 import { questionsOf } from '../../src/lib/screens/ask';
 import { GET as textGet } from '../../src/pages/api/ai';
 import { resolveRequestContainer, setTestPlatformContainer } from '../../src/server/container';
+import { CloudflareEdgeCatalogService } from '../../src/server/cloudflare-platform';
 import { askRecipe, askSql, patience } from '../../src/server/query-server';
 import type { CatalogServicePort, CloudflareServiceFetcherLike } from '../../src/server/ports';
 
@@ -159,4 +160,35 @@ test('an assistant that can only open links gets an answer over the whole datase
   assert.match(text, /don’t total or count these/);
   assert.equal((await open('?catalog=watershed&sql=SELECT+1')).status, 400);
   assert.equal((await open(`?sql=${sql}`)).status, 400);
+});
+
+test('a link to a table too large to read here is followed by the query server', async () => {
+  const unfinished = { status: 'unknown', outcome: 'incomplete', rows: [], columns: [], binding };
+  const follow = async (said: object, value: unknown = "O'Hare", cursor?: string) => {
+    const { server, heard } = serverThat(said);
+    const edge = Object.assign(Object.create(CloudflareEdgeCatalogService.prototype), {
+      queryServer: server,
+      read: async () => unfinished,
+      snapshot: service.snapshot,
+    });
+    const filters = [{ column: 'id', op: 'eq', value }];
+    const input = { catalogId: 'watershed', catalogSha256, ...binding, filters, limit: 25, cursor };
+    return { result: await edge.readLinked(input, { link: ['a'] }), heard };
+  };
+  const rows = [{ id: "O'Hare" }];
+  const found = await follow({ rows, columns: ['id'], more: true });
+  assert.equal(found.heard[0]?.sql, `SELECT * FROM linked WHERE "id" = 'O''Hare'`);
+  assert.deepEqual(found.result.rows, rows);
+  assert.match(found.result.reason, /catalog_query/);
+  assert.equal((await follow({ rows: [], columns: ['id'], more: false })).result.status, 'ok');
+  /* Text that DuckDB took for a number is no match, and a failure says what the first read said. */
+  assert.equal(
+    (await follow({ rows: [{ id: 7 }], columns: ['id'], more: false }, '7')).result,
+    unfinished,
+  );
+  assert.equal((await follow({ problem: 'time' })).result, unfinished);
+  for (const { result, heard } of [await follow(answer, 7), await follow(answer, 'a', 'next')]) {
+    assert.equal(result, unfinished);
+    assert.equal(heard.length, 0);
+  }
 });
