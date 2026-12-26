@@ -41,7 +41,7 @@ INTEGRITY = (
     "the catalog pins compared for each file. It includes sha256 only where the file was small enough to read in full."
 )
 _MAX_KEY_BYTES = 1 << 30
-_MAX_REQUESTS = 8192
+_MAX_REQUESTS = 16384
 _BATCH_ROWS = 1 << 18
 _RETRY_SECONDS = 1
 _PINS = {"byteSize", "sha256", "footerSha256", "etag"}
