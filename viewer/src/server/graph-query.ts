@@ -81,6 +81,7 @@ async function postWorkerJson(
     if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
     return broken();
   }
+  if (response.status === 409) return fail(...workerErrorFromStatus(409));
   if (isObject(said) && 'problem' in said) {
     const kind = said.problem as RowProblemKind;
     return fail(...(WORKER_ERROR_REASONS[kind] ?? WORKER_ERROR_REASONS.broken));
@@ -89,9 +90,13 @@ async function postWorkerJson(
   return said;
 }
 
-function datasetKeyColumns(snapshot: CatalogSnapshot, datasetAlias: string): string[] {
+function datasetKeyColumns(
+  snapshot: CatalogSnapshot,
+  dataset: { alias: string; id: string },
+): string[] {
   const ident = snapshot.catalog.identities?.find(
-    (entry) => entry.dataset === datasetAlias && entry.kind === 'key',
+    (entry) =>
+      (entry.dataset === dataset.alias || entry.dataset === dataset.id) && entry.kind === 'key',
   );
   if (!ident) return [];
   return ident.fields.flatMap((field) =>
@@ -109,7 +114,7 @@ function isDisclosedLocalDataset(
   const disclosed = disclosedDatasetColumns(snapshot, dataset.id, true);
   if (!disclosed) return { alias: dataset.alias, id: dataset.id, disclosed: undefined };
   if (disclosed.size === 0) return undefined;
-  const keyCols = datasetKeyColumns(snapshot, dataset.alias);
+  const keyCols = datasetKeyColumns(snapshot, dataset);
   if (keyCols.some((col) => !disclosed.has(col))) return undefined;
   if (requiredColumns.some((col) => !disclosed.has(col))) return undefined;
   return { alias: dataset.alias, id: dataset.id, disclosed };
@@ -204,14 +209,26 @@ export class ExactResolveClient implements ExactResolvePort {
     const dataset = findDatasetByAliasOrId(snapshot, datasetRef);
     if (!dataset) fail(...WORKER_ERROR_REASONS.missing);
 
-    const hasIndex = typeof request.indexName === 'string' && request.indexName.trim().length > 0;
-    const hasFields = Array.isArray(request.fields) && request.fields.length > 0;
-    if (!hasIndex && !hasFields) {
-      fail('invalid_search_request', 'resolve requires indexName or fields.');
+    if (
+      request.indexName !== undefined &&
+      (typeof request.indexName !== 'string' || !request.indexName.trim())
+    ) {
+      fail('invalid_search_request', 'indexName must be a non-empty string.');
     }
-    if (request.fields !== undefined && !isStringArray(request.fields, 16)) {
+    const indexName = typeof request.indexName === 'string' ? request.indexName.trim() : undefined;
+    if (
+      request.fields !== undefined &&
+      (!Array.isArray(request.fields) ||
+        request.fields.length === 0 ||
+        !isStringArray(request.fields, 16))
+    ) {
       fail('invalid_search_request', 'fields must be a non-empty array of up to 16 field names.');
     }
+    const fields = request.fields;
+    if (!indexName && !fields) {
+      fail('invalid_search_request', 'resolve requires indexName or fields.');
+    }
+
     const keyValid =
       isKeyPart(request.key) ||
       (Array.isArray(request.key) && request.key.length > 0 && isKeyArray(request.key));
@@ -236,7 +253,7 @@ export class ExactResolveClient implements ExactResolvePort {
     if (disclosed && disclosed.size === 0) {
       fail('disclosure_refused', 'No columns of this dataset are disclosed.', 403);
     }
-    if (request.fields && disclosed && request.fields.some((col) => !disclosed.has(col))) {
+    if (fields && disclosed && fields.some((col) => !disclosed.has(col))) {
       fail('disclosure_refused', 'Lookup field is withheld from this catalog view.', 403);
     }
 
@@ -245,8 +262,8 @@ export class ExactResolveClient implements ExactResolvePort {
       `${targetBase}/resolve`,
       {
         dataset: dataset.alias,
-        ...(hasIndex ? { indexName: request.indexName!.trim() } : {}),
-        ...(request.fields ? { fields: request.fields } : {}),
+        ...(indexName ? { indexName } : {}),
+        ...(fields ? { fields } : {}),
         key: request.key,
         ...(request.keyEncoding ? { keyEncoding: request.keyEncoding } : {}),
         limit,
@@ -269,7 +286,7 @@ export class ExactResolveClient implements ExactResolvePort {
       dataset: string;
       datasetId: string;
       key: string[];
-      lookupIndexes: Array<{ name?: string; fields?: string[] }>;
+      lookupIndexes: Array<{ name?: string; fields?: string[]; [key: string]: unknown }>;
       statusField?: string;
       successorField?: string;
       payloadFields?: string[];
@@ -313,37 +330,73 @@ export class ExactResolveClient implements ExactResolvePort {
         skippedTables.push({ dataset: rawTable.dataset, reason: 'hidden_columns' });
         continue;
       }
-      const lookupIndexes = Array.isArray(rawTable.lookupIndexes)
-        ? (rawTable.lookupIndexes as Array<{ name?: string; fields?: string[] }>)
-        : [];
-      const activeLookup = request.indexName
-        ? lookupIndexes.find((idx) => idx.name === request.indexName)
-        : undefined;
-      if (
-        tableDisclosed &&
-        activeLookup?.fields &&
-        activeLookup.fields.some((col) => !tableDisclosed.has(col))
-      ) {
+      if (tableDisclosed && fields && fields.some((col) => !tableDisclosed.has(col))) {
         skippedTables.push({ dataset: rawTable.dataset, reason: 'hidden_columns' });
         continue;
       }
+
+      const rawLookupIndexes = Array.isArray(rawTable.lookupIndexes)
+        ? (rawTable.lookupIndexes as Array<{
+            name?: string;
+            fields?: string[];
+            [key: string]: unknown;
+          }>)
+        : [];
+      if (tableDisclosed && indexName) {
+        const activeLookup = rawLookupIndexes.find((idx) => idx.name === indexName);
+        if (
+          !activeLookup ||
+          !Array.isArray(activeLookup.fields) ||
+          activeLookup.fields.length === 0 ||
+          activeLookup.fields.some((col) => typeof col !== 'string' || !tableDisclosed.has(col))
+        ) {
+          skippedTables.push({ dataset: rawTable.dataset, reason: 'hidden_columns' });
+          continue;
+        }
+      }
+
+      const safeLookupIndexes = tableDisclosed
+        ? rawLookupIndexes.filter(
+            (idx) =>
+              Array.isArray(idx.fields) &&
+              idx.fields.length > 0 &&
+              idx.fields.every((col) => typeof col === 'string' && tableDisclosed.has(col)),
+          )
+        : rawLookupIndexes;
+      const statusField =
+        typeof rawTable.statusField === 'string' &&
+        (!tableDisclosed || tableDisclosed.has(rawTable.statusField))
+          ? rawTable.statusField
+          : undefined;
+      const successorField =
+        typeof rawTable.successorField === 'string' &&
+        (!tableDisclosed || tableDisclosed.has(rawTable.successorField))
+          ? rawTable.successorField
+          : undefined;
+
+      const {
+        statusField: _omitStatus,
+        successorField: _omitSuccessor,
+        lookupIndexes: _omitIndexes,
+        payloadFields: rawPayloadFields,
+        ...restTable
+      } = rawTable;
+
       const tableRecord: ValidTable = {
-        ...rawTable,
+        ...restTable,
         dataset: rawTable.dataset,
         datasetId: rawTable.datasetId,
         key: rawTable.key,
-        lookupIndexes,
-        ...(typeof rawTable.statusField === 'string' ? { statusField: rawTable.statusField } : {}),
-        ...(typeof rawTable.successorField === 'string'
-          ? { successorField: rawTable.successorField }
-          : {}),
-        ...(Array.isArray(rawTable.payloadFields)
+        lookupIndexes: safeLookupIndexes,
+        ...(statusField ? { statusField } : {}),
+        ...(successorField ? { successorField } : {}),
+        ...(Array.isArray(rawPayloadFields)
           ? {
               payloadFields: tableDisclosed
-                ? rawTable.payloadFields.filter(
+                ? rawPayloadFields.filter(
                     (col): col is string => typeof col === 'string' && tableDisclosed.has(col),
                   )
-                : rawTable.payloadFields,
+                : rawPayloadFields,
             }
           : {}),
       };
@@ -376,12 +429,11 @@ export class ExactResolveClient implements ExactResolvePort {
           )
         : undefined;
 
-      const hideStatus = Boolean(
-        tableDisclosed && table.statusField && !tableDisclosed.has(table.statusField),
-      );
-      const hideSuccessor = Boolean(
-        tableDisclosed && table.successorField && !tableDisclosed.has(table.successorField),
-      );
+      const showStatus =
+        !tableDisclosed || Boolean(table.statusField && tableDisclosed.has(table.statusField));
+      const showSuccessor =
+        !tableDisclosed ||
+        Boolean(table.successorField && tableDisclosed.has(table.successorField));
 
       const safeMatch: Record<string, unknown> = {
         dataset: rawMatch.dataset,
@@ -391,11 +443,11 @@ export class ExactResolveClient implements ExactResolvePort {
         ...(typeof rawMatch.exactMatchKind === 'string'
           ? { exactMatchKind: rawMatch.exactMatchKind }
           : {}),
-        ...(!hideStatus && typeof rawMatch.recordStatus === 'string'
+        ...(showStatus && typeof rawMatch.recordStatus === 'string'
           ? { recordStatus: rawMatch.recordStatus }
           : {}),
         ...(typeof rawMatch.ambiguous === 'boolean' ? { ambiguous: rawMatch.ambiguous } : {}),
-        ...(!hideSuccessor && rawMatch.successorKey !== undefined
+        ...(showSuccessor && rawMatch.successorKey !== undefined
           ? { successorKey: rawMatch.successorKey }
           : {}),
         ...(safePayload ? { payload: safePayload } : {}),
@@ -449,7 +501,13 @@ export class GraphQueryClient implements GraphQueryPort {
     snapshot: CatalogSnapshot,
     target: unknown,
   ): Record<string, unknown> | undefined {
-    if (!isObject(target) || typeof target.dataset !== 'string' || !isKeyArray(target.key)) {
+    if (
+      !isObject(target) ||
+      typeof target.dataset !== 'string' ||
+      !Array.isArray(target.key) ||
+      target.key.length === 0 ||
+      !isKeyArray(target.key)
+    ) {
       broken();
     }
     if (target.external === true) {
@@ -537,19 +595,22 @@ export class GraphQueryClient implements GraphQueryPort {
     if (!isObject(raw) || raw.catalog !== snapshot.catalog.id || !Array.isArray(raw.neighbors)) {
       broken();
     }
-    const neighbors = raw.neighbors
-      .flatMap((hop) => {
-        const checked = this.checkHop(snapshot, hop);
-        return checked ? [checked] : [];
-      })
-      .slice(0, limit);
-    const filteredCount = raw.neighbors.length - neighbors.length;
+    const neighbors: Record<string, unknown>[] = [];
+    let filteredCount = 0;
+    for (const hop of raw.neighbors) {
+      const checked = this.checkHop(snapshot, hop);
+      if (!checked) {
+        filteredCount++;
+        continue;
+      }
+      if (neighbors.length < limit) neighbors.push(checked);
+    }
 
     return {
       schema_version:
         typeof raw.schema_version === 'string' ? raw.schema_version : 'ddk-search-graph-v2',
       catalog: snapshot.catalog.id,
-      node: isObject(raw.node) ? raw.node : node,
+      node,
       neighbors,
       more: Boolean(raw.more),
       unread: Boolean(raw.unread),
@@ -578,14 +639,17 @@ export class GraphQueryClient implements GraphQueryPort {
         `maxHops must be an integer from 1 to ${LIMITS.graphMaxHops}.`,
       );
     }
+    let targetDataset: string | undefined;
     if (request.targetDataset !== undefined) {
       if (typeof request.targetDataset !== 'string' || !request.targetDataset.trim()) {
         fail('invalid_search_request', 'targetDataset must be a non-empty string.');
       }
-      const localTarget = findDatasetByAliasOrId(snapshot, request.targetDataset.trim());
+      const trimmed = request.targetDataset.trim();
+      const localTarget = findDatasetByAliasOrId(snapshot, trimmed);
       if (localTarget && !isDisclosedLocalDataset(snapshot, localTarget.id)) {
         fail('disclosure_refused', 'targetDataset or its key fields are withheld.', 403);
       }
+      targetDataset = localTarget ? localTarget.alias : trimmed;
     }
 
     const raw = await postWorkerJson(
@@ -593,7 +657,7 @@ export class GraphQueryClient implements GraphQueryPort {
       `${targetBase}/graph/paths`,
       {
         start,
-        ...(request.targetDataset ? { targetDataset: request.targetDataset.trim() } : {}),
+        ...(targetDataset ? { targetDataset } : {}),
         direction,
         ...(request.edgeIds ? { edgeIds: request.edgeIds } : {}),
         maxHops,
@@ -629,20 +693,21 @@ export class GraphQueryClient implements GraphQueryPort {
         filteredCount++;
         continue;
       }
-      paths.push({
-        hops: safeHops,
-        ...(typeof rawPath.score === 'number' && Number.isFinite(rawPath.score)
-          ? { score: rawPath.score }
-          : {}),
-      });
-      if (paths.length >= limit) break;
+      if (paths.length < limit) {
+        paths.push({
+          hops: safeHops,
+          ...(typeof rawPath.score === 'number' && Number.isFinite(rawPath.score)
+            ? { score: rawPath.score }
+            : {}),
+        });
+      }
     }
 
     return {
       schema_version:
         typeof raw.schema_version === 'string' ? raw.schema_version : 'ddk-search-graph-v2',
       catalog: snapshot.catalog.id,
-      start: isObject(raw.start) ? raw.start : start,
+      start,
       paths,
       more: Boolean(raw.more),
       unread: Boolean(raw.unread),

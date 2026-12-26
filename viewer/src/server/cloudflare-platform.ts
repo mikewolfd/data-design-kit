@@ -201,21 +201,30 @@ function validateRegistrationConfig(
     }
     searchCollection = reg.searchCollection;
   }
-  if (reg.rowSearchUrl !== undefined && !isRowSearchUrl(String(reg.rowSearchUrl))) {
+  if (
+    reg.rowSearchUrl !== undefined &&
+    (typeof reg.rowSearchUrl !== 'string' || !isRowSearchUrl(reg.rowSearchUrl))
+  ) {
     throw new EdgeViewerError(
       'invalid_config',
       `Catalog registration '${id}' needs an https rowSearchUrl with a path.`,
       500,
     );
   }
-  if (reg.exactKeyUrl !== undefined && !isRowSearchUrl(String(reg.exactKeyUrl))) {
+  if (
+    reg.exactKeyUrl !== undefined &&
+    (typeof reg.exactKeyUrl !== 'string' || !isRowSearchUrl(reg.exactKeyUrl))
+  ) {
     throw new EdgeViewerError(
       'invalid_config',
       `Catalog registration '${id}' needs an https exactKeyUrl with a path.`,
       500,
     );
   }
-  if (reg.graphIndexUrl !== undefined && !isRowSearchUrl(String(reg.graphIndexUrl))) {
+  if (
+    reg.graphIndexUrl !== undefined &&
+    (typeof reg.graphIndexUrl !== 'string' || !isRowSearchUrl(reg.graphIndexUrl))
+  ) {
     throw new EdgeViewerError(
       'invalid_config',
       `Catalog registration '${id}' needs an https graphIndexUrl with a path.`,
@@ -225,7 +234,7 @@ function validateRegistrationConfig(
   if (reg.browserGraph !== undefined && !isBrowserGraphOffer(reg.browserGraph)) {
     throw new EdgeViewerError(
       'invalid_config',
-      `Catalog registration '${id}' browserGraph must use an https url, format, maxBytes, and sha256.`,
+      `Catalog registration '${id}' browserGraph must use an https url, format, maxBytes, and optional sha256.`,
       500,
     );
   }

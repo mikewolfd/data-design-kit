@@ -156,21 +156,84 @@ function feed(raw: unknown): Feed | undefined {
   return tables.length ? { ...own, tables } : undefined;
 }
 
+const dnsLabelRe = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const ipv4Re = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const publicTldRe = /^[a-z]{2,63}$/i;
+const pathSegmentRe = /^[\w.~-]+$/;
+const numericHostRe = /^(?:\d+|0x[0-9a-f]+)$/i;
+
+function hasSafePathSegments(pathname: string, allowEmpty: boolean): boolean {
+  if (allowEmpty && (pathname === '' || pathname === '/')) return true;
+  if (!pathname.startsWith('/')) return false;
+  const trimmed = allowEmpty ? pathname.replace(/\/$/, '') : pathname;
+  const parts = trimmed.slice(1).split('/');
+  if (!parts.length) return allowEmpty;
+  return parts.every(
+    (part) => part !== '' && part !== '.' && part !== '..' && pathSegmentRe.test(part),
+  );
+}
+
+function isSafePublicHostname(hostname: string): boolean {
+  if (!hostname || hostname.length > 253) return false;
+  const lower = hostname.toLowerCase();
+  if (
+    lower === 'localhost' ||
+    lower.endsWith('.localhost') ||
+    lower.startsWith('[') ||
+    ipv4Re.test(lower) ||
+    numericHostRe.test(lower)
+  )
+    return false;
+  const labels = lower.split('.');
+  if (labels.length < 2) return false;
+  return (
+    labels.every((label) => dnsLabelRe.test(label)) && publicTldRe.test(labels[labels.length - 1]!)
+  );
+}
+
+function parseValidatedWorkerUrl(
+  rawUrl: string,
+  options: { allowLocalHttp: boolean; allowEmptyPath: boolean },
+): boolean {
+  if (typeof rawUrl !== 'string' || !rawUrl || /\s/.test(rawUrl)) return false;
+  const match = /^(https?):\/\/([^/?#@]+)(\/[^?#]*)?$/.exec(rawUrl);
+  if (!match) return false;
+  const scheme = match[1]!;
+  const hostPort = match[2]!;
+  const rawPath = match[3] ?? '';
+  if (!hasSafePathSegments(rawPath, options.allowEmptyPath)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+  if (parsed.port) {
+    const portNum = Number(parsed.port);
+    if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return false;
+  }
+  const colonIdx = hostPort.lastIndexOf(':');
+  const rawHost = colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort;
+  if (colonIdx >= 0 && !/^\d{1,5}$/.test(hostPort.slice(colonIdx + 1))) return false;
+  if (scheme === 'https') {
+    return isSafePublicHostname(rawHost);
+  }
+  if (!options.allowLocalHttp) return false;
+  return (rawHost === 'localhost' || rawHost === '127.0.0.1') && parsed.port !== '';
+}
+
 /** An address that may answer row searches, exact-key lookups, or graph queries. Plain `http` only on localhost. */
 export const isRowSearchUrl = (url: string): boolean =>
-  /^(https:\/\/[a-z0-9.-]+(:\d{1,5})?|http:\/\/(localhost|127\.0\.0\.1):\d{1,5})(\/[\w.~-]+)+$/.test(
-    url,
-  );
+  parseValidatedWorkerUrl(url, { allowLocalHttp: true, allowEmptyPath: false });
 
 /** Base origin (or origin + path prefix) for a search/graph Worker before appending `/{catalog}`. */
 export const isRowSearchBaseUrl = (url: string): boolean =>
-  /^(https:\/\/[a-z0-9.-]+(:\d{1,5})?|http:\/\/(localhost|127\.0\.0\.1):\d{1,5})(\/[\w.~-]+)*\/?$/.test(
-    url,
-  );
+  parseValidatedWorkerUrl(url, { allowLocalHttp: true, allowEmptyPath: true });
 
 /** Strictly HTTPS asset URL with no credentials, query string, or fragment (for downloadable browser graphs). */
 export const isHttpsAssetUrl = (url: string): boolean =>
-  /^https:\/\/[a-z0-9.-]+(:\d{1,5})?(\/[\w.~-]+)+$/.test(url);
+  parseValidatedWorkerUrl(url, { allowLocalHttp: false, allowEmptyPath: false });
 
 function suggestFilters(raw: unknown): Record<string, string[]> | undefined {
   if (!isObject(raw) || Array.isArray(raw)) return undefined;
@@ -218,16 +281,22 @@ function rowSearchTable(raw: unknown): RowSearchTableOffer | undefined {
 function rowSearch(raw: unknown): RowSearchOffer | undefined {
   const own = texts(raw, 'catalog', 'url');
   if (!own || !isObject(raw) || !isRowSearchUrl(own.url)) return undefined;
-  const schemaVersion = text(raw.schemaVersion) ? raw.schemaVersion : undefined;
-  const capabilities =
-    raw.capabilities === undefined ? undefined : stringList(raw.capabilities, 32);
-  const tables = Array.isArray(raw.tables)
-    ? listOf(raw.tables, rowSearchTable, maxTableEntries)
-    : [];
+  if (raw.schemaVersion !== undefined && !text(raw.schemaVersion)) return undefined;
+  let capabilities: string[] | undefined;
+  if (raw.capabilities !== undefined) {
+    capabilities = stringList(raw.capabilities, 32);
+    if (!capabilities || !capabilities.length) return undefined;
+  }
+  let tables: RowSearchTableOffer[] = [];
+  if (raw.tables !== undefined) {
+    if (!Array.isArray(raw.tables) || raw.tables.length > maxTableEntries) return undefined;
+    tables = listOf(raw.tables, rowSearchTable, maxTableEntries);
+    if (tables.length !== raw.tables.length) return undefined;
+  }
   return {
     ...own,
-    ...(schemaVersion ? { schemaVersion } : {}),
-    ...(capabilities && capabilities.length ? { capabilities } : {}),
+    ...(raw.schemaVersion !== undefined ? { schemaVersion: raw.schemaVersion as string } : {}),
+    ...(capabilities ? { capabilities } : {}),
     ...(tables.length ? { tables } : {}),
   };
 }
@@ -253,35 +322,53 @@ function exactKeyLookupIndex(raw: unknown): ExactKeyLookupIndexOffer | undefined
 function exactKeyTable(raw: unknown): ExactKeyTableOffer | undefined {
   const own = texts(raw, 'dataset');
   if (!own || !isObject(raw) || !Array.isArray(raw.lookupIndexes)) return undefined;
+  if (raw.lookupIndexes.length > 32) return undefined;
   const lookupIndexes = listOf(raw.lookupIndexes, exactKeyLookupIndex, 32);
   if (!lookupIndexes.length || lookupIndexes.length !== raw.lookupIndexes.length) return undefined;
   const payloadFields = raw.payloadFields === undefined ? undefined : stringList(raw.payloadFields);
   if (raw.payloadFields !== undefined && !payloadFields) return undefined;
-  const hashShardCount =
-    typeof raw.hashShardCount === 'number' &&
-    Number.isSafeInteger(raw.hashShardCount) &&
-    raw.hashShardCount > 0
-      ? raw.hashShardCount
-      : undefined;
+  if (raw.datasetId !== undefined && !text(raw.datasetId)) return undefined;
+  if (raw.versionId !== undefined && !text(raw.versionId)) return undefined;
+  if (raw.shardHashAlgorithm !== undefined && !text(raw.shardHashAlgorithm)) return undefined;
+  if (raw.statusField !== undefined && !text(raw.statusField)) return undefined;
+  if (raw.successorField !== undefined && !text(raw.successorField)) return undefined;
+  if (
+    raw.hashShardCount !== undefined &&
+    !(
+      typeof raw.hashShardCount === 'number' &&
+      Number.isSafeInteger(raw.hashShardCount) &&
+      raw.hashShardCount > 0
+    )
+  )
+    return undefined;
   return {
     dataset: own.dataset,
-    ...(text(raw.datasetId) ? { datasetId: raw.datasetId } : {}),
-    ...(text(raw.versionId) ? { versionId: raw.versionId } : {}),
-    ...(hashShardCount !== undefined ? { hashShardCount } : {}),
-    ...(text(raw.shardHashAlgorithm) ? { shardHashAlgorithm: raw.shardHashAlgorithm } : {}),
+    ...(raw.datasetId !== undefined ? { datasetId: raw.datasetId as string } : {}),
+    ...(raw.versionId !== undefined ? { versionId: raw.versionId as string } : {}),
+    ...(raw.hashShardCount !== undefined ? { hashShardCount: raw.hashShardCount as number } : {}),
+    ...(raw.shardHashAlgorithm !== undefined
+      ? { shardHashAlgorithm: raw.shardHashAlgorithm as string }
+      : {}),
     lookupIndexes,
-    ...(text(raw.statusField) ? { statusField: raw.statusField } : {}),
-    ...(text(raw.successorField) ? { successorField: raw.successorField } : {}),
+    ...(raw.statusField !== undefined ? { statusField: raw.statusField as string } : {}),
+    ...(raw.successorField !== undefined ? { successorField: raw.successorField as string } : {}),
     ...(payloadFields ? { payloadFields } : {}),
   };
 }
 
 function exactKeyIndex(raw: unknown): ExactKeyIndexOffer | undefined {
   const own = texts(raw, 'catalog', 'url');
-  if (!own || !isObject(raw) || !isRowSearchUrl(own.url) || !Array.isArray(raw.tables))
+  if (
+    !own ||
+    !isObject(raw) ||
+    !isRowSearchUrl(own.url) ||
+    !Array.isArray(raw.tables) ||
+    raw.tables.length === 0 ||
+    raw.tables.length > maxTableEntries
+  )
     return undefined;
   const tables = listOf(raw.tables, exactKeyTable, maxTableEntries);
-  return tables.length ? { ...own, tables } : undefined;
+  return tables.length === raw.tables.length ? { ...own, tables } : undefined;
 }
 
 function whenClause(raw: unknown): RelationshipWhenClause | undefined {
@@ -321,14 +408,17 @@ function graphNodeTable(raw: unknown): GraphNodeTableOffer | undefined {
     return undefined;
   const key = stringList(raw.key, 16);
   if (!key) return undefined;
-  if (raw.external && !text(raw.catalog)) return undefined;
+  if (raw.datasetId !== undefined && !text(raw.datasetId)) return undefined;
+  if (raw.versionId !== undefined && !text(raw.versionId)) return undefined;
+  if (raw.catalog !== undefined && !text(raw.catalog)) return undefined;
+  if (raw.external && raw.catalog === undefined) return undefined;
   return {
     nodeIndex: raw.nodeIndex,
     external: raw.external,
     dataset: own.dataset,
-    ...(text(raw.datasetId) ? { datasetId: raw.datasetId } : {}),
-    ...(text(raw.versionId) ? { versionId: raw.versionId } : {}),
-    ...(text(raw.catalog) ? { catalog: raw.catalog } : {}),
+    ...(raw.datasetId !== undefined ? { datasetId: raw.datasetId as string } : {}),
+    ...(raw.versionId !== undefined ? { versionId: raw.versionId as string } : {}),
+    ...(raw.catalog !== undefined ? { catalog: raw.catalog as string } : {}),
     key,
   };
 }
@@ -397,15 +487,15 @@ function graphIndex(raw: unknown): GraphIndexOffer | undefined {
 }
 
 export function isBrowserGraphOffer(raw: unknown): raw is BrowserGraphOffer {
-  const own = texts(raw, 'catalog', 'url', 'format', 'sha256');
+  const own = texts(raw, 'catalog', 'url', 'format');
   return Boolean(
     own &&
     isObject(raw) &&
     isHttpsAssetUrl(own.url) &&
-    sha256HexRe.test(own.sha256) &&
     typeof raw.maxBytes === 'number' &&
     Number.isSafeInteger(raw.maxBytes) &&
-    raw.maxBytes > 0,
+    raw.maxBytes > 0 &&
+    (raw.sha256 === undefined || (typeof raw.sha256 === 'string' && sha256HexRe.test(raw.sha256))),
   );
 }
 
@@ -416,7 +506,7 @@ function browserGraph(raw: unknown): BrowserGraphOffer | undefined {
     url: raw.url,
     format: raw.format,
     maxBytes: raw.maxBytes,
-    sha256: raw.sha256,
+    ...(raw.sha256 !== undefined ? { sha256: raw.sha256 } : {}),
   };
 }
 

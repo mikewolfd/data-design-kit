@@ -23,18 +23,23 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (!catalogId || !dataset) {
       fail('invalid_search_request', 'Resolve request requires catalogId and dataset.', 400);
     }
-    const indexName =
-      typeof payload.indexName === 'string' && payload.indexName.trim()
-        ? payload.indexName.trim()
-        : undefined;
+    if (
+      payload.indexName !== undefined &&
+      (typeof payload.indexName !== 'string' || !payload.indexName.trim())
+    ) {
+      fail('invalid_search_request', 'indexName must be a non-empty string.', 400);
+    }
+    const indexName = typeof payload.indexName === 'string' ? payload.indexName.trim() : undefined;
     const fields =
-      Array.isArray(payload.fields) && payload.fields.every((item) => typeof item === 'string')
+      Array.isArray(payload.fields) &&
+      payload.fields.length > 0 &&
+      payload.fields.every((item) => typeof item === 'string' && item.trim().length > 0)
         ? payload.fields
         : undefined;
     if (payload.fields !== undefined && !fields) {
-      fail('invalid_search_request', 'fields must be an array of strings.', 400);
+      fail('invalid_search_request', 'fields must be a non-empty array of non-empty strings.', 400);
     }
-    if (!indexName && (!fields || fields.length === 0)) {
+    if (!indexName && !fields) {
       fail('invalid_search_request', 'Resolve request requires indexName or fields.', 400);
     }
     const key = payload.key;
