@@ -99,7 +99,7 @@ The check fetches only the key and condition columns, by HTTP range, so a link c
 - Where any catalog pins a footer digest or an ETag for a file, the check compares it. A file of 64 KiB or less is read in full and still compared with its SHA-256.
 - For other files this is **not a digest check**. Different bytes of the same size at the same URL would go unnoticed. `checks.json` says so, and lists the pins compared for each file under `checked`.
 
-Before fetching a column, the check reads its size from the file's footer. It stops above 1 GiB of compressed key columns or 8,192 planned requests in total. A partition column that exists only in the path costs no column bytes. [Indexed reads](#declare-a-join-once) are separate: they still read and hash whole files.
+Before fetching a column, the check reads its size from the file's footer. It stops above 1 GiB of compressed key columns or 16,384 planned requests in total. A partition column that exists only in the path costs no column bytes. [Indexed reads](#declare-a-join-once) are separate: they still read and hash whole files.
 
 Register a new publisher by stable ID, title and `current` URL. A viewer that reads this list (`DDK_FEDERATION_URL`) shows the publisher with the next published selection, under the title given here, without a deployment. Titles and `current` addresses are therefore reviewed here. To add row search, register the same ID in the viewer's settings. Declare any additional HTTPS Parquet origins in `parquetOrigins` and list publishers that must advertise discovery in `requiredDiscovery`. Review a new relationship once. Routine member updates need no new viewer build or repinning of other publishers.
 
