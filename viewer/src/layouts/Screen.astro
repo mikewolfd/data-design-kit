@@ -20,7 +20,7 @@ import { configuredViewerTheme } from '../server/theme';
 interface Props { title: string; says: string; /** What this page tells an AI assistant. Without it, the button is about the whole site. */ prompt?: Prompt; /** The one catalog this page is about, by its id. */ catalog?: string; here?: 'find' | 'connections' | 'start'; /** Search engines should skip pages that only report trouble. */ hidden?: boolean }
 const { title, says, here, hidden } = Astro.props;
 const theme = await configuredViewerTheme(Astro.locals);
-const prompt = Astro.props.prompt ?? sitePrompt(Astro.url.origin, theme.brand.name, await shelvesOf(Astro.locals), Astro.props.catalog);
+const { catalogs, ...prompt } = Astro.props.prompt ?? sitePrompt(Astro.url.origin, theme.brand.name, await shelvesOf(Astro.locals), Astro.props.catalog);
 const palette = paletteOf(theme);
 const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â€¦` : says;
 ---
@@ -30,6 +30,9 @@ const short = says.length > 200 ? `${says.slice(0, says.lastIndexOf(' ', 200))}â
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{tabTitle(title, theme.brand.name)}</title>
+    {/* An assistant that opens the page finds the catalog's own JSON here. Some, such as Claude's web fetch, show it only meta tags, and one of each name, so every address is in one tag. */}
+    {catalogs.length > 0 && <meta name="catalog-json" content={catalogs.join(' ')} />}
+    {catalogs.map((href) => <link rel="alternate" type="application/json" title="Catalog as JSON" href={href} />)}
     <meta name="application-name" content={theme.brand.name} />
     <meta name="description" content={short} />
     {hidden && <meta name="robots" content="noindex" />}
