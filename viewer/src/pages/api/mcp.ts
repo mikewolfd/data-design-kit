@@ -22,6 +22,7 @@ import { madeBy } from '../../../style-guide/src/data/made';
 import { stateValue } from '../../../style-guide/src/data/places';
 import { snapshotWhenFree } from '../../server/screens';
 import { lookouts, lookoutSql } from '../../lib/screens/subjects';
+import { lastNameIn } from '../../lib/screens/person';
 import { partly, search, triedAlone, type Match } from '../../../style-guide/src/data/search';
 import { stateColumnsOf } from '../../lib/screens/compact';
 import { markWords, rowPages } from '../../lib/screens/assistant';
@@ -388,7 +389,9 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
         ].filter(({ entry }) => !seen.has(entry.id) && seen.add(entry.id));
   /* What no table is about can still be the subject of a bill, a rule or a report. */
   const missing =
-    single.length > 0 ? words.filter((word) => !matchedWords.includes(word)).join(' ') : query;
+    single.length > 0 && !lastNameIn(query)
+      ? words.filter((word) => !matchedWords.includes(word)).join(' ')
+      : query;
   const lookIn = (
     missing ? lookouts(missing, entries, deps.store.picks?.()?.subjects ?? []) : []
   ).map((item) => ({
@@ -412,6 +415,7 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
       ...(passing ? { notAboutIt: why ?? 'The words are only met in passing' } : {}),
     };
   });
+  const onlyPassing = found.length > 0 && found.every(({ passing }) => passing);
   return {
     query,
     found: found.length,
@@ -420,17 +424,17 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
     ...(notSearched.length > 0 ? { notSearched } : {}),
     ...(lookIn.length > 0 ? { lookIn } : {}),
     note: [
-      matchedWords.length > 0
+      matchedWords.length > 0 && !onlyPassing
         ? `No table is about all of these words, so these are about ${matchedWords.join(' or ')}. Look for the rest in their rows.`
         : '',
-      found.length > 0 && found.every(({ passing }) => passing)
+      onlyPassing
         ? 'No table is about this. These only mention it, so check that they fit, and say so if they don’t.'
         : '',
       found.length > 0
         ? 'Closest first. Tables on one subject can differ in what they cover, so compare oneRow and limitations before you choose. Then call catalog_browse with the catalogId and dataset.'
         : 'No table is about this.',
       lookIn.length > 0
-        ? 'The tables in lookIn take in every subject. Run their sql with catalog_query, naming only the columns you need, to find titles with these words.'
+        ? 'The tables in lookIn take in every subject or, for a person, hold one person in each row. Run their sql with catalog_query, naming only the columns you need, to find these words.'
         : '',
       found.length === 0
         ? 'Try a broader word for the subject. A name can still be in the rows of a table: use catalog_search, if it is listed. If nothing turns up, say that this site doesn’t have it.'
@@ -1345,6 +1349,26 @@ function withoutScopes<T extends object>(found: T): T {
   return { ...found, ...(request ? { request: asked } : {}), ...(engine ? { engine: by } : {}) };
 }
 
+/** Reads fewer rows when those asked for are too large to send, and says so, so that long texts still get an answer. */
+async function readWhatFits(deps: McpDeps, request: Parameters<McpDeps['access']['read']>[0]) {
+  try {
+    return await deps.access.read(request);
+  } catch (error) {
+    const sizes =
+      isHttpErrorLike(error) && error.code === 'result_budget' && error.data?.columnBytes;
+    const asked = Number(request.limit ?? 0);
+    if (!sizes || request.cursor || !(asked > 1)) throw error;
+    const oneRow = Object.values(sizes as Record<string, number>).reduce((sum, n) => sum + n, 0);
+    /* Rows differ in length, so half the room is left for ones longer than usual. */
+    const limit = Math.min(asked - 1, Math.max(1, Math.floor(LIMITS.resultBytes / 2 / oneRow)));
+    const read = await deps.access.read({ ...request, limit });
+    return {
+      ...read,
+      fewerRows: `The ${asked} rows asked for are too large to send, so these are the first ${limit}. To go on, send nextCursor with limit ${limit}, or ask for fewer columns.`,
+    };
+  }
+}
+
 /** Past this, an answer crowds out the rest of a chat. */
 const mostInAnswer = 60_000;
 
@@ -1708,7 +1732,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
       } else if (toolName === 'catalog_read') {
         const readReq = await resolveReadArguments(args, deps);
-        const read = await deps.access.read(readReq);
+        const read = await readWhatFits(deps, readReq);
         const { snapshot } = origin ? await resolveCatalogSnapshot(deps, readReq.catalogId) : {};
         toolOutput = withRowPages(read, snapshot, readReq, args, origin);
       } else if (toolName === 'catalog_query') {

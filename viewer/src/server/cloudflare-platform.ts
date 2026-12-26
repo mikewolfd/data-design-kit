@@ -6,6 +6,7 @@ import {
   type FederationOntologyLoader,
   type Selection,
 } from './selected-federation';
+import type { ExtendedReadRequest } from './access';
 import { prepareRowAction, readRowAction } from './row-action-read';
 import { RowActionOutcome } from '../domain/row-actions';
 import { catalogRouteMetadata } from './catalog-routes';
@@ -22,7 +23,7 @@ import {
 } from '../domain/search-source';
 import { isBrowserGraphOffer, isRowSearchUrl, type Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
-import { isObject, parseMetadata } from '../domain/exact';
+import { exactObjectField, isObject, parseMetadata } from '../domain/exact';
 import type {
   BrowserGraphOffer,
   Catalog,
@@ -59,6 +60,7 @@ import {
   pageLimit,
   parsePointLookupInput,
   fittingRows,
+  isHttpErrorLike,
   fittingSorted,
   resultBudget,
   rowsBudget,
@@ -80,6 +82,23 @@ const EDGE_RETAINED_BYTES = 16 * 1024 * 1024;
 function edgeReadDeadlineMs(): number {
   const raw = Number((globalThis as any).process?.env?.DDK_EDGE_READ_DEADLINE_MS);
   return Number.isFinite(raw) && raw >= 1000 ? Math.min(raw, 30_000) : 15_000;
+}
+
+/** How long a linked table is read here before the query server is asked. */
+const LINK_READ_MS = 5_000;
+
+/** The rows of a linked table as SQL, when every key is text. Other kinds of value keep to the exact reader. */
+function linkedSql({ filters }: ExtendedReadRequest): string | undefined {
+  if (
+    !filters?.length ||
+    !filters.every(({ op, value }) => op === 'eq' && typeof value === 'string')
+  )
+    return undefined;
+  const conditions = filters.map(
+    ({ column, value }) =>
+      `"${column.replaceAll('"', '""')}" = '${String(value).replaceAll("'", "''")}'`,
+  );
+  return `SELECT * FROM linked WHERE ${conditions.join(' AND ')}`;
 }
 
 export { sha256HexWeb };
@@ -1492,7 +1511,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       snapshot,
       prepared,
       row,
-      (input, options) => this.read(input, options),
+      (input, options) => this.readLinked(input, options),
       this,
       request,
       { store: this.store, fetchHead: this.fetchImpl },
@@ -1505,6 +1524,58 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         refusalReason: `Edge does not support ${prepared.action.kind}.`,
       })
     );
+  }
+
+  /**
+   * Reads the rows at the other end of a link. A table in hundreds of files can't be read to its end in one request
+   * here, so the query server, which reads many files at once, is asked when that happens.
+   */
+  private async readLinked(
+    input: ExtendedReadRequest,
+    options?: Pick<CatalogReadOptions, 'link'>,
+  ): Promise<ReadResult & { outcome?: string }> {
+    const sql = this.queryServer && options?.link && !input.cursor ? linkedSql(input) : undefined;
+    if (!sql) return this.read(input, options);
+    const read: ReadResult & { outcome?: string } = await this.read(input, {
+      ...options,
+      withinMs: LINK_READ_MS,
+    });
+    if (read.outcome !== 'incomplete' && read.outcome !== 'interrupted') return read;
+    const { catalogId, catalogSha256, datasetId, versionId, representationId, releaseId } = input;
+    const bindings = {
+      linked: { datasetId, versionId, representationId, ...(releaseId ? { releaseId } : {}) },
+    };
+    /* Rows with long texts may be too large together, so a few are asked for next. */
+    for (const limit of [input.limit ?? 25, 5]) {
+      try {
+        const answer = await askSql(this, this.queryServer!, {
+          catalogId,
+          catalogSha256,
+          bindings,
+          sql,
+          limit,
+        });
+        if (answer.status !== 'ok') return read;
+        /* DuckDB takes text for a number when they look alike. A link never does. */
+        const exact = answer.rows.every((row) =>
+          input.filters!.every(({ column, value }) => exactObjectField(row, column) === value),
+        );
+        if (!exact) return read;
+        return {
+          ...answer,
+          binding: read.binding,
+          ...(answer.hasMore
+            ? {
+                reason: `These are ${answer.rows.length} of the matching rows. For the rest, or to count them, use catalog_query with the same key in WHERE.`,
+              }
+            : {}),
+        } as ReadResult;
+      } catch (error) {
+        if (!isHttpErrorLike(error)) throw error;
+        if (error.code !== 'result_budget') return read;
+      }
+    }
+    return read;
   }
 
   async query(body: unknown): Promise<unknown> {

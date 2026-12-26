@@ -1,3 +1,4 @@
+import { ViewerError } from '../../src/server/shared';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
@@ -1238,6 +1239,8 @@ test('MCP catalog_browse offers the tables of every subject, and names what only
 
   const passing = await browse('water');
   assert.match(passing.note, /No table is about this\. These only mention it/);
+  const both = await browse('zzzz water');
+  assert.match(both.note, /^No table is about this\./, 'no word is claimed as a subject');
   assert.match(passing.datasets[0].notAboutIt, /description/);
 
   const plain = await browse('jobs at the EPA');
@@ -1260,4 +1263,21 @@ test('MCP answers cut long texts only when the whole is too long for a chat', ()
 test('MCP answers of many short values are left whole', () => {
   const wide = { rows: Array.from({ length: 5_000 }, (_, n) => ({ n, text: 'short' })) };
   assert.equal(withShortValues(wide), wide);
+});
+
+test('MCP catalog_read sends the rows that fit when those asked for are too large', async () => {
+  const snap = await baseSnapshot();
+  const asked: number[] = [];
+  const read = async ({ limit }: { limit: number }) => {
+    asked.push(limit);
+    if (limit > 2) throw new ViewerError('result_budget', 'Too large.', 413, { columnBytes: { text: 120_000 } });
+    return { status: 'ok', rows: Array.from({ length: limit }, (_, n) => ({ n })), columns: ['n'] };
+  };
+  const answer = (await handleMcpRequest(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_read', arguments: { catalogId: snap.id, dataset: snap.catalog.datasets[0]!.alias, limit: 5 } } },
+    { store: { list: async () => ({ catalogs: [], unavailable: [] }), snapshot: async () => snap }, access: { read } } as any,
+  )) as any;
+  assert.deepEqual(asked, [5, 2]);
+  assert.equal(answer.result.structuredContent.rows.length, 2);
+  assert.match(answer.result.structuredContent.fewerRows, /first 2/);
 });
