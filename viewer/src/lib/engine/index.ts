@@ -4,6 +4,7 @@ import type { ExactObject, ExactValue } from '../../domain/types';
 import engineUrl from 'virtual:duckdb-engine';
 import workerUrl from '@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url';
 import { csvLine, sheetMark } from '../screens/rows';
+import { mustSendParts, watchReads } from './reads';
 import {
   answerSql,
   fileList,
@@ -51,29 +52,19 @@ let opened: Promise<string> | undefined;
 type Engine = { db: AsyncDuckDB; reads: BroadcastChannel; end: () => void };
 let engine: Promise<Engine> | undefined;
 
-/** The engine reads files inside its worker, where this page can't see how much, so the worker says so. */
-const tallied = (channel: string, worker: string) => `
-const tell = new BroadcastChannel(${JSON.stringify(channel)});
-const send = XMLHttpRequest.prototype.send;
-XMLHttpRequest.prototype.send = function (...sent) {
-  this.addEventListener('loadend', () => {
-    let size = 0;
-    try { size = this.response?.byteLength ?? this.response?.length ?? 0; } catch {}
-    tell.postMessage(size);
-  });
-  return send.apply(this, sent);
-};
-importScripts(${JSON.stringify(worker)});`;
-
 async function startEngine(): Promise<Engine> {
   opened ??= openEngine();
   opened.catch(() => (opened = undefined));
   const [duckdb, wasm] = await Promise.all([import('@duckdb/duckdb-wasm'), opened]);
   const channel = `ddk-reads-${crypto.randomUUID()}`;
   const script = URL.createObjectURL(
-    new Blob([tallied(channel, new URL(workerUrl, location.href).href)], {
-      type: 'text/javascript',
-    }),
+    new Blob(
+      [
+        watchReads(channel),
+        `importScripts(${JSON.stringify(new URL(workerUrl, location.href).href)});`,
+      ],
+      { type: 'text/javascript' },
+    ),
   );
   const worker = new Worker(script);
   const reads = new BroadcastChannel(channel);
@@ -115,11 +106,16 @@ async function withTables<T>(
   use: (connection: AsyncDuckDBConnection, columns: Typed[]) => Promise<T>,
 ): Promise<T> {
   const asked = inner(work.sql);
-  /* A new database each time, so nothing one question set up is there for the next. Files are read in parts. */
+  await mustSendParts(work.tables.flatMap(({ urls }) => urls));
+  /*
+   * A new database each time, so nothing one question set up is there for the next. Files are read in parts. Firefox
+   * answers the first request, for a file's size, from its cache without the part that was asked for. Unless full reads
+   * are allowed, the engine then gives up instead of asking again. `watchReads` still refuses to read a large file whole.
+   */
   await db.open({
     filesystem: {
       reliableHeadRequests: true,
-      allowFullHTTPReads: false,
+      allowFullHTTPReads: true,
       forceFullHTTPReads: false,
     },
   });
