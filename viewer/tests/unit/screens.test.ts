@@ -656,8 +656,6 @@ test('the front page draws the links of the chosen table, or of the best connect
           ],
           tables: [],
           subjects: [],
-          things: [],
-          questions: [],
         },
       ),
     )?.id;

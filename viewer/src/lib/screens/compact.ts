@@ -78,8 +78,6 @@ export type CompactCatalog = {
   website?: Website;
   example: boolean;
   searchable: boolean;
-  /** This site, or the reader's own browser, can run SQL on it. */
-  sql?: boolean;
   entries: Entry[];
   joins: StatedJoin[];
   outside: OutsideJoin[];
@@ -148,7 +146,7 @@ export function stateColumnsOf(
   };
 }
 
-export const listKey = (id: string, columns: string[]) => `${id}|${columns.join()}`;
+const listKey = (id: string, columns: string[]) => `${id}|${columns.join()}`;
 
 type Federated = {
   id: string;
@@ -248,7 +246,6 @@ export function compactCatalog(
     ...(snapshot.website ? { website: snapshot.website } : {}),
     example: snapshot.mode === 'fixture' || Boolean(snapshot.exampleData),
     searchable: snapshot.capabilities.search === true,
-    sql: snapshot.capabilities.sql === true || snapshot.capabilities.inBrowser === true,
     entries: datasets.map((dataset) => {
       const intro = datasetIntroduction(snapshot, dataset);
       const row = firstSentence(intro.rowMeaning ?? '') || firstSentence(intro.purpose ?? '');
