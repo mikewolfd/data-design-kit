@@ -38,7 +38,8 @@ import { closeInMeaning } from '../../server/meaning';
 import { datasetPage } from '../../server/page';
 import type { CatalogServicePort } from '../../server/ports';
 import { inferSqlDatasetBindings } from '../../server/read-binding';
-import { compactById, loadAtlas } from '../../server/screens';
+import { tablesWithPerson } from '../../server/people';
+import { compactById, loadAtlas, snapshotWhenFree } from '../../server/screens';
 import { boundedText, fail, LIMITS } from '../../server/shared';
 import { configuredViewerTheme } from '../../server/theme';
 
@@ -289,7 +290,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     );
     const found = search(entries, query);
     const { meaning } = container;
-    const [rows, meant] = await Promise.all([
+    const [rows, meant, having] = await Promise.all([
       rowsMentioning(
         container.catalogService,
         container.searchEngine,
@@ -300,13 +301,17 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       meaning && !found.length && query.length <= LIMITS.meaningQuery
         ? closeInMeaning(meaning, entries, query).catch(() => [])
         : [],
+      tablesWithPerson(query, entries, {
+        snapshot: (id) => snapshotWhenFree(container.catalogService, id),
+        read: (wanted, options) => container.catalogService.read(wanted, options),
+      }),
     ]);
     return plain(
       searchText(url.origin, query, found, {
         looked: entries.length,
         silent: atlas.silent,
         rows,
-        elsewhere: lookouts(query, entries, atlas.picks.subjects),
+        elsewhere: lookouts(query, entries, atlas.picks.subjects, having),
         ...(found.length ? {} : { close: closest(entries, query, meant) }),
         titles: new Map([
           ...atlas.catalogs.map(({ id, title }) => [id, title] as const),

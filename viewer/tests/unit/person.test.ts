@@ -1,65 +1,160 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { textContains } from '../../src/domain/order';
-import { personIn } from '../../src/lib/screens/person';
+import type { ReadRequest } from '../../src/domain/types';
 import { lookoutHref, lookouts, lookoutSays, lookoutSql } from '../../src/lib/screens/subjects';
+import { tablesWithPerson } from '../../src/server/people';
 
-test('a search for a person gives their last name, and a subject gives none', () => {
-  for (const [query, last] of [
-    ['Nancy Pelosi', 'Pelosi'],
-    ['nancy pelosi', 'pelosi'],
-    ['Rep. Alexandria Ocasio-Cortez', 'Ocasio-Cortez'],
-    ['Rep. Jeffries', 'Jeffries'],
-    ['Senator Rand Paul', 'Paul'],
-    ['Robert F. Kennedy, Jr.', 'Kennedy'],
-    ['Robert O’Rourke', "O'Rourke"],
-    ['Charles J. "Chuck" Fleischmann', 'Fleischmann'],
-    ['Ben Ray Luján', 'Luján'],
-    ['mark warner', 'warner'],
-    ['Virginia Foxx', 'Foxx'],
-    ['Ed Case', 'Case'],
-    ['J. French Hill', 'Hill'],
-  ] as const)
-    assert.deepEqual(personIn(query), { last, unsure: false }, query);
-  for (const [query, last] of [
-    ['virginia foxx', 'foxx'],
-    ['Justice Sotomayor', 'Sotomayor'],
-    ['virginia schools', 'schools'],
-  ] as const)
-    assert.deepEqual(personIn(query), { last, unsure: true }, query);
+const table = (id: string, title: string, row: string, more: object = {}) => ({
+  id: `c/${id}`,
+  publisher: 'C',
+  title,
+  row,
+  columns: ['name_first', 'name_last'],
+  joins: 0,
+  rows: true,
+  ...more,
+});
+const entries = [
+  table('judges', 'Judges', 'One judge in one saved copy of the list.'),
+  table('members', 'Members of Congress', 'One member of Congress.', { joins: 9 }),
+  table('seats', 'Committee seats', 'One member’s seat on one committee.'),
+  table('closed', 'Old members', 'One member of Congress.', { rows: false }),
+  table('earlier', 'Earlier members', 'One member of Congress.', { kept: true }),
+  { ...table('bills', 'Bills', 'One bill.'), columns: ['title'] },
+] as never as Parameters<typeof lookouts>[1];
+const subjects = [{ id: 'c/bills', column: 'title', holds: 'Bills in Congress' }];
+
+/** First and last names in the shapes the public tables have. Many last names are everyday words. */
+const rows: Record<string, [string, string][]> = {
+  members:
+    `Nancy Pelosi|Hakeem Jeffries|Nanette Barragán|Ben Luján|Beto O’Rourke|Virginia Foxx|Ed Case|J._French Hill|Tom Cotton
+    Chris Van_Hollen|Debbie Wasserman_Schultz|Alexandria Ocasio-Cortez|Cindy Hyde-Smith|Ilhan Omar|Rand Paul|Maxine Waters
+    Bernard Sanders|John Power|Mary House|Jim Banks|Al Law|Ray York|Ted Rice|Sam Fish|Ann Parks|Kay Worth|Lou Gold|Joe Day
+    Bob Child|Ida Price|Lee River|Hal County|Eva Court|Guy Wells|Mel Wood|Tim Bridge|Val Land|Kim Beach|Abe Money`
+      .split(/[|\n]/)
+      .map(
+        (name) =>
+          name
+            .trim()
+            .split(' ')
+            .map((part) => part.replace('_', ' ')) as [string, string],
+      ),
+  judges: [
+    ['Clarence', 'Thomas'],
+    ['Raul', 'Barragan'],
+  ],
+};
+const reads: string[] = [];
+const reader = {
+  snapshot: async (id: string) =>
+    ({
+      id,
+      identity: { catalogSha256: 'x' },
+      catalog: {
+        releases: [],
+        selections: [],
+        datasets: Object.keys(rows).map((alias) => ({ id: alias, alias })),
+        versions: Object.keys(rows).map((alias) => ({ id: `${alias}-v`, dataset: alias })),
+        representations: Object.keys(rows).map((alias) => ({
+          id: `${alias}-r`,
+          dataset: alias,
+          version: `${alias}-v`,
+          kind: 'parquet',
+          location: `https://x.example/${alias}.parquet`,
+        })),
+      },
+    }) as never,
+  read: async ({ datasetId, filters }: ReadRequest) => {
+    reads.push(datasetId);
+    return {
+      status: 'ok',
+      rows: rows[datasetId]!.filter(([, last]) => textContains(last, filters![0]!.value)).map(
+        ([name_first, name_last]) => ({ name_first, name_last }),
+      ),
+    };
+  },
+};
+const having = (query: string) => tablesWithPerson(query, entries, reader);
+
+test('a search by name leads to the tables that have that person', async () => {
   for (const query of [
-    'climate change',
-    'Student Loans',
-    'traffic deaths',
+    'Nancy Pelosi',
+    'nancy pelosi',
     'pelosi',
-    'judge',
-    'secretary of state',
-    'George 2024',
+    'Rep. Alexandria Ocasio-Cortez',
+    'Cortez',
+    'Rep. Jeffries',
+    'Congressman Hakeem Jeffries',
+    'Lujan',
+    'Ben Ray Luján',
+    "O'Rourke",
+    'O’Rourke',
+    "beto o'rourke",
+    'Virginia Foxx',
+    'virginia foxx',
+    'Ed Case',
+    'ed case',
+    'Rep. Case',
+    'J. Hill',
+    'J. French Hill',
+    'Tom Cotton',
+    'Senator Cotton',
+    'Van Hollen',
+    'chris van hollen',
+    'debbie wasserman schultz',
+    'Hyde-Smith',
+    'ilhan omar',
+    'Senator Rand Paul',
+    'Maxine Waters',
+    'Bernie Sanders',
+    'Charles J. "Chuck" Pelosi, Jr.',
   ])
-    assert.equal(personIn(query), undefined, query);
+    assert.deepEqual(await having(query), ['c/members'], query);
+  for (const query of ['barragan', 'Rep. Barragán'])
+    assert.deepEqual(await having(query), ['c/judges', 'c/members'], query);
+  for (const query of ['Justice Thomas', 'judge clarence thomas'])
+    assert.deepEqual(await having(query), ['c/judges'], query);
 });
 
-test('a person is looked for by last name in tables of people that open', () => {
-  const table = (id: string, title: string, row: string, more: object = {}) => ({
-    id: `c/${id}`,
-    publisher: 'C',
-    title,
-    row,
-    columns: ['name_first', 'name_last'],
-    joins: 0,
-    rows: true,
-    ...more,
-  });
-  const entries = [
-    table('judges', 'Judges', 'One judge in one saved copy of the list.'),
-    table('members', 'Members of Congress', 'One member of Congress.', { joins: 9 }),
-    table('seats', 'Committee seats', 'One member’s seat on one committee.'),
-    table('closed', 'Old members', 'One member of Congress.', { rows: false }),
-    table('earlier', 'Earlier members', 'One member of Congress.', { kept: true }),
-    { ...table('bills', 'Bills', 'One bill.'), columns: ['title'] },
-  ] as never;
-  const subjects = [{ id: 'c/bills', column: 'title', holds: 'Bills in Congress' }];
-  const found = lookouts('Nancy Pelosi', entries, subjects);
+test('everyday searches never offer a person, whoever has one of the words as a name', async () => {
+  const phrases =
+    `grant applications|Grant Funding|rose growers|art museums|amber alerts|hope scholarships|will kits|Georgia Power
+    Virginia Tech|Student Loans|Climate Change|Clean Water Act|Social Security|Farm Bill|New York|Fort Worth|San Jose
+    Long Term Care|Gun Violence|Rice Farmers|Cotton Prices|Big Banks|White House|Supreme Court|Space Force|Oil Wells
+    National Parks|Gold Reserves|Price Gouging|Day Care|Child Care|Foster Care|Virginia schools|virginia beach
+    carolina rice|dakota land|montana fish|savannah river|lincoln memorial|jefferson county|jordan river|martin county
+    grant money|grant land|bill law|rob banks|dean list|faith groups|april inflation|summer jobs|gene therapy|gay rights
+    holly springs|chase bank|chip shortage|bud light|sandy hook|crystal lake|pearl harbor|rose garden|taylor swift
+    van sales|will power|young people|young voters|olive oil|hunter safety|grace period|judge salaries|judge shopping
+    justice department|president house|speaker vote|dr visits|tony awards|martin luther king day|henry ford hospital
+    george washington bridge|james river|elizabeth river|leon county|monica bay|ruth chris|mark up|robin hood
+    rice|cotton|fish|power|price|house|law|banks|parks|gold|water|child|wood|river|court|case|hill|york|paul revere
+    climate change|traffic deaths|judge|secretary of state|George 2024|gas prices by state|bills`
+      .split(/[|\n]/)
+      .map((phrase) => phrase.trim());
+  assert.ok(phrases.length > 100);
+  for (const phrase of phrases) assert.deepEqual(await having(phrase), [], phrase);
+});
+
+test('a search that can’t be a name has no rows looked in', async () => {
+  reads.length = 0;
+  for (const query of ['bills', 'cotton', 'secretary of state', 'tariffs in 2024', '3M'])
+    await having(query);
+  assert.deepEqual(reads, []);
+  const down = { ...reader, read: async () => Promise.reject(new Error('down')) };
+  const said = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual(await tablesWithPerson('Nancy Pelosi', entries, down), []);
+  } finally {
+    console.error = said;
+  }
+});
+
+test('the tables that have a person come before those of every subject', () => {
+  const both = ['c/judges', 'c/members'];
+  const found = lookouts('Nancy Pelosi', entries, subjects, both);
   assert.deepEqual(
     found.map(({ entry }) => entry.id),
     ['c/members', 'c/judges', 'c/bills'],
@@ -70,22 +165,22 @@ test('a person is looked for by last name in tables of people that open', () => 
     '/table?catalog=c&dataset=members&find=name_last&has=Pelosi',
   );
   assert.match(lookoutSql(found[0]!), /FROM "members" WHERE .*"name_last".*pelosi/i);
-  assert.deepEqual(
-    lookouts('virginia bills', entries, subjects),
-    [],
-    'a table is about the last word, so nobody is meant',
+  assert.equal(lookouts('Rep. Jeffries', entries, subjects, both)[0]!.text, 'Jeffries');
+  assert.match(
+    lookoutSql(lookouts('Ben Luján', entries, subjects, both)[0]!),
+    /strip_accents.*'lujan'/,
   );
-  assert.equal(lookouts('Rep. Jeffries', entries, subjects)[0]!.text, 'Jeffries');
-  assert.equal(lookouts('virginia foxx', entries, subjects)[0]!.text, 'foxx');
-  assert.match(lookoutSql(lookouts('Ben Luján', entries, subjects)[0]!), /strip_accents.*'lujan'/);
-  assert.deepEqual(
-    lookouts('solar storms', entries, subjects).map(({ entry }) => entry.id),
-    ['c/bills'],
-  );
+  for (const query of ['solar storms', 'Nancy Pelosi'])
+    assert.deepEqual(
+      lookouts(query, entries, subjects, []).map(({ entry }) => entry.id),
+      ['c/bills'],
+      'nobody was found, so nobody is offered',
+    );
 });
 
 test('part of a text is found with or without its accents', () => {
   assert.ok(textContains('Barragán', 'barragan'));
   assert.ok(textContains('Garcia', 'García'));
+  assert.ok(textContains('O’Rourke', "o'rourke"));
   assert.ok(!textContains('Garcia', 'Garza'));
 });

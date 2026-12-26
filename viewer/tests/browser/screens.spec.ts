@@ -2135,6 +2135,11 @@ test('search engines get a list of every page, and connections add up', async ({
   expect(map.headers()['content-type']).toContain('xml');
   const text = await map.text();
   expect(text).toContain('/dataset?catalog=watershed&amp;dataset=observations</loc>');
+  await page.goto('/find?q=water&utm_source=x');
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', /\/find\?q=water$/);
+  expect(await (await page.request.get('/api/people?q=Georgia+Power')).json()).toEqual({
+    tables: [],
+  });
   await page.goto('/connections');
   const said = (await page.locator('.lead').first().innerText()).match(/(\d+) of (\d+) datasets/)!;
   const rest = await page.getByText('have no listed links').innerText();

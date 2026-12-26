@@ -1,6 +1,6 @@
 /** What the engine in the reader's browser is told to run, and how its answer is read. No browser needed. */
 import { canonicalNumber, isExactNumber, nonFinite } from '../../domain/exact';
-import type { SortAs } from '../../domain/order';
+import { withoutAccentsSql, type SortAs } from '../../domain/order';
 import type { ExactObject, ExactValue } from '../../domain/types';
 
 /** One table a question reads, and the files its rows are in. */
@@ -182,7 +182,7 @@ export function rowsSql(
   };
   const where = filters.map(({ column, value, part }) =>
     part
-      ? `contains(strip_accents(lower(${named(column)})), strip_accents(lower(${said(value)})))`
+      ? `contains(${withoutAccentsSql(`lower(${named(column)})`)}, ${withoutAccentsSql(`lower(${said(value)})`)})`
       : `${named(column)} = ${said(value)}`,
   );
   return `SELECT * FROM ${named(table)}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${order ? ` ORDER BY ${orderSql(order)}` : ''}`;

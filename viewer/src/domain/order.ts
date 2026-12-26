@@ -32,7 +32,16 @@ export function textOrder(text: string, as: SortAs): string | number | bigint | 
 
 /** "Luján" as "Lujan". Plain letters are left as they are, because a whole column may be read. */
 export const withoutAccents = (text: string): string =>
-  /[^\0-\x7f]/.test(text) ? text.normalize('NFD').replace(/[\u0300-\u036f]/g, '') : text;
+  /[^\0-\x7f]/.test(text)
+    ? text
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[\u2018\u2019\u02bc]/g, "'")
+    : text;
+
+/** The same in SQL. `text` is a column or a value that is already written for SQL. */
+export const withoutAccentsSql = (text: string): string =>
+  `translate(strip_accents(${text}), '\u2018\u2019\u02bc', '''''''')`;
 
 /** Whether some text is anywhere in a value. Capital letters and accents don't count, and spaces inside the text do. */
 export const textContains = (value: string, wanted: unknown): boolean =>
