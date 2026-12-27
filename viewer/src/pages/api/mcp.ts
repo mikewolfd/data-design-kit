@@ -1058,7 +1058,11 @@ export const MCP_SEARCH_TOOLS = [
         sort: { type: 'string' },
         must: { type: 'array', items: { type: 'string' } },
         matching: { type: 'string', enum: ['all', 'any'] },
-        date_from: { type: ['string', 'null'] },
+        date_from: {
+          type: ['string', 'null'],
+          description:
+            'Not every catalog’s search can filter by date. One that can’t refuses: then use catalog_read or catalog_query with a filter on the table’s date column.',
+        },
         date_to: { type: ['string', 'null'] },
         date_field: { type: 'string' },
         filters: { type: 'object' },

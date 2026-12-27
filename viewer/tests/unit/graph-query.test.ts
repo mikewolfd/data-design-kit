@@ -1002,8 +1002,15 @@ test('P0-2/P1-2/P1-5 RowSearch rejects withheld filters/date_field, unsupported 
   // Missing capabilities refuse dates/hybrid/cursors.
   const hSparseOnly = createV2Harness({ capabilities: ['sparse'] });
   const sparseClient = new RowSearch(noFallbackSearch, undefined, hSparseOnly.fetcher);
+  // A date refusal has its own code: the ordinary search may be able to filter by date.
+  await assert.rejects(
+    sparseClient.search(
+      { query: 'icebreaker', date_from: '2020-01-01' },
+      { snapshot: harborSnapshot() },
+    ),
+    { code: 'search_not_supported', status: 501 },
+  );
   for (const extra of [
-    { date_from: '2020-01-01' },
     { hybrid: { model: '@example/embedder-mrl', exact: false } },
     { after: 'v2:abc' },
   ]) {
