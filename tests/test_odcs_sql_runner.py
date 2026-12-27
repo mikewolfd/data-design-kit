@@ -780,10 +780,6 @@ def test_a_rule_compares_what_it_says(tmp_path: Path, rows: pa.Array, logical: s
     # A rule can't take the place of the key by its name.
     (INTEGERS, {"primaryKey": True, "quality": [{"id": "n:unique", "metric": "nullValues", "mustBe": 1}]},
      {"n:unique": "passed", "primary_key:unique": "failed"}),
-    # NaN sorts above every number, and is not at least anything.
-    (NOT_A_NUMBER, {"logicalType": "number", "logicalTypeOptions": {"minimum": 0},
-                    "quality": [{"id": "n:more", "mustBeGreaterThan": 0}, {"id": "n:other", "mustNotBe": 7}]},
-     {"n:minimum": "failed", "n:more": "failed", "n:other": "passed"}),
     # DuckDB takes column names that differ only in case for one.
     (INTEGERS, {"quality": [{"id": "Rule", "metric": "nullValues"},
                             {"id": "rule", "metric": "invalidValues", "arguments": {"validValues": [1, 2, 50]}}]},
@@ -811,6 +807,19 @@ def test_nan_is_never_read_as_the_number_beside_it(tmp_path: Path):
     if "docspec" in _quality_engines():
         with pytest.raises(CodedError, match="NaN") as caught:
             _statuses(tmp_path, column, "docspec", rows)
+        assert caught.value.code == "QUALITY-FILES-INVALID"
+
+
+def test_nan_is_not_at_least_anything(tmp_path: Path):
+    """DuckDB sorts NaN above every number, so a lower limit has to refuse it by name. DocSpec refuses the file."""
+    column = {"name": "n", "logicalType": "number", "logicalTypeOptions": {"minimum": 0},
+              "quality": [{"id": "more", "mustBeGreaterThan": 0}, {"id": "other", "mustNotBe": 7}]}
+    for engine in _require_duckdb_engines():
+        assert _statuses(tmp_path, column, engine, NOT_A_NUMBER) == {
+            "n:minimum": "failed", "more": "failed", "other": "passed"}, engine
+    if "docspec" in _quality_engines():
+        with pytest.raises(CodedError, match="NaN") as caught:
+            _statuses(tmp_path, column, "docspec", NOT_A_NUMBER)
         assert caught.value.code == "QUALITY-FILES-INVALID"
 
 
