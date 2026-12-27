@@ -3,6 +3,17 @@
   "name": "ddk-row-search",
   "main": "worker.ts",
   "compatibility_date": "2026-03-01",
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  },
   // Anyone who reads the published list can ask this Worker, as other sites on the list do. To answer
   // only your own site, set both to false and give that site a ROW_SEARCH service binding.
   "workers_dev": true,

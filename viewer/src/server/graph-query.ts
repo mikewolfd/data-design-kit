@@ -81,6 +81,7 @@ async function postWorkerJson(
     if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
     return broken();
   }
+  if (response.status === 403) return fail(...workerErrorFromStatus(403));
   if (response.status === 409) return fail(...workerErrorFromStatus(409));
   if (isObject(said) && 'problem' in said) {
     const kind = said.problem as RowProblemKind;
@@ -631,8 +632,13 @@ export class GraphQueryClient implements GraphQueryPort {
       fail('search_not_supported', 'Graph index is not configured for this catalog.', 501);
     }
     const start = validateNodeRef(snapshot, request.start, 'start');
+    const target =
+      request.target !== undefined && request.target !== null
+        ? validateNodeRef(snapshot, request.target, 'target')
+        : undefined;
     const { direction, limit } = validateGraphOptions({ ...request, limit: request.limit ?? 10 });
-    const maxHops = request.maxHops ?? LIMITS.graphMaxHops;
+    const defaultMaxHops = target ? LIMITS.graphMaxHops : 2;
+    const maxHops = request.maxHops ?? defaultMaxHops;
     if (!Number.isInteger(maxHops) || maxHops < 1 || maxHops > LIMITS.graphMaxHops) {
       fail(
         'invalid_search_request',
@@ -651,12 +657,16 @@ export class GraphQueryClient implements GraphQueryPort {
       }
       targetDataset = localTarget ? localTarget.alias : trimmed;
     }
+    if (target && targetDataset && target.dataset !== targetDataset) {
+      fail('invalid_search_request', 'target.dataset does not match targetDataset.');
+    }
 
     const raw = await postWorkerJson(
       { service: this.service, fetchImpl: this.fetchImpl },
       `${targetBase}/graph/paths`,
       {
         start,
+        ...(target ? { target } : {}),
         ...(targetDataset ? { targetDataset } : {}),
         direction,
         ...(request.edgeIds ? { edgeIds: request.edgeIds } : {}),
@@ -708,9 +718,13 @@ export class GraphQueryClient implements GraphQueryPort {
         typeof raw.schema_version === 'string' ? raw.schema_version : 'ddk-search-graph-v2',
       catalog: snapshot.catalog.id,
       start,
+      ...(target ? { target } : {}),
       paths,
       more: Boolean(raw.more),
       unread: Boolean(raw.unread),
+      ...(typeof raw.truncationReason === 'string'
+        ? { truncationReason: raw.truncationReason }
+        : {}),
       ...(filteredCount > 0 ? { filteredWithheld: filteredCount } : {}),
       ...(isObject(raw.rangeGets) ? { rangeGets: raw.rangeGets } : {}),
     };

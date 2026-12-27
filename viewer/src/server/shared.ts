@@ -59,7 +59,7 @@ export const LIMITS = Object.freeze({
   /** Bounded timeout and traversal limits for exact-key lookups and graph queries. */
   exactResolveMs: 10_000,
   graphQueryMs: 15_000,
-  graphMaxHops: 2,
+  graphMaxHops: 6,
   graphMaxNeighbors: 100,
   exactResolveMaxMatches: 50,
   manifestRevalidationTtlMs: 30_000,

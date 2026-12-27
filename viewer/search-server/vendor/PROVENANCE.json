@@ -1,0 +1,24 @@
+{
+  "sourceRepo": "fast-silicon/packages/fast-search",
+  "sourceCommit": "142028069776dfb92287f71b7d07d31a0c3dbaf0",
+  "wasmProfile": "worker-full",
+  "wasmFeatures": "sharded,facet-summary,fshi,ux-query,exact-keys,roaring,range-csr",
+  "files": {
+    "cloudflare-worker/ddk_engine_adapter.mjs": "77f44c3a033e4028de769194d1838562659bcfc683c365511aaf5c7e4428dc23",
+    "cloudflare-worker/worker.mjs": "43c83193f90e814f903934fe19c8595484e785970a811faa90d161f86d23aadf",
+    "cloudflare-worker/graph_routes.mjs": "438247c96c7e26ec42585354aef8658d6fe5ad9210020f84ce1e6783001a0a18",
+    "cloudflare-worker/resolve_routes.mjs": "c65acf870b3b0e345b529b1a3329c14f013b243af2e37c135dcabc1a74128161",
+    "cloudflare-worker/macro_routes.mjs": "b718893c41a6051a24661455f3061c7cf16499e5487a73b11609888f2381f3e5",
+    "cloudflare-worker/r2_range_transport.mjs": "8b78dd5ea2c496b470c4b78798ce5e83cc0c7a543293df7853c69f7013bdba1d",
+    "cloudflare-worker/exact_fsek2_shards.mjs": "0cc6c9b4c9e67b853ba9d3208b2df247996cf7023c9c4d345dee31c1611efe8a",
+    "cloudflare-worker/strict_json.mjs": "6af00e679a954068f2e48034d9b011dc05d0759988c97d60a54df707d51e38ea",
+    "vpack-webgpu/container.js": "ee83e8a8d1c33f1b77b9452580fccbc079cb7305abf38916ea3251cca321c90b",
+    "vpack-webgpu/highlight.js": "06e8a57a25dce174df5c9ff22ffce8347308e033aeba990005be8c373ff870ce",
+    "vpack-webgpu/range_client.js": "04c6565699f45ce215b9194489b6a683f5313eaa5577415588495678b5a64ad4",
+    "vpack-webgpu/opfs_cache.js": "b9744c5e2424b5b53d0c48059cb4fa4ecfffe6917283271d913f195beaf16814",
+    "cloudflare-worker/vpack-wasm-pkg/vpack_wasm.js": "db28f0ed3290cc3c7c27266f09fc60f6081b0661b06b81d4304235b862a441fe",
+    "cloudflare-worker/vpack-wasm-pkg/vpack_wasm_bg.wasm": "dca1cf55aae0d5260d8c0645d9c028556536c62627cf1c52e2aaee420c6f231a",
+    "cloudflare-worker/vpack-wasm-pkg/vpack_wasm.d.ts": "4a69362bcdd68808b629e20b0521876ea9b4551eb934877b572f278c713ba378",
+    "cloudflare-worker/vpack-wasm-pkg/vpack_wasm_bg.wasm.d.ts": "a79f7b5e42018ce12bcf1d9b511ba35f02a57ff7f3a9dcf526d80dde96c06569"
+  }
+}

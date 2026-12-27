@@ -216,6 +216,7 @@ export interface GraphNeighborsRequestInput {
 export interface GraphPathsRequestInput {
   catalogId: string;
   start: GraphNodeRefInput;
+  target?: GraphNodeRefInput;
   targetDataset?: string;
   direction?: GraphDirection;
   edgeIds?: string[];

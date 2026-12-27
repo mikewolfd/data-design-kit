@@ -10,7 +10,24 @@ import {
   type SearchGraphManifestV2,
 } from './rows';
 
-export type Bucket = { get(key: string): Promise<{ json(): Promise<unknown> } | null> };
+export type Bucket = {
+  get(
+    key: string,
+    options?: {
+      range?: { offset: number; length: number };
+      onlyIf?: { etagMatches?: string };
+    },
+  ): Promise<{
+    json(): Promise<unknown>;
+    arrayBuffer?(): Promise<ArrayBuffer>;
+    size?: number;
+    etag?: string;
+    httpEtag?: string;
+    httpMetadata?: { contentEncoding?: string; contentType?: string };
+    checksums?: { sha256?: ArrayBuffer };
+    body?: ReadableStream<Uint8Array>;
+  } | null>;
+};
 export type Env = {
   ROW_SEARCH_BUCKET: Bucket;
   /** Optional manifest revalidation TTL in milliseconds, strictly capped at 30_000 ms. */
@@ -311,6 +328,13 @@ function isValidPathsRequest(value: unknown): value is Record<string, unknown> {
   if (
     value.targetDataset !== undefined &&
     (typeof value.targetDataset !== 'string' || !value.targetDataset)
+  )
+    return false;
+  if (value.target !== undefined && value.target !== null && !isNodeRef(value.target)) return false;
+  if (
+    isNodeRef(value.target) &&
+    typeof value.targetDataset === 'string' &&
+    value.target.dataset !== value.targetDataset
   )
     return false;
   if (
@@ -675,6 +699,14 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
 
         return problem('missing', 404);
       } catch (error) {
+        if (
+          error &&
+          typeof error === 'object' &&
+          (error as { status?: unknown }).status === 403 &&
+          (error as { code?: unknown }).code === 'disclosure_refused'
+        ) {
+          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        }
         const mapped = problemFromError(error);
         if (mapped) return problem(mapped);
         console.error('search graph worker failed', error instanceof Error ? error.message : error);

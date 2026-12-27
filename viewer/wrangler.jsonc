@@ -20,17 +20,19 @@
     //   wrangler secret put CF_ACCESS_CLIENT_ID
     //   wrangler secret put CF_ACCESS_CLIENT_SECRET
   },
-  // Lets AI assistants run SQL. ddk.spicygov.ai has it, and a deploy without it turns that off.
-  // On your own site, deploy query-server/ first or remove this line (docs/adapters.md says what it costs).
-  "services": [{ "binding": "QUERY_SERVER", "service": "ddk-query-server" }]
-  //
-  // Search inside rows, when search-server/ runs on this account (docs/adapters.md says what it costs):
-  // "services": [{ "binding": "ROW_SEARCH", "service": "ddk-row-search" }]
+  // Lets AI assistants run SQL (`QUERY_SERVER`) and search/resolve/traverse rows (`ROW_SEARCH`).
+  // ddk.spicygov.ai attaches both; on your own site, deploy query-server/ and search-server/ first
+  // or remove the unused binding (docs/adapters.md says what each costs).
+  "services": [
+    { "binding": "QUERY_SERVER", "service": "ddk-query-server" },
+    { "binding": "ROW_SEARCH", "service": "ddk-row-search" }
+  ]
   //
   // Find tables by meaning when no table has the words (docs/adapters.md says what it costs):
   // "ai": { "binding": "AI" }
   //
-  // Bind your Cloudflare R2 bucket for zero-egress edge catalog & Hyparquet range reads:
+  // Optional: bind an account-specific Cloudflare R2 bucket for zero-egress edge catalog &
+  // Hyparquet range reads (left commented so dry-run/template deploys don't assume a bucket name):
   // "r2_buckets": [
   //   {
   //     "binding": "DDK_R2_BUCKET",

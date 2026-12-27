@@ -137,9 +137,14 @@ export const POST: APIRoute = ({ request, locals }) =>
     ) {
       fail('invalid_search_request', 'targetDataset must be a non-empty string.', 400);
     }
+    const target =
+      payload.target !== undefined && payload.target !== null
+        ? parseNodeRef(payload.target, 'target')
+        : undefined;
     const req: GraphPathsRequestInput = {
       catalogId,
       start: parseNodeRef(payload.start, 'start'),
+      ...(target ? { target } : {}),
       ...(typeof payload.targetDataset === 'string'
         ? { targetDataset: payload.targetDataset.trim() }
         : {}),

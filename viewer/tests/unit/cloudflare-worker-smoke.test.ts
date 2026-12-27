@@ -41,8 +41,11 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
   const { services, ...config } = JSON.parse(readFileSync(configUrl, 'utf8'));
   assert.deepEqual(
     services,
-    [{ binding: 'QUERY_SERVER', service: 'ddk-query-server' }],
-    'A deploy without this turns off SQL for assistants',
+    [
+      { binding: 'QUERY_SERVER', service: 'ddk-query-server' },
+      { binding: 'ROW_SEARCH', service: 'ddk-row-search' },
+    ],
+    'A deploy without these turns off SQL or row/graph search for assistants',
   );
   /* The query server is a Worker of its own that isn't running here, and Wrangler would wait for it. */
   const aloneUrl = new URL('dist/server/wrangler.alone.json', viewer);
