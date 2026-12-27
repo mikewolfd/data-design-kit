@@ -11,6 +11,7 @@ import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
+import ts from 'typescript';
 import { createDdkEngine } from '../../search-server/engine-factory.mjs';
 import { limits, type SearchGraphManifestV2 } from '../../search-server/rows';
 import { searchGraphWorker, type Bucket } from '../../search-server/serve';
@@ -659,4 +660,12 @@ test('engine-factory fails closed with 403 disclosure_refused on enclave_private
     const body = (await res.json()) as { code?: string };
     assert.equal(body.code, 'disclosure_refused');
   }
+});
+
+test('the search server keeps no logs, because the engine logs the words of a search that finds nothing', () => {
+  const path = resolve(HERE, '../../search-server/wrangler.jsonc');
+  const { config, error } = ts.parseConfigFileTextToJson(path, readFileSync(path, 'utf8'));
+  assert.equal(error, undefined);
+  assert.equal(config.observability.enabled, undefined);
+  assert.equal(config.observability.logs.enabled, false);
 });
