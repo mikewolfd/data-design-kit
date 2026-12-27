@@ -274,7 +274,11 @@ export type RankedInsightPath = {
   reason: string;
 };
 
-function graphNodeKey(node: { dataset: string; key: readonly (string | number)[]; external?: boolean }): string {
+function graphNodeKey(node: {
+  dataset: string;
+  key: readonly (string | number)[];
+  external?: boolean;
+}): string {
   return `${node.external ? 'ext' : 'loc'}\0${node.dataset}\0${node.key.map(String).join('\0')}`;
 }
 
@@ -362,7 +366,14 @@ export function scoreInsightPath(
 
   const depthFactor = 1.0 + 0.2 * Math.min(path.hops.length - 1, 5);
   const weight =
-    echoFactor * repeatRatio * crossBonus * edgeGeo * pathScore * specificity * signalBonus * depthFactor;
+    echoFactor *
+    repeatRatio *
+    crossBonus *
+    edgeGeo *
+    pathScore *
+    specificity *
+    signalBonus *
+    depthFactor;
 
   const tags: string[] = [];
   if (uniqueDatasets >= 3) tags.push(`bridges ${uniqueDatasets} datasets`);
@@ -456,7 +467,10 @@ export function selectDiverseInsightPaths(
   fanout: ReadonlyMap<string, number>,
   limit = 5,
 ): RankedInsightPath[] {
-  const deduped = new Map<string, { path: GraphPathEntry; info: ReturnType<typeof scoreInsightPath>; seq: string[] }>();
+  const deduped = new Map<
+    string,
+    { path: GraphPathEntry; info: ReturnType<typeof scoreInsightPath>; seq: string[] }
+  >();
   for (const path of paths) {
     if (!path.hops.length) continue;
     const seq = path.hops.map((hop) => graphNodeKey(hop.target));
@@ -468,7 +482,11 @@ export function selectDiverseInsightPaths(
     }
   }
   const pool = [...deduped.values()];
-  const selected: { path: GraphPathEntry; info: ReturnType<typeof scoreInsightPath>; seq: string[] }[] = [];
+  const selected: {
+    path: GraphPathEntry;
+    info: ReturnType<typeof scoreInsightPath>;
+    seq: string[];
+  }[] = [];
   const usedEndDatasets = new Map<string, number>();
 
   while (selected.length < limit && pool.length > 0) {
@@ -484,9 +502,7 @@ export function selectDiverseInsightPaths(
           item.seq.every((nodeKey, idx) => chosen.seq[idx] === nodeKey),
       );
       const effective =
-        item.info.weight *
-        Math.pow(0.55, dsRepeats) *
-        (isPrefixOfSelected ? 0.35 : 1.0);
+        item.info.weight * Math.pow(0.55, dsRepeats) * (isPrefixOfSelected ? 0.35 : 1.0);
       if (effective > bestEffective) {
         bestEffective = effective;
         bestIdx = i;
@@ -506,4 +522,3 @@ export function selectDiverseInsightPaths(
     reason: info.reason,
   }));
 }
-
