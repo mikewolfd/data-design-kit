@@ -150,7 +150,7 @@ A site can answer full-text or hybrid row searches, exact-key resolutions, and b
 - `POST /:catalog/facets` — facet counts for one indexed dataset
 - `POST /:catalog/resolve` — exact-key lookup against hash-sharded lookup tables
 - `POST /:catalog/graph/neighbors` — bounded one-hop neighbor traversal (`out`, `in`, or `both`)
-- `POST /:catalog/graph/paths` — bounded path traversal (`maxHops <= 6`)
+- `POST /:catalog/graph/paths` — bounded path traversal (`maxHops <= 6`). Without a `target`, `minHops` leaves out shorter paths; an engine from before it ignores it
 
 Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached in memory before revalidation; values are strictly capped at `30_000` ms (30 seconds). When a caller sends `x-ddk-catalog-sha256`, the Worker verifies it against the manifest, performs at most one TTL bypass refresh on a mismatch, and returns HTTP `409` if the live manifest still differs.
 

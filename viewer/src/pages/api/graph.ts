@@ -127,6 +127,9 @@ export const POST: APIRoute = ({ request, locals }) =>
         400,
       );
     }
+    if (payload.minHops !== undefined && typeof payload.minHops !== 'number') {
+      fail('invalid_search_request', 'minHops must be an integer from 1 to maxHops.', 400);
+    }
     if (
       payload.targetDataset !== undefined &&
       (typeof payload.targetDataset !== 'string' || !payload.targetDataset.trim())
@@ -145,6 +148,7 @@ export const POST: APIRoute = ({ request, locals }) =>
         ? { targetDataset: payload.targetDataset.trim() }
         : {}),
       ...(payload.maxHops !== undefined ? { maxHops: payload.maxHops as number } : {}),
+      ...(payload.minHops !== undefined ? { minHops: payload.minHops } : {}),
       ...common,
     };
     const snapshot = await container.catalogService.snapshot(catalogId, request.signal);

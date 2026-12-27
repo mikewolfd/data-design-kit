@@ -516,6 +516,43 @@ test('GraphQueryClient preserves external stubs, drops withheld local targets, a
     );
   }
 
+  // minHops reaches the engine. A bad one is refused here, and by the search server on its own.
+  let seenMinHops: unknown;
+  const hMin = createV2Harness({
+    graphPaths: async (_b, _m, req) => {
+      seenMinHops = req.minHops;
+      return contract.wire_examples.graph_paths_response;
+    },
+  });
+  const minClient = new GraphQueryClient({ fetchImpl: hMin.fetcher });
+  const start = { dataset: 'berths', key: ['OSL', 14] };
+  const target = { dataset: 'vessels', key: ['V-1042'] };
+  await minClient.paths({ catalogId: 'harbor', start, minHops: 2 }, { snapshot: harborSnapshot() });
+  assert.equal(seenMinHops, 2);
+  await minClient.paths({ catalogId: 'harbor', start }, { snapshot: harborSnapshot() });
+  assert.equal(seenMinHops, undefined);
+  const unseen = Symbol('unseen');
+  seenMinHops = unseen;
+  for (const bad of [
+    { minHops: 0 },
+    { minHops: 3 },
+    { minHops: 1.5 },
+    { minHops: 2, maxHops: 1 },
+    { minHops: 2, target },
+  ]) {
+    await assert.rejects(
+      minClient.paths({ catalogId: 'harbor', start, ...bad }, { snapshot: harborSnapshot() }),
+      { code: 'invalid_search_request', message: /minHops/ },
+    );
+    const answer = await hMin.fetcher('https://rows.example/harbor/graph/paths', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ start, ...bad }),
+    });
+    assert.equal(answer.status, 400, JSON.stringify(bad));
+  }
+  assert.equal(seenMinHops, unseen);
+
   // target validation, default maxHops=6 with target, targetDataset mismatch, and withheld target refusal.
   let seenPathsReq: Record<string, unknown> | undefined;
   const hTargetEcho = createV2Harness({

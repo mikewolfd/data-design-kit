@@ -126,17 +126,19 @@ export function RowPathFinder({
     const abort = new AbortController();
     setAutoState({ kind: 'loading', paths: [], deeper: false });
     void (async () => {
-      const fetchWave = (node: GraphNodeRefInput, limit: number) =>
+      const fetchWave = (node: GraphNodeRefInput, limit: number, minHops = 1) =>
         request<GraphPathAnswer>('/api/graph', abort.signal, {
           catalogId: catalog,
           action: 'paths',
           start: node,
           maxHops: 2,
+          minHops,
           direction: 'both',
           limit,
         });
       try {
-        const w1 = await fetchWave(startNode, 25);
+        // Single links are already in the panes above, and would fill all 25 places.
+        const w1 = await fetchWave(startNode, 25, 2);
         if (abort.signal.aborted) return;
         const allPaths: GraphPathEntry[] = [...(w1.paths ?? [])];
         let filteredWithheld = w1.filteredWithheld ?? 0;
