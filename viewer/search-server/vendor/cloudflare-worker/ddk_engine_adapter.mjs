@@ -219,6 +219,10 @@ function formatV2SearchRowWithMatchText(hit, fallbackDataset, query) {
     title: typeof env.title === "string" ? env.title : hit.title || "",
     ...(dateVal !== undefined ? { date: dateVal } : {}),
     ...(linkVal !== undefined ? { link: linkVal } : {}),
+    ...(typeof hit.match_page === "number" ? { match_page: hit.match_page } : {}),
+    ...(typeof hit.page_count === "number" ? { page_count: hit.page_count } : {}),
+    ...(typeof hit.passage_at === "number" ? { passage_at: hit.passage_at } : {}),
+    ...(typeof hit.match_page_end === "number" ? { match_page_end: hit.match_page_end } : {}),
     score: typeof hit.score === "number" ? hit.score : 0,
     snippet,
     facets,
@@ -421,6 +425,7 @@ function matchesMatchingMode(row, query, matching, fullMatchText = null) {
 export function createDdkSearchGraphEngine(options = {}) {
   const wasm = options.wasm ?? null;
   const workerHandler = options.workerHandler ?? null;
+  // `ddk_engine_adapter` passes dateRange/externalIds/dateIntervals through cleanly.
   const supportsDateRange = options.supportsDateRange === true;
   const supportsQueryConditionedFacets = options.supportsQueryConditionedFacets === true;
   const isFederatedWorker = options.federated === true;
@@ -607,6 +612,9 @@ export function createDdkSearchGraphEngine(options = {}) {
         ? { filters: request.filters }
         : {}),
       ...(isPlainObject(request.dateRange) ? { dateRange: request.dateRange } : {}),
+      ...(Array.isArray(request.externalIds) && request.externalIds.length > 0
+        ? { externalIds: request.externalIds }
+        : {}),
       ...(request.cursor ? { cursor: request.cursor } : {}),
       ...(queryVector ? { queryVector } : {}),
       hydrateText: true,
@@ -912,6 +920,7 @@ export function createDdkSearchGraphEngine(options = {}) {
       ...(isPlainObject(request?.filters) && Object.keys(request.filters).length > 0
         ? { filters: request.filters }
         : {}),
+      ...(isPlainObject(request?.dateIntervals) ? { dateIntervals: request.dateIntervals } : {}),
     };
     const req = new Request("https://index.internal/v1/facets", {
       method: "POST",
@@ -924,9 +933,13 @@ export function createDdkSearchGraphEngine(options = {}) {
         throw new DdkWireError(504, "search_interrupted", "interrupted", "Facets interrupted.");
       }
       throw new DdkWireError(
-        503,
-        "search_unavailable",
-        "broken",
+        resp.status >= 400 && resp.status < 600 ? resp.status : 503,
+        resp.status === 400
+          ? "invalid_search_request"
+          : resp.status === 501
+            ? "search_not_supported"
+            : "search_unavailable",
+        resp.status === 400 ? "question" : resp.status === 501 ? "unsupported" : "broken",
         `Facets backend returned HTTP ${resp.status}.`,
       );
     }
@@ -937,6 +950,7 @@ export function createDdkSearchGraphEngine(options = {}) {
       dataset: request?.dataset || raw.dataset || "",
       totalMatching: raw.totalMatching ?? raw.totalDocs ?? 0,
       facets: normalizeFacetBuckets(raw),
+      ...(isPlainObject(raw.dateHistograms) ? { dateHistograms: raw.dateHistograms } : {}),
       subrequests: raw.meta?.subrequests ?? raw.subrequests ?? 0,
     };
   }

@@ -30,6 +30,8 @@ const CLOUDFLARE_WORKER_FILES = [
   'r2_range_transport.mjs',
   'exact_fsek2_shards.mjs',
   'strict_json.mjs',
+  'fshi_vocab_sidecar.mjs',
+  'plane_extras.mjs',
 ];
 
 const VPACK_WEBGPU_FILES = ['container.js', 'highlight.js', 'range_client.js', 'opfs_cache.js'];

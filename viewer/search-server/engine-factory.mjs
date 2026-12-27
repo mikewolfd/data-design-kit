@@ -24,7 +24,7 @@ export function createDdkEngine({ wasm = null, workerOptions = {}, engineOptions
     wasm,
     workerHandler,
     maxMetaEntries,
-    supportsDateRange: false,
+    supportsDateRange: true,
     supportsQueryConditionedFacets: false,
     ...engineOptions,
   });

@@ -455,6 +455,7 @@ test('engine-factory instantiates real worker-full vpack-wasm and serves resolve
   // Confirm real vpack-wasm binary supports worker-full features (`ExactKeyV2RangeHandle`, `coalesceByteRangesDpWasm`).
   assert.equal(typeof wasm.ExactKeyV2RangeHandle.fromMetaBytes, 'function');
   assert.equal(typeof wasm.coalesceByteRangesDpWasm, 'function');
+  assert.ok(Array.isArray(engine.capabilities) && engine.capabilities.includes('dates'));
   assert.ok(SHA256_RE.test(CATALOG_SHA));
 
   // Capabilities reflect what the manifest planes and engine actually expose.
@@ -587,7 +588,7 @@ test('engine-factory instantiates real worker-full vpack-wasm and serves resolve
         schema_version: 'ddk-search-graph-v2',
         catalog: CATALOG,
         catalogSha256: CATALOG_SHA,
-        capabilities: ['sparse'],
+        capabilities: ['sparse', 'dates'],
         planes: {
           search: [
             {
@@ -607,6 +608,14 @@ test('engine-factory instantiates real worker-full vpack-wasm and serves resolve
       'utf8',
     ),
   );
+  const searchCapsRes = await searchGraphWorker(realEngine).fetch(
+    new Request('https://index.example/harbor/capabilities'),
+    { ROW_SEARCH_BUCKET: makeMockR2Bucket(searchObjs) },
+    {},
+  );
+  assert.equal(searchCapsRes.status, 200);
+  const searchCaps = (await searchCapsRes.json()) as { capabilities: string[] };
+  assert.ok(searchCaps.capabilities.includes('dates'));
   const workerSearchRes = await searchGraphWorker(realEngine).fetch(
     new Request('https://index.example/harbor', {
       method: 'POST',

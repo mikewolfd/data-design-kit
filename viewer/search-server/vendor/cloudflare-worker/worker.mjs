@@ -59,6 +59,32 @@ import {
   parseStrictJsonBytes,
 } from "./graph_routes.mjs";
 import {
+  VocabBudgetError,
+  didYouMeanFromVocabSidecar,
+  ensureVocabSidecarLoaded,
+  resolveVocabSidecarAsset,
+  suggestFromVocabSidecar,
+} from "./fshi_vocab_sidecar.mjs";
+import {
+  PlaneBudgetError,
+  PlaneInputError,
+  buildDateRangeBitset,
+  computeDateHistogram,
+  enrichHitWithPageInfo,
+  enrichSectionWithPageInfo,
+  ensureDatePlaneLoaded,
+  ensureExternalIdsLoaded,
+  ensurePageOffsetsLoaded,
+  findDocIdsByExternalIds,
+  invertAllowToDenyBits,
+  parseDateIntervalsParam,
+  parseDateRangeParam,
+  parseExternalIdsFilterParam,
+  resolveExternalIds,
+  resolveManifestPlaneAsset,
+  resolvePageOffsets,
+} from "./plane_extras.mjs";
+import {
   inspectBundleMacroState,
   resolveBundleMacroContext,
 } from "./macro_routes.mjs";
@@ -416,6 +442,8 @@ async function computeQueryFingerprint({
   colVectors = null,
   filter = null,
   exactFilter = null,
+  dateRange = null,
+  externalIdsFilter = null,
   reqNprobe = 0,
   maxNprobe = 0,
   explicitMaxNprobe = null,
@@ -459,6 +487,8 @@ async function computeQueryFingerprint({
     queryVectorsHex: colVecEntries,
     filter: filter ?? null,
     ...(exactFilter?.active ? { exactFilter } : {}),
+    ...(dateRange ? { dateRange } : {}),
+    ...(externalIdsFilter ? { externalIdsFilter } : {}),
     nprobe: reqNprobe,
     maxNprobe,
     explicitMaxNprobe,
@@ -4338,6 +4368,10 @@ function buildCapabilitiesForBundles(bundles, wasm, env) {
   const hasFacetSummary = bundles.some((b) => Boolean(b.hasFacetSummary));
   const hasGroupIds = bundles.some((b) => Boolean(b.hasGroupIds));
   const hasDateU16 = bundles.some((b) => Boolean(b.hasDateU16));
+  const hasDatePlane = bundles.some((b) => Boolean(b.hasDatePlane));
+  const hasPageOffsets = bundles.some((b) => Boolean(b.hasPageOffsets));
+  const hasExternalIds = bundles.some((b) => Boolean(b.hasExternalIds));
+  const hasVocabSidecar = bundles.some((b) => Boolean(b.hasVocabSidecar));
   const hasTextStore = bundles.some((b) => Boolean(b.textMeta));
   const modes = [];
   if (canSparse) modes.push("lexical", "sparse");
@@ -4395,6 +4429,10 @@ function buildCapabilitiesForBundles(bundles, wasm, env) {
       facetSummary: hasFacetSummary,
       groupIds: hasGroupIds,
       dateU16: hasDateU16,
+      datePlane: hasDatePlane,
+      pageOffsets: hasPageOffsets,
+      externalIds: hasExternalIds,
+      vocabSidecar: hasVocabSidecar,
       textStore: hasTextStore,
     },
     denseCodecs,
@@ -6476,6 +6514,50 @@ async function loadRangeBundleFromManifest(
       }
     }
 
+    const vocabSidecarAsset =
+      sparseKind === "fshi0001"
+        ? resolveVocabSidecarAsset(
+            sparseMeta,
+            sparseAssetTarget,
+            resolver,
+            assets,
+            resolveBundleAsset,
+          )
+        : null;
+    const pageOffsetsAsset = resolveManifestPlaneAsset(
+      manifest,
+      resolver,
+      resolveBundleAsset,
+      "pageOffsets",
+      "pageOffsets",
+      { expectedKind: "fspg1", expectedMagic: "FSPG0001", numDocs },
+    );
+    const externalIdsAsset = resolveManifestPlaneAsset(
+      manifest,
+      resolver,
+      resolveBundleAsset,
+      "externalIds",
+      "externalIds",
+      { expectedKind: "fseid1", expectedMagic: "FSEID001", numDocs },
+    );
+    const datePlaneAsset =
+      resolveManifestPlaneAsset(
+        manifest,
+        resolver,
+        resolveBundleAsset,
+        "dates",
+        "dates",
+        { expectedKind: "fsdt1", expectedMagic: "FSDT0001", numDocs },
+      ) ??
+      resolveManifestPlaneAsset(
+        manifest,
+        resolver,
+        resolveBundleAsset,
+        "datePlane",
+        "datePlane",
+        { expectedKind: "fsdt1", expectedMagic: "FSDT0001", numDocs },
+      );
+
     return {
       manifestKey,
       prefix,
@@ -6490,6 +6572,10 @@ async function loadRangeBundleFromManifest(
       hasExactKeys: Boolean(assets.exactKeysV2Meta || assets.exactMeta || exactV2Shards),
       hasRoaringFilters: Boolean(roarAssetDef),
       hasDateU16: Boolean(assets.dateU16 && !dateU16SkippedReason),
+      hasDatePlane: Boolean(datePlaneAsset),
+      hasPageOffsets: Boolean(pageOffsetsAsset),
+      hasExternalIds: Boolean(externalIdsAsset),
+      hasVocabSidecar: Boolean(vocabSidecarAsset),
       hasGroupIds: Boolean(groupIds),
       ivfMeta,
       ivfEngine,
@@ -6523,6 +6609,14 @@ async function loadRangeBundleFromManifest(
       dateU16Meta,
       dateU16Asset,
       dateU16SkippedReason,
+      vocabSidecarAsset,
+      vocabSidecarIndex: null,
+      pageOffsetsAsset,
+      pageOffsetsIndex: null,
+      externalIdsAsset,
+      externalIdsIndex: null,
+      datePlaneAsset,
+      datePlaneIndex: null,
     };
   } catch (err) {
     freeHandleSafe(ivfEngine);
@@ -7174,6 +7268,22 @@ function validateSearchInput(body, bundle, { enableAutoEmbed = false, acronymMap
       ? expandAcronymTokensFromList(extractUnquotedTokens(positiveQuery), acronymMap, sparseMaxTerms)
       : [];
 
+  let dateRange = null;
+  let externalIdsFilter = null;
+  try {
+    dateRange = parseDateRangeParam(body);
+    externalIdsFilter = parseExternalIdsFilterParam(body);
+  } catch (err) {
+    if (err instanceof PlaneInputError) throw new HttpError(400, err.message);
+    throw err;
+  }
+  if (dateRange && !bundle.datePlaneAsset) {
+    throw new HttpError(501, "dateRange filtering requires an FSDT0001 dates plane");
+  }
+  if (externalIdsFilter && !bundle.externalIdsAsset) {
+    throw new HttpError(501, "externalIds filtering requires an FSEID001 externalIds plane");
+  }
+
   return {
     query,
     positiveQuery,
@@ -7183,6 +7293,8 @@ function validateSearchInput(body, bundle, { enableAutoEmbed = false, acronymMap
     effectiveExcludes,
     excludeClauses,
     recencyDecay,
+    dateRange,
+    externalIdsFilter,
     queryVector,
     needsAutoEmbed,
     mode,
@@ -7599,6 +7711,21 @@ function validateFederationSearchInput(
       { missingCapability: "quotedPhraseVerify" },
     );
   }
+  let fedDateRange = null;
+  let fedExternalIdsFilter = null;
+  try {
+    fedDateRange = parseDateRangeParam(body);
+    fedExternalIdsFilter = parseExternalIdsFilterParam(body);
+  } catch (err) {
+    if (err instanceof PlaneInputError) throw new HttpError(400, err.message);
+    throw err;
+  }
+  if (fedDateRange) {
+    throw new HttpError(501, "dateRange filtering is not yet supported in federated search");
+  }
+  if (fedExternalIdsFilter) {
+    throw new HttpError(501, "externalIds filtering is not yet supported in federated search");
+  }
 
   return {
     query,
@@ -7738,6 +7865,7 @@ function isFsbmBundle(bundle) {
 }
 
 function getBundleVocabSorted(bundle) {
+  if (bundle?.hasVocabSidecar) return true;
   if (!isFsbmBundle(bundle) || !bundle?.sparseEngine) return false;
   if (typeof bundle.sparseEngine.isVocabSorted === "function") {
     return Boolean(bundle.sparseEngine.isVocabSorted());
@@ -8338,7 +8466,7 @@ function preplanCollectionRtt1(bundle, params, policy, precomputedRoaringRes = n
     exclTermIds.length > 0
       ? Math.min(bundle.numDocs, Math.min(estExclUpper, Math.max(oversampleBase * 4, 256)))
       : 0;
-  const hasRoarDeny = hasAnyDenyBit(roaringRes.denyBits);
+  const hasRoarDeny = hasAnyDenyBit(roaringRes.denyBits) || hasAnyDenyBit(params.extraDenyBits);
   const boundedRoarOversample = hasRoarDeny
     ? Math.min(bundle.numDocs, Math.min(Math.max(oversampleBase * 4, 256), BOUNDED_ROAR_OVERSAMPLE_CAP))
     : 0;
@@ -8679,7 +8807,11 @@ async function runCollectionLegs(bundle, params, transport, policy, rtt1Budget) 
     }
   }
 
-  const fshiMaskBits = mergeDenyMasks(tombBits, roaringRes.denyBits, bundle.numDocs);
+  const fshiMaskBits = mergeDenyMasks(
+    mergeDenyMasks(tombBits, roaringRes.denyBits, bundle.numDocs),
+    params.extraDenyBits ?? null,
+    bundle.numDocs,
+  );
   const [denseBufs, sparseCombinedBufs, fshiRes] = await Promise.all([
     denseResolved
       ? transport.fetchCoalescedSpans(
@@ -8774,6 +8906,9 @@ async function runCollectionLegs(bundle, params, transport, policy, rtt1Budget) 
 
   if (roaringRes.denyBits) {
     combinedMaskBits = mergeDenyMasks(combinedMaskBits, roaringRes.denyBits, bundle.numDocs);
+  }
+  if (params.extraDenyBits) {
+    combinedMaskBits = mergeDenyMasks(combinedMaskBits, params.extraDenyBits, bundle.numDocs);
   }
   let denseRes = { ids: [], scores: [] };
   if (params.wantDense && denseResolved && effProbeIds.length > 0) {
@@ -9602,7 +9737,12 @@ export function createWorkerHandler(options = {}) {
         vocabSorted: getBundleVocabSorted(b),
         uxQueryEnabled: bundleHasUxQuery(b),
         prefixAvailable: bundleHasPrefixAvailable(b),
+        suggestAvailable: bundleHasPrefixAvailable(b) || Boolean(b.hasVocabSidecar),
         hasDateU16: Boolean(b.hasDateU16),
+        hasDatePlane: Boolean(b.hasDatePlane),
+        hasPageOffsets: Boolean(b.hasPageOffsets),
+        hasExternalIds: Boolean(b.hasExternalIds),
+        hasVocabSidecar: Boolean(b.hasVocabSidecar),
         autoEmbedEnabled,
         wasmEnabled: Boolean(wasm && (b.ivfEngine || b.sparseEngine)),
       };
@@ -9633,10 +9773,15 @@ export function createWorkerHandler(options = {}) {
       vocabSorted: collections.length > 0 && collections.every((c) => c.vocabSorted),
       uxQueryEnabled: collections.some((c) => c.uxQueryEnabled),
       prefixAvailable: collections.some((c) => c.prefixAvailable),
+      suggestAvailable: collections.some((c) => c.suggestAvailable),
       hasExactKeys: collections.some((c) => c.hasExactKeys),
       hasRoaringFilters: collections.some((c) => c.hasRoaringFilters),
       hasGroupIds: collections.some((c) => c.hasGroupIds),
       hasDateU16: collections.some((c) => c.hasDateU16),
+      hasDatePlane: collections.some((c) => c.hasDatePlane),
+      hasPageOffsets: collections.some((c) => c.hasPageOffsets),
+      hasExternalIds: collections.some((c) => c.hasExternalIds),
+      hasVocabSidecar: collections.some((c) => c.hasVocabSidecar),
       autoEmbedEnabled,
       wasmEnabled: Boolean(wasm),
       ddkExactResolve: capabilities.ddkExactResolve,
@@ -9825,8 +9970,50 @@ export function createWorkerHandler(options = {}) {
           roaringRes.denyBits,
           bundle.numDocs,
         );
+        let exactExtraDeny = null;
+        if (req.dateRange) {
+          if (!bundle.datePlaneAsset) {
+            throw new HttpError(501, "dateRange filtering requires an FSDT0001 dates plane");
+          }
+          const dtIdx = await ensureDatePlaneLoaded(bundle, transport);
+          let dtRes;
+          try {
+            dtRes = await buildDateRangeBitset(dtIdx, req.dateRange, transport);
+          } catch (err) {
+            if (err instanceof PlaneInputError) throw new HttpError(400, err.message);
+            if (err instanceof PlaneBudgetError) {
+              throw new HttpError(503, err.message, null, { degradedReason: "subrequest_budget_exhausted" });
+            }
+            throw err;
+          }
+          exactExtraDeny = mergeDenyMasks(
+            exactExtraDeny,
+            invertAllowToDenyBits(dtRes.allowBitset, bundle.numDocs),
+            bundle.numDocs,
+          );
+        }
+        if (req.externalIdsFilter) {
+          if (!bundle.externalIdsAsset) {
+            throw new HttpError(501, "externalIds filtering requires an FSEID001 externalIds plane");
+          }
+          const eIdx = await ensureExternalIdsLoaded(bundle, transport);
+          const scanRes = await findDocIdsByExternalIds(eIdx, req.externalIdsFilter, transport);
+          if (!scanRes.complete) {
+            throw new HttpError(503, "externalIds scan exceeded bounded Range/subrequest budget", null, {
+              degradedReason: "subrequest_budget_exhausted",
+            });
+          }
+          const allowBits = new Uint8Array(Math.ceil(bundle.numDocs / 8));
+          for (const did of scanRes.docIds) allowBits[did >>> 3] |= 1 << (did & 7);
+          exactExtraDeny = mergeDenyMasks(
+            exactExtraDeny,
+            invertAllowToDenyBits(allowBits, bundle.numDocs),
+            bundle.numDocs,
+          );
+        }
+        const effExactMaskBits = mergeDenyMasks(maskBits, exactExtraDeny, bundle.numDocs);
         const livePins = fsekRes.pins.filter(
-          (pin) => !maskBits || !isDocTombstoned(maskBits, pin.docIdx),
+          (pin) => !effExactMaskBits || !isDocTombstoned(effExactMaskBits, pin.docIdx),
         );
         const slicedPins = livePins.slice(req.offset, req.offset + req.topK);
         const texts =
@@ -9843,6 +10030,17 @@ export function createWorkerHandler(options = {}) {
           Boolean(bundle.textMeta) &&
           slicedPins.length > 0 &&
           texts.some((t) => t === null);
+        const exactHitIds = slicedPins.map((p) => p.docIdx);
+        let exactExtIds = null;
+        if (bundle.externalIdsAsset && exactHitIds.length > 0 && transport.remainingSubrequests() >= 2) {
+          const eIdx = await ensureExternalIdsLoaded(bundle, transport);
+          exactExtIds = await resolveExternalIds(eIdx, exactHitIds, transport);
+        }
+        let exactPageOffs = null;
+        if (bundle.pageOffsetsAsset && exactHitIds.length > 0 && transport.remainingSubrequests() >= 2) {
+          const pgIdx = await ensurePageOffsetsLoaded(bundle, transport);
+          exactPageOffs = await resolvePageOffsets(pgIdx, exactHitIds, transport);
+        }
         const exactQueryParts = req.includeSnippets ? { phrases: [], terms: [req.identifier] } : null;
         const hits = slicedPins.map((pin, i) => {
           const base = {
@@ -9853,7 +10051,18 @@ export function createWorkerHandler(options = {}) {
             kind: pin.kind,
             ambiguous: Boolean(pin.ambiguous),
           };
-          return buildHydratedHit(base, texts[i], bundle, req, exactQueryParts);
+          let hitObj = buildHydratedHit(base, texts[i], bundle, req, exactQueryParts);
+          if (exactExtIds && exactExtIds[i] !== undefined && hitObj.externalId === undefined) {
+            hitObj = { ...hitObj, externalId: exactExtIds[i] };
+          }
+          if (exactPageOffs && exactPageOffs[i]) {
+            hitObj = enrichHitWithPageInfo(
+              hitObj,
+              req.hydrateText && texts[i] !== null ? (hitObj.text ?? texts[i]) : null,
+              exactPageOffs[i],
+            );
+          }
+          return hitObj;
         });
         return {
           response: {
@@ -9902,6 +10111,8 @@ export function createWorkerHandler(options = {}) {
         queryVector: req.queryVector,
         filter: req.filter,
         ...(req.exactFilter?.active ? { exactFilter: req.exactFilter } : {}),
+        ...(req.dateRange ? { dateRange: req.dateRange } : {}),
+        ...(req.externalIdsFilter ? { externalIdsFilter: req.externalIdsFilter } : {}),
         reqNprobe: req.reqNprobe,
         maxNprobe: req.maxNprobe,
         sparseWeight: req.sparseWeight,
@@ -9935,6 +10146,8 @@ export function createWorkerHandler(options = {}) {
             queryVectorHex: req.queryVector ? float32ArrayToHex(req.queryVector) : null,
             filter: req.filter,
             ...(req.exactFilter?.active ? { exactFilter: req.exactFilter } : {}),
+            ...(req.dateRange ? { dateRange: req.dateRange } : {}),
+            ...(req.externalIdsFilter ? { externalIdsFilter: req.externalIdsFilter } : {}),
             topK: req.topK,
             offset: decodedCursor ? null : req.offset,
             cursor: req.cursor,
@@ -10060,6 +10273,58 @@ export function createWorkerHandler(options = {}) {
       if (req.recencyDecay && req.recencyDecay.beta > 0) {
         await ensureDateU16Loaded(bundle, transport);
       }
+      let extraDenyBits = null;
+      let dateFilterMeta = null;
+      if (req.dateRange) {
+        if (!bundle.datePlaneAsset) {
+          throw new HttpError(501, "dateRange filtering requires an FSDT0001 dates plane");
+        }
+        const dtIdx = await ensureDatePlaneLoaded(bundle, transport);
+        let dtRes;
+        try {
+          dtRes = await buildDateRangeBitset(dtIdx, req.dateRange, transport);
+        } catch (err) {
+          if (err instanceof PlaneInputError) throw new HttpError(400, err.message);
+          if (err instanceof PlaneBudgetError) {
+            throw new HttpError(503, err.message, null, { degradedReason: "subrequest_budget_exhausted" });
+          }
+          throw err;
+        }
+        dateFilterMeta = {
+          field: dtRes.field,
+          matchCount: dtRes.matchCount,
+          missingCount: dtRes.missingCount,
+        };
+        extraDenyBits = mergeDenyMasks(
+          extraDenyBits,
+          invertAllowToDenyBits(dtRes.allowBitset, bundle.numDocs),
+          bundle.numDocs,
+        );
+      }
+      let extIdFilterMeta = null;
+      if (req.externalIdsFilter) {
+        if (!bundle.externalIdsAsset) {
+          throw new HttpError(501, "externalIds filtering requires an FSEID001 externalIds plane");
+        }
+        const eIdx = await ensureExternalIdsLoaded(bundle, transport);
+        const scanRes = await findDocIdsByExternalIds(eIdx, req.externalIdsFilter, transport);
+        if (!scanRes.complete) {
+          throw new HttpError(
+            503,
+            "externalIds scan exceeded bounded Range/subrequest budget",
+            null,
+            { degradedReason: "subrequest_budget_exhausted" },
+          );
+        }
+        const allowBits = new Uint8Array(Math.ceil(bundle.numDocs / 8));
+        for (const did of scanRes.docIds) allowBits[did >>> 3] |= 1 << (did & 7);
+        extIdFilterMeta = { matchedCount: scanRes.docIds.length, scannedDocs: scanRes.scannedDocs };
+        extraDenyBits = mergeDenyMasks(
+          extraDenyBits,
+          invertAllowToDenyBits(allowBits, bundle.numDocs),
+          bundle.numDocs,
+        );
+      }
       const textReserve = req.hydrateText
         ? Math.min(req.topK, Math.max(2, Math.floor(transport.remainingSubrequests() / 3)))
         : 0;
@@ -10074,6 +10339,7 @@ export function createWorkerHandler(options = {}) {
           wantSparse: effWantSparse,
           excludeTerms: req.effectiveExcludes,
           excludeClauses: req.excludeClauses,
+          extraDenyBits,
           candK,
           probeTopK: Math.min(req.topK, AUTO_NPROBE_MAX_K),
         },
@@ -10086,7 +10352,7 @@ export function createWorkerHandler(options = {}) {
         if (!degradedReason) degradedReason = "subrequest_budget_exhausted";
       }
 
-      // Bounded Tier-3 didYouMean (0 R2 GETs in default typoMode="suggest"; opt-in "rewrite" never combines with prefix).
+          // Bounded Tier-3 didYouMean (0 R2 GETs for FSBM2; on-demand FC4K Range read for FSHI0001+vocabSidecar).
       let didYouMean = null;
       let rewrittenQuery = null;
       let highlightPositiveQuery = req.positiveQuery;
@@ -10099,7 +10365,14 @@ export function createWorkerHandler(options = {}) {
         req.positiveQuery.length > 0 &&
         leg.sparseRes.ids.length === 0
       ) {
-        didYouMean = runDidYouMeanForBundle(bundle, req.query);
+        if (bundle.hasVocabSidecar && transport.remainingSubrequests() >= 4) {
+          const vIdx = await ensureVocabSidecarLoaded(bundle, transport);
+          if (vIdx) {
+            didYouMean = await didYouMeanFromVocabSidecar(vIdx, req.query, transport);
+          }
+        } else {
+          didYouMean = runDidYouMeanForBundle(bundle, req.query);
+        }
         if (
           req.typoMode === "rewrite" &&
           didYouMean &&
@@ -10157,6 +10430,7 @@ export function createWorkerHandler(options = {}) {
                   wantSparse: true,
                   excludeTerms: req.effectiveExcludes,
                   excludeClauses: req.excludeClauses,
+                  extraDenyBits,
                   candK,
                   probeTopK: Math.min(req.topK, AUTO_NPROBE_MAX_K),
                   precomputedRoaringRes: leg.roaringRes,
@@ -10359,6 +10633,18 @@ export function createWorkerHandler(options = {}) {
         ...(queryCache ? { cacheStatus: cacheLookup.status } : {}),
         ...transport.stats,
       };
+      const hitDocIds = ranked.map((h) => h.id);
+      let resolvedExternalIds = null;
+      if (bundle.externalIdsAsset && hitDocIds.length > 0 && transport.remainingSubrequests() >= 2) {
+        const eIdx = await ensureExternalIdsLoaded(bundle, transport);
+        resolvedExternalIds = await resolveExternalIds(eIdx, hitDocIds, transport);
+      }
+      let resolvedPageOffsets = null;
+      if (bundle.pageOffsetsAsset && hitDocIds.length > 0 && transport.remainingSubrequests() >= 2) {
+        const pgIdx = await ensurePageOffsetsLoaded(bundle, transport);
+        resolvedPageOffsets = await resolvePageOffsets(pgIdx, hitDocIds, transport);
+      }
+
       const resultPayload = {
         hits: ranked.map((h, i) => {
           const base = {
@@ -10367,9 +10653,24 @@ export function createWorkerHandler(options = {}) {
             ...(h.groupId !== undefined ? { groupId: h.groupId } : {}),
             ...(h.matchedWindows !== undefined ? { matchedWindows: h.matchedWindows } : {}),
           };
-          return buildHydratedHit(base, texts[i], bundle, req, queryParts);
+          let hitObj = buildHydratedHit(base, texts[i], bundle, req, queryParts);
+          if (resolvedExternalIds && resolvedExternalIds[i] !== undefined && hitObj.externalId === undefined) {
+            hitObj = { ...hitObj, externalId: resolvedExternalIds[i] };
+          }
+          if (resolvedPageOffsets && resolvedPageOffsets[i]) {
+            hitObj = enrichHitWithPageInfo(
+              hitObj,
+              req.hydrateText && texts[i] !== null ? (hitObj.text ?? texts[i]) : null,
+              resolvedPageOffsets[i],
+            );
+          }
+          return hitObj;
         }),
-        meta,
+        meta: {
+          ...meta,
+          ...(dateFilterMeta ? { dateFilter: dateFilterMeta } : {}),
+          ...(extIdFilterMeta ? { externalIdFilter: extIdFilterMeta } : {}),
+        },
       };
       if (queryCache && !degraded) {
         await tryQueryCacheStore(queryCache, queryCacheUrl, resultPayload, transport, ctx);
@@ -10714,6 +11015,8 @@ export function createWorkerHandler(options = {}) {
                 : null,
             filter: req.filter,
             ...(req.exactFilter?.active ? { exactFilter: req.exactFilter } : {}),
+            ...(req.dateRange ? { dateRange: req.dateRange } : {}),
+            ...(req.externalIdsFilter ? { externalIdsFilter: req.externalIdsFilter } : {}),
             topK: req.topK,
             offset: decodedCursor ? null : req.offset,
             cursor: req.cursor,
@@ -11128,7 +11431,15 @@ export function createWorkerHandler(options = {}) {
             !lr.leg.exclAllDocs &&
             lr.leg.sparseRes.ids.length === 0
           ) {
-            const dym = runDidYouMeanForBundle(lr.bundle, req.query);
+            let dym = null;
+            if (lr.bundle.hasVocabSidecar && transport.remainingSubrequests() >= 4) {
+              const vIdx = await ensureVocabSidecarLoaded(lr.bundle, transport);
+              if (vIdx) {
+                dym = await didYouMeanFromVocabSidecar(vIdx, req.query, transport);
+              }
+            } else {
+              dym = runDidYouMeanForBundle(lr.bundle, req.query);
+            }
             if (dym) didYouMeanByCollection[lr.entry.id] = dym;
           }
         }
@@ -11956,6 +12267,16 @@ export function createWorkerHandler(options = {}) {
 
     const root = await acquireRoot(env, transport);
     if (root.kind === "federation") {
+      let fedDateIntervals = null;
+      try {
+        fedDateIntervals = parseDateIntervalsParam(body);
+      } catch (err) {
+        if (err instanceof PlaneInputError) throw new HttpError(400, err.message);
+        throw err;
+      }
+      if (fedDateIntervals) {
+        throw new HttpError(501, "dateIntervals histograms are not yet supported in federated /v1/facets");
+      }
       const selectedEntries = validateFederationCollectionsParam(effCollections, root.federation);
       const exactFilterFed = parseExactFilterArgs(body);
       const ffOptFed = parseOptionalAlias(body, "facetFields", "facet_fields", "facetFields");
@@ -12071,6 +12392,13 @@ export function createWorkerHandler(options = {}) {
       const lpfOpt = parseOptionalAlias(body, "limitPerField", "limit_per_field", "limitPerField");
       const seOpt = parseOptionalAlias(body, "selfExcluding", "self_excluding", "selfExcluding");
       const baseFacetSpec = buildFacetSpec(exactFilter, ffOpt, lpfOpt, seOpt);
+      let dateIntervals = null;
+      try {
+        dateIntervals = parseDateIntervalsParam(body);
+      } catch (err) {
+        if (err instanceof PlaneInputError) throw new HttpError(400, err.message);
+        throw err;
+      }
       const canRoar = Boolean(bundle.roaringEngine || (bundle.filtersRoarAsset && wasm?.RoaringRangeHandle));
       const wantRoaringFacets =
         ffOpt.present ||
@@ -12079,13 +12407,65 @@ export function createWorkerHandler(options = {}) {
         exactFilter !== null ||
         countUnitOpt.present ||
         (!bundle.hasFacetSummary && canRoar);
+      if (dateIntervals && (predicates !== null || filter !== null)) {
+        throw new HttpError(501, "dateIntervals cannot yet be combined with approximate predicates/filter");
+      }
+      let eligibleDateBits = null;
+      let roarFacetPre = null;
       if (wantRoaringFacets) {
         await ensureRoaringLoaded(bundle, transport, wasm);
         const { spec, countUnit } = applyPrimaryWindowFacet(bundle, baseFacetSpec);
         const roarFacetRes = await runRoaringFacets(bundle, spec, transport);
+        roarFacetPre = { roarFacetRes, countUnit };
+        if (dateIntervals) {
+          const hasSpecFilter =
+            (spec.filters && Object.keys(spec.filters).length > 0) ||
+            (spec.filters_all && Object.keys(spec.filters_all).length > 0) ||
+            (Array.isArray(spec.missing_filters) && spec.missing_filters.length > 0);
+          if (hasSpecFilter) {
+            const rf = await runRoaringFilter(bundle, spec, transport);
+            if (rf.degraded) {
+              throw new HttpError(503, "subrequest_budget_exhausted", null, {
+                degradedReason: "subrequest_budget_exhausted",
+              });
+            }
+            if (rf.emptyMatch) {
+              eligibleDateBits = new Uint8Array(Math.ceil(bundle.numDocs / 8));
+            } else {
+              let deny = bundle.tombstoneCount > 0 ? bundle.tombstones : null;
+              if (rf.denyBits) deny = mergeDenyMasks(deny, rf.denyBits, bundle.numDocs);
+              eligibleDateBits = deny ? invertAllowToDenyBits(deny, bundle.numDocs) : null;
+            }
+          }
+        }
+      }
+      let dateHistograms = null;
+      if (dateIntervals) {
+        if (!bundle.datePlaneAsset) {
+          throw new HttpError(501, "dateIntervals histograms require an FSDT0001 dates plane");
+        }
+        const dtIdx = await ensureDatePlaneLoaded(bundle, transport);
+        if (eligibleDateBits === null && bundle.tombstoneCount > 0 && bundle.tombstones) {
+          eligibleDateBits = invertAllowToDenyBits(bundle.tombstones, bundle.numDocs);
+        }
+        dateHistograms = Object.create(null);
+        for (const [df, iv] of Object.entries(dateIntervals)) {
+          try {
+            dateHistograms[df] = await computeDateHistogram(dtIdx, df, iv, eligibleDateBits, transport);
+          } catch (err) {
+            if (err instanceof PlaneInputError) throw new HttpError(400, err.message);
+            if (err instanceof PlaneBudgetError) {
+              throw new HttpError(503, err.message, null, { degradedReason: "subrequest_budget_exhausted" });
+            }
+            throw err;
+          }
+        }
+      }
+      if (roarFacetPre) {
         return {
-          ...roarFacetRes,
-          countUnit,
+          ...roarFacetPre.roarFacetRes,
+          ...(dateHistograms ? { dateHistograms } : {}),
+          countUnit: roarFacetPre.countUnit,
           bundleId: bundle.manifest.bundleId,
           release_id: resolveReleaseId(bundle),
           ...formatReleaseFields(bundle.releaseInfo),
@@ -12095,6 +12475,7 @@ export function createWorkerHandler(options = {}) {
       const res = computeFacetCountsForBundle(bundle, predicates, filter);
       return {
         ...res,
+        ...(dateHistograms ? { dateHistograms } : {}),
         bundleId: bundle.manifest.bundleId,
         release_id: resolveReleaseId(bundle),
         ...formatReleaseFields(bundle.releaseInfo),
@@ -12117,7 +12498,26 @@ export function createWorkerHandler(options = {}) {
         const availSorted = [];
         const colLimit = Math.min(Math.max(params.limit * 4, 32), 128);
         for (const { entry, lease } of fedHandle.items) {
-          const res = suggestPrefixForBundle(lease.bundle, params.rawQ, colLimit);
+          let res;
+          if (lease.bundle.hasVocabSidecar && transport.remainingSubrequests() >= 2) {
+            const vIdx = await ensureVocabSidecarLoaded(lease.bundle, transport);
+            try {
+              res = vIdx
+                ? await suggestFromVocabSidecar(vIdx, params.rawQ, colLimit, transport)
+                : suggestPrefixForBundle(lease.bundle, params.rawQ, colLimit);
+            } catch (err) {
+              if (err instanceof VocabBudgetError) {
+                throw new HttpError(503, err.message, null, { degradedReason: "subrequest_budget_exhausted" });
+              }
+              throw err;
+            }
+          } else if (lease.bundle.hasVocabSidecar) {
+            throw new HttpError(503, "FSFC0001 suggest exceeded subrequest budget", null, {
+              degradedReason: "subrequest_budget_exhausted",
+            });
+          } else {
+            res = suggestPrefixForBundle(lease.bundle, params.rawQ, colLimit);
+          }
           perCol[entry.id] = {
             prefixAvailable: res.prefixAvailable,
             vocabSorted: res.vocabSorted,
@@ -12158,7 +12558,26 @@ export function createWorkerHandler(options = {}) {
       if (params.collections !== null) {
         throw new HttpError(400, "collections parameter is only supported in federated mode");
       }
-      const res = suggestPrefixForBundle(bundle, params.rawQ, params.limit);
+      let res;
+      if (bundle.hasVocabSidecar && transport.remainingSubrequests() >= 2) {
+        const vIdx = await ensureVocabSidecarLoaded(bundle, transport);
+        try {
+          res = vIdx
+            ? await suggestFromVocabSidecar(vIdx, params.rawQ, params.limit, transport)
+            : suggestPrefixForBundle(bundle, params.rawQ, params.limit);
+        } catch (err) {
+          if (err instanceof VocabBudgetError) {
+            throw new HttpError(503, err.message, null, { degradedReason: "subrequest_budget_exhausted" });
+          }
+          throw err;
+        }
+      } else if (bundle.hasVocabSidecar) {
+        throw new HttpError(503, "FSFC0001 suggest exceeded subrequest budget", null, {
+          degradedReason: "subrequest_budget_exhausted",
+        });
+      } else {
+        res = suggestPrefixForBundle(bundle, params.rawQ, params.limit);
+      }
       return {
         ...res,
         bundleId: bundle.manifest.bundleId,
@@ -12271,7 +12690,7 @@ export function createWorkerHandler(options = {}) {
       params.id;
     const sourceUrl = safePublicUrl(meta?.sourceUrl ?? meta?.source_url);
     const publisherUrl = safePublicUrl(meta?.listedOn ?? meta?.listed_on ?? meta?.publisherUrl ?? meta?.publisher_url);
-    const out = {
+    let out = {
       id: params.id,
       url: null,
       title,
@@ -12285,6 +12704,18 @@ export function createWorkerHandler(options = {}) {
       configVersion: params.configVersion,
       ...(colName ? { collection: colName } : {}),
     };
+    if (bundle.pageOffsetsAsset && transport.remainingSubrequests() >= 2) {
+      const pgIdx = await ensurePageOffsetsLoaded(bundle, transport);
+      const [pgOffs] = await resolvePageOffsets(pgIdx, [docId], transport);
+      if (pgOffs) {
+        out = enrichSectionWithPageInfo(out, pgOffs, { startChar: 0, bodyText });
+      }
+    }
+    if (bundle.externalIdsAsset && !envelope.externalId && transport.remainingSubrequests() >= 2) {
+      const eIdx = await ensureExternalIdsLoaded(bundle, transport);
+      const [extId] = await resolveExternalIds(eIdx, [docId], transport);
+      if (extId) out = { ...out, externalId: extId };
+    }
     return { ok: true, value: out };
   }
 
@@ -12417,7 +12848,12 @@ export function createWorkerHandler(options = {}) {
               vocabSorted: getBundleVocabSorted(bundle),
               uxQueryEnabled: bundleHasUxQuery(bundle),
               prefixAvailable: bundleHasPrefixAvailable(bundle),
+              suggestAvailable: bundleHasPrefixAvailable(bundle) || Boolean(bundle.hasVocabSidecar),
               hasDateU16: Boolean(bundle.hasDateU16),
+              hasDatePlane: Boolean(bundle.hasDatePlane),
+              hasPageOffsets: Boolean(bundle.hasPageOffsets),
+              hasExternalIds: Boolean(bundle.hasExternalIds),
+              hasVocabSidecar: Boolean(bundle.hasVocabSidecar),
               autoEmbedEnabled: envBool(env.ENABLE_WORKERS_AI_EMBED, false),
               wasmEnabled: Boolean(wasm),
               ddkExactResolve: capabilities.ddkExactResolve,
@@ -12776,7 +13212,12 @@ export function createWorkerHandler(options = {}) {
                             vocabSorted: getBundleVocabSorted(bundle),
                             uxQueryEnabled: bundleHasUxQuery(bundle),
                             prefixAvailable: bundleHasPrefixAvailable(bundle),
+                            suggestAvailable: bundleHasPrefixAvailable(bundle) || Boolean(bundle.hasVocabSidecar),
                             hasDateU16: Boolean(bundle.hasDateU16),
+                            hasDatePlane: Boolean(bundle.hasDatePlane),
+                            hasPageOffsets: Boolean(bundle.hasPageOffsets),
+                            hasExternalIds: Boolean(bundle.hasExternalIds),
+                            hasVocabSidecar: Boolean(bundle.hasVocabSidecar),
                             autoEmbedEnabled: envBool(env.ENABLE_WORKERS_AI_EMBED, false),
                             ddkExactResolve: capabilities.ddkExactResolve,
                             ddkGraph: capabilities.ddkGraph,

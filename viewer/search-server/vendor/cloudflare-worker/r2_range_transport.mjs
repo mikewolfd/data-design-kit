@@ -686,12 +686,25 @@ export class R2RangeTransport {
   /**
    * Reads an exact half-open byte range `[start, end)` from R2 along with the object's total size.
    * Bypasses page caching so callers needing exact EOF verification get authoritative `obj.size`.
+   * Set `allowTailClamp: true` for small-file header probes where total size is unknown.
    */
-  async getRangeBytesWithSize(key, start, end, assetMeta = null) {
+  async getRangeBytesWithSize(
+    key,
+    start,
+    end,
+    assetMeta = null,
+    { allowTailClamp = false } = {},
+  ) {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start) {
       throw new RangeError(`Invalid byte range [${start}, ${end}) for '${key}'`);
     }
-    return this._fetchRangeDirectNoCacheWithSize(key, start, end, assetMeta, false);
+    return this._fetchRangeDirectNoCacheWithSize(
+      key,
+      start,
+      end,
+      assetMeta,
+      allowTailClamp === true,
+    );
   }
 
   async _fetchRangeDirectNoCache(key, start, end, assetMeta, allowTailClamp) {
