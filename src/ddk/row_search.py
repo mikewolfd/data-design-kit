@@ -12,7 +12,6 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
 import datetime
 from importlib import import_module
-import json
 from pathlib import Path
 import re
 import struct
@@ -20,7 +19,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 import unicodedata
 
-from .documents import CodedError, json_dumps, parse_json
+from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json
 from .federation import _bytes, _catalog_index
 from .federation_offers import (
     resolve_exact_key_index,
@@ -303,20 +302,9 @@ def _verify_fsgx_sidecar(packed_dir: Path, packed_manifest: Mapping[str, Any]) -
         "CATALOG-GRAPH-INDEX",
     )
 
-    def _no_const(tok: str) -> Any:
-        raise ValueError(f"Non-finite JSON constant {tok!r}")
-
-    def _no_dup_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        for k, v in pairs:
-            if k in out:
-                raise ValueError(f"Duplicate JSON key {k!r}")
-            out[k] = v
-        return out
-
     try:
-        hdr = json.loads(hdr_raw.decode("utf-8"), parse_constant=_no_const, object_pairs_hook=_no_dup_keys)
-    except (UnicodeDecodeError, ValueError) as exc:
+        hdr = parse_json(hdr_raw)
+    except (DocumentError, ResourceLimit, UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise CodedError("CATALOG-GRAPH-INDEX", f"Corrupt FSGX0001 header JSON: {exc}") from exc
     _require(
         isinstance(hdr, Mapping) and hdr.get("audienceScope") == "public",
