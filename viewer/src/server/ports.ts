@@ -228,6 +228,7 @@ export interface GraphPathsRequestInput {
 
 export interface GraphQueryPort {
   isConfigured(): boolean;
+  supportsCatalog?(snapshot: CatalogSnapshot): boolean;
   neighbors(
     request: GraphNeighborsRequestInput,
     options?: { snapshot: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },

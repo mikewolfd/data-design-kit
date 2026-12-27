@@ -23,6 +23,7 @@ import { cell, type Row, type RowColumn } from '../../lib/screens/rows';
 import type { ViewOffer } from '../../lib/offers';
 import { CombinedRows } from './CombinedRows';
 import { Values } from './OpenRow';
+import { RowPathFinder } from './RowPathFinder';
 import { sourceOf } from './rowSources';
 import { useTitle } from './useTitle';
 
@@ -616,6 +617,20 @@ export function Follow() {
           </li>
         )}
       </ol>
+      {top?.source.graph && trail[0] && (
+        <RowPathFinder
+          catalog={top.source.place.catalog}
+          startStop={trail[0]}
+          startTitle={top.title || 'This row'}
+          startDatasetTitle={top.source.title}
+          startKeys={top.source.keys}
+          graph={top.source.graph}
+          onFollowTrail={(stops) => {
+            go(stops);
+            lane.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+        />
+      )}
       {closed.length > 0 && (
         <section className="section">
           <div className="head">
