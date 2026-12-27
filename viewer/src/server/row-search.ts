@@ -586,14 +586,25 @@ export class RowSearch implements SearchEnginePort {
     const own = this.rows(request, snapshot, signal);
     const [first] = await Promise.allSettled([own]);
     signal?.throwIfAborted();
-    const failed =
+    const stoppedEmpty = (found: Found) =>
+      !found.results?.length &&
+      Boolean(
+        found.skippedCatalogs?.some(
+          ({ reason }) => reason === UNREAD || reason.endsWith(`:${CUT_SHORT}`),
+        ),
+      );
+    let failed =
       first.status === 'rejected'
         ? isHttpErrorLike(first.reason) && UNANSWERED.has(first.reason.code)
-        : Number(request.page ?? 1) === 1 &&
-          !(first.value as Found).results?.length &&
-          (first.value as Found).skippedCatalogs?.some(
-            ({ reason }) => reason === UNREAD || reason.endsWith(`:${CUT_SHORT}`),
-          );
+        : stoppedEmpty(first.value as Found);
+    /* An empty later page follows the server that gave page 1, because the two put rows in a different order. */
+    if (failed && first.status === 'fulfilled' && Number(request.page ?? 1) > 1) {
+      const start = await this.rows({ ...request, page: 1, limit: 1 }, snapshot, signal).catch(
+        () => undefined,
+      );
+      signal?.throwIfAborted();
+      failed = Boolean(start && stoppedEmpty(start as Found));
+    }
     const dateless =
       first.status === 'rejected' &&
       isHttpErrorLike(first.reason) &&

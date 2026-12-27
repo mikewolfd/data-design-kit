@@ -409,9 +409,13 @@ test('a search server that gives up leaves the question to the ordinary search',
       { catalogId: 'sea', reason: 'similar_rows_unread' },
     ]);
   }
-  /* Neither does a later page: the end of one server's list is not the start of the other's. */
-  const past = await search(working, crowded, { page: 2 });
-  assert.deepEqual([past.results, past.skippedCatalogs?.length], [[], 1]);
+  /* A later page comes from the server that gave page 1. */
+  assert.deepEqual((await search(working, crowded, { page: 2 })).results, ['other']);
+  const past = await search(working, crowded, { query: 'swift', page: 2, limit: 50 });
+  assert.deepEqual(
+    [past.results, past.skippedCatalogs],
+    [[], [{ catalogId: 'sea', reason: 'similar_rows_unread' }]],
+  );
   /* A cursor from one server means nothing to the other. */
   await assert.rejects(search(working, down, { after: 'x' }));
 });
