@@ -74,6 +74,20 @@ test('a table that was not fully searched is named, with rows and without', () =
   }
 });
 
+test('a long list of tables names the first five and counts the others', () => {
+  const page = (tables: number) =>
+    said({
+      results: [hit],
+      skippedCatalogs: Array.from({ length: tables }, (_, at) => ({
+        reason: `t${at}:not_fully_searched`,
+      })),
+    });
+  assert.doesNotMatch(page(5), /other table/);
+  assert.match(page(6), / and 1 other table\./);
+  assert.match(page(11), / and 6 other tables\./);
+  assert.equal(page(11).match(/T\d/gi)!.length, 5);
+});
+
 test('rows searched in an older copy are said to be possibly out of date, not unsearchable', () => {
   const skippedCatalogs = [{ reason: 'cases:older_index' }];
   const some = said({ results: [hit], skippedCatalogs });

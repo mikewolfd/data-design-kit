@@ -3,7 +3,7 @@ import { request } from '../../lib/client';
 import { safeLink } from '../../lib/display';
 import { whereOf, trailHref } from '../../lib/screens/follow';
 import { screenHref } from '../../lib/screens/links';
-import { columnWords, count } from '../../lib/screens/names';
+import { columnWords, count, firstTables } from '../../lib/screens/names';
 import type { Row } from '../../lib/screens/rows';
 import type { Shelf } from './SearchScreen';
 
@@ -283,8 +283,10 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
             The search stopped before it had read all it needed in {title}. Another row may mention
             this in{' '}
             {and(
-              cutTables(inside[id] as Found).map(
-                (name) => titles.get(`${id}/${name}`) ?? columnWords(name),
+              firstTables(
+                cutTables(inside[id] as Found).map(
+                  (name) => titles.get(`${id}/${name}`) ?? columnWords(name),
+                ),
               ),
             )}
             .

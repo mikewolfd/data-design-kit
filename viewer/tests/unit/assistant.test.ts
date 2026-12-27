@@ -620,6 +620,23 @@ test('no rows, no row search and a failed row search are three different answers
   for (const text of [off, broken]) assert.doesNotMatch(text, /none matches/);
 });
 
+test('tables that were not fully searched are named, the first five and then a count', async () => {
+  const text = await searched(
+    engineThat(async () => ({
+      results: [],
+      skippedCatalogs: Array.from({ length: 7 }, (_, at) => ({
+        catalogId: 'money',
+        reason: `t${at}:not_fully_searched`,
+      })),
+    })),
+    'money',
+  );
+  assert.match(
+    text,
+    /searched in: money\/t0, money\/t1, money\/t2, money\/t3, money\/t4, 2 other tables\. A row there/,
+  );
+});
+
 test('a catalog that never answers is named, and the rows of the others are still given', async (t) => {
   t.mock.method(AbortSignal, 'timeout', () => {
     const stop = new AbortController();
