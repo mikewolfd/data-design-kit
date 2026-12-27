@@ -158,6 +158,7 @@ class GraphNodeRecord:
     key: tuple[str | int, ...]
     external: bool = False
     external_catalog: str | None = None
+    hub_class: int | None = None
 
 
 @dataclass(frozen=True)
@@ -193,6 +194,9 @@ class GraphEdgeStreamItem:
     start_year: int = 0
     end_year: int | None = None
     weight: float = 1.0
+    conduit_flags: int | None = None
+    sentinel_code: int | None = None
+    fsgx_weight: float | None = None
 
 
 @runtime_checkable

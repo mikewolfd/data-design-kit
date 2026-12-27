@@ -40,8 +40,8 @@
     "eavs-clc": {
       "id": "urn:eavs-clc:catalog",
       "title": "Data & Democracy",
-      "lockSha256": "3e27e91a9a612ecf3e8fc3d2cc7d8bf2cf4900d3eaa1194564ac69405097ac67",
-      "url": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/releases/97e049003b8ce6e307af9ffc3ac30e1129ecefd81b686442835d596f68f52d1b/catalog/catalog.ddk.json",
+      "lockSha256": "f3c16df0cf116583f99e96d14115876293d7b3271a3fb4faa5cf95bfc6aff097",
+      "url": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/releases/b71df95067ca6d202ae6b040c91fd9a13fa78367717fb24f21aa736bc63a68af/catalog/catalog.ddk.json",
       "current": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json"
     }
   },

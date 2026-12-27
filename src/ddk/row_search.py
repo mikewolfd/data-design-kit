@@ -14,12 +14,13 @@ import datetime
 from importlib import import_module
 from pathlib import Path
 import re
+import struct
 from tempfile import TemporaryDirectory
 from typing import Any
 import unicodedata
 
 from .catalog_query import column_use, defined_column_kind, disclosed_dataset_field_paths
-from .documents import CodedError, json_dumps, parse_json
+from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json
 from .federation import _bytes, _catalog_index
 from .federation_offers import (
     resolve_exact_key_index,
@@ -29,6 +30,7 @@ from .federation_offers import (
 )
 from .graph_index import (
     _edge_spec_lookup_map,
+    detect_conduit_node_indices,
     edge_state_columns,
     graph_row_columns,
     iter_graph_streams,
@@ -42,6 +44,7 @@ from .index_policy import (
     RowKeyCodec,
     SearchDescriptorResolver,
     _dataset_alias_map,
+    representation_row_counts,
     resolve_catalog_planes,
 )
 from .index_ports import (
@@ -211,6 +214,127 @@ def build_row_search(
     doc = {"schema_version": FORMAT, "catalog": catalogs[name]["id"], "tables": tables}
     write_json_atomic(current, doc)
     return {**doc, "rebuilt": built}
+
+
+_FSGX_MAGIC = b"FSGX0001"
+_FSGX_PREFIX = struct.Struct("<8sII")
+_FSGX_MAX_HEADER_BYTES = 16 << 20
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _crc32c(data: bytes) -> int:
+    crc = 0xFFFFFFFF
+    for byte in data:
+        crc ^= byte
+        for _ in range(8):
+            crc = (crc >> 1) ^ 0x82F63B78 if (crc & 1) else (crc >> 1)
+    return crc ^ 0xFFFFFFFF
+
+
+def _strip_sha256_prefix(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    val = raw.removeprefix("sha256:")
+    return val if _HEX64_RE.fullmatch(val) else None
+
+
+def _verify_fsgx_sidecar(packed_dir: Path, packed_manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Fail-closed validation for any emitted ``FSGX0001`` graph metadata sidecar."""
+    assets = packed_manifest.get("assets")
+    asset_meta = assets.get("graphExtMeta") if isinstance(assets, Mapping) else None
+    disk_fsgx = sorted(p for p in packed_dir.rglob("*.fsgx") if p.is_file() or p.is_symlink())
+    has_scope = "fsgxAudienceScope" in packed_manifest
+    has_hdr_bytes = "fsgxHeaderBytes" in packed_manifest
+    if asset_meta is None and not disk_fsgx and not has_scope and not has_hdr_bytes:
+        return {}
+
+    scope = packed_manifest.get("fsgxAudienceScope")
+    _require(
+        scope == "public",
+        f"Graph sidecar audienceScope must be 'public' (got {scope!r}).",
+        "CATALOG-GRAPH-INDEX",
+    )
+    hdr_bytes = packed_manifest.get("fsgxHeaderBytes")
+    _require(
+        type(hdr_bytes) is int and hdr_bytes > _FSGX_PREFIX.size,
+        f"Graph sidecar fsgxHeaderBytes must be a positive integer > {_FSGX_PREFIX.size} (got {hdr_bytes!r}).",
+        "CATALOG-GRAPH-INDEX",
+    )
+    _require(
+        isinstance(asset_meta, Mapping) and isinstance(asset_meta.get("url"), str) and bool(asset_meta["url"]),
+        "Graph sidecar requires assets.graphExtMeta descriptor with url and sha256.",
+        "CATALOG-GRAPH-INDEX",
+    )
+    rel_url = asset_meta["url"]
+    _require(not Path(rel_url).is_absolute(), f"Invalid graphExtMeta url {rel_url!r}.", "CATALOG-GRAPH-INDEX")
+    resolved_root = packed_dir.resolve()
+    fsgx_path = (resolved_root / rel_url).resolve()
+    _require(
+        fsgx_path.is_relative_to(resolved_root) and fsgx_path.is_file() and not (packed_dir / rel_url).is_symlink(),
+        f"Graph sidecar {rel_url!r} is missing, a symlink, or escapes output_dir.",
+        "CATALOG-GRAPH-INDEX",
+    )
+    expected_sha = _strip_sha256_prefix(asset_meta.get("sha256"))
+    _require(expected_sha is not None, "Graph sidecar assets.graphExtMeta.sha256 is missing or invalid.", "CATALOG-GRAPH-INDEX")
+    for extra_path in disk_fsgx:
+        _require(
+            not extra_path.is_symlink() and extra_path.resolve() == fsgx_path,
+            f"Unexpected undeclared or symlinked .fsgx sidecar: {extra_path.name}.",
+            "CATALOG-GRAPH-INDEX",
+        )
+    actual_sha = _file_sha(fsgx_path)
+    _require(
+        actual_sha == expected_sha,
+        f"Graph sidecar SHA-256 mismatch: expected {expected_sha}, got {actual_sha}.",
+        "CATALOG-GRAPH-INDEX",
+    )
+    file_size = fsgx_path.stat().st_size
+    _require(hdr_bytes <= file_size, "Graph sidecar fsgxHeaderBytes exceeds file size.", "CATALOG-GRAPH-INDEX")
+    with fsgx_path.open("rb") as fp:
+        prefix = fp.read(_FSGX_PREFIX.size)
+        _require(len(prefix) == _FSGX_PREFIX.size, "Truncated FSGX0001 prefix.", "CATALOG-GRAPH-INDEX")
+        magic, header_len, header_crc = _FSGX_PREFIX.unpack(prefix)
+        _require(magic == _FSGX_MAGIC, f"Invalid FSGX0001 magic {magic!r}.", "CATALOG-GRAPH-INDEX")
+        _require(
+            0 < header_len <= _FSGX_MAX_HEADER_BYTES and _FSGX_PREFIX.size + header_len == hdr_bytes,
+            f"FSGX0001 header length mismatch: prefix={header_len}, manifest={hdr_bytes}.",
+            "CATALOG-GRAPH-INDEX",
+        )
+        hdr_raw = fp.read(header_len)
+    _require(
+        _crc32c(hdr_raw) == header_crc,
+        "FSGX0001 header CRC32C mismatch.",
+        "CATALOG-GRAPH-INDEX",
+    )
+
+    try:
+        hdr = parse_json(hdr_raw)
+    except (DocumentError, ResourceLimit, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CodedError("CATALOG-GRAPH-INDEX", f"Corrupt FSGX0001 header JSON: {exc}") from exc
+    _require(
+        isinstance(hdr, Mapping) and hdr.get("audienceScope") == "public",
+        f"Binary FSGX0001 header audienceScope must be 'public' (got {hdr.get('audienceScope') if isinstance(hdr, Mapping) else None!r}).",
+        "CATALOG-GRAPH-INDEX",
+    )
+    hdr_graph_sha = hdr.get("graphSha256")
+    graph_asset = assets.get("graph") if isinstance(assets, Mapping) else None
+    if isinstance(graph_asset, Mapping):
+        expected_graph_sha = _strip_sha256_prefix(graph_asset.get("sha256"))
+        _require(
+            isinstance(hdr_graph_sha, str) and bool(hdr_graph_sha) and hdr_graph_sha == expected_graph_sha,
+            "FSGX0001 header graphSha256 does not match assets.graph.sha256.",
+            "CATALOG-GRAPH-INDEX",
+        )
+        graph_rel = graph_asset.get("url")
+        if isinstance(graph_rel, str) and graph_rel and not Path(graph_rel).is_absolute():
+            g_path = (resolved_root / graph_rel).resolve()
+            if g_path.is_relative_to(resolved_root) and g_path.is_file():
+                _require(
+                    _file_sha(g_path) == expected_graph_sha,
+                    "Packed graph.bin SHA-256 does not match assets.graph.sha256.",
+                    "CATALOG-GRAPH-INDEX",
+                )
+    return {"fsgxAudienceScope": "public", "fsgxHeaderBytes": hdr_bytes}
 
 
 def _file_sha(path: Path) -> str:
@@ -453,12 +577,29 @@ def build_catalog_indexes(
             if isinstance(n, Mapping) and not n.get("external") and isinstance(n.get("dataset"), str)
         )
 
+    declared_row_counts = {
+        alias: count
+        for alias, count in representation_row_counts(catalog).items()
+        if alias in public_by_alias
+    }
+    caller_edge_counts: dict[str, int] = {}
+    for raw_name, raw_count in (edge_counts or {}).items():
+        norm = alias_map.get(raw_name, raw_name)
+        _require(
+            type(raw_count) is int and raw_count >= 0,
+            f"Edge count for {raw_name!r} must be a non-negative integer.",
+            "CATALOG-INDEX-POLICY",
+        )
+        if norm in caller_edge_counts and caller_edge_counts[norm] != raw_count:
+            raise CodedError("CATALOG-INDEX-POLICY", f"Conflicting edge_counts entries for {norm!r}.")
+        caller_edge_counts[norm] = raw_count
+    effective_edge_counts: dict[str, int] = {**declared_row_counts, **caller_edge_counts}
     descriptor = SearchDescriptorResolver.resolve(catalog)
     routing_plan = resolve_catalog_planes(
         catalog,
         public_by_alias,
         policy=active_policy,
-        edge_counts=edge_counts,
+        edge_counts=effective_edge_counts or None,
         requested_tables=requested_tables,
         descriptor=descriptor,
     )
@@ -486,6 +627,7 @@ def build_catalog_indexes(
     search_manifest: list[dict[str, Any]] = []
     exact_manifest: list[dict[str, Any]] = []
     graph_manifest: dict[str, Any] | None = None
+    graph_conduit_datasets: list[str] | None = None
     rebuilt_search: list[str] = []
     rebuilt_exact: list[str] = []
     rebuilt_graph = False
@@ -896,6 +1038,7 @@ def build_catalog_indexes(
             and link["source"].get("catalog") == name
         ]
         list_columns = _public_list_columns(catalog)
+        normalized_conduit_opt_out = {alias_map.get(ds, ds) for ds in active_policy.conduit_opt_out}
         node_tables, edge_specs = (
             resolve_graph_specs(
                 catalog,
@@ -905,10 +1048,13 @@ def build_catalog_indexes(
                 include_external_stubs=active_policy.include_external_graph_stubs,
                 edge_cap=active_policy.edge_cap,
                 edge_cap_opt_in=active_policy.edge_cap_opt_in,
-                edge_counts=edge_counts,
+                edge_counts=effective_edge_counts or None,
                 graph_offer=graph_offer,
                 excluded_datasets=excluded_from_graph,
                 list_columns=list_columns,
+                conduit_in_rel_threshold=active_policy.conduit_in_rel_threshold,
+                conduit_mode=active_policy.conduit_mode,
+                conduit_opt_out=normalized_conduit_opt_out,
             )
             if should_build_graph
             else ([], [])
@@ -918,6 +1064,20 @@ def build_catalog_indexes(
                 ds: {*cols, *list_columns.get(ds, ())} for ds, (_, cols) in public_by_alias.items()
             }
             declared_links = _edge_spec_lookup_map(catalog, fed_links)
+            conduit_indices = (
+                detect_conduit_node_indices(
+                    node_tables,
+                    edge_specs,
+                    threshold=active_policy.conduit_in_rel_threshold,
+                    opt_out=normalized_conduit_opt_out,
+                )
+                if active_policy.conduit_mode == "fsgx_conduit" and active_policy.conduit_in_rel_threshold
+                else frozenset()
+            )
+            conduit_node_datasets = sorted(
+                nt.dataset for nt in node_tables if not nt.external and nt.node_index in conduit_indices
+            )
+            graph_conduit_datasets = conduit_node_datasets
             required_graph_cols = graph_row_columns(node_tables, edge_specs, public_cols_by_ds)
             graph_sources: dict[str, dict[str, Any]] = {}
             for nt in node_tables:
@@ -967,16 +1127,18 @@ def build_catalog_indexes(
                 ds: {k: v for k, v in src.items() if k != "catalogSha256"}
                 for ds, src in sorted(graph_sources.items())
             }
-            graph_meta = {
+            graph_meta: dict[str, Any] = {
                 "includeExternalStubs": active_policy.include_external_graph_stubs,
                 "nodeTables": node_tables_doc,
                 "edgeTypes": edge_types_doc,
+                **({"conduitNodeTables": conduit_node_datasets} if conduit_node_datasets else {}),
             }
             graph_source_digest = _sha(_bytes({
                 "format": V2_MANIFEST_SCHEMA,
                 "plane": "graph",
                 "engineId": graph_packer.engine_id,
                 "capabilities": sorted(graph_packer.capabilities),
+                "sentinelCodes": sorted(active_policy.sentinel_codes),
                 "meta": graph_meta,
                 "files": files_read,
             }))
@@ -999,11 +1161,21 @@ def build_catalog_indexes(
                         edge_cap=active_policy.edge_cap,
                         max_rows=max_rows,
                         edge_cap_opt_in=normalized_opt_in,
+                        conduit_node_indices=conduit_indices,
+                        sentinel_codes=active_policy.sentinel_codes,
                     )
                     packed = scratch_path / "index"
                     packed.mkdir(parents=True, exist_ok=True)
                     graph_res = graph_packer.pack_graph(catalog_id, node_tables, nodes, edge_specs, edges_iter, packed)
                     verify_packer_return(graph_res, GRAPH_PACKER_RETURN_KEYS, packed, "GraphIndexPackerPort")
+                    fsgx_fields: dict[str, Any] = {}
+                    packed_manifest_path = packed / str(graph_res["manifest_file"])
+                    if packed_manifest_path.is_file():
+                        packed_manifest = parse_json(packed_manifest_path.read_bytes())
+                        if isinstance(packed_manifest, Mapping):
+                            fsgx_fields = _verify_fsgx_sidecar(packed, packed_manifest)
+                    else:
+                        fsgx_fields = _verify_fsgx_sidecar(packed, {})
                     digest = _tree_sha(packed, graph_meta)
                     if not (folder / digest).exists():
                         packed.rename(folder / digest)
@@ -1017,6 +1189,8 @@ def build_catalog_indexes(
                     "includeExternalStubs": active_policy.include_external_graph_stubs,
                     "nodeTables": node_tables_doc,
                     "edgeTypes": edge_types_doc,
+                    **({"conduitNodeTables": conduit_node_datasets} if conduit_node_datasets else {}),
+                    **fsgx_fields,
                 }
                 rebuilt_graph = True
             # Kept out of the source digest: a link the graph does without changes nothing in its files.
@@ -1045,5 +1219,10 @@ def build_catalog_indexes(
         },
         "skippedUnrepresented": list(routing_plan.skipped_unrepresented),
         "olapOnly": list(routing_plan.olap_only_tables),
+        "conduitDatasets": (
+            graph_conduit_datasets
+            if graph_conduit_datasets is not None
+            else list(routing_plan.conduit_datasets)
+        ),
     }
 
