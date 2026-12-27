@@ -131,10 +131,7 @@ test('humanizeEdgeId prefers catalog label and falls back to plain words from UR
     humanizeEdgeId('urn:ct:relationship:video_channel', GRAPH.edges),
     'published on channel',
   );
-  assert.equal(
-    humanizeEdgeId('urn:ct:relationship:channel_person', GRAPH.edges),
-    'channel person',
-  );
+  assert.equal(humanizeEdgeId('urn:ct:relationship:channel_person', GRAPH.edges), 'channel person');
 });
 
 test('pathToStrandNodes and pathToTrailStops build 6-hop local strands and block external stubs from panes', () => {
@@ -316,8 +313,5 @@ test('disclosedGraphMetadata omits withheld datasets and GraphQueryClient.suppor
 
   const configured = new GraphQueryClient({ service: { fetch: async () => new Response() } });
   assert.equal(configured.supportsCatalog(snapshot), true);
-  assert.equal(
-    configured.supportsCatalog({ ...snapshot, graphIndexUrl: undefined }),
-    false,
-  );
+  assert.equal(configured.supportsCatalog({ ...snapshot, graphIndexUrl: undefined }), false);
 });

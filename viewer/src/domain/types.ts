@@ -404,6 +404,11 @@ export type CatalogLock = {
 export type KeyEncoding = 'raw' | 'at' | 'hex' | 'colon';
 export type KeyCardinality = 'one-to-one' | 'one-to-many' | 'partial' | 'many-to-many';
 export type GraphDirection = 'out' | 'in' | 'both';
+/** One row in a catalog's index of links: its dataset and the values of its key, in order. */
+export interface GraphNodeRefInput {
+  dataset: string;
+  key: (string | number)[];
+}
 export type SearchGraphCapability =
   | 'sparse'
   | 'hybrid'
