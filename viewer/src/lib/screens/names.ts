@@ -17,6 +17,15 @@ export {
   typeWords,
 } from '../../../style-guide/src/data/words';
 
+const tablesNamed = 5;
+/** The first few tables by name, then how many others there are. */
+export const firstTables = (names: string[]): string[] => {
+  const others = names.length - tablesNamed;
+  return others > 0
+    ? [...names.slice(0, tablesNamed), `${others} other ${others === 1 ? 'table' : 'tables'}`]
+    : names;
+};
+
 export type PlainTitle = {
   title: string;
   /** Build wording the publisher left on the end, kept for the exact names. */

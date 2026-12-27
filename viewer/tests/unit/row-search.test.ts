@@ -273,6 +273,51 @@ test('a search that gave up on part of its work says so, and names the catalog',
   assert.deepEqual(text, { outcome: 'looked', hits: [], more: false, unread: ['sea'] });
 });
 
+test('a table the search did not get through is named, with rows and without', async () => {
+  const sea = snapshot('sea');
+  const stopped = (rows: object[]) =>
+    (async (url: string) =>
+      url.endsWith('/capabilities')
+        ? Response.json({ schema_version: 'ddk-search-graph-v2', capabilities: ['sparse'] })
+        : Response.json({
+            schema_version: 'ddk-search-graph-v2',
+            catalog: 'urn:sea',
+            tables: [describe('ships'), describe('ports')],
+            rows,
+            more: false,
+            unread: true,
+            unreadTables: ['ports'],
+            degraded: true,
+          })) as typeof fetch;
+  const skipped = [{ catalogId: 'sea', reason: 'ports:not_fully_searched' }];
+  const some = stopped([{ dataset: 'ships', key: ['S-2'], title: 'Swift' }]);
+  const working = { ...none, isConfigured: () => true };
+  const kept = (await new RowSearch(working, undefined, some).search(
+    { query: 'swift' },
+    { snapshot: sea },
+  )) as Answer;
+  assert.deepEqual([titles(kept), kept.hasMore, kept.skippedCatalogs], [['Swift'], true, skipped]);
+  const empty = new RowSearch(none, undefined, stopped([]));
+  const alone = (await empty.search({ query: 'swift' }, { snapshot: sea })) as Answer;
+  assert.deepEqual([alone.results, alone.skippedCatalogs], [[], skipped]);
+  /* Without a row, the ordinary search is asked. */
+  const other = await new RowSearch(working, undefined, stopped([])).search(
+    { query: 'swift' },
+    { snapshot: sea },
+  );
+  assert.deepEqual(other.results, ['other']);
+  const service = {
+    list: async () => ({ catalogs: [{ id: 'sea' }] }),
+    snapshot: async () => sea,
+  } as unknown as CatalogServicePort;
+  const text = await rowsMentioning(service, new RowSearch(none, undefined, some), {
+    query: 'swift',
+    limit: 5,
+  });
+  assert.equal(text.outcome, 'looked');
+  assert.deepEqual(text.outcome === 'looked' && text.unread, ['sea/ports']);
+});
+
 test('a service binding is used in place of the public address', async () => {
   const { fetcher } = server();
   const closed = (async () => assert.fail('The public address was asked.')) as typeof fetch;
@@ -370,6 +415,7 @@ test('a deploy keeps what the search server needs', () => {
     ENABLE_PAGE_CACHE: 'false',
     MANIFEST_TTL_MS: '30000',
     MAX_SUBREQUESTS: '45',
+    MAX_FANOUT_SUBREQUESTS: '180',
     VERIFY_ETAGS: 'true',
     VERIFY_META_SHA256: 'true',
   });
