@@ -1196,6 +1196,30 @@ test('P1-4 offers reject malformed fields, optional sha256 works, and dot-segmen
   }
 });
 
+test('GraphQueryClient reads start year 0 as not known, and keeps real years', async () => {
+  const [local] = contract.wire_examples.graph_neighbors_response.neighbors;
+  const h = createV2Harness({
+    graphNeighbors: async () => ({
+      ...structuredClone(contract.wire_examples.graph_neighbors_response),
+      neighbors: [
+        { ...local, startYear: 0, endYear: null },
+        { ...local, startYear: 2019, endYear: null },
+      ],
+    }),
+  });
+  const { neighbors } = (await new GraphQueryClient({ fetchImpl: h.fetcher }).neighbors(
+    { catalogId: 'harbor', ...contract.wire_examples.graph_neighbors_request },
+    { snapshot: harborSnapshot() },
+  )) as { neighbors: { startYear: number | null; endYear: number | null }[] };
+  assert.deepEqual(
+    neighbors.map(({ startYear, endYear }) => [startYear, endYear]),
+    [
+      [null, null],
+      [2019, null],
+    ],
+  );
+});
+
 test('P2 GraphQueryClient truncation, empty target.key, validated echo, targetDataset normalization, and API pre-validation', async () => {
   const baseNbr = structuredClone(contract.wire_examples.graph_neighbors_response);
   const h = createV2Harness({
