@@ -588,10 +588,6 @@ textarea.code {
 .path-meta b {
   color: var(--ink);
 }
-.path-weight {
-  margin-left: auto;
-  font-variant-numeric: tabular-nums;
-}
 @media (min-width: 821px) {
   .path-strand-wrap {
     overflow-x: auto;

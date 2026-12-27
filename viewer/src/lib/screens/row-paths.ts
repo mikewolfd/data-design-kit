@@ -376,13 +376,14 @@ export function scoreInsightPath(
     depthFactor;
 
   const tags: string[] = [];
-  if (uniqueDatasets >= 3) tags.push(`bridges ${uniqueDatasets} datasets`);
-  else if (!isEcho) tags.push('cross-dataset link');
-  else tags.push('same dataset via shared link');
-  if (hasExternal) tags.push('crosses into external catalog');
-  if (hasConflict) tags.push('conflicting record');
+  if (uniqueDatasets >= 3) tags.push(`goes through ${uniqueDatasets} datasets`);
+  else if (!isEcho) tags.push('reaches another dataset');
+  else tags.push('back to the same dataset');
+  if (hasExternal) tags.push('reaches another catalog');
+  if (hasConflict) tags.push('sources disagree');
   if (hasTimeSpan) tags.push('dated link');
-  else if (!isEcho && minFanout <= 2 && path.hops.length >= 2) tags.push('rare bridge');
+  else if (!isEcho && minFanout <= 2 && path.hops.length >= 2)
+    tags.push('uncommon among the paths checked');
 
   return {
     weight: Math.round(weight * 1000) / 1000,
@@ -458,6 +459,11 @@ export function pickExpansionFrontiers(
     if (picked.length >= maxCount) break;
   }
   return picked;
+}
+
+/** Single links are already in the panes above, so the list needs at least one path of two or more steps. */
+export function worthShowing(paths: RankedInsightPath[]): RankedInsightPath[] {
+  return paths.some(({ path }) => path.hops.length > 1) ? paths : [];
 }
 
 /** Selects top diverse multi-hop paths ranked by graph insight weight (suppressing duplicate destinations and redundant prefixes). */

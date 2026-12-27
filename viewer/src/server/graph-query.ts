@@ -150,7 +150,8 @@ export function disclosedGraphMetadata(snapshot: CatalogSnapshot): RowGraphMetad
       (!rel.target.dataset || !disclosedIds.has(rel.target.dataset))
     )
       continue;
-    const meaning = rel.meaning?.trim();
+    /* What follows a semicolon is a note for people who work with the data, such as "null is allowed". */
+    const meaning = rel.meaning?.split(';')[0]!.trim();
     if (meaning && meaning.length <= 64) {
       edges[rel.id] = meaning.replace(/\.$/, '');
     }

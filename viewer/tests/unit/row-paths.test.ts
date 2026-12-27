@@ -14,6 +14,7 @@ import {
   selectDiverseInsightPaths,
   stitchWavePaths,
   stopFromGraphNode,
+  worthShowing,
   targetFromSearchHit,
   type GraphPathEntry,
 } from '../../src/lib/screens/row-paths';
@@ -272,7 +273,7 @@ test('disclosedGraphMetadata omits withheld datasets and GraphQueryClient.suppor
       relationships: [
         {
           id: 'urn:ct:rel:mentions',
-          meaning: 'Mentions person.',
+          meaning: 'Mentions person; null is allowed.',
           source: { dataset: 'people', paths: [] },
           target: { dataset: 'people', paths: [] },
           match: 'exact',
@@ -395,7 +396,7 @@ test('scoreInsightPath and selectDiverseInsightPaths rank rare cross-dataset bri
     sBridge3.weight > sEcho.weight * 5,
     `expected bridge (${sBridge3.weight}) >> echo (${sEcho.weight})`,
   );
-  assert.match(sBridge3.reason, /bridges 4 datasets/);
+  assert.match(sBridge3.reason, /goes through 4 datasets/);
 
   const top = selectDiverseInsightPaths('videos', all, fanout, 3);
   assert.equal(top.length, 3);
@@ -467,4 +468,22 @@ test('stitchWavePaths and pickExpansionFrontiers expand cycle-free up to maxHops
     ).length,
     0,
   );
+});
+
+test('a list of single links is not worth showing, and one longer path makes it so', () => {
+  const ranked = (...lengths: number[]) =>
+    lengths.map((length, at) => ({
+      path: {
+        hops: Array.from({ length }, (_, step) => ({
+          edgeId: 'urn:x:sponsor',
+          direction: 'out' as const,
+          target: { dataset: 'bills', key: [`${at}-${step}`] },
+        })),
+      },
+      weight: 1,
+      uniqueDatasets: 2,
+      reason: '',
+    }));
+  assert.deepEqual(worthShowing(ranked(1, 1, 1)), []);
+  assert.equal(worthShowing(ranked(1, 2)).length, 2);
 });
