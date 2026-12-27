@@ -15,6 +15,7 @@ import type {
   GraphPathsRequestInput,
   GraphQueryPort,
 } from './ports';
+import { datasetKeyColumns, IndexPins, linkIsHidden } from './index-match';
 import { findDatasetByAliasOrId } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
 import { plainTitle } from '../lib/screens/names';
@@ -95,20 +96,6 @@ async function postWorkerJson(
   }
   if (!response.ok) return fail(...workerErrorFromStatus(response.status));
   return said;
-}
-
-function datasetKeyColumns(
-  snapshot: CatalogSnapshot,
-  dataset: { alias: string; id: string },
-): string[] {
-  const ident = snapshot.catalog.identities?.find(
-    (entry) =>
-      (entry.dataset === dataset.alias || entry.dataset === dataset.id) && entry.kind === 'key',
-  );
-  if (!ident) return [];
-  return ident.fields.flatMap((field) =>
-    field.path.length === 1 && 'field' in field.path[0]! ? [field.path[0].field] : [],
-  );
 }
 
 function isDisclosedLocalDataset(
@@ -224,11 +211,15 @@ export class ExactResolveClient implements ExactResolvePort {
   private readonly service?: CloudflareServiceFetcherLike;
   private readonly baseUrl?: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly pins: IndexPins;
 
   constructor(options: WorkerTransportOptions = {}) {
     this.service = options.service;
     this.baseUrl = options.baseUrl?.trim() || undefined;
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
+    this.pins = new IndexPins((url, init) =>
+      this.service ? this.service.fetch(url, init) : this.fetchImpl(url, init),
+    );
   }
 
   isConfigured(): boolean {
@@ -304,20 +295,27 @@ export class ExactResolveClient implements ExactResolvePort {
       fail('disclosure_refused', 'Lookup field is withheld from this catalog view.', 403);
     }
 
-    const raw = await postWorkerJson(
-      { service: this.service, fetchImpl: this.fetchImpl },
-      `${targetBase}/resolve`,
-      {
-        dataset: dataset.alias,
-        ...(indexName ? { indexName } : {}),
-        ...(fields ? { fields } : {}),
-        key: request.key,
-        ...(request.keyEncoding ? { keyEncoding: request.keyEncoding } : {}),
-        limit,
-      },
-      LIMITS.exactResolveMs,
+    const raw = await this.pins.ask(
+      targetBase,
+      snapshot,
+      { plane: 'exactKeys', dataset: dataset.alias },
+      (pin) =>
+        postWorkerJson(
+          { service: this.service, fetchImpl: this.fetchImpl },
+          `${targetBase}/resolve`,
+          {
+            dataset: dataset.alias,
+            ...(indexName ? { indexName } : {}),
+            ...(fields ? { fields } : {}),
+            key: request.key,
+            ...(request.keyEncoding ? { keyEncoding: request.keyEncoding } : {}),
+            limit,
+          },
+          LIMITS.exactResolveMs,
+          options?.signal,
+          pin,
+        ),
       options?.signal,
-      snapshot.identity?.catalogSha256,
     );
 
     if (
@@ -533,11 +531,15 @@ export class GraphQueryClient implements GraphQueryPort {
   private readonly service?: CloudflareServiceFetcherLike;
   private readonly baseUrl?: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly pins: IndexPins;
 
   constructor(options: WorkerTransportOptions = {}) {
     this.service = options.service;
     this.baseUrl = options.baseUrl?.trim() || undefined;
     this.fetchImpl = options.fetchImpl ?? ((...args) => fetch(...args));
+    this.pins = new IndexPins((url, init) =>
+      this.service ? this.service.fetch(url, init) : this.fetchImpl(url, init),
+    );
   }
 
   isConfigured(): boolean {
@@ -590,7 +592,7 @@ export class GraphQueryClient implements GraphQueryPort {
       broken();
     }
     const safeTarget = this.checkTarget(snapshot, hop.target);
-    if (!safeTarget) return undefined;
+    if (!safeTarget || linkIsHidden(snapshot, hop.edgeId)) return undefined;
     return {
       edgeId: hop.edgeId,
       direction: hop.direction,
@@ -627,21 +629,28 @@ export class GraphQueryClient implements GraphQueryPort {
       fail('invalid_search_request', 'cursor must be a string or null.');
     }
 
-    const raw = await postWorkerJson(
-      { service: this.service, fetchImpl: this.fetchImpl },
-      `${targetBase}/graph/neighbors`,
-      {
-        node,
-        direction,
-        ...(request.edgeIds ? { edgeIds: request.edgeIds } : {}),
-        ...(request.currentOnly !== undefined ? { currentOnly: request.currentOnly } : {}),
-        ...(request.asOfYear !== undefined ? { asOfYear: request.asOfYear } : {}),
-        limit,
-        cursor: request.cursor ?? null,
-      },
-      LIMITS.graphQueryMs,
+    const raw = await this.pins.ask(
+      targetBase,
+      snapshot,
+      { plane: 'graph' },
+      (pin) =>
+        postWorkerJson(
+          { service: this.service, fetchImpl: this.fetchImpl },
+          `${targetBase}/graph/neighbors`,
+          {
+            node,
+            direction,
+            ...(request.edgeIds ? { edgeIds: request.edgeIds } : {}),
+            ...(request.currentOnly !== undefined ? { currentOnly: request.currentOnly } : {}),
+            ...(request.asOfYear !== undefined ? { asOfYear: request.asOfYear } : {}),
+            limit,
+            cursor: request.cursor ?? null,
+          },
+          LIMITS.graphQueryMs,
+          options?.signal,
+          pin,
+        ),
       options?.signal,
-      snapshot.identity?.catalogSha256,
     );
 
     if (!isObject(raw) || raw.catalog !== snapshot.catalog.id || !Array.isArray(raw.neighbors)) {
@@ -724,24 +733,31 @@ export class GraphQueryClient implements GraphQueryPort {
       fail('invalid_search_request', 'target.dataset does not match targetDataset.');
     }
 
-    const raw = await postWorkerJson(
-      { service: this.service, fetchImpl: this.fetchImpl },
-      `${targetBase}/graph/paths`,
-      {
-        start,
-        ...(target ? { target } : {}),
-        ...(targetDataset ? { targetDataset } : {}),
-        direction,
-        ...(request.edgeIds ? { edgeIds: request.edgeIds } : {}),
-        maxHops,
-        ...(minHops !== undefined ? { minHops } : {}),
-        ...(request.currentOnly !== undefined ? { currentOnly: request.currentOnly } : {}),
-        ...(request.asOfYear !== undefined ? { asOfYear: request.asOfYear } : {}),
-        limit,
-      },
-      LIMITS.graphQueryMs,
+    const raw = await this.pins.ask(
+      targetBase,
+      snapshot,
+      { plane: 'graph' },
+      (pin) =>
+        postWorkerJson(
+          { service: this.service, fetchImpl: this.fetchImpl },
+          `${targetBase}/graph/paths`,
+          {
+            start,
+            ...(target ? { target } : {}),
+            ...(targetDataset ? { targetDataset } : {}),
+            direction,
+            ...(request.edgeIds ? { edgeIds: request.edgeIds } : {}),
+            maxHops,
+            ...(minHops !== undefined ? { minHops } : {}),
+            ...(request.currentOnly !== undefined ? { currentOnly: request.currentOnly } : {}),
+            ...(request.asOfYear !== undefined ? { asOfYear: request.asOfYear } : {}),
+            limit,
+          },
+          LIMITS.graphQueryMs,
+          options?.signal,
+          pin,
+        ),
       options?.signal,
-      snapshot.identity?.catalogSha256,
     );
 
     if (!isObject(raw) || raw.catalog !== snapshot.catalog.id || !Array.isArray(raw.paths)) {

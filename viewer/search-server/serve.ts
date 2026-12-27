@@ -4,6 +4,7 @@ import {
   lookup,
   pick,
   type AnyRowManifest,
+  type ExactKeyTableMeta,
   type RowProblemKind,
   type RowQuestion,
   type RowTable,
@@ -411,7 +412,47 @@ function matchRoute(pathname: string): MatchedRoute | undefined {
   return undefined;
 }
 
-function capabilitiesPayload(manifest: AnyRowManifest, engine: SearchGraphWorkerEngine) {
+/** What each index was made from, so a reader of a later catalog release can tell whether it still holds. */
+function indexedTables({ planes }: SearchGraphManifestV2) {
+  const made = ({ dataset, datasetId, versionId, key, live }: RowTable | ExactKeyTableMeta) => ({
+    dataset,
+    datasetId,
+    versionId,
+    key,
+    live,
+  });
+  return {
+    search: (planes.search ?? []).map((table) => ({
+      ...made(table),
+      columns: [
+        ...new Set([
+          ...table.key,
+          table.title,
+          ...table.text,
+          ...(table.date ? [table.date] : []),
+          ...(table.link ? [table.link] : []),
+          ...(table.facets ?? []),
+          ...(table.metadataFields ?? []),
+        ]),
+      ],
+    })),
+    exactKeys: (planes.exactKeys ?? []).map(made),
+    ...(planes.graph
+      ? {
+          graph: {
+            nodeTables: planes.graph.nodeTables,
+            edgeTypes: planes.graph.edgeTypes.map(({ id, link }) => ({ id, link })),
+          },
+        }
+      : {}),
+  };
+}
+
+function capabilitiesPayload(
+  manifest: AnyRowManifest,
+  engine: SearchGraphWorkerEngine,
+  withTables = false,
+) {
   if (manifest.schema_version === 'ddk-row-search-v1') {
     return {
       schema_version: 'ddk-row-search-v1',
@@ -472,6 +513,7 @@ function capabilitiesPayload(manifest: AnyRowManifest, engine: SearchGraphWorker
       exactKeyTables: (manifest.planes.exactKeys ?? []).map((table) => table.dataset),
       graphEdgeTypes,
     },
+    ...(withTables ? { tables: indexedTables(manifest) } : {}),
   };
 }
 
@@ -554,7 +596,8 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
 
   return {
     async fetch(request: Request, env: Env, context: unknown): Promise<Response> {
-      const matched = matchRoute(new URL(request.url).pathname);
+      const url = new URL(request.url);
+      const matched = matchRoute(url.pathname);
       if (!matched) return problem('missing', 404);
       const { catalog: name, route } = matched;
 
@@ -624,7 +667,7 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         };
 
         if (route === 'capabilities') {
-          return say(capabilitiesPayload(manifest, engine));
+          return say(capabilitiesPayload(manifest, engine, url.searchParams.get('tables') === '1'));
         }
 
         if (route === 'search_v1') {

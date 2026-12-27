@@ -52,7 +52,8 @@
   "routes": {
     "capabilities": {
       "method": "GET",
-      "path": "/{catalog}/capabilities"
+      "path": "/{catalog}/capabilities",
+      "query": "tables=1 adds wire_examples.capabilities_tables as \"tables\""
     },
     "search_v1_compat": {
       "method": "POST",
@@ -396,7 +397,8 @@
             "versionId": "urn:example:harbor:version:vessels:1",
             "key": [
               "vessel_id"
-            ]
+            ],
+            "live": false
           },
           {
             "nodeIndex": 1,
@@ -407,7 +409,8 @@
             "key": [
               "port_code",
               "berth_number"
-            ]
+            ],
+            "live": false
           },
           {
             "nodeIndex": 2,
@@ -439,7 +442,46 @@
                 }
               ]
             },
-            "crossCatalogStub": false
+            "crossCatalogStub": false,
+            "link": {
+              "source": {
+                "dataset": "vessels",
+                "paths": [
+                  [
+                    {
+                      "field": "berth_ids"
+                    },
+                    {
+                      "each": true
+                    }
+                  ]
+                ]
+              },
+              "target": {
+                "dataset": "berths",
+                "paths": [
+                  [
+                    {
+                      "field": "berth_key"
+                    }
+                  ]
+                ],
+                "when": {
+                  "all": [
+                    {
+                      "field": "status",
+                      "equals": "active"
+                    },
+                    {
+                      "field": "berth_kind",
+                      "equals": "commercial"
+                    }
+                  ]
+                }
+              },
+              "match": "equal",
+              "nulls": "skip"
+            }
           },
           {
             "edgeTypeId": 1,
@@ -452,7 +494,36 @@
               "equals": "yes"
             },
             "targetWhen": null,
-            "crossCatalogStub": true
+            "crossCatalogStub": true,
+            "link": {
+              "source": {
+                "dataset": "vessels",
+                "paths": [
+                  [
+                    {
+                      "field": "insurer_id"
+                    }
+                  ]
+                ],
+                "when": {
+                  "field": "insured",
+                  "equals": "yes"
+                }
+              },
+              "target": {
+                "catalog": "maritime-registry",
+                "dataset": "insurers",
+                "paths": [
+                  [
+                    {
+                      "field": "insurer_id"
+                    }
+                  ]
+                ]
+              },
+              "match": "equal",
+              "nulls": "skip"
+            }
           }
         ]
       }
@@ -490,6 +561,152 @@
         "graphEdgeTypes": [
           "urn:example:harbor:rel:voyages:vessels",
           "urn:example:federation:rel:vessels:insurers"
+        ]
+      }
+    },
+    "capabilities_tables": {
+      "search": [
+        {
+          "dataset": "vessels",
+          "datasetId": "urn:example:harbor:dataset:vessels",
+          "versionId": "urn:example:harbor:version:vessels:1",
+          "key": [
+            "vessel_id"
+          ],
+          "live": false,
+          "columns": [
+            "vessel_id",
+            "name",
+            "summary",
+            "operator_name",
+            "commissioned_on",
+            "registry_url",
+            "vessel_class",
+            "flag_code",
+            "visibility_rank",
+            "attribution_group"
+          ]
+        }
+      ],
+      "exactKeys": [
+        {
+          "dataset": "vessel-codes",
+          "datasetId": "urn:example:harbor:dataset:vessel-codes",
+          "versionId": "urn:example:harbor:version:vessel-codes:1",
+          "key": [],
+          "live": false
+        }
+      ],
+      "graph": {
+        "nodeTables": [
+          {
+            "nodeIndex": 0,
+            "external": false,
+            "dataset": "vessels",
+            "datasetId": "urn:example:harbor:dataset:vessels",
+            "versionId": "urn:example:harbor:version:vessels:1",
+            "key": [
+              "vessel_id"
+            ],
+            "live": false
+          },
+          {
+            "nodeIndex": 1,
+            "external": false,
+            "dataset": "berths",
+            "datasetId": "urn:example:harbor:dataset:berths",
+            "versionId": "urn:example:harbor:version:berths:1",
+            "key": [
+              "port_code",
+              "berth_number"
+            ],
+            "live": false
+          },
+          {
+            "nodeIndex": 2,
+            "external": true,
+            "catalog": "maritime-registry",
+            "dataset": "insurers",
+            "key": [
+              "insurer_id"
+            ]
+          }
+        ],
+        "edgeTypes": [
+          {
+            "id": "urn:example:harbor:rel:voyages:vessels",
+            "link": {
+              "source": {
+                "dataset": "vessels",
+                "paths": [
+                  [
+                    {
+                      "field": "berth_ids"
+                    },
+                    {
+                      "each": true
+                    }
+                  ]
+                ]
+              },
+              "target": {
+                "dataset": "berths",
+                "paths": [
+                  [
+                    {
+                      "field": "berth_key"
+                    }
+                  ]
+                ],
+                "when": {
+                  "all": [
+                    {
+                      "field": "status",
+                      "equals": "active"
+                    },
+                    {
+                      "field": "berth_kind",
+                      "equals": "commercial"
+                    }
+                  ]
+                }
+              },
+              "match": "equal",
+              "nulls": "skip"
+            }
+          },
+          {
+            "id": "urn:example:federation:rel:vessels:insurers",
+            "link": {
+              "source": {
+                "dataset": "vessels",
+                "paths": [
+                  [
+                    {
+                      "field": "insurer_id"
+                    }
+                  ]
+                ],
+                "when": {
+                  "field": "insured",
+                  "equals": "yes"
+                }
+              },
+              "target": {
+                "catalog": "maritime-registry",
+                "dataset": "insurers",
+                "paths": [
+                  [
+                    {
+                      "field": "insurer_id"
+                    }
+                  ]
+                ]
+              },
+              "match": "equal",
+              "nulls": "skip"
+            }
+          }
         ]
       }
     },

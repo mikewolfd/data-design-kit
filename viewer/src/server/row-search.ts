@@ -15,7 +15,8 @@ import type {
   SearchEnginePort,
   SereneDbSearchRequestInput,
 } from './ports';
-import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from './read-binding';
+import { IndexPins, isCurrent } from './index-match';
+import { findDatasetByAliasOrId } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
 import { fail, isHttpErrorLike, LIMITS, readBoundedBody } from './shared';
 
@@ -381,19 +382,12 @@ function projectDisclosedMap(
   return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
-function isCurrent(snapshot: CatalogSnapshot, { datasetId, versionId }: RowTable): boolean {
-  try {
-    return (
-      resolveCatalogDatasetBinding(snapshot, { datasetRef: datasetId }).versionId === versionId
-    );
-  } catch {
-    return false;
-  }
-}
-
 export class RowSearch implements SearchEnginePort {
   /** Stores only plain completed capability descriptors (never unresolved Promises or AbortSignals). */
   private readonly capabilityCache = new Map<string, NegotiatedCaps>();
+  private readonly pins = new IndexPins((url, init) =>
+    this.service ? this.service.fetch(url, init) : this.fetchImpl(url, init),
+  );
 
   constructor(
     private readonly others: SearchEnginePort,
@@ -493,18 +487,28 @@ export class RowSearch implements SearchEnginePort {
     if (!Number.isInteger(limit) || limit < 1 || limit > limits.pageRows)
       fail('invalid_search_request', `Ask for 1 to ${limits.pageRows} facet values.`);
 
-    const raw = await this.callPost(
-      `${baseUrl}/facets`,
-      {
-        dataset: dataset.alias,
-        ...(request.query ? { query: request.query } : {}),
-        ...(filters ? { filters } : {}),
-        ...(requestedFacets ? { facets: requestedFacets } : {}),
-        limit,
-      },
-      options?.signal,
-      this.pinHeader(snapshot, caps),
-    );
+    const ask = (pin?: string) =>
+      this.callPost(
+        `${baseUrl}/facets`,
+        {
+          dataset: dataset.alias,
+          ...(request.query ? { query: request.query } : {}),
+          ...(filters ? { filters } : {}),
+          ...(requestedFacets ? { facets: requestedFacets } : {}),
+          limit,
+        },
+        options?.signal,
+        pin ? { 'x-ddk-catalog-sha256': pin } : undefined,
+      );
+    const raw = await (caps.catalogSha256
+      ? this.pins.ask(
+          baseUrl,
+          snapshot,
+          { plane: 'search', dataset: dataset.alias },
+          ask,
+          options?.signal,
+        )
+      : ask());
     if (
       !isObject(raw) ||
       raw.catalog !== snapshot.catalog.id ||
@@ -647,22 +651,6 @@ export class RowSearch implements SearchEnginePort {
       return fail(...WORKER_ERROR_REASONS.missing);
     const catalogIds = Array.isArray(request.catalogIds) ? snapshots.map(({ id }) => id) : 'all';
     return this.others.searchAll({ ...request, catalogIds }, { ...options, snapshots });
-  }
-
-  private pinHeader(
-    snapshot: CatalogSnapshot,
-    caps: NegotiatedCaps,
-  ): Record<string, string> | undefined {
-    const sha = snapshot.identity?.catalogSha256;
-    if (
-      caps.version === 'v2' &&
-      caps.catalogSha256 &&
-      typeof sha === 'string' &&
-      SHA256_HEX_RE.test(sha)
-    ) {
-      return { 'x-ddk-catalog-sha256': sha };
-    }
-    return undefined;
   }
 
   private cacheCaps(baseUrl: string, entry: NegotiatedCaps): NegotiatedCaps {
