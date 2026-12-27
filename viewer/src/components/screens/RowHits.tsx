@@ -38,9 +38,17 @@ export const isLate = (found: Found): boolean =>
   reasonsOf(found).some((reason) => passing.test(reason));
 /** A table that changed after it was prepared for search. Its rows were searched as they were then. */
 const older = 'older_index';
+/** A table the search didn't get to the end of. Its name comes first, as in “bills:not_fully_searched”. */
+const cutShort = 'not_fully_searched';
+const cutTables = (found: Found): string[] =>
+  (found.skippedCatalogs ?? []).flatMap(({ reason = '' }) =>
+    reason.endsWith(`:${cutShort}`) ? [reason.slice(0, -cutShort.length - 1)] : [],
+  );
 /** Part of the catalog can't be searched at all, however often someone asks. */
 export const hasClosedRows = (found: Found): boolean =>
-  reasonsOf(found).some((reason) => !passing.test(reason) && reason !== older);
+  reasonsOf(found).some(
+    (reason) => !passing.test(reason) && reason !== older && reason !== cutShort,
+  );
 const isOlder = (found: Found): boolean => reasonsOf(found).includes(older);
 
 /** The words around a match, with the match itself marked. Text the publisher withholds never gets here. */
@@ -204,8 +212,10 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
     (shelf) => !late.includes(shelf) && hasClosedRows(inside[shelf.id] as Found),
   );
   const dated = read.filter((shelf) => isOlder(inside[shelf.id] as Found));
+  const cut = read.filter((shelf) => cutTables(inside[shelf.id] as Found).length > 0);
   const empty = read.filter(
-    (shelf) => !(inside[shelf.id] as Found).results?.length && !late.includes(shelf),
+    (shelf) =>
+      !(inside[shelf.id] as Found).results?.length && !late.includes(shelf) && !cut.includes(shelf),
   );
   const [emptyWhole, emptyRest] = [
     empty.filter((shelf) => !closed.includes(shelf) && !dated.includes(shelf)),
@@ -217,7 +227,7 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
       ([dataset, hits]) => ({
         key: `${shelf.id}/${dataset}`,
         hits,
-        more: Boolean(hasMore) || late.includes(shelf),
+        more: Boolean(hasMore) || late.includes(shelf) || cut.includes(shelf),
         title:
           titles.get(`${shelf.id}/${dataset}`) ?? (dataset ? columnWords(dataset) : shelf.title),
         href: dataset
@@ -268,6 +278,18 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
             changed.
           </p>
         )}
+        {cut.map(({ id, title }) => (
+          <p key={id}>
+            The search stopped before it had read all it needed in {title}. Another row may mention
+            this in{' '}
+            {and(
+              cutTables(inside[id] as Found).map(
+                (name) => titles.get(`${id}/${name}`) ?? columnWords(name),
+              ),
+            )}
+            .
+          </p>
+        ))}
         {late.length > 0 && (
           <p>
             Only some of the rows of {and(late.map(({ title }) => title))} were searched, because

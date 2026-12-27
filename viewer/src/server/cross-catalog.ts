@@ -189,7 +189,11 @@ export async function rowsMentioning(
             { snapshots: [snapshot], explicitCatalogIds, signal },
           ),
           signal,
-        )) as { results?: RowHit[]; hasMore?: boolean; skippedCatalogs?: { catalogId?: string }[] };
+        )) as {
+          results?: RowHit[];
+          hasMore?: boolean;
+          skippedCatalogs?: { catalogId?: string; reason?: string }[];
+        };
         if (!Array.isArray(found.results)) throw new Error('The search gave no list of rows.');
         return { ...found, results: withByteKeys(found.results, snapshot) };
       }),
@@ -209,7 +213,11 @@ export async function rowsMentioning(
       ...preSkipped.map(({ catalogId }) => catalogId),
       ...snapshots.flatMap(({ id }, place) => (answers[place]?.status === 'rejected' ? [id] : [])),
       ...found.flatMap(({ skippedCatalogs = [] }) =>
-        skippedCatalogs.flatMap(({ catalogId }) => catalogId ?? []),
+        skippedCatalogs.flatMap(({ catalogId, reason }) => {
+          if (!catalogId) return [];
+          const table = /^(.+):not_fully_searched$/.exec(reason ?? '')?.[1];
+          return table ? `${catalogId}/${table}` : catalogId;
+        }),
       ),
     ];
     return {

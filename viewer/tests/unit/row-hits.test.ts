@@ -61,6 +61,19 @@ test('a part that did not answer still offers another try beside one that never 
   assert.match(page, /Try again/);
 });
 
+test('a table that was not fully searched is named, with rows and without', () => {
+  const skippedCatalogs = [{ reason: 'cases:not_fully_searched' }];
+  for (const results of [[hit], []]) {
+    const page = said({ results, skippedCatalogs });
+    assert.match(
+      page,
+      /stopped before it had read all it needed in Alpha.*mention this in Cases\./,
+    );
+    assert.doesNotMatch(page, /can’t be searched|did not answer|Try again|none matches/);
+    if (results.length) assert.match(page, /At least 1 row/);
+  }
+});
+
 test('rows searched in an older copy are said to be possibly out of date, not unsearchable', () => {
   const skippedCatalogs = [{ reason: 'cases:older_index' }];
   const some = said({ results: [hit], skippedCatalogs });

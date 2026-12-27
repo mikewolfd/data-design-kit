@@ -600,7 +600,7 @@ test('no rows, no row search and a failed row search are three different answers
   const none = await searched(engineThat(async () => ({ results: [], hasMore: false })));
   assert.match(none, /nothing found/);
   assert.match(none, /not everything was searched/);
-  assert.match(none, /No row matches in the catalogs that were fully searched/);
+  assert.match(none, /No row matches in what was fully searched/);
   assert.match(none, /Not all rows were searched in: Quiet catalog\./);
   const whole = await searched(
     engineThat(async () => ({ results: [] })),
