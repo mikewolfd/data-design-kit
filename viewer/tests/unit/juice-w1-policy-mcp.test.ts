@@ -1779,6 +1779,45 @@ test('equal field grants still restrict ranking to the listed sources, including
   assert.equal(calls.length, 1);
 });
 
+test('a list that ends where the search engine stops ranking never ends as if it were all', async () => {
+  const cv = 'd'.repeat(64);
+  const snapshot = makeSnapshot({
+    id: 'bills', searchCollection: 'bills',
+    datasets: [{ alias: 'a', props: [{ name: 'title' }], disclosedPaths: [[{ field: 'title' }]] }],
+    searchSourceMap: { a: { dataset: 'a' } },
+  });
+  /* The engine lists `ranked` rows and then says that there are no more. */
+  const search = async (ranked: number, request: { page: number; limit: number }, flags = {}) => {
+    const client = new SereneDbSearchClient({
+      baseUrl: 'https://search.invalid',
+      fetchImpl: async (input, init) => {
+        const url = new URL(String(input));
+        if (url.pathname === '/v1/catalogs') return Response.json(makeMeta('bills', cv));
+        const wire = JSON.parse(String(init?.body));
+        const from = (wire.page - 1) * wire.limit;
+        const results = Array.from({ length: Math.max(0, Math.min(ranked - from, wire.limit)) }, (_, at) => ({
+          collection: 'bills', id: `a:${from + at}`, source_id: 'a', member_key: String(from + at), title: 'Bill',
+        }));
+        return Response.json({
+          collection: 'bills', configVersion: cv, configVersions: { bills: cv }, request: wire, results,
+          hasMore: ranked > from + wire.limit, ...flags,
+        });
+      },
+    });
+    const asked = { query: 'national security', ...request };
+    const one = await client.search(asked, { snapshot });
+    const every = await client.searchAll(asked, { snapshots: [snapshot] });
+    const told = (found: any) => [found.results.length, found.hasMore, found.pageLimitReached];
+    assert.deepEqual(told(one), told(every));
+    return told(one);
+  };
+  assert.deepEqual(await search(100, { page: 1, limit: 20 }), [20, true, false]);
+  assert.deepEqual(await search(100, { page: 5, limit: 20 }), [20, true, true]);
+  assert.deepEqual(await search(99, { page: 5, limit: 20 }), [19, false, false]);
+  assert.deepEqual(await search(7, { page: 1, limit: 20 }), [7, false, false]);
+  assert.deepEqual(await search(7, { page: 1, limit: 20 }, { verificationLimitReached: true }), [7, true, false]);
+});
+
 test('legacy source fallback preserves skipped collections and verification limits across pages', async () => {
   const cv = 'd'.repeat(64);
   const snapshot = (id: string, names: string[]) => makeSnapshot({

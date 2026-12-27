@@ -56,6 +56,24 @@ export {
 } from './serenedb-policy';
 
 const MAX_SEARCH_BYTES = 64 * 1024; // SpicyEngine's HTTP limit for federated and by_source searches.
+/** The engine ranks this many rows for a search, or for each part of one, and a page can't go past 1,000. */
+const RANKED_ROWS = 100;
+const PAGED_ROWS = 1000;
+
+/** A list that ends where the engine stops is not the whole answer, though the engine then says there is no more. */
+function endOfList(
+  data: { hasMore?: unknown; pageLimitReached?: unknown; verificationLimitReached?: unknown } | null | undefined,
+  seen: number,
+  shown: number,
+): { hasMore: boolean; pageLimitReached: boolean } {
+  const pageLimitReached =
+    Boolean(data?.pageLimitReached) || (!data?.hasMore && (seen === RANKED_ROWS || seen >= PAGED_ROWS));
+  const stopped = pageLimitReached || Boolean(data?.verificationLimitReached);
+  return { hasMore: Boolean(data?.hasMore) || (stopped && shown > 0), pageLimitReached };
+}
+const rowsSeen = (data: { results?: unknown }, { page, limit }: { page?: unknown; limit?: unknown }): number =>
+  (Number(page ?? 1) - 1) * Number(limit ?? 0) + (Array.isArray(data.results) ? data.results.length : 0);
+
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const HEX_64_RE = /^[0-9a-f]{64}(?![\s\S])/;
 
@@ -755,6 +773,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
     }
     const responseReq = executedRequest(data);
     const scoreVerified = Boolean(searchFields && searchFieldScopesMatch(searchFields, responseReq?.search_fields));
+    const results = sanitizeSearchResults(data.results, wire.source_id, targetAlias, maps, snapshot, meta, scoreVerified);
     return {
       status: 'succeeded',
       engine: {
@@ -763,9 +782,8 @@ export class SereneDbSearchClient implements SearchEnginePort {
       },
       request: responseReq ?? wire,
       ...(usedInterpreted && isObject(data.interpretation) ? { interpretation: data.interpretation } : {}),
-      results: sanitizeSearchResults(data.results, wire.source_id, targetAlias, maps, snapshot, meta, scoreVerified),
-      hasMore: Boolean(data.hasMore),
-      pageLimitReached: Boolean(data.pageLimitReached),
+      results,
+      ...endOfList(data, rowsSeen(data, wire), results.length),
       configVersion: data.configVersion ?? null,
       ...(snapshot?.sourceGaps ? { sourceGaps: snapshot.sourceGaps } : {}),
       ...(snapshot?.availabilitySummaries ? { availability: snapshot.availabilitySummaries } : {}),
@@ -1731,8 +1749,7 @@ export class SereneDbSearchClient implements SearchEnginePort {
           request: fedRespReq ?? fedWire,
           ...(fedRes.usedInterpreted && isObject(data.interpretation) ? { interpretation: data.interpretation } : {}),
           results: fedResults,
-          hasMore: Boolean(data.hasMore),
-          pageLimitReached: Boolean(data.pageLimitReached),
+          ...endOfList(data, rowsSeen(data, { page: reqPage, limit: reqLimit }), fedResults.length),
           ...(data.verificationLimitReached ? { verificationLimitReached: true } : {}),
           configVersion: typeof data.configVersion === 'string' ? data.configVersion : null,
           configVersions: returnedConfigVersions,
@@ -1793,6 +1810,8 @@ export class SereneDbSearchClient implements SearchEnginePort {
         dateField: normalizedRequest.date_field,
       });
 
+      const verificationLimitReached =
+        Boolean(data?.verificationLimitReached) || branchResults.some((br) => br.verificationLimitReached);
       const mergedRequest: Record<string, unknown> = {
         ...globalValidated,
         ...(Object.keys(sourceScopesReport).length > 0 ? { source_scopes: sourceScopesReport } : {}),
@@ -1811,10 +1830,16 @@ export class SereneDbSearchClient implements SearchEnginePort {
         request: mergedRequest,
         ...(firstInterpretation ? { interpretation: firstInterpretation } : {}),
         results: fused.results,
-        hasMore: fused.hasMore || anyBranchHasMore,
-        pageLimitReached: anyPageLimitReached,
-        ...(data?.verificationLimitReached || branchResults.some(br => br.verificationLimitReached)
-          ? { verificationLimitReached: true } : {}),
+        ...endOfList(
+          {
+            hasMore: fused.hasMore || anyBranchHasMore,
+            pageLimitReached: anyPageLimitReached,
+            verificationLimitReached,
+          },
+          Math.max(fedWire ? rowsSeen(data, {}) : 0, ...branchResults.map(({ hits }) => hits.length)),
+          fused.results.length,
+        ),
+        ...(verificationLimitReached ? { verificationLimitReached } : {}),
         configVersion:
           (fedWire && typeof data?.configVersion === 'string' ? data.configVersion : null) ??
           (allActiveColsOrder.length === 1 ? returnedConfigVersions[allActiveColsOrder[0]!] ?? null : null),

@@ -26,6 +26,8 @@ type Found = {
   hasMore: boolean;
   /** The search server gave up on part of its work, so it can have missed rows. */
   degraded?: boolean;
+  /** The list ends where the ordinary search stops ranking, not where the matching rows end. */
+  pageLimitReached?: boolean;
   skippedCatalogs?: Skipped[];
 };
 type Options = NonNullable<Parameters<SearchEnginePort['search']>[1]>;
@@ -584,13 +586,25 @@ export class RowSearch implements SearchEnginePort {
     const own = this.rows(request, snapshot, signal);
     const [first] = await Promise.allSettled([own]);
     signal?.throwIfAborted();
-    const failed =
+    const stoppedEmpty = (found: Found) =>
+      !found.results?.length &&
+      Boolean(
+        found.skippedCatalogs?.some(
+          ({ reason }) => reason === UNREAD || reason.endsWith(`:${CUT_SHORT}`),
+        ),
+      );
+    let failed =
       first.status === 'rejected'
         ? isHttpErrorLike(first.reason) && UNANSWERED.has(first.reason.code)
-        : !(first.value as Found).results?.length &&
-          (first.value as Found).skippedCatalogs?.some(
-            ({ reason }) => reason === UNREAD || reason.endsWith(`:${CUT_SHORT}`),
-          );
+        : stoppedEmpty(first.value as Found);
+    /* An empty later page follows the server that gave page 1, because the two put rows in a different order. */
+    if (failed && first.status === 'fulfilled' && Number(request.page ?? 1) > 1) {
+      const start = await this.rows({ ...request, page: 1, limit: 1 }, snapshot, signal).catch(
+        () => undefined,
+      );
+      signal?.throwIfAborted();
+      failed = Boolean(start && stoppedEmpty(start as Found));
+    }
     const dateless =
       first.status === 'rejected' &&
       isHttpErrorLike(first.reason) &&
@@ -671,6 +685,7 @@ export class RowSearch implements SearchEnginePort {
       page,
       limit,
       ...(found.some(({ degraded }) => degraded) ? { degraded: true } : {}),
+      ...(found.some(({ pageLimitReached }) => pageLimitReached) ? { pageLimitReached: true } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
     };
   }
