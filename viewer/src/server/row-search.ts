@@ -63,6 +63,8 @@ export const WORKER_ERROR_REASONS: Record<
 
 /** The search looked at as many similar rows as it may, and none held every word. */
 const UNREAD = 'similar_rows_unread';
+/** Follows a table's name: the search stopped before it had read that table, or all it needed of it. */
+const CUT_SHORT = 'not_fully_searched';
 /** The search server gave no answer, which says nothing about the rows. */
 const UNANSWERED = new Set(['search_unavailable', 'search_interrupted']);
 
@@ -344,7 +346,12 @@ function checked(value: unknown, snapshot: CatalogSnapshot): RowAnswer {
     !Array.isArray(value.tables) ||
     !value.tables.every(isTable) ||
     !Array.isArray(value.rows) ||
-    !value.rows.every(isRow)
+    !value.rows.every(isRow) ||
+    !(
+      value.unreadTables === undefined ||
+      (Array.isArray(value.unreadTables) &&
+        value.unreadTables.every((name) => typeof name === 'string'))
+    )
   )
     broken();
   return value as unknown as RowAnswer;
@@ -571,7 +578,10 @@ export class RowSearch implements SearchEnginePort {
     const failed =
       first.status === 'rejected'
         ? isHttpErrorLike(first.reason) && UNANSWERED.has(first.reason.code)
-        : (first.value as Found).skippedCatalogs?.some(({ reason }) => reason === UNREAD);
+        : !(first.value as Found).results?.length &&
+          (first.value as Found).skippedCatalogs?.some(
+            ({ reason }) => reason === UNREAD || reason.endsWith(`:${CUT_SHORT}`),
+          );
     if (!failed || !this.others.isConfigured() || isSet(request.after)) return own;
     const second = (await ordinary().catch(() => undefined)) as Found | undefined;
     signal?.throwIfAborted();
@@ -835,12 +845,17 @@ export class RowSearch implements SearchEnginePort {
         },
       ];
     });
-    if (answer.unread && !results.length) skippedCatalogs.push({ catalogId, reason: UNREAD });
+    const cutShort = (answer.unreadTables ?? []).filter((name) => shown.has(name));
+    for (const name of cutShort)
+      skippedCatalogs.push({ catalogId, reason: `${name}:${CUT_SHORT}` });
+    if (answer.unread && !cutShort.length && !results.length)
+      skippedCatalogs.push({ catalogId, reason: UNREAD });
     /* Named here too, because a search of several catalogs has to say which one it was. */
-    if (answer.degraded) skippedCatalogs.push({ catalogId, reason: 'search_interrupted' });
+    if (answer.degraded && !cutShort.length)
+      skippedCatalogs.push({ catalogId, reason: 'search_interrupted' });
     return {
       results,
-      hasMore: answer.more || (answer.unread && results.length > 0),
+      hasMore: answer.more || ((answer.unread || cutShort.length > 0) && results.length > 0),
       page,
       limit,
       ...(answer.nextCursor !== undefined ? { nextCursor: answer.nextCursor } : {}),

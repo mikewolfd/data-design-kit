@@ -28,7 +28,9 @@
   "vars": {
     "ENABLE_PAGE_CACHE": "false",
     "MANIFEST_TTL_MS": "30000",
+    // File reads for one table, and the total after which a search over every table starts no further one.
     "MAX_SUBREQUESTS": "45",
+    "MAX_FANOUT_SUBREQUESTS": "180",
     "VERIFY_ETAGS": "true",
     "VERIFY_META_SHA256": "true",
   },

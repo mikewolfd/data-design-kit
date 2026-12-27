@@ -600,7 +600,7 @@ test('no rows, no row search and a failed row search are three different answers
   const none = await searched(engineThat(async () => ({ results: [], hasMore: false })));
   assert.match(none, /nothing found/);
   assert.match(none, /not everything was searched/);
-  assert.match(none, /No row matches in the catalogs that were fully searched/);
+  assert.match(none, /No row matches in what was fully searched/);
   assert.match(none, /Not all rows were searched in: Quiet catalog\./);
   const whole = await searched(
     engineThat(async () => ({ results: [] })),
@@ -618,6 +618,23 @@ test('no rows, no row search and a failed row search are three different answers
   const unindexed = engineThat(async () => fail('search_not_indexed', 'Not indexed.'));
   assert.match(await searched(unindexed, 'quiet'), /The rows themselves were not searched/);
   for (const text of [off, broken]) assert.doesNotMatch(text, /none matches/);
+});
+
+test('tables that were not fully searched are named, the first five and then a count', async () => {
+  const text = await searched(
+    engineThat(async () => ({
+      results: [],
+      skippedCatalogs: Array.from({ length: 7 }, (_, at) => ({
+        catalogId: 'money',
+        reason: `t${at}:not_fully_searched`,
+      })),
+    })),
+    'money',
+  );
+  assert.match(
+    text,
+    /searched in: money\/t0, money\/t1, money\/t2, money\/t3, money\/t4, 2 other tables\. A row there/,
+  );
 });
 
 test('a catalog that never answers is named, and the rows of the others are still given', async (t) => {

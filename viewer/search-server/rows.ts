@@ -115,6 +115,8 @@ export type RowAnswer = {
   more: boolean;
   /** The best candidates were read and others were not, so a row that matches may be missing. */
   unread: boolean;
+  /** Tables not searched, or searched only in part, because the search had read as much as it may. */
+  unreadTables?: string[];
   nextCursor?: string | null;
   degraded?: boolean;
   subrequests?: number;
