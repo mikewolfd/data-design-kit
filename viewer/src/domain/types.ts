@@ -700,7 +700,7 @@ export type EvidenceResult = {
 export * from './source-gaps';
 export * from './row-actions';
 
-/** A navigable view of a declared equality relationship, never persisted. */
+/** A navigable view of a declared relationship, never persisted. */
 export type RecordLink = {
   relationshipId: string;
   direction: 'forward' | 'reverse';
@@ -714,4 +714,6 @@ export type RecordLink = {
   sourceFields: string[];
   targetFields: string[];
   when?: RelationshipWhenDiscriminator;
+  /** What has to agree, when it is not simply the whole of each value. */
+  matching?: string;
 };

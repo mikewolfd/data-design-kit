@@ -1,5 +1,6 @@
 import { matchesCatalogPin } from '../lib/catalog-pin';
 import { plainTitle } from '../lib/screens/names';
+import { linkRule, listKey } from '../domain/link-rules';
 import { whenClauses } from '../domain/row-actions';
 import type {
   CatalogImport,
@@ -29,6 +30,7 @@ export type RecordRoute = {
   to: Endpoint;
   target: CatalogSnapshot;
   nulls: string;
+  rule?: CatalogRelationship['rule'];
 };
 
 export function fields(endpoint: Endpoint) {
@@ -36,6 +38,9 @@ export function fields(endpoint: Endpoint) {
     path.length === 1 && 'field' in path[0] ? path[0].field : undefined,
   );
 }
+
+/** A rule compares one plain column with another. */
+const oneColumn = ({ paths }: Endpoint) => paths.length === 1 && paths[0]!.length === 1;
 
 function dataset(snapshot: CatalogSnapshot, ref: string) {
   return snapshot.catalog.datasets.find((d) => d.id === ref || d.alias === ref);
@@ -48,6 +53,7 @@ type Declaration = {
   source: Endpoint;
   target: Endpoint;
   nulls: string;
+  rule?: CatalogRelationship['rule'];
   pin?: CatalogImport & { registration?: string };
 };
 
@@ -64,7 +70,10 @@ export function* declarations(
         owner.federation?.links.some(
           (l) => l.id === r.id && l.source.pin.registration === owner.id,
         )) ||
-      r.match !== 'equal' ||
+      !(
+        r.match === 'equal' ||
+        (r.match === 'project_rule' && linkRule(r.rule) && oneColumn(r.source))
+      ) ||
       !['match', 'reject', 'skip'].includes(r.nulls) ||
       r.target.external ||
       !r.target.dataset ||
@@ -80,7 +89,15 @@ export function* declarations(
         (owner.audience === 'public' && pin.audience !== 'public'))
     )
       continue;
-    yield { id: r.id, origin: 'catalog', source: r.source, target: r.target, nulls: r.nulls, pin };
+    yield {
+      id: r.id,
+      origin: 'catalog',
+      source: r.source,
+      target: r.target,
+      nulls: r.nulls,
+      ...(r.match === 'project_rule' ? { rule: r.rule } : {}),
+      pin,
+    };
   }
   for (const link of links) {
     if (
@@ -128,14 +145,7 @@ export async function recordRoutes(
     const way = reverse ? 'reverse' : 'forward';
     const target = reverse ? owner : other;
     if ((direction !== undefined && direction !== way) || !accepts(target)) return;
-    function add(
-      id: string,
-      origin: Declaration['origin'],
-      concept: string | undefined,
-      source: Endpoint,
-      destination: Endpoint,
-      nulls: string,
-    ) {
+    function add({ id, origin, concept, source, target: destination, nulls, rule }: Declaration) {
       const from = reverse ? destination : source;
       const to = reverse ? source : destination;
       if (!here(from) || !dataset(target, to.dataset)) return;
@@ -149,11 +159,12 @@ export async function recordRoutes(
         to,
         target,
         nulls,
+        ...(rule ? { rule } : {}),
       });
     }
     for (const link of declarations(owner, relationshipId)) {
       if (link.pin ? owner !== other && matchesCatalogPin(link.pin, other) : owner === other)
-        add(link.id, link.origin, link.concept, link.source, link.target, link.nulls);
+        add(link);
     }
   }
 
@@ -220,15 +231,26 @@ export async function recordRoutes(
   return { routes, incomplete };
 }
 
-function disclosed(snapshot: CatalogSnapshot, endpoint: Endpoint, keys: string[]) {
-  const columns = [...keys, ...whenClauses(endpoint.when).map((c) => c.field)];
-  return !enforceReadDisclosure(
+/** Whether a reader may use every key and condition column at one end of a link. A withheld column throws. */
+export function endpointDisclosed(snapshot: CatalogSnapshot, endpoint: Endpoint, keys: string[]) {
+  const listed = listKey(endpoint.paths);
+  const compared = [
+    ...(listed ? [] : keys),
+    ...whenClauses(endpoint.when).map((clause) => clause.field),
+  ];
+  const { emptyRefusal, allowedPaths } = enforceReadDisclosure(
     snapshot,
     dataset(snapshot, endpoint.dataset)!.id,
+    // A list is read from the row that is held, and never compared in a file.
+    listed ? [listed.column] : undefined,
+    compared.map((column) => ({ column, op: 'eq', value: null })),
     undefined,
-    columns.map((column) => ({ column, op: 'eq', value: null })),
-    undefined,
-  ).emptyRefusal;
+  );
+  const wanted = JSON.stringify(endpoint.paths[0]);
+  return (
+    !emptyRefusal &&
+    (!listed || !allowedPaths || allowedPaths.some((path) => JSON.stringify(path) === wanted))
+  );
 }
 
 /** Each route whose two ends a reader may use, with the exact copy of the target it leads to. */
@@ -239,7 +261,9 @@ export function* usableRoutes(
 ) {
   for (const route of routes) {
     const { from, to, target } = route;
-    const sourceFields = fields(from);
+    /* Each value of a list can be looked up. Finding the rows whose list holds a value can't be done here. */
+    const listed = listKey(from.paths);
+    const sourceFields = listed ? [listed.column] : fields(from);
     const targetFields = fields(to);
     if (
       !sourceFields.every((k): k is string => !!k) ||
@@ -248,14 +272,17 @@ export function* usableRoutes(
       continue;
     const destination = dataset(target, to.dataset)!;
     try {
-      if (!disclosed(snapshot, from, sourceFields) || !disclosed(target, to, targetFields))
+      if (
+        !endpointDisclosed(snapshot, from, sourceFields) ||
+        !endpointDisclosed(target, to, targetFields)
+      )
         continue;
       const binding = resolveCatalogDatasetBinding(target, {
         datasetRef: destination.id,
         releaseId: target === snapshot ? releaseId : undefined,
       });
       if (checkedReadBinding(target, binding).refusal) continue;
-      yield { route, destination, binding, sourceFields, targetFields };
+      yield { route, destination, binding, sourceFields, targetFields, listed: Boolean(listed) };
     } catch (error) {
       // An undisclosed field or an ambiguous version cannot be offered as a link.
       if (!isHttpErrorLike(error) || error.status >= 500) throw error;
@@ -273,7 +300,7 @@ export async function discoverRecordLinks(
   const { routes, incomplete } = await recordRoutes(store, snapshot, datasetId, {}, signal);
   const links: RecordLink[] = [];
   for (const usable of usableRoutes(snapshot, routes, releaseId)) {
-    const { route, destination, binding, sourceFields, targetFields } = usable;
+    const { route, destination, binding, sourceFields, targetFields, listed } = usable;
     const { from, target } = route;
     links.push({
       relationshipId: route.relationshipId,
@@ -288,6 +315,8 @@ export async function discoverRecordLinks(
       sourceFields,
       targetFields,
       when: from.when,
+      ...(listed ? { matching: 'each value in the list, looked up separately' } : {}),
+      ...(route.rule ? { matching: linkRule(route.rule)!.words } : {}),
     });
   }
   // Put peer links first so a long list of local joins cannot bury the return path.

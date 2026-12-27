@@ -1354,6 +1354,10 @@ function withHitPages(result: unknown, origin: string | undefined): unknown {
 }
 
 /** A link as catalog_row_action takes it. The version it is bound to is found again from the catalog's address. */
+/** An empty answer to a followed link is easily told as “there is none”. */
+const noMatchWords =
+  'No row in the other table has this key as it is written here. That is not proof that it has nothing: the two tables can write the same thing differently, such as a nine-digit ZIP Code and a five-digit one. Check how each column is written before you say that nothing matches.';
+
 const linksToFollow = ({ links, ...rest }: Awaited<ReturnType<typeof discoverRecordLinks>>) => ({
   ...rest,
   links: links.map(({ binding: _binding, ...link }) => link),
@@ -1785,7 +1789,11 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           );
         }
         const actionReq = await resolveRowActionArguments(args, deps);
-        toolOutput = await deps.access.rowAction(actionReq);
+        const outcome = await deps.access.rowAction(actionReq);
+        toolOutput =
+          outcome.status === 'missing' && actionReq.action?.kind === 'follow_relationship'
+            ? { ...outcome.toJSON(), note: noMatchWords }
+            : outcome;
       } else if (toolName === 'catalog_ontology') {
         if (
           args.concept !== undefined &&

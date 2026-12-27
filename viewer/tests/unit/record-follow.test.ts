@@ -35,6 +35,10 @@ type Link = {
   nulls?: 'match' | 'reject';
   /** A condition that both ends must meet. */
   when?: object;
+  /** A shared rule for keys that the two ends write differently. */
+  rule?: string;
+  /** The source key sits in a list, which can only be followed from that end. This is the rest of its path. */
+  inList?: object[];
 };
 // 2023-11-14T22:13:20Z, then the same instant with more digits.
 const AT = '1700000000';
@@ -68,6 +72,35 @@ const LINKS: Record<string, Link> = {
     pairs: [[0, 0]],
     when: { all: [{ field: 'live', equals: true }, { field: 'kind', equals: 'org' }] },
     index: true,
+  },
+  'a ZIP Code matches by its first five digits, both ways': {
+    source: { zip: ['string', '01069-1507', '010691507', '01069', '0106', 'M5V 2T6', null, '01070-0001', '99999-0001'] },
+    target: { zip5: ['string', '01069', '01070', '01069', '01068', '0106', '99999', null] },
+    keys: [['zip', 'zip5']],
+    pairs: [[0, 0], [0, 2], [1, 0], [1, 2], [2, 0], [2, 2], [6, 1], [7, 5]],
+    rule: 'urn:ddk:rule:zip-first-five',
+    index: true,
+  },
+  'an EIN matches with or without its hyphen': {
+    source: { ein: ['string', '12-3456789', '987654321', '1-23456789', null] },
+    target: { ein: ['string', '123456789', '12-3456789', '98-7654321', '1-23456789'] },
+    keys: [['ein', 'ein']],
+    pairs: [[0, 0], [0, 1], [1, 2]],
+    rule: 'urn:ddk:rule:ein-digits',
+  },
+  'each value of a list is looked up': {
+    source: { ids: ['list_string', ['A', 'B', 'A'], ['C'], [], null, ['none'], [null]] },
+    target: { id: ['string', 'A', 'B', 'C', 'A', null] },
+    keys: [['ids', 'id']],
+    pairs: [[0, 0], [0, 1], [0, 3], [1, 2]],
+    inList: [{ each: true }],
+  },
+  'a field of each group in a list is looked up': {
+    source: { groups: ['list_group', ['A', 'B'], ['C'], []] },
+    target: { id: ['string', 'A', 'B', 'C', 'A', null] },
+    keys: [['groups', 'id']],
+    pairs: [[0, 0], [0, 1], [0, 3], [1, 2]],
+    inList: [{ each: true }, { field: 'code' }],
   },
   'null keys match nothing by default': {
     source: { id: ['string', null, 'x'] },
@@ -184,6 +217,10 @@ import datetime, decimal, hashlib, json, os, re, sys
 import pyarrow as pa, pyarrow.parquet as pq
 out, links = sys.argv[1], json.load(sys.stdin)
 def column(kind, *values):
+    if kind == 'list_string': return pa.array(values, pa.list_(pa.string()))
+    if kind == 'list_group':
+        return pa.array([[{'code': v, 'note': 'n'} for v in value] for value in values],
+                        pa.list_(pa.struct([('code', pa.string()), ('note', pa.string())])))
     stamp = re.fullmatch(r'timestamp\[(\w+)(?:, (.+))?\]', kind)
     number = re.fullmatch(r'decimal128\((\d+), (\d+)\)', kind)
     dtype = (pa.timestamp(*stamp.groups()) if stamp else pa.decimal128(*map(int, number.groups())) if number
@@ -215,6 +252,10 @@ const RELATIONSHIP = 'urn:ddk-viewer:fixture:watershed:relationship:lookup';
 const TWIN = `${RELATIONSHIP}:twin`;
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const LOGICAL = { timestamp: 'timestamp', decimal: 'number', date: 'date', int: 'integer', bool: 'boolean' };
+const LISTS: Record<string, object> = {
+  list_string: { logicalType: 'array', items: { logicalType: 'string' } },
+  list_group: { logicalType: 'array', items: { logicalType: 'object', properties: [{ name: 'code', logicalType: 'string' }] } },
+};
 const logicalType = (type: string) => Object.entries(LOGICAL).find(([prefix]) => type.startsWith(prefix))?.[1] ?? type;
 let out: string;
 const file = (name: string) => readFileSync(join(out, name));
@@ -251,7 +292,7 @@ const READERS = ['edge', 'edge with a key index', 'edge across two catalogs', 'n
 
 /** Publish the two tables of one link in a catalog, and open it with one reader. */
 async function mount(
-  t: TestContext, n: number, { source, target, keys, nulls, when, index }: Link, reader: (typeof READERS)[number], title = 'Links',
+  t: TestContext, n: number, { source, target, keys, nulls, when, index, rule, inList }: Link, reader: (typeof READERS)[number], title = 'Links',
 ) {
   const local = reader === 'node with local files';
   const apart = reader === 'edge across two catalogs';
@@ -270,17 +311,21 @@ async function mount(
     Object.assign(version.reference, {
       scheme: 'urn:ddk:version:local-file-sha256', value: { location, sha256: sha256(bytes) },
     });
-    const properties = [...Object.entries(columns).map(([name, [type]]) => ({ name, logicalType: logicalType(type) })),
+    const properties: any[] = [...Object.entries(columns).map(([name, [type]]) => (LISTS[type] ? { name, ...LISTS[type] } : { name, logicalType: logicalType(type) })),
       { name: 'row', logicalType: 'string' }];
     assembly.datasetDefinitions[version.dataset].properties = properties;
-    assembly.disclosedDefinitionPaths[version.dataset] = properties.map(({ name }) => [{ field: name }]);
+    assembly.disclosedDefinitionPaths[version.dataset] = [
+      ...properties.map(({ name }) => [{ field: name }]),
+      ...(i ? [] : keys.flatMap(([field]) => (inList ?? []).map((_, at) => [{ field }, ...inList!.slice(0, at + 1)]))),
+    ];
     const datasetId = catalog.datasets.find((d: any) => d.alias === version.dataset).id;
     return { catalogId: apart && i ? 'far' : 'links', alias: version.dataset, binding: { datasetId, versionId: version.id, representationId: rep.id } };
   });
   catalog.identities[1].fields = keys.map(([, field]) => ({ path: [{ field }], virtual: false }));
   Object.assign(catalog.relationships[0], {
+    ...(rule && { match: 'project_rule', rule: { id: rule, version: '1.0.0' } }),
     nulls: nulls ?? 'skip', scope: apart ? 'version_pair' : 'same_release',
-    source: { dataset: ends[0]!.alias, paths: keys.map(([field]) => [{ field }]), ...(when && { when }) },
+    source: { dataset: ends[0]!.alias, paths: keys.map(([field]) => [{ field }, ...(inList ?? [])]), ...(when && { when }) },
     target: {
       dataset: ends[1]!.alias, paths: keys.map(([, field]) => [{ field }]), ...(when && { when }), ...(apart && { catalog: 'peer' }),
     },
@@ -383,6 +428,10 @@ for (const [n, [name, link]] of Object.entries(LINKS).entries()) {
           const end = from ? link.target : link.source;
           const columns = [...new Set([...keys, ...(link.when ? ['live', 'kind'] : []), 'row'])];
           const { rows } = await read(from, { limit: 100, columns });
+          if (from && link.inList) {
+            assert.equal((await follow(from, rows[0])).refusalCode, 'ACTION-RELATIONSHIP-UNAVAILABLE');
+            continue;
+          }
           for (const row of rows) {
             const found = await follow(from, row);
             if (link.nulls === 'reject' && keys.some((key) => end[key]![Number(row.row) + 1] === null)) {
@@ -403,7 +452,8 @@ for (const [n, [name, link]] of Object.entries(LINKS).entries()) {
               assert.deepEqual(pages.map((page) => page.records.length), PAGES[name]);
           }
         }
-        const indexed = reader === 'edge with a key index' || (reader === 'edge across two catalogs' && !!link.index);
+        // A rule reads a range of keys, which the index of exact keys does not answer.
+        const indexed = !link.rule && (reader === 'edge with a key index' || (reader === 'edge across two catalogs' && !!link.index));
         assert.equal(opened.has(`${n}-index.parquet`), indexed);
       });
     }
@@ -591,6 +641,35 @@ test('the relationships endpoint and MCP reach every match', async (t) => {
   }
   const bad = await post('forged');
   assert.deepEqual([bad.http, bad.code ?? bad.error?.code], [400, 'invalid_cursor']);
+});
+
+test('an assistant is told how a link matches, and that an empty answer proves nothing', async (t) => {
+  serve(t);
+  const cases: [string, object, RegExp][] = [
+    ['each value of a list is looked up', { ids: ['none'] }, /each value in the list/],
+    ['a ZIP Code matches by its first five digits, both ways', { zip: '88888-0001' }, /first five digits of the ZIP Code/],
+  ];
+  for (const [name, row, matching] of cases) {
+    const n = Object.keys(LINKS).indexOf(name);
+    const { mcp, ends } = await mount(t, n, LINKS[name]!, 'edge');
+    const { recordLinks } = await mcp('catalog_browse', { dataset: ends[0]!.alias });
+    const link = recordLinks.links.find((link: any) => link.relationshipId === RELATIONSHIP);
+    assert.match(link.matching, matching);
+    const found = await mcp('catalog_row_action', {
+      dataset: ends[0]!.alias, action: 'follow_relationship', relationshipId: RELATIONSHIP, direction: 'forward',
+      targetCatalogId: 'links', row,
+    });
+    assert.equal(found.status, 'missing');
+    assert.match(found.note, /not proof that it has nothing/);
+  }
+});
+
+test('a list too long for one lookup is refused, not cut', async (t) => {
+  serve(t);
+  const name = 'each value of a list is looked up';
+  const { follow } = await mount(t, Object.keys(LINKS).indexOf(name), LINKS[name]!, 'edge');
+  const found = await follow(0, { ids: Array.from({ length: 257 }, (_, i) => `v${i}`) });
+  assert.equal(found.refusalCode, 'ACTION-KEY-LIST-TOO-LONG');
 });
 
 test('a page keeps at least one row, however large', () => {

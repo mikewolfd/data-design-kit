@@ -249,6 +249,9 @@ export function checkedColumns(value: unknown): string[] | undefined {
   return out;
 }
 
+/** The most values one “in” filter takes. */
+export const LIST_FILTER_VALUES = 256;
+
 export function checkedFilters(value: unknown): StructuredFilterSpec[] | undefined {
   if (value === undefined) return undefined;
   if (!Array.isArray(value) || value.length > 32)
@@ -267,7 +270,9 @@ export function checkedFilters(value: unknown): StructuredFilterSpec[] | undefin
       fail('invalid_filter', 'Each filter requires a comparison value.');
     if (
       item.op === 'in' &&
-      (!Array.isArray(item.value) || item.value.length === 0 || item.value.length > 256)
+      (!Array.isArray(item.value) ||
+        item.value.length === 0 ||
+        item.value.length > LIST_FILTER_VALUES)
     )
       fail('invalid_filter', 'Filter operator "in" requires a bounded non-empty array of values.');
     if (

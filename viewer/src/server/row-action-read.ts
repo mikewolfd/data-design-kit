@@ -1,7 +1,8 @@
-import { fields, recordRoutes } from './record-links';
+import { endpointDisclosed, fields, recordRoutes } from './record-links';
 import { indexedMatches } from './indexed-join';
 import type { CatalogReadOptions, CatalogServicePort, ObjectByteStorePort } from './ports';
 import { exactObjectField, isObject } from '../domain/exact';
+import { linkRule, listedKeys, listKey } from '../domain/link-rules';
 import {
   bindRowActionParameters,
   ExactTypeMismatchError,
@@ -16,8 +17,7 @@ import {
 import type { CatalogSnapshot, ExactObject, ExactValue, ReadResult } from '../domain/types';
 import type { ExtendedReadRequest } from './access';
 import { resolveCatalogDatasetBinding } from './read-binding';
-import { checkedReadBinding, fail, isHttpErrorLike, type StructuredFilterSpec } from './shared';
-import { enforceReadDisclosure } from './read-disclosure';
+import { checkedReadBinding, fail, isHttpErrorLike, LIST_FILTER_VALUES, type StructuredFilterSpec } from './shared';
 
 function refuse(refusalCode: string, refusalReason: string) {
   return new RowActionOutcome({ status: 'refused', refusalCode, refusalReason });
@@ -105,15 +105,14 @@ export async function readRowAction(
   const { target: targetSnapshot, from, to } = route;
   const targetScope = { catalogId: targetSnapshot.id, catalogSha256: targetSnapshot.identity.catalogSha256 };
   const targetReleaseId = targetSnapshot === snapshot ? sourceBinding.releaseId : undefined;
-  const sourceFields = fields(from);
+  const list = listKey(from.paths);
+  const sourceFields = list ? [list.column] : fields(from);
   const targetFields = fields(to);
   if (!sourceFields.length || sourceFields.length !== targetFields.length ||
       sourceFields.some((field) => !field) || targetFields.some((field) => !field)) {
     return refuse('ACTION-RELATIONSHIP-UNAVAILABLE', 'Both endpoints must declare matching top-level key fields.');
   }
-  const sourceChecks = [...sourceFields, ...whenClauses(from.when).map((c) => c.field)]
-    .map((column): StructuredFilterSpec => ({ column: column!, op: 'eq', value: null }));
-  if (enforceReadDisclosure(snapshot, sourceBinding.datasetId, undefined, sourceChecks, undefined).emptyRefusal) {
+  if (!endpointDisclosed(snapshot, from, sourceFields as string[])) {
     return refuse('ACTION-READ-REFUSED', 'The relationship source key is not disclosed.');
   }
   for (const { field } of whenClauses(from.when)) {
@@ -133,7 +132,25 @@ export async function readRowAction(
         ? refuse('ACTION-KEY-NULL', 'The relationship does not accept null keys.')
         : new RowActionOutcome({ status: 'missing' });
     }
-    filters.push({ column: targetFields[index]!, op: 'eq', value: val });
+    const column = targetFields[index]!;
+    if (!list && !route.rule) {
+      filters.push({ column, op: 'eq', value: val });
+      continue;
+    }
+    const keys = list ? listedKeys(val, list) : [val];
+    if (!keys) return refuse('ACTION-KEY-LIST-INVALID', `The relationship key field '${field}' must be a list.`);
+    if (!keys.length) return new RowActionOutcome({ status: 'missing' });
+    if (keys.length > LIST_FILTER_VALUES) {
+      return refuse('ACTION-KEY-LIST-TOO-LONG',
+        `'${field}' holds ${keys.length} different values, and one lookup takes at most ${LIST_FILTER_VALUES}.`);
+    }
+    if (!route.rule) {
+      filters.push(keys.length === 1 ? { column, op: 'eq', value: keys[0] } : { column, op: 'in', value: keys });
+      continue;
+    }
+    const found = typeof val === 'string' ? linkRule(route.rule)!.filters(val) : undefined;
+    if (!found) return new RowActionOutcome({ status: 'missing' });
+    filters.push(...found.map((filter) => ({ column, ...filter })));
   }
   for (const clause of whenClauses(to.when)) {
     filters.push({ column: clause.field, op: 'eq', value: clause.equals });
@@ -156,7 +173,7 @@ export async function readRowAction(
     }
     throw error;
   }
-  if (indexes && selection.cursor === undefined && snapshot.audience === 'public' && targetSnapshot.audience === 'public') {
+  if (indexes && !list && !route.rule && selection.cursor === undefined && snapshot.audience === 'public' && targetSnapshot.audience === 'public') {
     const page = await indexedMatches(
       indexes.store, snapshot, route, row, sourceBinding, binding, selection.indexPage, indexes.fetchHead,
     );
