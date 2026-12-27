@@ -3,12 +3,10 @@
   "name": "ddk-row-search",
   "main": "worker.ts",
   "compatibility_date": "2026-03-01",
+  // Logs aren't kept: the engine writes the words of a search that finds nothing to its log.
+  // `npx wrangler tail` still shows errors while they happen.
   "observability": {
-    "enabled": true,
-    "logs": {
-      "enabled": true,
-      "head_sampling_rate": 1
-    },
+    "logs": { "enabled": false },
     "traces": {
       "enabled": true,
       "head_sampling_rate": 0.1
