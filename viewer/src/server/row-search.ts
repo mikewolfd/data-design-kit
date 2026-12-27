@@ -24,7 +24,10 @@ type Skipped = { catalogId: string; reason: string };
 type Found = {
   results: unknown[];
   hasMore: boolean;
-  /** Whether a row has the identifier that was asked for as its key. Other rows only mention it. */
+  /**
+   * Whether a row has the identifier that was asked for as its key. Other rows only mention it. Left out when no such
+   * row was found but part of the rows went unread, because it may be among those.
+   */
   exactMatch?: boolean;
   /** The search server gave up on part of its work, so it can have missed rows. */
   degraded?: boolean;
@@ -738,7 +741,7 @@ export class RowSearch implements SearchEnginePort {
       ...exact.flat(),
       ...inTurn(found.map((one, at) => (one.results ?? []).slice(exact[at]!.length))),
     ];
-    const knowsExact = found.every(({ exactMatch }) => exactMatch !== undefined);
+    const knowsExact = !failed.length && found.every(({ exactMatch }) => exactMatch !== undefined);
     return {
       results: single ? results : results.slice(until - limit, until),
       hasMore: found.some(({ hasMore }) => hasMore) || (!single && results.length > until),
@@ -1008,9 +1011,16 @@ export class RowSearch implements SearchEnginePort {
     /* Named here too, because a search of several catalogs has to say which one it was. */
     if (answer.degraded && !cutShort.length)
       skippedCatalogs.push({ catalogId, reason: 'search_interrupted' });
+    const exactMatch = results.some(isExact);
+    const readAll =
+      !answer.more &&
+      !answer.unread &&
+      !answer.unreadTables?.length &&
+      !answer.degraded &&
+      skippedCatalogs.every(({ reason }) => reason.endsWith(':long_rows'));
     return {
       results: shownRows,
-      ...(identifier ? { exactMatch: results.some(isExact) } : {}),
+      ...(identifier && (exactMatch || readAll) ? { exactMatch } : {}),
       hasMore:
         (identifier !== '' && results.length > page * limit) ||
         answer.more ||

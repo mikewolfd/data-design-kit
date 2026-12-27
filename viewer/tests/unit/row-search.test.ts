@@ -247,7 +247,7 @@ const bills: Row[] = [
   [['119-hr-1'], 'Reconciliation'],
 ];
 /** A newer search server: ranks rows by how many of the words they hold and needs them all, as the index has them. */
-function newerServer(rows: Row[]) {
+function newerServer(rows: Row[], part: object = {}) {
   const asked: { query: string; limit: number; page: number }[] = [];
   const fetcher = (async (url: string, init: RequestInit) => {
     if (url.endsWith('/capabilities'))
@@ -269,6 +269,7 @@ function newerServer(rows: Row[]) {
         .slice(end - question.limit, end)
         .map(([key, title]) => ({ dataset: 'ships', key, title })),
       more: found.length > end,
+      ...part,
     });
   }) as typeof fetch;
   return { fetcher, asked };
@@ -303,12 +304,38 @@ test('an identifier finds the row with that key first, never rows that only shar
     false,
   ]);
   assert.deepEqual(await find({ identifier: '119-hr-2' }), [[], false, false]);
+  // The row can rank below more mentions than are read, or be in a table that was left out, so nothing is claimed.
+  const mentions = Array.from({ length: 51 }, (_, i): Row => [[`v-${i}`], 'Vote', 'On 119-hr-1']);
+  const [, unsure, more] = await find({ identifier: '119-hr-1' }, [...mentions, ...bills]);
+  assert.deepEqual([unsure, more], [undefined, true]);
+  for (const part of [{ unread: true }, { unreadTables: ['ports'] }, { degraded: true }]) {
+    const { fetcher } = newerServer([], part);
+    const found = await ask({ identifier: '119-hr-1' }, undefined, { fetcher });
+    assert.ok(!('exactMatch' in found), JSON.stringify(part));
+  }
   // Words asked with it still count.
   assert.deepEqual(await find({ identifier: '119-hr-1', query: 'lift' }), [
     ['119-hr-5584'],
     false,
     false,
   ]);
+});
+
+test('several catalogs know that no row has the identifier only when each of them was read', async () => {
+  const { fetcher } = newerServer([]);
+  const all = async (lake: () => Promise<Response>) => {
+    const engine = new RowSearch(none, undefined, (async (url: string, init: RequestInit) => {
+      if (!url.includes('/lake')) return fetcher(url, init);
+      return url.endsWith('/capabilities') ? fetcher(url, init) : lake();
+    }) as typeof fetch);
+    return (await engine.searchAll({ catalogIds: 'all', identifier: '119-hr-1' }, {
+      snapshots: [snapshot('sea'), snapshot('lake')],
+    } as never)) as { exactMatch?: boolean };
+  };
+  const empty = { catalog: 'urn:lake', tables: [], rows: [], more: false };
+  assert.equal((await all(async () => Response.json(empty))).exactMatch, false);
+  const down = async () => Response.json({ problem: 'broken' }, { status: 503 });
+  assert.equal((await all(down)).exactMatch, undefined);
 });
 
 test('an identifier the row search cannot look up goes to the ordinary search, or is refused', async () => {

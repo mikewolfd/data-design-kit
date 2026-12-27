@@ -1055,7 +1055,7 @@ export const MCP_SEARCH_TOOLS = [
         identifier: {
           type: ['string', 'null'],
           description:
-            'A code to find exactly, such as 119-hr-1. Where the answer has exactMatch, true means the first row has it as its key, and false means the rows only mention it.',
+            'A code to find exactly, such as 119-hr-1. In the answer, exactMatch true means the first row has it as its key, and false means no row of the tables searched has it as its key, and any rows only mention it. Where exactMatch is missing, such a row may exist but was not reached.',
         },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         page: { type: 'integer', minimum: 1 },
