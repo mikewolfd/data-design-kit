@@ -241,3 +241,81 @@ test('a service binding is used in place of the public address', async () => {
   const found = (await engine.search({ query: 'swift' }, { snapshot: snapshot('sea') })) as Answer;
   assert.equal(found.results.length, 3);
 });
+
+test('a search server that gives up leaves the question to the ordinary search', async () => {
+  const down = (async () => Response.json({ problem: 'broken' }, { status: 503 })) as typeof fetch;
+  const crowded = server({
+    ships: {
+      rows: Array.from({ length: limits.candidates }, (_, at): Row => [[at], 'Swift boat']),
+    },
+  }).fetcher;
+  const working = { ...none, isConfigured: () => true };
+  const sea = snapshot('sea');
+  const search = async (others: SearchEnginePort, fetcher: typeof fetch, extra = {}) =>
+    (await new RowSearch(others, undefined, fetcher).search(
+      { query: 'swift otter', ...extra },
+      { snapshot: sea },
+    )) as Answer;
+  assert.deepEqual((await search(working, down)).results, ['other']);
+  assert.deepEqual((await search(working, crowded)).results, ['other']);
+  /* An answer that holds rows is kept. */
+  assert.equal((await search(working, server().fetcher, { query: 'swift' })).results.length, 3);
+
+  const together = async (others: SearchEnginePort) =>
+    (await new RowSearch(others, undefined, down).searchAll(
+      { query: 'swift', catalogIds: 'all' },
+      { snapshots: [sea, snapshot('lake', ['ships'], false)] },
+    )) as unknown as Answer;
+  const both = await together(working);
+  assert.deepEqual(both.results, ['other', 'other']);
+  assert.equal(both.skippedCatalogs, undefined);
+
+  /* Without a better answer, the first one is told as it was. */
+  const empty = { ...working, search: async () => ({ results: [], hasMore: false }) };
+  const refusing = {
+    ...working,
+    search: async () => Promise.reject(new Error('This catalog has no index there.')),
+  };
+  for (const others of [empty, refusing] as unknown as SearchEnginePort[]) {
+    await assert.rejects(search(others, down), { code: 'search_unavailable' });
+    assert.deepEqual((await search(others, crowded)).skippedCatalogs, [
+      { catalogId: 'sea', reason: 'similar_rows_unread' },
+    ]);
+  }
+  /* A cursor from one server means nothing to the other. */
+  await assert.rejects(search(working, down, { after: 'x' }));
+});
+
+test('a new catalog release does not stop a search of tables it left alone', async () => {
+  const [indexed, now] = ['a'.repeat(64), 'b'.repeat(64)];
+  const found = (versionId: string) => {
+    const fetcher = (async (url: string, init: RequestInit) => {
+      if (url.endsWith('/capabilities'))
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalogSha256: indexed,
+          capabilities: ['sparse'],
+        });
+      const pin = new Headers(init.headers).get('x-ddk-catalog-sha256');
+      return pin && pin !== indexed
+        ? Response.json({ problem: 'missing' }, { status: 409 })
+        : Response.json({
+            schema_version: 'ddk-search-graph-v2',
+            catalog: 'urn:sea',
+            tables: [describe('ships', { versionId })],
+            rows: [{ dataset: 'ships', key: ['S-2'], title: 'Swift' }],
+            more: false,
+            unread: false,
+          });
+    }) as typeof fetch;
+    const sea = { ...snapshot('sea', ['ships']), identity: { catalogSha256: now } };
+    return ask({ query: 'swift' }, sea as unknown as CatalogSnapshot, { fetcher, asked: [] });
+  };
+  const same = await found('v1');
+  assert.deepEqual(titles(same), ['Swift']);
+  assert.equal(same.skippedCatalogs, undefined);
+  /* A table that did change is still named. */
+  assert.deepEqual((await found('v0')).skippedCatalogs, [
+    { catalogId: 'sea', reason: 'ships:older_index' },
+  ]);
+});
