@@ -553,6 +553,9 @@ def test_serenedb_corpus_sql_and_deployment_manifests(tmp_path):
     assert "ddk catalog build" not in wf_text
     assert "--peer-catalog" in wf_text
     assert "CloudflareR2StorageAdapter" in wf_text
+    # It puts one catalog in place of all of the site's, so both ways to start it must ask first.
+    assert wf_text.count("      replace_site:\n") == 2
+    assert wf_text.index("inputs.replace_site != 'replace the site'") < wf_text.index("actions/checkout")
     assert "serene_doc.get(\"corpus\", {}).get(\"manifest\")" in wf_text or 'serene_doc.get("corpus") or {}' in wf_text
 
 
