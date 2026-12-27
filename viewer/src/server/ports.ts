@@ -2,6 +2,7 @@ import type {
   CatalogAudience,
   CatalogSnapshot,
   GraphDirection,
+  GraphNodeRefInput,
   KeyEncoding,
   PublishedList,
 } from '../domain/types';
@@ -195,11 +196,6 @@ export interface ExactResolvePort {
     request: ExactResolveRequestInput,
     options?: { snapshot: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
-}
-
-export interface GraphNodeRefInput {
-  dataset: string;
-  key: (string | number)[];
 }
 
 export interface GraphNeighborsRequestInput {

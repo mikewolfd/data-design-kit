@@ -1,13 +1,9 @@
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
-import type { GraphDirection } from '../../domain/types';
+import type { GraphDirection, GraphNodeRefInput } from '../../domain/types';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
-import type {
-  GraphNeighborsRequestInput,
-  GraphNodeRefInput,
-  GraphPathsRequestInput,
-} from '../../server/ports';
+import type { GraphNeighborsRequestInput, GraphPathsRequestInput } from '../../server/ports';
 import { fail, LIMITS } from '../../server/shared';
 
 const GRAPH_DIRECTIONS = new Set<GraphDirection>(['out', 'in', 'both']);
