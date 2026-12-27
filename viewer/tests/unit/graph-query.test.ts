@@ -498,6 +498,37 @@ test('GraphQueryClient preserves external stubs, drops withheld local targets, a
   assert.equal(hiddenPath.paths.length, 0);
   assert.equal(hiddenPath.filteredWithheld, 1);
 
+  // An answer that was cut off says so in words. A whole one has no such note.
+  assert.ok(!('note' in paths) && !('note' in filteredNbr));
+  const cutOff = { ...contract.wire_examples.graph_paths_response, unread: true };
+  for (const [answer, words] of [
+    [
+      { ...cutOff, paths: [] },
+      /stopped early.*one may exist, so never say that these rows are not connected/,
+    ],
+    [cutOff, /stopped early.*Other paths may exist/],
+  ] as const) {
+    const stopped = new GraphQueryClient({
+      fetchImpl: createV2Harness({
+        graphPaths: async () => answer,
+        graphNeighbors: async () => ({
+          ...contract.wire_examples.graph_neighbors_response,
+          unread: true,
+        }),
+      }).fetcher,
+    });
+    const said = await stopped.paths(
+      { catalogId: 'harbor', ...contract.wire_examples.graph_paths_request },
+      { snapshot: harborSnapshot() },
+    );
+    assert.match(String(said.note), words);
+    const near = await stopped.neighbors(
+      { catalogId: 'harbor', ...contract.wire_examples.graph_neighbors_request },
+      { snapshot: harborSnapshot() },
+    );
+    assert.match(String(near.note), /more may exist/);
+  }
+
   // maxHops 3..6 are accepted; maxHops > 6 and < 1 are rejected.
   for (const validHops of [3, 4, 5, 6]) {
     const okHops = (await client.paths(

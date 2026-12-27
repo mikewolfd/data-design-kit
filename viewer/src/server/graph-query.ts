@@ -207,6 +207,14 @@ function validateGraphOptions(options: {
   return { direction, limit };
 }
 
+/* Said in words, because an assistant reads an empty list as "not connected", whatever `unread` says. */
+const stoppedWithoutPath =
+  'The search stopped early because there were too many links to check them all. It found no path, but one may exist, so never say that these rows are not connected. To check, use catalog_query to look for a row that both link to, such as a shared committee.';
+const otherPathsMayExist =
+  'The search stopped early because there were too many links to check them all. Other paths may exist, even shorter ones, so never call these all the paths or the shortest.';
+const moreLinksMayExist =
+  'The search stopped before it had read every link of this row, so more may exist. Never count these or call them all.';
+
 export class ExactResolveClient implements ExactResolvePort {
   private readonly service?: CloudflareServiceFetcherLike;
   private readonly baseUrl?: string;
@@ -675,6 +683,7 @@ export class GraphQueryClient implements GraphQueryPort {
       neighbors,
       more: Boolean(raw.more),
       unread: Boolean(raw.unread),
+      ...(raw.unread ? { note: moreLinksMayExist } : {}),
       nextCursor: typeof raw.nextCursor === 'string' ? raw.nextCursor : null,
       ...(filteredCount > 0 ? { filteredWithheld: filteredCount } : {}),
       ...(isObject(raw.rangeGets) ? { rangeGets: raw.rangeGets } : {}),
@@ -802,6 +811,7 @@ export class GraphQueryClient implements GraphQueryPort {
       paths,
       more: Boolean(raw.more),
       unread: Boolean(raw.unread),
+      ...(raw.unread ? { note: paths.length ? otherPathsMayExist : stoppedWithoutPath } : {}),
       ...(typeof raw.truncationReason === 'string'
         ? { truncationReason: raw.truncationReason }
         : {}),
