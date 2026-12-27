@@ -351,6 +351,15 @@ function isValidPathsRequest(value: unknown): value is Record<string, unknown> {
       value.maxHops > limits.maxHops)
   )
     return false;
+  if (
+    value.minHops !== undefined &&
+    (typeof value.minHops !== 'number' ||
+      !Number.isInteger(value.minHops) ||
+      value.minHops < 1 ||
+      value.minHops > ((value.maxHops as number | undefined) ?? 2) ||
+      (value.minHops > 1 && isNodeRef(value.target)))
+  )
+    return false;
   if (value.currentOnly !== undefined && typeof value.currentOnly !== 'boolean') return false;
   if (
     value.asOfYear !== undefined &&

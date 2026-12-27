@@ -696,6 +696,18 @@ export class GraphQueryClient implements GraphQueryPort {
         `maxHops must be an integer from 1 to ${LIMITS.graphMaxHops}.`,
       );
     }
+    const { minHops } = request;
+    if (minHops !== undefined) {
+      if (!Number.isInteger(minHops) || minHops < 1 || minHops > maxHops) {
+        fail('invalid_search_request', 'minHops must be an integer from 1 to maxHops.');
+      }
+      if (minHops > 1 && target) {
+        fail(
+          'invalid_search_request',
+          'minHops can’t be used with target, because that search returns only the shortest paths.',
+        );
+      }
+    }
     let targetDataset: string | undefined;
     if (request.targetDataset !== undefined) {
       if (typeof request.targetDataset !== 'string' || !request.targetDataset.trim()) {
@@ -722,6 +734,7 @@ export class GraphQueryClient implements GraphQueryPort {
         direction,
         ...(request.edgeIds ? { edgeIds: request.edgeIds } : {}),
         maxHops,
+        ...(minHops !== undefined ? { minHops } : {}),
         ...(request.currentOnly !== undefined ? { currentOnly: request.currentOnly } : {}),
         ...(request.asOfYear !== undefined ? { asOfYear: request.asOfYear } : {}),
         limit,

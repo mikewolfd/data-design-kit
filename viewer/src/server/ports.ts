@@ -217,6 +217,8 @@ export interface GraphPathsRequestInput {
   direction?: GraphDirection;
   edgeIds?: string[];
   maxHops?: number;
+  /** Leaves out shorter paths, but not with `target`. A search server from before it ignores it. */
+  minHops?: number;
   currentOnly?: boolean;
   asOfYear?: number | null;
   limit?: number;
