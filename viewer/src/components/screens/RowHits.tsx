@@ -36,9 +36,12 @@ const passing = /timeout|unavailable|busy|error|failed|interrupted/;
 /** Part of the search did not answer this time, so asking again may help. */
 export const isLate = (found: Found): boolean =>
   reasonsOf(found).some((reason) => passing.test(reason));
+/** A table that changed after it was prepared for search. Its rows were searched as they were then. */
+const older = 'older_index';
 /** Part of the catalog can't be searched at all, however often someone asks. */
 export const hasClosedRows = (found: Found): boolean =>
-  reasonsOf(found).some((reason) => !passing.test(reason));
+  reasonsOf(found).some((reason) => !passing.test(reason) && reason !== older);
+const isOlder = (found: Found): boolean => reasonsOf(found).includes(older);
 
 /** The words around a match, with the match itself marked. Text the publisher withholds never gets here. */
 function Around({ snippet }: { snippet: NonNullable<Hit['snippet']> }) {
@@ -200,12 +203,13 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
   const closed = read.filter(
     (shelf) => !late.includes(shelf) && hasClosedRows(inside[shelf.id] as Found),
   );
+  const dated = read.filter((shelf) => isOlder(inside[shelf.id] as Found));
   const empty = read.filter(
     (shelf) => !(inside[shelf.id] as Found).results?.length && !late.includes(shelf),
   );
   const [emptyWhole, emptyRest] = [
-    empty.filter((shelf) => !closed.includes(shelf)),
-    empty.filter((shelf) => closed.includes(shelf)),
+    empty.filter((shelf) => !closed.includes(shelf) && !dated.includes(shelf)),
+    empty.filter((shelf) => closed.includes(shelf) || dated.includes(shelf)),
   ];
   const groups = read.flatMap((shelf) => {
     const { results = [], hasMore } = inside[shelf.id] as Found;
@@ -255,6 +259,13 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
           <p>
             Some rows of {and(closed.map(({ title }) => title))} can’t be searched here, so one of
             them may still mention this.
+          </p>
+        )}
+        {dated.length > 0 && (
+          <p>
+            Some tables of {and(dated.map(({ title }) => title))} have changed since they were
+            prepared for search. New rows may be missing here, and a row shown here may since have
+            changed.
           </p>
         )}
         {late.length > 0 && (

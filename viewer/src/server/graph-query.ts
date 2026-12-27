@@ -1,13 +1,17 @@
 /** Clients for exact secondary-key resolution and bounded CSR graph traversal via the index Worker. */
 import { limits, type RowProblemKind } from '../../search-server/rows';
 import { isObject } from '../domain/exact';
-import type { CatalogSnapshot, GraphDirection, KeyEncoding } from '../domain/types';
+import type {
+  CatalogSnapshot,
+  GraphDirection,
+  GraphNodeRefInput,
+  KeyEncoding,
+} from '../domain/types';
 import type {
   CloudflareServiceFetcherLike,
   ExactResolvePort,
   ExactResolveRequestInput,
   GraphNeighborsRequestInput,
-  GraphNodeRefInput,
   GraphPathsRequestInput,
   GraphQueryPort,
 } from './ports';

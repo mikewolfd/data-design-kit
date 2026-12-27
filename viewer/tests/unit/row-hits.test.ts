@@ -60,3 +60,20 @@ test('a part that did not answer still offers another try beside one that never 
   assert.match(page, /did not answer/);
   assert.match(page, /Try again/);
 });
+
+test('rows searched in an older copy are said to be possibly out of date, not unsearchable', () => {
+  const skippedCatalogs = [{ reason: 'cases:older_index' }];
+  const some = said({ results: [hit], skippedCatalogs });
+  assert.match(some, /Some tables of Alpha have changed since they were prepared for search/);
+  assert.doesNotMatch(some, /can’t be searched|did not answer|Try again/);
+  /* An older copy without a match doesn't show that the table has none now. */
+  const none = said({ results: [], skippedCatalogs });
+  assert.match(none, /Some tables of Alpha have changed/);
+  assert.doesNotMatch(none, /were searched too, and none/);
+  const both = said({
+    results: [hit],
+    skippedCatalogs: [...skippedCatalogs, { reason: 'votes:no_searchable_text' }],
+  });
+  assert.match(both, /Some tables of Alpha have changed/);
+  assert.match(both, /Some rows of Alpha can’t be searched here/);
+});
