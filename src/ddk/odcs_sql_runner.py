@@ -761,6 +761,17 @@ def _classify_counter_value(
     return "failed", f"Observed {count} violation(s) (expected {must_be})."
 
 
+def _warnings(advice: Sequence[Mapping[str, Any]], query_rows: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """What a table should fix, though it breaks no rule of its contract. These never change the decision."""
+    found = []
+    for item in advice:
+        rows = query_rows.get(item["query"])
+        count = counted(rows[0].get("n")) if isinstance(rows, list) and len(rows) == 1 else None
+        if count != 0:
+            found.append({"id": item["id"], "observed": count, "reason": item["description"]})
+    return found
+
+
 def _evaluate_compiled_dataset(
     *,
     table_name: str,
@@ -793,6 +804,8 @@ def _evaluate_compiled_dataset(
             blind.add(rule["query"])
             unmapped.append({"id": str(rule["id"]), "reason": f"The rule reads tables that are not here: {missing}."})
     queries = [query for query in compiled.get("queries") or () if query["name"] not in blind]
+    advice = list(compiled.get("warnings") or ())
+    queries += [{"name": item["query"], "sql": item["sql"]} for item in advice]
     query_rows = _execute_queries_on_views(
         {name: known[name] for name in sorted(read)},
         queries,
@@ -891,6 +904,7 @@ def _evaluate_compiled_dataset(
         "rules_failed": rules_failed,
         "unmapped": unmapped,
         "results": results,
+        "warnings": _warnings(advice, query_rows),
     }
     return dataset_report, violations
 
@@ -1757,6 +1771,9 @@ def format_quality_report_human(report: Mapping[str, Any]) -> str:
             f"  dataset {ds_label}: {ds['rules_passed']}/{ds['rules_checked']} passed, "
             f"{ds['rules_failed']} failed, {len(ds.get('unmapped') or ())} unmapped"
         )
+        for item in ds.get("warnings") or ():
+            count = "an unknown number" if item["observed"] is None else item["observed"]
+            lines.append(f"  WARNING {ds_label}.{item['id']}: found {count}. {item['reason']}")
     for jm in report.get("join_metrics") or ():
         if jm["status"] == "skipped":
             lines.append(f"  join {jm['relationship_id']}: skipped ({jm['reason']})")

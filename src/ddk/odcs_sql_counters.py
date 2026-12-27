@@ -722,9 +722,13 @@ def compile_odcs_quality_counters(
     # A primary key has no blanks. A row identity can have some, so two rows with the same ones are repeated there.
     declared = {p["name"]: p for p in schema_obj.get("properties") or () if isinstance(p, dict) and _is_text(p.get("name"))}
     optional = [column for column in pk_cols if declared[column].get("required") is not True]
+    warnings = []
     if optional:
+        # The contract doesn't state this rule, and live tables have such blanks, so it warns and never fails a table.
         blank = " OR ".join(f"{quote_sql_ident(column)} IS NULL" for column in optional)
-        add_counter("primary_key:not_null", "not_null", blank, f"Primary key ({', '.join(pk_cols)}) must have no blanks.")
+        warnings.append({"id": unused("primary_key:not_null", rule_ids, ":"), "query": unused(f"odcs_pk_blank_{table_slug}", query_names, "_"),
+                         "sql": f"SELECT COUNT(*) AS n FROM {quoted_table} WHERE {blank}",
+                         "description": f"Rows with a blank in the primary key ({', '.join(optional)}), which should have none."})
     is_identity = not pk_cols
     if not pk_cols:
         for cp in schema_obj.get("customProperties", ()) or ():
@@ -750,6 +754,7 @@ def compile_odcs_quality_counters(
         "rules": rules,
         "queries": queries,
         "unmapped": unmapped,
+        "warnings": warnings,
     }
 
 

@@ -25,6 +25,7 @@ from ddk.odcs_sql_runner import (
     _parse_duckdb_cli_json_stream,
     evaluate_catalog_quality,
     evaluate_parquet_quality,
+    format_quality_report_human,
 )
 from ddk.quality import QualityOperationalError, QualityResources
 
@@ -778,7 +779,7 @@ def test_a_rule_compares_what_it_says(tmp_path: Path, rows: pa.Array, logical: s
     (INTEGERS, {"required": True, "quality": [{"id": "none", "metric": "nullValues", "mustBe": 0}]}, {"none": "failed"}),
     # A rule can't take the place of the key by its name.
     (INTEGERS, {"primaryKey": True, "quality": [{"id": "n:unique", "metric": "nullValues", "mustBe": 1}]},
-     {"n:unique": "passed", "primary_key:unique": "failed", "primary_key:not_null": "failed"}),
+     {"n:unique": "passed", "primary_key:unique": "failed"}),
     # NaN sorts above every number, and is not at least anything.
     (NOT_A_NUMBER, {"logicalType": "number", "logicalTypeOptions": {"minimum": 0},
                     "quality": [{"id": "n:more", "mustBeGreaterThan": 0}, {"id": "n:other", "mustNotBe": 7}]},
@@ -2062,21 +2063,30 @@ def test_cli_quality_counters_malformed_manifest_and_blank_data_dir_return_exit_
         assert json.loads(run.stdout)["decision"] == "error"
 
 
-def _key_statuses(path: Path, contract: dict, rows: list[dict], engine: str) -> dict[str, str]:
+def _key_report(path: Path, contract: dict, rows: list[dict], engine: str) -> dict:
     pq.write_table(pa.Table.from_pylist(rows, schema=pa.schema([("a", pa.int64()), ("b", pa.int64())])), path / "t.parquet")
     names = [{"name": name, "logicalType": "integer", **contract.get(name, {})} for name in ("a", "b")]
     schema = {"name": "t", "properties": names, "customProperties": contract.get("customProperties", [])}
-    [found] = evaluate_parquet_quality(path / "t.parquet", schema, engine=engine)["datasets"]
-    return {item["id"]: item["status"] for item in found["results"]}
+    return evaluate_parquet_quality(path / "t.parquet", schema, engine=engine)
 
 
-def test_a_blank_key_is_never_taken_for_a_good_one(tmp_path: Path):
+def test_a_blank_key_is_reported_and_fails_no_table(tmp_path: Path):
     key = {name: {"primaryKey": True, "primaryKeyPosition": place} for place, name in enumerate("ab", 1)}
-    identity = {"customProperties": [{"vendor": "ddk", "property": "rowIdentity", "value": ["a", "b"]}]}
-    twice, once, whole = ([{"a": 1, "b": None}] * 2, [{"a": 1, "b": None}, {"a": 2, "b": None}], [{"a": 1, "b": 1}, {"a": 1, "b": 2}])
     for engine in _quality_engines():
-        for rows, blank in ((twice, "failed"), (once, "failed"), (whole, "passed")):
-            assert _key_statuses(tmp_path, key, rows, engine)["primary_key:not_null"] == blank, engine
-        # A row identity may leave a part blank, as long as no other row does the same.
-        for rows, repeated in ((twice, "failed"), (once, "passed"), (whole, "passed")):
-            assert _key_statuses(tmp_path, identity, rows, engine) == {"primary_key:unique": repeated}, engine
+        for rows, blanks in (([{"a": 1, "b": None}, {"a": 2, "b": None}], 2), ([{"a": 1, "b": 1}, {"a": 1, "b": 2}], 0)):
+            report = _key_report(tmp_path, key, rows, engine)
+            [found] = report["datasets"]
+            assert (report["decision"], report["violations"], report["rules_checked"]) == ("passed", [], 1), engine
+            assert [(item["id"], item["observed"]) for item in found["warnings"]] == ([("primary_key:not_null", blanks)] if blanks else [])
+            assert ("WARNING" in format_quality_report_human(report)) is bool(blanks)
+        # A blank in a required column breaks the contract's own rule, so it still fails.
+        required = {**key, "b": {**key["b"], "required": True}}
+        report = _key_report(tmp_path, required, [{"a": 1, "b": None}], engine)
+        assert (report["decision"], report["datasets"][0]["warnings"]) == ("failed", []), engine
+
+
+def test_a_row_identity_may_leave_a_part_blank_once(tmp_path: Path):
+    identity = {"customProperties": [{"vendor": "ddk", "property": "rowIdentity", "value": ["a", "b"]}]}
+    for engine in _quality_engines():
+        for rows, decision in (([{"a": 1, "b": None}] * 2, "failed"), ([{"a": 1, "b": None}, {"a": 2, "b": None}], "passed")):
+            assert _key_report(tmp_path, identity, rows, engine)["decision"] == decision, engine
