@@ -6,7 +6,7 @@ import type {
   RowProblemKind,
   RowTable,
 } from '../../search-server/rows';
-import { inTurn, limits } from '../../search-server/rows';
+import { inTurn, limits, lookup } from '../../search-server/rows';
 import { isObject } from '../domain/exact';
 import type { CatalogSnapshot } from '../domain/types';
 import { isRowSearchUrl } from '../lib/offers';
@@ -24,6 +24,8 @@ type Skipped = { catalogId: string; reason: string };
 type Found = {
   results: unknown[];
   hasMore: boolean;
+  /** Whether a row has the identifier that was asked for as its key. Other rows only mention it. */
+  exactMatch?: boolean;
   /** The search server gave up on part of its work, so it can have missed rows. */
   degraded?: boolean;
   /** The list ends where the ordinary search stops ranking, not where the matching rows end. */
@@ -132,6 +134,53 @@ const noDates = (): never =>
     501,
   );
 
+/** An index holds each word also without its accents, so the plain word finds both spellings. */
+const withoutAccents = (text: string) =>
+  text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFC');
+
+/**
+ * The words that only rows holding this identifier have: its parts, and the parts joined into one, as the index
+ * keeps codes such as 119-hr-1. The parts alone would find every bill that mentions 119, HR and 1.
+ */
+function identifierWords(identifier: string): string {
+  const words = lookup(identifier);
+  const parts = words.split(' ').length;
+  const joined = lookup(identifier.replace(/[^\p{L}\p{N}\p{M}]/gu, ''));
+  if (!words || /\s/.test(identifier) || (parts > 1 && !words.endsWith(` ${joined}`)))
+    fail(
+      'search_not_supported',
+      "This catalog's row search can look up an identifier only if it is one word or a code with a digit, such as 119-hr-1. Read or query the table with a filter on the column that holds it.",
+      501,
+    );
+  return words;
+}
+
+/** One word of several parts with a digit, such as 119-hr-1. */
+const isCode = (text: string) => /^\S+$/.test(text) && lookup(text).split(' ').length > 2;
+
+const identifierOf = (request: SereneDbSearchRequestInput) =>
+  typeof request.identifier === 'string' ? request.identifier.trim() : '';
+
+/** What the search server is asked. Rows that have the identifier as their key are put first here, so it gives a full page. */
+function wordsAndPage(request: SereneDbSearchRequestInput) {
+  const checked = checkBasicSearchFields(request);
+  const identifier = identifierOf(request);
+  if (!identifier) return { ...checked, query: withoutAccents(checked.query), asked: checked };
+  if (checked.limit * checked.page > limits.pageRows)
+    fail(
+      'invalid_search_request',
+      `A search for an identifier shows the first ${limits.pageRows} rows. Read the table for more.`,
+    );
+  const also = checked.matching === 'all' ? withoutAccents(request.query?.trim() ?? '') : '';
+  const query = [identifierWords(identifier), also].filter(Boolean).join(' ');
+  if (query.length > limits.query)
+    fail('invalid_search_request', `Search for 1 to ${limits.query} characters.`);
+  return { query, matching: 'all', limit: limits.pageRows, page: 1, asked: checked };
+}
+
 const FACETS_UNDERSTOOD = new Set(['catalogId', 'dataset', 'query', 'filters', 'field', 'limit']);
 
 function checkBasicSearchFields(request: SereneDbSearchRequestInput) {
@@ -181,7 +230,7 @@ function checkV1Request(request: SereneDbSearchRequestInput) {
       'invalid_search_request',
       `This catalog's row search takes only words, a dataset and a page. Leave out ${extra.map(([name]) => name).join(', ')}.`,
     );
-  return checkBasicSearchFields(request);
+  return wordsAndPage(request);
 }
 
 function checkedStringFilters(raw: unknown): Record<string, string[]> {
@@ -224,7 +273,7 @@ function translateV2Request(
       `This catalog's search worker does not support ${extra.map(([name]) => name).join(', ')}.`,
     );
 
-  const { query, limit, page, matching } = checkBasicSearchFields(request);
+  const { query, limit, page, matching, asked } = wordsAndPage(request);
 
   let mode: 'sparse' | 'hybrid' = 'sparse';
   if (request.hybrid !== undefined) {
@@ -237,7 +286,8 @@ function translateV2Request(
       typeof request.hybrid.exact !== 'boolean'
     )
       fail('invalid_search_request', 'hybrid must specify a non-empty model and boolean exact.');
-    if (request.searchMode === undefined || request.searchMode === 'interpreted') {
+    const byMeaning = request.searchMode === undefined || request.searchMode === 'interpreted';
+    if (byMeaning && !identifierOf(request)) {
       mode = 'hybrid';
     }
   }
@@ -284,7 +334,7 @@ function translateV2Request(
     page,
     ...(cursor !== null ? { cursor } : {}),
   };
-  return { payload, limit, page, filters, dateRange };
+  return { payload, asked, filters, dateRange };
 }
 
 /** Ensures filter and date fields are disclosed on the selected dataset (or at least one catalog dataset when unscoped). */
@@ -605,11 +655,12 @@ export class RowSearch implements SearchEnginePort {
       signal?.throwIfAborted();
       failed = Boolean(start && stoppedEmpty(start as Found));
     }
-    const dateless =
+    const refused =
       first.status === 'rejected' &&
       isHttpErrorLike(first.reason) &&
-      first.reason.code === 'search_not_supported' &&
-      asksForDates(request);
+      first.reason.code === 'search_not_supported';
+    const dateless = refused && asksForDates(request);
+    const unreadable = refused && Boolean(identifierOf(request));
     /* The ordinary search can hide a server that keeps failing, so it is logged. The words asked are left out. */
     if (failed)
       console.warn('row search gave no full answer', {
@@ -617,7 +668,8 @@ export class RowSearch implements SearchEnginePort {
         reason:
           first.status === 'rejected' ? first.reason.code : (first.value as Found).skippedCatalogs,
       });
-    if (!(failed || dateless) || !this.others.isConfigured() || isSet(request.after)) return own;
+    if (!(failed || dateless || unreadable) || !this.others.isConfigured() || isSet(request.after))
+      return own;
     const second = (await ordinary().catch(() => undefined)) as Found | undefined;
     signal?.throwIfAborted();
     /* An ordinary search that did filter by date may truly find nothing, unless it left a catalog out. */
@@ -678,12 +730,21 @@ export class RowSearch implements SearchEnginePort {
             reason: isHttpErrorLike(answer.reason) ? answer.reason.code : 'search_unavailable',
           })),
     );
-    const results = inTurn(found.map((one) => one.results));
+    /* A row whose key is the identifier comes before the turns, because rows of another catalog may only mention it. */
+    const exact = found.map(({ exactMatch, results = [] }) =>
+      exactMatch ? results.slice(0, 1) : [],
+    );
+    const results = [
+      ...exact.flat(),
+      ...inTurn(found.map((one, at) => (one.results ?? []).slice(exact[at]!.length))),
+    ];
+    const knowsExact = found.every(({ exactMatch }) => exactMatch !== undefined);
     return {
       results: single ? results : results.slice(until - limit, until),
       hasMore: found.some(({ hasMore }) => hasMore) || (!single && results.length > until),
       page,
       limit,
+      ...(exact.flat().length || knowsExact ? { exactMatch: exact.flat().length > 0 } : {}),
       ...(found.some(({ degraded }) => degraded) ? { degraded: true } : {}),
       ...(found.some(({ pageLimitReached }) => pageLimitReached) ? { pageLimitReached: true } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
@@ -784,7 +845,50 @@ export class RowSearch implements SearchEnginePort {
     };
   }
 
+  /**
+   * The rows a search finds. Someone who types only a code, such as 119-hr-1, most likely wants the row with that key,
+   * so it comes first when there is one. The server ranks by the words 119, hr and 1, which can leave it out.
+   */
   private async rows(
+    request: SereneDbSearchRequestInput,
+    snapshot: CatalogSnapshot,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const code = typeof request.query === 'string' ? request.query.trim() : '';
+    const until = Number(request.limit ?? 20) * Number(request.page ?? 1);
+    if (
+      identifierOf(request) ||
+      isSet(request.after) ||
+      !isCode(code) ||
+      !(until <= limits.pageRows)
+    )
+      return this.rowsFrom(request, snapshot, signal);
+    const [words, one] = await Promise.all([
+      this.rowsFrom(request, snapshot, signal),
+      this.rowsFrom(
+        { ...request, query: '', identifier: code, limit: 1, page: 1 },
+        snapshot,
+        signal,
+      ).catch(() => undefined),
+    ]);
+    const exact = one?.exactMatch ? (one as Found).results[0] : undefined;
+    if (!exact) return words;
+    const page = Number(request.page ?? 1);
+    const all = (
+      page === 1
+        ? words
+        : await this.rowsFrom({ ...request, limit: until, page: 1 }, snapshot, signal)
+    ) as Found;
+    const place = (row: unknown) => JSON.stringify((row as { locator: unknown }).locator);
+    const list = [exact, ...all.results.filter((row) => place(row) !== place(exact))];
+    return {
+      ...words,
+      results: list.slice(until - Number(request.limit ?? 20), until),
+      hasMore: all.hasMore || list.length > until,
+    };
+  }
+
+  private async rowsFrom(
     request: SereneDbSearchRequestInput,
     snapshot: CatalogSnapshot,
     signal?: AbortSignal,
@@ -812,8 +916,7 @@ export class RowSearch implements SearchEnginePort {
         filterCols,
         dateCol,
       );
-      limit = translated.limit;
-      page = translated.page;
+      ({ limit, page } = translated.asked);
       rawAnswer = await this.callPost(
         `${baseUrl}/search`,
         translated.payload,
@@ -827,14 +930,13 @@ export class RowSearch implements SearchEnginePort {
       });
     } else {
       const v1 = checkV1Request(request);
-      limit = v1.limit;
-      page = v1.page;
+      ({ limit, page } = v1.asked);
       rawAnswer = await this.callPost(
         baseUrl,
         {
           query: v1.query,
-          limit,
-          page,
+          limit: v1.limit,
+          page: v1.page,
           matching: v1.matching,
           ...(dataset ? { dataset: dataset.alias } : {}),
         },
@@ -888,6 +990,16 @@ export class RowSearch implements SearchEnginePort {
         },
       ];
     });
+    const identifier = identifierOf(request).toLowerCase();
+    /* One part of a longer key, such as a Congress, doesn't name a row. */
+    const isExact = ({ locator }: (typeof results)[number]) => {
+      const [part, ...more] = Object.values(locator.primaryKey);
+      return !more.length && String(part).toLowerCase() === identifier;
+    };
+    const exactFirst = identifier
+      ? [...results.filter(isExact), ...results.filter((row) => !isExact(row))]
+      : results;
+    const shownRows = identifier ? exactFirst.slice((page - 1) * limit, page * limit) : results;
     const cutShort = (answer.unreadTables ?? []).filter((name) => shown.has(name));
     for (const name of cutShort)
       skippedCatalogs.push({ catalogId, reason: `${name}:${CUT_SHORT}` });
@@ -897,8 +1009,12 @@ export class RowSearch implements SearchEnginePort {
     if (answer.degraded && !cutShort.length)
       skippedCatalogs.push({ catalogId, reason: 'search_interrupted' });
     return {
-      results,
-      hasMore: answer.more || ((answer.unread || cutShort.length > 0) && results.length > 0),
+      results: shownRows,
+      ...(identifier ? { exactMatch: results.some(isExact) } : {}),
+      hasMore:
+        (identifier !== '' && results.length > page * limit) ||
+        answer.more ||
+        ((answer.unread || cutShort.length > 0) && results.length > 0),
       page,
       limit,
       ...(answer.nextCursor !== undefined ? { nextCursor: answer.nextCursor } : {}),

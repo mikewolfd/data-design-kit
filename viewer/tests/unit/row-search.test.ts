@@ -112,7 +112,7 @@ type Answer = {
 const ask = async (
   request: SereneDbSearchRequestInput,
   sea = snapshot('sea'),
-  { fetcher } = server(),
+  { fetcher }: { fetcher: typeof fetch; asked?: unknown } = server(),
 ) => (await new RowSearch(none, undefined, fetcher).search(request, { snapshot: sea })) as Answer;
 const titles = ({ results }: Answer) => results.map(({ title }) => title);
 
@@ -239,6 +239,121 @@ test('a date filter goes to the ordinary search, or is refused with what to do i
     code: 'search_not_supported',
   });
   assert.equal(warned.mock.callCount(), 0);
+});
+
+const bills: Row[] = [
+  [['119-hr-6505'], 'Next Generation 9-1-1 Act', 'Forwarded in the 119 Congress, HR 1'],
+  [['119-hr-5584'], 'LIFT AI Act', 'Follows 119-hr-1'],
+  [['119-hr-1'], 'Reconciliation'],
+];
+/** A newer search server: ranks rows by how many of the words they hold and needs them all, as the index has them. */
+function newerServer(rows: Row[]) {
+  const asked: { query: string; limit: number; page: number }[] = [];
+  const fetcher = (async (url: string, init: RequestInit) => {
+    if (url.endsWith('/capabilities'))
+      return Response.json({ schema_version: 'ddk-search-graph-v2', capabilities: ['sparse'] });
+    const question = JSON.parse(String(init.body)) as (typeof asked)[number];
+    asked.push(question);
+    /* Unlike the site, the server keeps accents, but the index holds both spellings. */
+    const wanted = question.query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+    const found = rows.filter(([key, title, body = '']) => {
+      const text = [...key, title, body].join(' ');
+      const held = new Set(`${lookup(text)} ${text.toLowerCase()}`.match(/[\p{L}\p{N}]+/gu));
+      return wanted.every((word) => held.has(word));
+    });
+    const end = question.page * question.limit;
+    return Response.json({
+      catalog: 'urn:sea',
+      tables: [describe('ships')],
+      rows: found
+        .slice(end - question.limit, end)
+        .map(([key, title]) => ({ dataset: 'ships', key, title })),
+      more: found.length > end,
+    });
+  }) as typeof fetch;
+  return { fetcher, asked };
+}
+
+test('an identifier finds the row with that key first, never rows that only share its parts', async () => {
+  const find = async (request: SereneDbSearchRequestInput, rows = bills) => {
+    const found = (await ask(request, undefined, newerServer(rows))) as Answer & {
+      exactMatch?: boolean;
+    };
+    return [
+      found.results.map(({ locator }) => Object.values(locator.primaryKey!)[0]),
+      found.exactMatch,
+      found.hasMore,
+    ];
+  };
+  assert.deepEqual(await find({ identifier: '119-hr-1' }), [
+    ['119-hr-1', '119-hr-5584'],
+    true,
+    false,
+  ]);
+  assert.deepEqual(await find({ identifier: '119-HR-1', limit: 1 }), [['119-hr-1'], true, true]);
+  assert.deepEqual(await find({ identifier: '119-hr-1', limit: 1, page: 2 }), [
+    ['119-hr-5584'],
+    true,
+    false,
+  ]);
+  // Without such a row, the answer says that the rows only mention it, or that there are none.
+  assert.deepEqual(await find({ identifier: '119-hr-1' }, bills.slice(0, 2)), [
+    ['119-hr-5584'],
+    false,
+    false,
+  ]);
+  assert.deepEqual(await find({ identifier: '119-hr-2' }), [[], false, false]);
+  // Words asked with it still count.
+  assert.deepEqual(await find({ identifier: '119-hr-1', query: 'lift' }), [
+    ['119-hr-5584'],
+    false,
+    false,
+  ]);
+});
+
+test('an identifier the row search cannot look up goes to the ordinary search, or is refused', async () => {
+  const working = { ...none, isConfigured: () => true };
+  const { fetcher, asked } = newerServer(bills);
+  const search = (others: SearchEnginePort, identifier: string) =>
+    new RowSearch(others, undefined, fetcher).search({ identifier }, { snapshot: snapshot('sea') });
+  for (const identifier of ['Public Law 119-21', 'by-slug', '?!']) {
+    assert.deepEqual((await search(working, identifier)).results, ['other']);
+    await assert.rejects(search(none, identifier), {
+      code: 'search_not_supported',
+      message: /can look up an identifier only if.*filter on the column that holds it/,
+    });
+  }
+  assert.equal(asked.length, 0);
+});
+
+test('a search for only a code puts the row with that key first and keeps the others', async () => {
+  const find = async (request: SereneDbSearchRequestInput) => {
+    const found = await ask(request, undefined, newerServer(bills));
+    return [
+      found.results.map(({ locator }) => Object.values(locator.primaryKey!)[0]),
+      found.hasMore,
+    ];
+  };
+  assert.deepEqual(await find({ query: '119-hr-1', limit: 1 }), [['119-hr-1'], true]);
+  assert.deepEqual(await find({ query: '119-hr-1', limit: 1, page: 2 }), [['119-hr-6505'], true]);
+  assert.deepEqual(await find({ query: '119-hr-1', limit: 1, page: 3 }), [['119-hr-5584'], false]);
+  assert.deepEqual(await find({ query: '9-1-1' }), [['119-hr-6505'], false]);
+});
+
+test('a name typed with accents also finds the rows that leave them out', async () => {
+  const people: Row[] = [
+    [['a'], 'José García'],
+    [['b'], 'Jose Garcia'],
+    [['c'], '한국 García'],
+  ];
+  for (const query of ['josé garcía', 'jose garcia', 'JOSE\u0301 GARCI\u0301A'])
+    assert.deepEqual(titles(await ask({ query }, undefined, newerServer(people))), [
+      'José García',
+      'Jose Garcia',
+    ]);
+  assert.deepEqual(titles(await ask({ query: '한국 garcía' }, undefined, newerServer(people))), [
+    '한국 García',
+  ]);
 });
 
 test('a row search that fails is logged without the words asked, though another one answers', async (t) => {

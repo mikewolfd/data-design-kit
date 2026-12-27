@@ -1052,7 +1052,11 @@ export const MCP_SEARCH_TOOLS = [
         },
         dataset: { type: 'string' },
         query: { type: 'string' },
-        identifier: { type: ['string', 'null'] },
+        identifier: {
+          type: ['string', 'null'],
+          description:
+            'A code to find exactly, such as 119-hr-1. Where the answer has exactMatch, true means the first row has it as its key, and false means the rows only mention it.',
+        },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         page: { type: 'integer', minimum: 1 },
         sort: { type: 'string' },
