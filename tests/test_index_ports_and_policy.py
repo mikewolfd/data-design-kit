@@ -1764,10 +1764,51 @@ def test_conduit_guard_representation_row_counts_and_sentinel_weights(
 
     # 1. Default fsgx_conduit mode: auto-routes `huge` (> 5M declared rowCount) to olap_only,
     #    marks `hub` nodes with hub_class=1 (non-hub=0), and encodes sentinel weight -88 as NaN.
+    import struct
+    from ddk.row_search import _crc32c
+
+    def _write_test_fsgx(
+        output_dir: Path,
+        *,
+        scope: str = "public",
+        graph_bytes: bytes = b"graph-bytes",
+        manifest_scope: Any = "__MATCH__",
+        hdr_bytes_override: Any = None,
+        corrupt_crc: bool = False,
+        bad_graph_sha: bool = False,
+        include_asset: bool = True,
+    ) -> dict[str, Any]:
+        g_sha = sha256(graph_bytes).hexdigest()
+        (output_dir / "graph.bin").write_bytes(graph_bytes)
+        hdr_obj = {
+            "audienceScope": scope,
+            "format": "graph_ext_meta_v1",
+            "graphSha256": ("0" * 64 if bad_graph_sha else g_sha),
+            "halfEdges": 0,
+            "nodes": 0,
+            "schemaVersion": 1,
+            "sections": {},
+        }
+        hdr_raw = json.dumps(hdr_obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        crc = (_crc32c(hdr_raw) ^ 1) if corrupt_crc else _crc32c(hdr_raw)
+        fsgx_bytes = struct.pack("<8sII", b"FSGX0001", len(hdr_raw), crc) + hdr_raw
+        fsgx_path = output_dir / "graph_ext_meta.fsgx"
+        fsgx_path.write_bytes(fsgx_bytes)
+        f_sha = sha256(fsgx_bytes).hexdigest()
+        payload: dict[str, Any] = {
+            "fsgxAudienceScope": scope if manifest_scope == "__MATCH__" else manifest_scope,
+            "fsgxHeaderBytes": (16 + len(hdr_raw)) if hdr_bytes_override is None else hdr_bytes_override,
+            "assets": {
+                "graph": {"url": "graph.bin", "sha256": f"sha256:{g_sha}"},
+                **({"graphExtMeta": {"url": "graph_ext_meta.fsgx", "sha256": f"sha256:{f_sha}"}} if include_asset else {}),
+            },
+        }
+        return payload
+
     class _FsgxCapturingEngine(_FakeV2Engine):
-        def __init__(self, scope: str = "public") -> None:
+        def __init__(self, **fsgx_opts: Any) -> None:
             super().__init__()
-            self._scope = scope
+            self._fsgx_opts = fsgx_opts
 
         def pack_graph(
             self,
@@ -1780,10 +1821,17 @@ def test_conduit_guard_representation_row_counts_and_sentinel_weights(
         ) -> dict[str, Any]:
             res = super().pack_graph(catalog_id, node_tables, nodes, edge_specs, edges, output_dir)
             (output_dir / "graph.json").write_text(
-                json_dumps({"fsgxAudienceScope": self._scope, "fsgxHeaderBytes": 256}),
+                json_dumps(_write_test_fsgx(output_dir, **self._fsgx_opts)),
                 encoding="utf-8",
             )
             return res
+
+    # Also include a standalone non-graph table (P1-1: rowCount <= edge_cap must NOT enter csr_graph).
+    star_catalog["datasets"].append({"alias": "orphan", "id": "urn:example:fleet:dataset:orphan"})
+    star_catalog["versions"].append({"id": "urn:v:orphan", "dataset": "urn:example:fleet:dataset:orphan"})
+    star_catalog["representations"].append({"id": "urn:r:orphan", "version": "urn:v:orphan", "rowCount": 100})
+    parquet_files["orphan"] = _parquet(note=["x"])
+    parquet_files["detail"] = _parquet(d_id=["D1", "D2", "D3"], a_id=["A1", "A2", "A1"], weight=[-88.0, -55.0, 1.0])
 
     eng = _FsgxCapturingEngine()
     built = row_search.build_catalog_indexes(
@@ -1796,53 +1844,92 @@ def test_conduit_guard_representation_row_counts_and_sentinel_weights(
         policy=IndexRoutingPolicy(conduit_in_rel_threshold=3),
     )
     assert "huge" in built["olapOnly"]
+    assert "orphan" in built["olapOnly"]  # P1-1 regression
     assert built["conduitDatasets"] == ["hub"]
     g_manifest = built["planes"]["graph"]
     assert g_manifest["conduitNodeTables"] == ["hub"]
     assert g_manifest["fsgxAudienceScope"] == "public"
-    assert g_manifest["fsgxHeaderBytes"] == 256
+    assert type(g_manifest["fsgxHeaderBytes"]) is int and g_manifest["fsgxHeaderBytes"] > 16
     assert "huge" not in {nt["dataset"] for nt in g_manifest["nodeTables"]}
+    assert "orphan" not in {nt["dataset"] for nt in g_manifest["nodeTables"]}
 
     _, nt_list, n_list, es_list, e_list = eng.graph_calls[0]
     hub_idx = next(nt.node_index for nt in nt_list if nt.dataset == "hub")
     assert all(n.hub_class == 1 for n in n_list if n.node_index == hub_idx)
     assert all(n.hub_class == 0 for n in n_list if n.node_index != hub_idx)
     sent_edges = [e for e in e_list if e.sentinel_code is not None]
-    assert len(sent_edges) == 1
-    assert sent_edges[0].sentinel_code == -88
-    assert sent_edges[0].fsgx_weight is not None and sent_edges[0].fsgx_weight != sent_edges[0].fsgx_weight  # NaN
-    assert sent_edges[0].weight == 0.0
+    assert sorted(e.sentinel_code for e in sent_edges) == [-88, -55]  # P1-4 + P2-3
+    assert all(e.fsgx_weight is not None and e.fsgx_weight != e.fsgx_weight for e in sent_edges)
+    assert all(e.weight == 0.0 for e in sent_edges)
 
-    # 2. Fail-closed on non-public fsgxAudienceScope.
-    with pytest.raises(CodedError, match="audienceScope"):
-        row_search.build_catalog_indexes(
-            {"catalogs": {"fleet": {}}},
-            {"fleet": tmp_path},
-            "fleet",
-            tmp_path / "priv-out",
-            graph_packer=_FsgxCapturingEngine(scope="enclave_private"),
-            files=_MemoryFiles(parquet_files),
-            policy=IndexRoutingPolicy(conduit_in_rel_threshold=3),
-        )
-
-    # 3. exclude_from_graph mode drops hub + its incoming edges and keeps detail->spoke-a contiguous.
-    ex_eng = _FakeV2Engine()
-    ex_built = row_search.build_catalog_indexes(
+    # P1-3: caller edge_counts keyed by dataset ID overrides representation.rowCount without conflict.
+    override_eng = _FakeV2Engine()
+    override_built = row_search.build_catalog_indexes(
         {"catalogs": {"fleet": {}}},
         {"fleet": tmp_path},
         "fleet",
-        tmp_path / "ex-out",
-        graph_packer=ex_eng,
+        tmp_path / "override-out",
+        graph_packer=override_eng,
         files=_MemoryFiles(parquet_files),
-        policy=IndexRoutingPolicy(conduit_in_rel_threshold=3, conduit_mode="exclude_from_graph"),
+        edge_counts={"urn:example:fleet:dataset:huge": 1},
+        policy=IndexRoutingPolicy(conduit_in_rel_threshold=3),
     )
-    ex_nodes = ex_built["planes"]["graph"]["nodeTables"]
-    assert [n["nodeIndex"] for n in ex_nodes] == list(range(len(ex_nodes)))
-    assert {n["dataset"] for n in ex_nodes} == {"detail", "spoke-a"}
-    assert len(ex_built["planes"]["graph"]["edgeTypes"]) == 1
+    assert "huge" in {nt["dataset"] for nt in override_built["planes"]["graph"]["nodeTables"]}
+
+    # P2-1: changing sentinel_codes invalidates graph_source_digest and triggers rebuild.
+    rebuilt_sent = row_search.build_catalog_indexes(
+        {"catalogs": {"fleet": {}}},
+        {"fleet": tmp_path},
+        "fleet",
+        tmp_path / "fsgx-out",
+        graph_packer=_FsgxCapturingEngine(),
+        files=_MemoryFiles(parquet_files),
+        policy=IndexRoutingPolicy(
+            conduit_in_rel_threshold=3,
+            sentinel_codes=frozenset({-44, -55, -66, -77, -88, -99, -100}),
+        ),
+    )
+    assert rebuilt_sent["rebuilt"]["graph"] is True
+
+    # P1-5: Fail-closed on non-public scope, bool hdr_bytes, missing asset, corrupt CRC, bad graphSha256.
+    for bad_label, bad_opts in (
+        ("enclave_scope", {"scope": "enclave_private"}),
+        ("manifest_mismatch", {"scope": "enclave_private", "manifest_scope": "public"}),
+        ("bool_hdr_bytes", {"hdr_bytes_override": True}),
+        ("missing_asset", {"include_asset": False}),
+        ("corrupt_crc", {"corrupt_crc": True}),
+        ("bad_graph_sha", {"bad_graph_sha": True}),
+    ):
+        with pytest.raises(CodedError) as exc_info:
+            row_search.build_catalog_indexes(
+                {"catalogs": {"fleet": {}}},
+                {"fleet": tmp_path},
+                "fleet",
+                tmp_path / f"priv-{bad_label}",
+                graph_packer=_FsgxCapturingEngine(**bad_opts),
+                files=_MemoryFiles(parquet_files),
+                policy=IndexRoutingPolicy(conduit_in_rel_threshold=3),
+            )
+        assert exc_info.value.code == "CATALOG-GRAPH-INDEX", bad_label
+
+    # 3. P1-2: exclude_from_graph drops conduit nodes even when they have outgoing edges to non-conduits.
+    star_out = json.loads(json.dumps(star_catalog))
+    star_out["relationships"].append(
+        {"id": "urn:rel:hub-a", "match": "equal", "nulls": "skip", "source": {"dataset": "hub", "fields": ["hub_id"]}, "target": {"dataset": "spoke-a", "fields": ["a_id"]}}
+    )
+    ex_nodes_list, ex_edges_list = resolve_graph_specs(
+        star_out,
+        {ds: ({"alias": ds}, dict.fromkeys(pq.read_schema(BytesIO(data)).names)) for ds, data in parquet_files.items()},
+        edge_counts={"urn:example:fleet:dataset:huge": 6_000_000},
+        conduit_in_rel_threshold=3,
+        conduit_mode="exclude_from_graph",
+    )
+    assert [n.node_index for n in ex_nodes_list] == list(range(len(ex_nodes_list)))
+    assert {n.dataset for n in ex_nodes_list} == {"detail", "spoke-a"}
+    assert len(ex_edges_list) == 1
 
     # 4. Negative controls: threshold=None disables; opt_out exempts; below-threshold stays normal;
-    #    non-sentinel negative weights still fail closed.
+    #    -88.5, bool, and non-sentinel negative weights still fail closed.
     dis_eng = _FakeV2Engine()
     row_search.build_catalog_indexes(
         {"catalogs": {"fleet": {}}},
@@ -1874,14 +1961,15 @@ def test_conduit_guard_representation_row_counts_and_sentinel_weights(
     nt_d = GraphNodeTableSpec(0, False, "detail", ("d_id",))
     nt_a = GraphNodeTableSpec(1, False, "spoke-a", ("a_id",))
     es_da = GraphEdgeSpec(0, "urn:rel:da", "catalog", 0, 1, ("a_id",), ("a_id",))
-    with pytest.raises(CodedError) as bad_neg:
-        build_graph_streams(
-            [nt_d, nt_a],
-            [es_da],
-            lambda ds, cols: [{"d_id": "D1", "a_id": "A1", "weight": -5}] if ds == "detail" else [{"a_id": "A1"}],
-            sentinel_codes=frozenset({-66, -77, -88, -99}),
-        )
-    assert bad_neg.value.code == "CATALOG-GRAPH-INDEX"
+    for bad_w in (-5, -88.5, True):
+        with pytest.raises(CodedError) as bad_neg:
+            build_graph_streams(
+                [nt_d, nt_a],
+                [es_da],
+                lambda ds, cols, _bw=bad_w: [{"d_id": "D1", "a_id": "A1", "weight": _bw}] if ds == "detail" else [{"a_id": "A1"}],
+                sentinel_codes=frozenset({-55, -66, -77, -88, -99, -100}),
+            )
+        assert bad_neg.value.code == "CATALOG-GRAPH-INDEX", bad_w
 
     # 5. CLI flags wire through cleanly.
     mod = ModuleType("fake_conduit_cli_engine")

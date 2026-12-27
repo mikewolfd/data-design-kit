@@ -273,7 +273,10 @@ def _prune_excluded_conduits(
     conduit_idxs = detect_conduit_node_indices(node_tables, edge_specs, threshold=threshold, opt_out=opt_out)
     if not conduit_idxs:
         return node_tables, edge_specs
-    kept_edges = [es for es in edge_specs if es.target_node not in conduit_idxs]
+    kept_edges = [
+        es for es in edge_specs
+        if es.target_node not in conduit_idxs and es.source_node not in conduit_idxs
+    ]
     used_nodes = {es.source_node for es in kept_edges} | {es.target_node for es in kept_edges}
     old_to_new: dict[int, int] = {}
     new_nodes: list[GraphNodeTableSpec] = []
@@ -342,7 +345,17 @@ def resolve_graph_specs(
             "conduit_in_rel_threshold must be None or a non-negative integer.",
         )
     alias_map = _dataset_alias_map(catalog)
-    counts = edge_counts or {}
+    counts: dict[str, int] = {}
+    for raw_name, raw_count in (edge_counts or {}).items():
+        norm = alias_map.get(raw_name, raw_name)
+        _require(
+            type(raw_count) is int and raw_count >= 0,
+            f"Edge count for {raw_name!r} must be a non-negative integer.",
+            "CATALOG-INDEX-POLICY",
+        )
+        if norm in counts and counts[norm] != raw_count:
+            raise CodedError("CATALOG-INDEX-POLICY", f"Conflicting edge_counts entries for {norm!r}.")
+        counts[norm] = raw_count
     opt_in = {alias_map.get(name, name) for name in edge_cap_opt_in}
     normalized_conduit_opt_out = {alias_map.get(name, name) for name in conduit_opt_out}
     excluded = {alias_map.get(name, name) for name in excluded_datasets}
@@ -615,11 +628,20 @@ def _normalize_weight(
     raw = row.get("weight")
     if raw is None:
         return 1.0, None, None
-    if type(raw) is int and raw in sentinel_codes and -128 <= raw < 0:
-        return 0.0, float("nan"), raw
+    if type(raw) is bool:
+        raise CodedError(
+            "CATALOG-GRAPH-INDEX",
+            f"Invalid edge weight {raw!r}; expected a non-negative finite number or declared sentinel code.",
+        )
+    if isinstance(raw, int):
+        if raw in sentinel_codes and -128 <= raw < 0:
+            return 0.0, float("nan"), raw
+    elif isinstance(raw, float) and math.isfinite(raw) and raw.is_integer():
+        code = int(raw)
+        if code in sentinel_codes and -128 <= code < 0:
+            return 0.0, float("nan"), code
     _require(
-        not isinstance(raw, bool)
-        and isinstance(raw, (int, float))
+        isinstance(raw, (int, float))
         and math.isfinite(float(raw))
         and float(raw) >= 0.0,
         f"Invalid edge weight {raw!r}; expected a non-negative finite number or declared sentinel code.",

@@ -30,7 +30,7 @@ DEFAULT_EDGE_CAP = 5_000_000
 DEFAULT_CONDUIT_IN_REL_THRESHOLD = 12
 CONDUIT_MODES: tuple[str, ...] = ("fsgx_conduit", "exclude_from_graph")
 DEFAULT_CONDUIT_MODE: ConduitMode = "fsgx_conduit"
-DEFAULT_SENTINEL_CODES: frozenset[int] = frozenset({-66, -77, -88, -99})
+DEFAULT_SENTINEL_CODES: frozenset[int] = frozenset({-55, -66, -77, -88, -99, -100})
 DEFAULT_FAIL_CLOSED_UNKNOWN_TABLE = True
 DEFAULT_SKIP_UNREPRESENTED_DATASETS = True
 DEFAULT_INCLUDE_EXTERNAL_GRAPH_STUBS = True
@@ -583,7 +583,7 @@ def resolve_catalog_planes(
             if lookups:
                 planes.append("exact_key")
                 reasons.append("lookup-keys declared")
-            if alias in graph_participants or est is not None:
+            if alias in graph_participants:
                 if over_cap:
                     planes.append("olap_only")
                     reasons.append(f"edge count {est} exceeds edge_cap {active_policy.edge_cap}")
