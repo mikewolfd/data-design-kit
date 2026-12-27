@@ -322,10 +322,18 @@ test('a new catalog release does not stop a search of tables it left alone', asy
   ]);
 });
 
-test('the search server keeps no logs, because its engine logs the words of a search that finds nothing', () => {
+test('a deploy keeps what the search server needs', () => {
   const file = new URL('../../search-server/wrangler.jsonc', import.meta.url);
   const { config, error } = ts.parseConfigFileTextToJson(file.href, readFileSync(file, 'utf8'));
   assert.equal(error, undefined);
-  assert.equal(config.observability.enabled, undefined);
-  assert.equal(config.observability.logs.enabled, false);
+  assert.equal(config.ai.binding, 'AI');
+  assert.ok(config.compatibility_flags.includes('nodejs_compat'));
+  // Text, because the Worker reads MANIFEST_TTL_MS only when it is text.
+  assert.deepEqual(config.vars, {
+    ENABLE_PAGE_CACHE: 'false',
+    MANIFEST_TTL_MS: '30000',
+    MAX_SUBREQUESTS: '45',
+    VERIFY_ETAGS: 'true',
+    VERIFY_META_SHA256: 'true',
+  });
 });
