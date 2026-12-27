@@ -933,10 +933,7 @@ export async function createDocSpecCatalogOwner(
                 remoteOut.outcome === 'exhausted_empty'
                   ? {
                       hasMore: remoteOut.hasMore,
-                      ...(!remoteOut.hasMore ||
-                      remoteOut.totalMatched > offset + remoteOut.rows.length
-                        ? { total: remoteOut.totalMatched }
-                        : {}),
+                      ...(remoteOut.total === undefined ? {} : { total: remoteOut.total }),
                     }
                   : {}),
                 outcome: remoteOut.outcome,

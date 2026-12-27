@@ -53,6 +53,8 @@ export interface RowsAtOptions extends RemoteReadOptions {
   answered: readonly RemoteFilterSpec[];
   /** Set when every candidate matches: `positions` is the page, and this many rows match through it. */
   matched?: number;
+  /** How many rows match in all, when the index counted every one. */
+  total?: number;
   /** Schema of the index the positions came from. */
   keySchema: readonly SchemaElement[];
   /** Once any row is ready, return the page at this time rather than start on more rows. */
@@ -450,6 +452,8 @@ export async function readRowsAt(
     return ambiguousRead([...(outputColumns ?? [])], 2, telemetry);
   }
   const hasMore = cut || (matched ?? found) > offset + rows.length;
+  const counted = matched === undefined && !cut && next === positions.length;
+  const total = options.total ?? (counted || !hasMore ? (matched ?? found) : undefined);
   return {
     outcome: hasMore ? 'more' : rows.length ? 'complete' : 'exhausted_empty',
     rows,
@@ -457,6 +461,7 @@ export async function readRowsAt(
     // A scan stops counting one match past the page. A page cut short before all its candidates
     // were filtered has no count to give: a total no larger than the page is not reported.
     totalMatched: cut && matched === undefined ? offset + rows.length : Math.min(matched ?? found, offset + limit + 1),
+    ...(total === undefined ? {} : { total }),
     hasMore,
     ...(hasMore ? { nextOffset: offset + rows.length } : {}),
     telemetry,
