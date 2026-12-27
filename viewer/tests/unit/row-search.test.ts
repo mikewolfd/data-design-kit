@@ -6,7 +6,12 @@ import ts from 'typescript';
 import { limits, lookup, type RowTable } from '../../search-server/rows';
 import { rowSearchWorker } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
-import type { SearchEnginePort, SereneDbSearchRequestInput } from '../../src/server/ports';
+import { rowsMentioning } from '../../src/server/cross-catalog';
+import type {
+  CatalogServicePort,
+  SearchEnginePort,
+  SereneDbSearchRequestInput,
+} from '../../src/server/ports';
 import { RowSearch } from '../../src/server/row-search';
 import { ASSEMBLY } from '../../src/server/shared';
 
@@ -234,6 +239,38 @@ test('catalogs with and without their own row search are searched together', asy
   assert.equal(both.results[1], 'other');
   assert.equal(both.skippedCatalogs, undefined);
   assert.deepEqual(await all(none, [lake]), { results: ['other'], hasMore: false });
+});
+
+test('a search that gave up on part of its work says so, and names the catalog', async () => {
+  const { fetcher } = server();
+  const cut = (async (url: string, init: RequestInit) => {
+    const response = await fetcher(url, init);
+    if (init.method === 'GET') return response;
+    return Response.json({ ...((await response.json()) as object), degraded: true });
+  }) as typeof fetch;
+  const sea = snapshot('sea');
+  const said = [{ catalogId: 'sea', reason: 'search_interrupted' }];
+  const engine = new RowSearch(none, undefined, cut);
+  const one = await engine.search({ query: 'swift' }, { snapshot: sea });
+  const all = await engine.searchAll(
+    { query: 'swift', catalogIds: 'all' },
+    { snapshots: [sea, snapshot('lake', ['ships'], false)] },
+  );
+  assert.deepEqual([one.degraded, one.skippedCatalogs], [true, said]);
+  assert.equal(all.degraded, true);
+  assert.deepEqual(all.skippedCatalogs, [
+    ...said,
+    { catalogId: 'lake', reason: 'search_not_indexed' },
+  ]);
+  const text = await rowsMentioning(
+    {
+      list: async () => ({ catalogs: [{ id: 'sea' }] }),
+      snapshot: async () => sea,
+    } as unknown as CatalogServicePort,
+    engine,
+    { query: 'nowhere', limit: 5 },
+  );
+  assert.deepEqual(text, { outcome: 'looked', hits: [], more: false, unread: ['sea'] });
 });
 
 test('a service binding is used in place of the public address', async () => {

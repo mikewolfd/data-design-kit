@@ -2156,10 +2156,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const sortComparable = (raw: unknown, node: SchemaTree | undefined, key: RemoteSortSpec): ComparableValue => {
     const comp = typeof raw === 'string' && !isDecimalElement(node?.element) ? raw : toExactAndComparable(raw, node).comp;
     if (!key.as || typeof comp !== 'string') return comp;
-    let read = textsRead.get(comp);
+    /* Another column can hold the same text and read it another way: a year as a number, or as a date. */
+    const kept = `${key.as}:${comp}`;
+    let read = textsRead.get(kept);
     if (read === undefined) {
       read = textOrder(comp, key.as);
-      if (textsRead.size < 20_000) textsRead.set(comp, read);
+      if (textsRead.size < 20_000) textsRead.set(kept, read);
     }
     return read;
   };

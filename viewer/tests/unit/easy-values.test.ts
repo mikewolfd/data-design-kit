@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { easyValues, rawText, roundedNumber } from '../../src/lib/screens/easy';
+import { easyValues, rawText, roundedNumber, roundsNumbers } from '../../src/lib/screens/easy';
 import { isHash, shortHash } from '../../src/lib/screens/hashes';
 import {
   csvOf,
@@ -157,4 +157,14 @@ test('the Rows page and downloads keep every value as published', () => {
   assert.match(rawText([{ a: n('1.23456') }]), /1\.23456/);
   const text = csvOf(rows, columns);
   assert.ok(text.includes(sha(11)) && text.includes(String(11 / 7)));
+});
+
+test('a page says its numbers are rounded only when one on show lost digits', () => {
+  const rows = [
+    { paid: 1.5, code: 'a'.repeat(64) },
+    { paid: 2.123456, code: 'b'.repeat(64) },
+  ];
+  assert.equal(roundsNumbers(rows, rows, ['paid', 'code']), true);
+  assert.equal(roundsNumbers(rows, rows.slice(0, 1), ['paid', 'code']), false);
+  assert.equal(roundsNumbers(rows, rows, ['code']), false);
 });

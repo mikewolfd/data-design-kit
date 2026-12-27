@@ -119,6 +119,15 @@ test('a question that is turned away goes back to the line, and a known answer i
   await askSql(service, server as never, { ...request, sql: 'SELECT random()' });
   await askSql(service, server as never, { ...request, sql: 'SELECT random()' });
   assert.equal(asked, 6, 'other SQL is asked, and SQL that changes is asked each time');
+  const ages = [...kept.values()].map((value) => value.headers.get('cache-control'));
+  assert.deepEqual(new Set(ages), new Set(['public, max-age=3600']));
+  /* The publisher can change a live file at any time, and its address and version stay the same. */
+  const live = structuredClone(snapshot);
+  for (const file of live.catalog.representations) file.sourceMode = 'live_external';
+  const liveService = { ...service, snapshot: async () => live } as CatalogServicePort;
+  kept.clear();
+  await askSql(liveService, server as never, { ...request, sql: 'SELECT 3' });
+  assert.equal([...kept.values()][0]!.headers.get('cache-control'), 'public, max-age=60');
 });
 
 test('each way it can fail is told apart', async (t) => {

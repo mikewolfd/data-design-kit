@@ -730,3 +730,30 @@ test('a column of names starts with part of a value, and one of numbers and code
     false,
   );
 });
+
+test('two columns with the same text are each sorted in their own way', async () => {
+  const rows = [
+    { id: 'a', first: '10', second: '10' },
+    { id: 'b', first: '10', second: '9' },
+    { id: 'c', first: 'x', second: '10' },
+    { id: 'd', first: 'x', second: '9' },
+  ];
+  await withFile(
+    'import json, sys, pyarrow as pa, pyarrow.parquet as pq\npq.write_table(pa.Table.from_pylist(json.load(sys.stdin)), sys.argv[1])',
+    async (read) => {
+      const out = await read({
+        limit: 4,
+        offset: 0,
+        sort: [
+          { column: 'first', direction: 'asc', as: 'words' },
+          { column: 'second', direction: 'asc', as: 'number' },
+        ],
+      });
+      assert.deepEqual(
+        out.rows.map((row) => row.id),
+        ['b', 'a', 'd', 'c'],
+      );
+    },
+    JSON.stringify(rows),
+  );
+});
