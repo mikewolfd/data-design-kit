@@ -445,8 +445,7 @@ for (const [n, [name, link]] of Object.entries(LINKS).entries()) {
               assert.deepEqual(pages.map((page) => page.records.length), PAGES[name]);
           }
         }
-        // A rule reads a range of keys, which the index of exact keys does not answer.
-        const indexed = !link.rule && (reader === 'edge with a key index' || (reader === 'edge across two catalogs' && !!link.index));
+        const indexed = reader === 'edge with a key index' || (reader === 'edge across two catalogs' && !!link.index);
         assert.equal(opened.has(`${n}-index.parquet`), indexed);
       });
     }

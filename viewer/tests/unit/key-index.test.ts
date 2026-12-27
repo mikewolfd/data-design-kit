@@ -22,6 +22,7 @@ import {
   type CachedParquetFooter,
 } from '../../src/server/hyparquet-shards';
 import { KEY_INDEX_EXT, datasetKeyIndexes, queryRemoteRows, type KeyIndex } from '../../src/server/key-index';
+import { linkRule } from '../../src/domain/link-rules';
 import { NodeLocalCatalogService } from '../../src/server/node-platform';
 import { resolveVersionInputCached } from '../../src/server/local-shard-pinning';
 import { reader, walkPages } from '../../src/server/parquet-window';
@@ -114,6 +115,10 @@ dataset('compact', [{'key': ['k%05d' % i for i in range(48_000)], 'n': list(rang
         row_group_size=8_000, write_page_index=True)
 # One key on more rows than are held as candidates.
 dataset('crowd', [{'all': ['k'] * 10_500, 'n': list(range(10_500))}], 'all')
+# ZIP Codes of five and nine digits, and codes near them that are something else. In files, the order is not the key's.
+zips = ['20001', '200011234', '20001-5678', '200019', '20002', '20000', '2000', 'M5V 2T6']
+dataset('zips', [{'zip': [zips[(i * 5 + f) % 8] for i in range(6_000)], 'n': list(range(f * 6_000, (f + 1) * 6_000))} for f in range(2)] +
+        [{'zip': ['20001'] * 9_000, 'n': list(range(12_000, 21_000))}], 'zip', row_group_size=1_000, write_page_index=True)
 # The same instants in different units: equal numbers mean different times.
 at = [1_700_000_000_000 + i * 1000 for i in range(50)]
 dataset('clock', [{'at': at, 'n': list(range(50))}], 'at', pa.schema([('at', pa.timestamp('ms')), ('n', pa.int64())]), {'at': pa.timestamp('us')})
@@ -637,6 +642,25 @@ test('null keys, ranges and sorted reads scan as before', async (t) => {
   assertAllRows(await pages({ filters: [{ column: 'id', op: 'in', value: [rows[5]!.id] }] }), ({ n }) => n === 5, 'scan');
   assertAllRows(await pages({ filters: [eq('owner', 'ten')], sort: [{ column: 'n' }] }), (r) => r.owner === 'ten', 'scan');
   assert.ok(!opened.some((name) => name.startsWith('by-')));
+});
+
+test('a ZIP Code finds its nine-digit forms through the index, in file order, past the limit for rows still to filter', async (t) => {
+  serve(t);
+  const filters = linkRule({ id: 'urn:ddk:rule:zip-first-five', version: '1.0.0' })!
+    .filters('200011234')!.map((filter) => ({ column: 'zip', ...filter }));
+  const read = (offset: number, options: object = {}) =>
+    query('zips', [6_000, 6_000, 9_000], 'zip', '', { filters, offset, ...options });
+  const [first, late, scanned] = [await read(0), await read(13_450), await read(13_450, { keyIndexes: [] })];
+  // Three of the eight codes, in 12,000 rows, are this ZIP Code. So are the 9,000 rows after them.
+  assert.equal(first.total, 13_500);
+  assert.equal(first.telemetry.accessPath, 'key-index', String(first.telemetry.keyIndex?.notUsed));
+  assert.equal(late.telemetry.accessPath, 'key-index', String(late.telemetry.keyIndex?.notUsed));
+  assert.equal(scanned.telemetry.accessPath, 'scan');
+  assert.deepEqual([late.rows, late.total, late.hasMore], [scanned.rows, 13_500, false]);
+  assert.ok(first.rows.every(({ zip }) => ['20001', '200011234', '20001-5678'].includes(String(zip))));
+  // A range with one end can reach most of a table, so it is scanned.
+  const open = await read(0, { filters: [filters[0]] });
+  assert.equal(open.telemetry.accessPath, 'scan');
 });
 
 test('a single-file dataset is matched by the digest on its version', async (t) => {

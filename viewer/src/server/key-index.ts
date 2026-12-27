@@ -36,6 +36,11 @@ const INDEX_TIME = 1 / 2;
 const TOTAL_TIME = 1;
 // Candidates that still need sorting or filtering are held in memory at once.
 const MAX_CANDIDATES = 10_000;
+// Positions that the index answers in full only need sorting, and take little room. The largest ZIP Codes hold tens of
+// thousands of campaign payments.
+const MAX_SORTED = 200_000;
+// The filters that a sorted column answers together: a range, and which of the codes in it are ZIP Codes.
+const WITHIN_RANGE = new Set(['gt', 'gte', 'lt', 'lte', 'zip5']);
 
 // Each index and reason is logged once while this process remembers it.
 const MAX_LOGGED = 100;
@@ -84,25 +89,37 @@ export function datasetKeyIndexes({ datasets, extensions }: Catalog, datasetId: 
 
 interface Choice {
   index: KeyIndex;
-  /** The equality filters on the index's leading columns. */
+  /** The equality filters on the index's leading columns, then a range on the column after them. */
   answered: RemoteFilterSpec[];
 }
 
-/** Pick the index whose leading columns match the most equality filters. */
+/** The filters on a column that has a lower and an upper bound, so they cover one stretch of a sorted file. */
+function boundedRange(filters: RemoteReadOptions['filters'], column: string): RemoteFilterSpec[] {
+  const range = (filters ?? []).filter((f) => f.column === column && WITHIN_RANGE.has(f.op) && f.value != null);
+  const bounded = (['g', 'l'] as const).every((end) => range.some(({ op }) => op.startsWith(end)));
+  return bounded ? range : [];
+}
+
+/** Pick the index whose leading columns match the most equality filters, then the one that also narrows a range. */
 function chooseIndex(indexes: readonly KeyIndex[], options: Pick<RemoteReadOptions, 'filters' | 'sort' | 'shards' | 'liveFile'>) {
   if (options.sort?.length || options.liveFile) return undefined;
   if (!options.shards.every((shard) => !shard.liveExternal && SHA256_HEX.test(shard.sha256 ?? '') &&
       isCount(shard.byteSize) && Number.isSafeInteger(shard.rowCount) && shard.rowCount! >= 0)) return undefined;
-  let best: Choice | undefined;
+  let best: (Choice & { equal: number }) | undefined;
   for (const index of indexes) {
     const answered: RemoteFilterSpec[] = [];
+    let equal = 0;
     for (const column of index.columns) {
       const filter = options.filters?.find((f) => f.column === column && f.op === 'eq' && f.value != null);
-      if (!filter) break;
+      if (!filter) {
+        answered.push(...boundedRange(options.filters, column));
+        break;
+      }
       answered.push(filter);
+      equal += 1;
     }
-    const gain = answered.length - (best?.answered.length ?? 0);
-    if (gain > 0 || (gain === 0 && best && index.columns.length < best.index.columns.length)) best = { index, answered };
+    const gain = equal - (best?.equal ?? 0) || answered.length - (best?.answered.length ?? 0);
+    if (gain > 0 || (gain === 0 && best && index.columns.length < best.index.columns.length)) best = { index, answered, equal };
   }
   return best;
 }
@@ -203,7 +220,8 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   const complete = answered.length === options.filters!.length;
   // Equal full keys are sorted by position, so one page can be read alone. Other candidates
   // are in key order or still need filtering, so take them all.
-  const inOrder = complete && answered.length === index.columns.length;
+  const inOrder = complete && answered.length === index.columns.length && answered.every(({ op }) => op === 'eq');
+  const most = complete ? MAX_SORTED : MAX_CANDIDATES;
   // The single preopened index session owns every lookup request. Count even
   // rejected If-Match reads when a change of version forces a scan.
   let found: RemoteReadOutput;
@@ -215,7 +233,7 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
       columns: [ROW_POSITION],
       filters: answered,
       offset: inOrder ? offset : 0,
-      limit: inOrder ? options.limit : MAX_CANDIDATES,
+      limit: inOrder ? options.limit : most,
       deadline: options.deadline,
       signal: options.signal,
       allowInsecureHttp: options.allowInsecureHttp,
@@ -226,7 +244,7 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
     telemetry.bytesFetched += session.bytesFetched;
   }
   if (found.reason) throw new Error(found.reason);
-  if (!inOrder && found.hasMore) throw new TooManyCandidates(`the key matches over ${MAX_CANDIDATES} rows`);
+  if (!inOrder && found.hasMore) throw new TooManyCandidates(`the key matches over ${most} rows`);
 
   let positions = found.rows.map((row) => {
     const pos = row[ROW_POSITION];
@@ -255,8 +273,8 @@ type RemoteRowsOptions = Omit<RemoteReadOptions, 'deadline'> & {
 
 /**
  * Read one page of a dataset's rows. Equality filters on the leading columns of a published key
- * index go straight to the matching rows. Everything else, and any index that is missing, stale or
- * wrong, scans as if there were no index.
+ * index, and a range with two ends on the next one, go straight to the matching rows. Everything
+ * else, and any index that is missing, stale or wrong, scans as if there were no index.
  */
 export async function queryRemoteRows(options: RemoteRowsOptions): Promise<RemoteReadOutput> {
   const started = Date.now();
