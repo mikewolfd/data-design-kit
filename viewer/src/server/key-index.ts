@@ -243,6 +243,7 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   return {
     positions,
     matched: complete ? found.totalMatched : undefined,
+    ...(complete && found.total !== undefined ? { total: found.total } : {}),
     keySchema: opened.footer.metadata.schema,
   };
 }

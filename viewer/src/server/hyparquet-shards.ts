@@ -130,7 +130,10 @@ export interface RemoteReadOutput {
   outcome: 'complete' | 'more' | 'exhausted_empty' | 'ambiguous' | 'incomplete' | 'interrupted';
   rows: ExactObject[];
   columns: string[];
+  /** Matches seen before the read stopped. A page that found one match too many stops there, so this is not a count to show. */
   totalMatched: number;
+  /** How many rows match in all. Left out when the read stopped before counting them. */
+  total?: number;
   hasMore: boolean;
   /** The likely files were read ahead of others, so the rows are not in file order. */
   reordered?: boolean;
@@ -3014,6 +3017,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     rows,
     columns: outputColumns ?? [],
     totalMatched: totalMatchedSoFar,
+    // A sorted read, or one that reached the end, has seen every match. Any other stopped at its page.
+    ...(sortedMode || !hasMore || (!stopAfterPage && !lookedShort) ? { total: totalMatchedSoFar } : {}),
     hasMore,
     ...(reordered ? { reordered } : {}),
     ...(hasMore ? { nextOffset: offset + rows.length } : {}),

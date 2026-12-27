@@ -951,7 +951,7 @@ test('a point lookup tells one match from several through the index', async (t) 
   const one = await read({ pointLookup: { id: rows[42]!.id } });
   assert.deepEqual([one.outcome, one.rows, telemetry(one).accessPath], ['complete', exact([rows[42]!]), 'key-index']);
   const several = await read({ pointLookup: { owner: 'ten' } });
-  assert.deepEqual([several.outcome, several.rows, several.total], ['ambiguous', [], 2]);
+  assert.deepEqual([several.outcome, several.rows, several.total], ['ambiguous', [], undefined]);
   const none = await read({ pointLookup: { id: 'none' } });
   assert.deepEqual([none.outcome, none.rows], ['exhausted_empty', []]);
 });
@@ -1027,6 +1027,25 @@ test('a page cut short before its filters are done reports no total', async (t) 
   assertAllRows(found, (row) => row.owner === 'heavy');
   assert.ok(found.length > 1);
   assert.ok(found.slice(0, -1).every((page) => page.hasMore && page.total === undefined));
+});
+
+test('a page states a total only when every match was counted', async (t) => {
+  serve(t);
+  const many = { filters: [eq('owner', 'many')], limit: 7 };
+  const byPart = { filters: [eq('part_a', 'p4')], limit: 7 };
+  const inPart = rows.filter((row) => row.part_a === 'p4').length;
+  assert.ok(inPart > 8);
+  for (const indexes of [INDEXES(), []]) {
+    const { read, pages } = await mount(indexes);
+    const [first, ...rest] = await pages(many);
+    // 132 rows match. A page of 7 stops at the eighth, which is not a count.
+    assert.deepEqual([first!.returned, first!.hasMore, first!.total], [7, true, undefined]);
+    assert.equal(rest.at(-1)!.total, 132);
+    const sorted = await read({ ...many, sort: [{ column: 'n', direction: 'desc' }] });
+    assert.deepEqual([sorted.returned, sorted.hasMore, sorted.total], [7, true, 132]);
+    // The index reads every candidate for the first half of a two-part key, so it has counted them.
+    assert.equal((await read(byPart)).total, indexes.length ? inPart : undefined);
+  }
 });
 
 test('a stalled response ends in time, with or without an index or a caller signal', async (t) => {
