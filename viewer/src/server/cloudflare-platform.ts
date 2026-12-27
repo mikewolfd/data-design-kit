@@ -1436,7 +1436,6 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         rowPositions: [],
         columns: [],
         returned: 0,
-        total: out.totalMatched,
         hasMore: false,
         continuation: 'complete' as const,
         transport: TRANSPORT,
@@ -1469,9 +1468,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       rowOrder,
       columns: finalColumns,
       returned: finalRows.length,
-      ...(!unfinished && (!out.hasMore || out.totalMatched > offset + finalRows.length)
-        ? { total: out.totalMatched }
-        : {}),
+      ...(out.total === undefined ? {} : { total: out.total }),
       ...(unfinished ? {} : { hasMore }),
       ...(out.fileVersion ? { fileVersion: out.fileVersion } : {}),
       ...(nextCursor ? { nextCursor } : {}),
