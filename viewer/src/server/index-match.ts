@@ -66,6 +66,9 @@ function tableMatches(snapshot: CatalogSnapshot, table: unknown): boolean {
   );
 }
 
+const isGone = (snapshot: CatalogSnapshot, link: unknown) =>
+  isObject(link) && !snapshot.catalog.relationships.some(({ id }) => id === link.id);
+
 /** Counting rows by words that a hidden column holds would tell what is in it, so one hidden column stops the search. */
 function showsEveryColumn(snapshot: CatalogSnapshot, table: unknown): boolean {
   if (!isObject(table) || typeof table.datasetId !== 'string' || !Array.isArray(table.columns))
@@ -90,6 +93,13 @@ function linkMatches(snapshot: CatalogSnapshot, edge: unknown): boolean {
   return now !== undefined && exactEqual(joinOf(now), joinOf(edge.link));
 }
 
+/** Each link carries its source row's years, weight and state, so hiding one of those columns hides the old links. */
+function showsEdgeColumns(snapshot: CatalogSnapshot, node: Record<string, unknown>): boolean {
+  if (typeof node.datasetId !== 'string' || !Array.isArray(node.edgeColumns)) return false;
+  const shown = disclosedDatasetColumns(snapshot, node.datasetId, true);
+  return !shown || node.edgeColumns.every((name) => shown.has(name));
+}
+
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
 /** Whether everything that this part of the index was made from is the same in the catalog shown. */
@@ -111,13 +121,22 @@ export function indexMatches(
   if (!isObject(tables.graph)) return false;
   const nodes = listOf(tables.graph.nodeTables);
   const edges = listOf(tables.graph.edgeTypes);
+  if (!Array.isArray(tables.graph.linksLeftOut)) return false;
+  const leftOut: unknown[] = tables.graph.linksLeftOut;
+  const known = new Set([...edges, ...leftOut].map((link) => isObject(link) && link.id));
   return (
     nodes.length > 0 &&
     edges.length > 0 &&
-    nodes.every((node) =>
-      isObject(node) && node.external === true ? true : tableMatches(snapshot, node),
+    nodes.every(
+      (node) =>
+        isObject(node) &&
+        (node.external === true ||
+          (tableMatches(snapshot, node) && showsEdgeColumns(snapshot, node))),
     ) &&
-    edges.every((edge) => linkMatches(snapshot, edge))
+    edges.every((edge) => linkMatches(snapshot, edge)) &&
+    /* A link that the index never saw could join two rows that it would call unconnected. */
+    snapshot.catalog.relationships.every(({ id }) => known.has(id)) &&
+    leftOut.every((link) => isGone(snapshot, link) || linkMatches(snapshot, link))
   );
 }
 

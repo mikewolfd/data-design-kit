@@ -398,7 +398,12 @@
             "key": [
               "vessel_id"
             ],
-            "live": false
+            "live": false,
+            "edgeColumns": [
+              "start_year",
+              "end_year",
+              "current"
+            ]
           },
           {
             "nodeIndex": 1,
@@ -410,7 +415,8 @@
               "port_code",
               "berth_number"
             ],
-            "live": false
+            "live": false,
+            "edgeColumns": []
           },
           {
             "nodeIndex": 2,
@@ -525,6 +531,35 @@
               "nulls": "skip"
             }
           }
+        ],
+        "linksLeftOut": [
+          {
+            "id": "urn:example:harbor:rel:vessels:operators",
+            "link": {
+              "source": {
+                "dataset": "vessels",
+                "paths": [
+                  [
+                    {
+                      "field": "operator_name"
+                    }
+                  ]
+                ]
+              },
+              "target": {
+                "dataset": "operators",
+                "paths": [
+                  [
+                    {
+                      "field": "name"
+                    }
+                  ]
+                ]
+              },
+              "match": "casefold",
+              "nulls": "skip"
+            }
+          }
         ]
       }
     }
@@ -608,7 +643,12 @@
             "key": [
               "vessel_id"
             ],
-            "live": false
+            "live": false,
+            "edgeColumns": [
+              "start_year",
+              "end_year",
+              "current"
+            ]
           },
           {
             "nodeIndex": 1,
@@ -620,7 +660,8 @@
               "port_code",
               "berth_number"
             ],
-            "live": false
+            "live": false,
+            "edgeColumns": []
           },
           {
             "nodeIndex": 2,
@@ -704,6 +745,35 @@
                 ]
               },
               "match": "equal",
+              "nulls": "skip"
+            }
+          }
+        ],
+        "linksLeftOut": [
+          {
+            "id": "urn:example:harbor:rel:vessels:operators",
+            "link": {
+              "source": {
+                "dataset": "vessels",
+                "paths": [
+                  [
+                    {
+                      "field": "operator_name"
+                    }
+                  ]
+                ]
+              },
+              "target": {
+                "dataset": "operators",
+                "paths": [
+                  [
+                    {
+                      "field": "name"
+                    }
+                  ]
+                ]
+              },
+              "match": "casefold",
               "nulls": "skip"
             }
           }

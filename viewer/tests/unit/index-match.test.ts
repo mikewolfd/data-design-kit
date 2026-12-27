@@ -29,7 +29,7 @@ const column = (name: string, logicalType = 'string', description = 'As first wr
 /** The catalog a reader sees: a later release than the index, with the same files unless a test changes it. */
 function release(change: (catalog: Json, definitions: Json) => void = () => {}): CatalogSnapshot {
   const columns = {
-    ships: ['ship_id', 'name', 'notes', 'kind', 'port_id', 'twin_id'],
+    ships: ['ship_id', 'name', 'notes', 'kind', 'port_id', 'twin_id', 'end_year'],
     ports: ['port_id', 'port_name'],
   };
   const aliases = Object.keys(columns) as (keyof typeof columns)[];
@@ -134,13 +134,19 @@ function madeFrom(): SearchGraphManifestV2 {
         nodes: 2,
         edges: 2,
         nodeTables: [
-          { nodeIndex: 0, external: false, ...table('ships', ['ship_id']) },
-          { nodeIndex: 1, external: false, ...table('ports', ['port_id']) },
+          {
+            nodeIndex: 0,
+            external: false,
+            ...table('ships', ['ship_id']),
+            edgeColumns: ['end_year'],
+          },
+          { nodeIndex: 1, external: false, ...table('ports', ['port_id']), edgeColumns: [] },
         ],
         edgeTypes: catalog.relationships.map((link, at) => {
           const { source, target, match, nulls } = link;
           return { edgeTypeId: at, id: link.id, link: { source, target, match, nulls } };
         }),
+        linksLeftOut: [],
       },
     },
   };
@@ -275,6 +281,41 @@ test('a graph answer is refused when a link joins other rows, or is gone', async
     const snapshot = release(({ relationships }) => change(relationships[0], relationships));
     await answers(snapshot, () => harbor(), ['facets', 'resolve']);
   }
+});
+
+test('a link that the index has not seen stops graph answers, unless it was left out on purpose', async () => {
+  const added = (match: string) => ({
+    id: 'urn:rel:named',
+    source: { dataset: 'ships', paths: [[{ field: 'name' }]] },
+    target: { dataset: 'ports', paths: [[{ field: 'port_name' }]] },
+    match,
+    nulls: 'skip',
+  });
+  const snapshot = release(({ relationships }) => relationships.push(added('casefold')));
+  const { id, ...link } = added('casefold');
+  const knowing = (left: Json[] | undefined) => () => {
+    const manifest = madeFrom();
+    if (left) manifest.planes.graph!.linksLeftOut = left as never;
+    else delete manifest.planes.graph!.linksLeftOut;
+    return harbor(manifest);
+  };
+  await answers(snapshot, knowing([]), ['facets', 'resolve']);
+  await answers(snapshot, knowing([{ id, link }]), KINDS);
+  /* It was left out for how it matches, and now it matches another way. */
+  const joins = release(({ relationships }) => relationships.push(added('equal')));
+  await answers(joins, knowing([{ id, link }]), ['facets', 'resolve']);
+  await answers(release(), knowing([{ id, link }]), KINDS);
+  await answers(release(), knowing(undefined), ['facets', 'resolve']);
+});
+
+test('graph answers stop when a column copied into the links is withheld', async () => {
+  const snapshot = release((catalog) => {
+    catalog.datasets[0].withheldColumns = ['end_year'];
+  });
+  await answers(snapshot, () => harbor(), ['facets', 'resolve']);
+  const unsaid = madeFrom();
+  delete unsaid.planes.graph!.nodeTables[0]!.edgeColumns;
+  await answers(release(), () => harbor(unsaid), ['facets', 'resolve']);
 });
 
 test('an answer is refused when a version is missing on either side, or proves nothing', async () => {

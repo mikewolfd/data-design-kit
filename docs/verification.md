@@ -8,7 +8,7 @@ Facets, exact keys and graph lookups compare what an index was made from with th
 
 | Check | Result |
 | --- | --- |
-| `viewer/tests/unit/index-match.test.ts`: the real search server and the three clients, for descriptions only, a changed table, key or link, a missing version, a live file, withheld columns, a column's new type, an index replaced in between, and an older search server | 13 passed |
+| `viewer/tests/unit/index-match.test.ts`: the real search server and the three clients, for descriptions only, a changed table, key or link, a missing version, a live file, withheld columns, a new link, a column's new type, an index replaced in between, and an older search server | 15 passed |
 | `tests/test_index_ports_and_policy.py`, `tests/test_row_search.py` and `tests/test_search_graph_v2_contract.py` | 44 passed. 1 failed for want of DuckDB, as on main |
 | All Python and viewer unit tests | The failures left fail the same way without this change |
 | Any live index or catalog, and a deployed search server | `not_run` |

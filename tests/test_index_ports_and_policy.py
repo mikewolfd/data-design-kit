@@ -1742,7 +1742,7 @@ def test_only_whole_public_lists_of_single_values_can_be_joined() -> None:
 def test_an_index_records_how_each_link_joins_and_a_changed_link_is_built_again(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
-    raw = _parquet(id=["A", "B"], home=["B", "A"], other=["A", "A"], tags=[["A", "B"], []])
+    raw = _parquet(id=["A", "B"], home=["B", "A"], other=["A", "A"], tags=[["A", "B"], []], end_year=[1990, None])
     link = {"id": "urn:rel:home", "match": "equal", "nulls": "skip", "meaning": "Where it lives.",
             "source": {"dataset": "ships", "paths": [[{"field": "home"}]]},
             "target": {"dataset": "ships", "paths": [[{"field": "id"}]]}}
@@ -1763,7 +1763,7 @@ def test_an_index_records_how_each_link_joins_and_a_changed_link_is_built_again(
             "catalogSha256": "a" * 64, "binding": {"datasetId": "urn:ships", "versionId": "v1"}}
     monkeypatch.setattr(row_search, "_catalog_index", lambda *_: (
         {"harbor": catalog}, {"harbor": {"catalogSha256": "a" * 64}},
-        {("harbor", "ships"): (node, dict.fromkeys(("id", "home", "other"), "string"))},
+        {("harbor", "ships"): (node, {**dict.fromkeys(("id", "home", "other"), "string"), "end_year": "integer"})},
     ))
 
     def build() -> tuple[Any, bool]:
@@ -1778,8 +1778,17 @@ def test_an_index_records_how_each_link_joins_and_a_changed_link_is_built_again(
     [edge] = graph["edgeTypes"]
     assert edge["link"] == {name: link[name] for name in ("source", "target", "match", "nulls")}
 
+    assert graph["nodeTables"][0]["edgeColumns"] == ["end_year"]
+    assert graph["linksLeftOut"] == []
+
     link["meaning"] = "Said better."
     assert build() == (graph, False)
+
+    # A link the graph can't use is named, and needs no new graph.
+    named = {**link, "id": "urn:rel:named", "match": "casefold"}
+    catalog["relationships"].append(named)
+    assert build() == ({**graph, "linksLeftOut": [{"id": "urn:rel:named", "link": {**edge["link"], "match": "casefold"}}]}, False)
+    catalog["relationships"].remove(named)
 
     # The link keeps its id and the file is the same, but other rows are joined.
     link["source"] = {"dataset": "ships", "paths": [[{"field": "other"}]]}

@@ -442,6 +442,7 @@ function indexedTables({ planes }: SearchGraphManifestV2) {
           graph: {
             nodeTables: planes.graph.nodeTables,
             edgeTypes: planes.graph.edgeTypes.map(({ id, link }) => ({ id, link })),
+            linksLeftOut: planes.graph.linksLeftOut,
           },
         }
       : {}),

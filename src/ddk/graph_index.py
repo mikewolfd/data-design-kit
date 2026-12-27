@@ -228,6 +228,21 @@ def link_definition(link: Mapping[str, Any]) -> dict[str, Any]:
     return {name: link[name] for name in ("source", "target", "match", "nulls", "when", "rule") if name in link}
 
 
+def links_left_out(links: Mapping[str, Mapping[str, Any]], edge_specs: Sequence[GraphEdgeSpec]) -> list[dict[str, Any]]:
+    """List the declared links that a graph does without, so a later reader can tell them from links that are new."""
+    kept = {es.edge_id for es in edge_specs}
+    return [{"id": edge_id, "link": link_definition(link)} for edge_id, link in links.items() if edge_id not in kept]
+
+
+def edge_state_columns(
+    node: GraphNodeTableSpec, edge_specs: Sequence[GraphEdgeSpec], public_columns: Container[str],
+) -> list[str]:
+    """Name the columns whose values are copied from this table's rows into the edges that start there."""
+    if all(es.source_node != node.node_index for es in edge_specs):
+        return []
+    return [name for name in (*_OPTIONAL_EDGE_TEMPORAL_FIELDS, *_OPTIONAL_EDGE_STATE_FIELDS) if name in public_columns]
+
+
 def _joinable(fields: Sequence[str], each: bool, scalars: Container[str], lists: Container[str]) -> bool:
     """A list column joins only item by item."""
     return all(name in scalars or (each and name in lists) for name in fields)

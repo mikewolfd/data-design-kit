@@ -29,9 +29,11 @@ from .federation_offers import (
 )
 from .graph_index import (
     _edge_spec_lookup_map,
+    edge_state_columns,
     graph_row_columns,
     iter_graph_streams,
     link_definition,
+    links_left_out,
     resolve_graph_specs,
     verify_packer_return,
 )
@@ -941,6 +943,7 @@ def build_catalog_indexes(
                         "versionId": nt.version_id,
                         "key": list(nt.key_columns),
                         "live": nt.live,
+                        "edgeColumns": edge_state_columns(nt, edge_specs, public_cols_by_ds[nt.dataset]),
                     }
                 )
                 for nt in node_tables
@@ -1016,6 +1019,9 @@ def build_catalog_indexes(
                     "edgeTypes": edge_types_doc,
                 }
                 rebuilt_graph = True
+            # Kept out of the source digest: a link the graph does without changes nothing in its files.
+            graph_manifest["linksLeftOut"] = links_left_out(
+                {edge_id: link for edge_id, (link, _) in declared_links.items()}, edge_specs)
 
     doc: dict[str, Any] = {
         "schema_version": V2_MANIFEST_SCHEMA,
