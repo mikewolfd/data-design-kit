@@ -3,10 +3,13 @@
   "name": "ddk-row-search",
   "main": "worker.ts",
   "compatibility_date": "2026-03-01",
-  // Logs aren't kept: the engine writes the words of a search that finds nothing to its log.
-  // `npx wrangler tail` still shows errors while they happen.
+  "compatibility_flags": ["nodejs_compat"],
   "observability": {
-    "logs": { "enabled": false },
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
     "traces": {
       "enabled": true,
       "head_sampling_rate": 0.1
@@ -18,4 +21,15 @@
   "preview_urls": false,
   // Leave the bucket private. The Worker is the only reader.
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
+  // Search by meaning (`mode: "hybrid"`) needs this. Only a request that asks for that mode uses it,
+  // and then the words typed go to Cloudflare's model.
+  "ai": { "binding": "AI" },
+  // The engine's limits and checks. A deploy replaces what the running Worker has, so they belong here.
+  "vars": {
+    "ENABLE_PAGE_CACHE": "false",
+    "MANIFEST_TTL_MS": "30000",
+    "MAX_SUBREQUESTS": "45",
+    "VERIFY_ETAGS": "true",
+    "VERIFY_META_SHA256": "true",
+  },
 }
