@@ -81,7 +81,9 @@ test('frozen v2 wire contract matches Viewer/Worker routes, limits, and error co
   assert.equal(typeof nbrRes.neighbors[0].startYear, 'number');
   assert.equal(nbrRes.neighbors[0].endYear, null);
 
+  assert.equal(limits.maxHops, 6);
   assert.equal(pathsReq.maxHops, 2);
+  assert.ok(pathsReq.maxHops <= limits.maxHops);
   assert.equal(pathsReq.start.dataset, 'berths');
   assert.equal(pathsRes.schema_version, 'ddk-search-graph-v2');
   assert.equal(pathsRes.paths[0].hops.length, 2);

@@ -11,6 +11,5 @@ playwright-report/
 outputs/
 
 .playwright-mcp/
-# The search engine you supply.
+# Local engine scratch directory.
 search-server/.engine/
-search-server/engine.mjs

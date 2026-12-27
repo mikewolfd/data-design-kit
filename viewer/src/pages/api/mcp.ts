@@ -1183,13 +1183,27 @@ export const MCP_GRAPH_TOOLS = [
     name: 'catalog_graph_paths',
     annotations: readsOnly,
     description:
-      'Find bounded paths (up to 2 hops) from a disclosed record node via the catalog graph index plane. Paths traversing undisclosed local datasets are withheld.',
+      'Find bounded paths (up to 6 hops; pass target for balanced bidirectional search, defaulting to 2 hops without target or 6 with target) from a disclosed record node via the catalog graph index plane. Paths traversing undisclosed local datasets are withheld.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId', 'start'],
       properties: {
         catalogId: { type: 'string', pattern: '\\S' },
         start: {
+          type: 'object' as const,
+          required: ['dataset', 'key'],
+          properties: {
+            dataset: { type: 'string', pattern: '\\S' },
+            key: {
+              type: 'array',
+              items: { type: ['string', 'integer'] },
+              minItems: 1,
+              maxItems: 16,
+            },
+          },
+          additionalProperties: false,
+        },
+        target: {
           type: 'object' as const,
           required: ['dataset', 'key'],
           properties: {

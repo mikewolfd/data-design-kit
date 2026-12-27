@@ -62,6 +62,12 @@ function interrupted(): never {
 }
 
 export function workerErrorFromStatus(status: number): [string, string, number] {
+  if (status === 403)
+    return [
+      'disclosure_refused',
+      'Access to this index resource was refused by disclosure policy.',
+      403,
+    ];
   if (status === 409)
     return [
       'catalog_mismatch',

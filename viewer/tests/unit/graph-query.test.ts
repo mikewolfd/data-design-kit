@@ -462,7 +462,7 @@ test('ExactResolveClient handles keyless primaryKey: null, retired redirects, an
   assert.equal((stripped.matches[0]?.payload as Record<string, unknown>)?.status, undefined);
 });
 
-test('GraphQueryClient preserves external stubs, drops withheld local targets, and bounds maxHops <= 2', async () => {
+test('GraphQueryClient preserves external stubs, drops withheld local targets, and bounds maxHops <= 6', async () => {
   const h = createV2Harness();
   const client = new GraphQueryClient({ fetchImpl: h.fetcher });
 
@@ -498,13 +498,91 @@ test('GraphQueryClient preserves external stubs, drops withheld local targets, a
   assert.equal(hiddenPath.paths.length, 0);
   assert.equal(hiddenPath.filteredWithheld, 1);
 
-  // maxHops > 2 is rejected.
+  // maxHops 3..6 are accepted; maxHops > 6 and < 1 are rejected.
+  for (const validHops of [3, 4, 5, 6]) {
+    const okHops = (await client.paths(
+      { catalogId: 'harbor', ...contract.wire_examples.graph_paths_request, maxHops: validHops },
+      { snapshot: harborSnapshot() },
+    )) as { paths: Array<{ hops: unknown[] }> };
+    assert.equal(okHops.paths.length, 1);
+  }
+  for (const badHops of [0, -1, 7]) {
+    await assert.rejects(
+      client.paths(
+        { catalogId: 'harbor', ...contract.wire_examples.graph_paths_request, maxHops: badHops },
+        { snapshot: harborSnapshot() },
+      ),
+      { code: 'invalid_search_request' },
+    );
+  }
+
+  // target validation, default maxHops=6 with target, targetDataset mismatch, and withheld target refusal.
+  let seenPathsReq: Record<string, unknown> | undefined;
+  const hTargetEcho = createV2Harness({
+    graphPaths: async (_b, _m, req) => {
+      seenPathsReq = req;
+      return contract.wire_examples.graph_paths_response;
+    },
+  });
+  const targetClient = new GraphQueryClient({ fetchImpl: hTargetEcho.fetcher });
+  const targetRes = (await targetClient.paths(
+    {
+      catalogId: 'harbor',
+      start: { dataset: 'berths', key: ['OSL', 14] },
+      target: { dataset: 'urn:example:harbor:dataset:vessels', key: ['V-1042'] },
+    },
+    { snapshot: harborSnapshot() },
+  )) as { target?: { dataset: string; key: unknown[] } };
+  assert.deepEqual(seenPathsReq?.target, { dataset: 'vessels', key: ['V-1042'] });
+  assert.equal(seenPathsReq?.maxHops, 6);
+  assert.deepEqual(targetRes.target, { dataset: 'vessels', key: ['V-1042'] });
+
   await assert.rejects(
-    client.paths(
-      { catalogId: 'harbor', ...contract.wire_examples.graph_paths_request, maxHops: 3 },
+    targetClient.paths(
+      {
+        catalogId: 'harbor',
+        start: { dataset: 'berths', key: ['OSL', 14] },
+        target: { dataset: 'vessels', key: ['V-1042'] },
+        targetDataset: 'berths',
+      },
       { snapshot: harborSnapshot() },
     ),
     { code: 'invalid_search_request' },
+  );
+  await assert.rejects(
+    targetClient.paths(
+      {
+        catalogId: 'harbor',
+        start: { dataset: 'berths', key: ['OSL', 14] },
+        target: { dataset: 'vessels', key: ['V-1042'] },
+      },
+      { snapshot: harborSnapshot({ withholdDatasets: ['vessels'] }) },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+
+  // 403 disclosure_refused from Worker is preserved (never downgraded to 501).
+  const hRefused = createV2Harness({
+    graphPaths: async () => {
+      throw Object.assign(new Error('Refusing enclave_private FSGX0001 sidecar'), {
+        status: 403,
+        code: 'disclosure_refused',
+        problem: 'unsupported',
+      });
+    },
+  });
+  const refusedWorkerRes = await hRefused.fetcher('https://index.example/harbor/graph/paths', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(contract.wire_examples.graph_paths_request),
+  });
+  assert.equal(refusedWorkerRes.status, 403);
+  await assert.rejects(
+    new GraphQueryClient({ fetchImpl: hRefused.fetcher }).paths(
+      { catalogId: 'harbor', ...contract.wire_examples.graph_paths_request },
+      { snapshot: harborSnapshot() },
+    ),
+    { code: 'disclosure_refused', status: 403 },
   );
 });
 
