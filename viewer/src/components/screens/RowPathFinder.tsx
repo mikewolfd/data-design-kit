@@ -16,7 +16,7 @@ import {
   type TargetCandidate,
 } from '../../lib/screens/row-paths';
 import type { RowGraphMetadata } from '../../lib/screens/row-source';
-import type { GraphNodeRefInput } from '../../server/ports';
+import type { GraphNodeRefInput } from '../../domain/types';
 
 type Props = {
   catalog: string;
@@ -50,10 +50,7 @@ export function RowPathFinder({
   graph,
   onFollowTrail,
 }: Props) {
-  const startNode = useMemo(
-    () => nodeRefFromStop(startStop, startKeys),
-    [startStop, startKeys],
-  );
+  const startNode = useMemo(() => nodeRefFromStop(startStop, startKeys), [startStop, startKeys]);
   const maxAllowed = Math.max(2, Math.min(6, graph.maxHops));
   const hopChoices = useMemo(
     () => Array.from({ length: maxAllowed - 1 }, (_, idx) => idx + 2),
@@ -117,8 +114,8 @@ export function RowPathFinder({
       } catch (error) {
         if (abort.signal.aborted) return;
         const message =
-          error instanceof RequestError
-            ? error.message
+          error instanceof RequestError && error.code === 'catalog_mismatch'
+            ? 'This catalog changed after its links were prepared, so paths can’t be checked until they are prepared again.'
             : 'We couldn’t check for paths just now. A connection may still exist.';
         setPathState({ kind: 'failed', target, hops, message });
       }
@@ -187,10 +184,7 @@ export function RowPathFinder({
       setDirectError('That is the row you started from. Choose a different row.');
       return;
     }
-    void runPathSearch(
-      { node, title: formatKey(parsed), datasetTitle: info.title },
-      maxHops,
-    );
+    void runPathSearch({ node, title: formatKey(parsed), datasetTitle: info.title }, maxHops);
   };
 
   if (!startNode) return null;
@@ -255,8 +249,8 @@ export function RowPathFinder({
         <div style={{ marginTop: 16 }}>
           {searchState.candidates.length === 0 ? (
             <p role="status" className="quiet">
-              No searchable rows matched “{searchState.query}”. You can also enter a dataset and key
-              directly below.
+              We found no row for “{searchState.query}” that a path can lead to. You can also enter
+              a dataset and key directly below.
             </p>
           ) : (
             <>
@@ -289,11 +283,7 @@ export function RowPathFinder({
       {datasetOptions.length > 0 && (
         <details className="more" style={{ marginTop: 12 }}>
           <summary>Or enter a dataset and key directly</summary>
-          <form
-            className="find-value"
-            style={{ marginTop: 12 }}
-            onSubmit={handleDirectSubmit}
-          >
+          <form className="find-value" style={{ marginTop: 12 }} onSubmit={handleDirectSubmit}>
             <label>
               <span>Dataset</span>
               <select
@@ -360,86 +350,142 @@ export function RowPathFinder({
       )}
 
       {pathState.kind === 'found' && (
-        <div className="path-results" style={{ marginTop: 24 }}>
-          {pathState.answer.paths.length === 0 ? (
-            <p role="status" className="lead">
-              No path found between this row and <b>{pathState.target.title}</b> within{' '}
-              {count(pathState.hops, 'step')}.
-              {pathState.hops < maxAllowed && (
-                <>
-                  {' '}
-                  <button
-                    type="button"
-                    className="link strong"
-                    onClick={() => {
-                      setMaxHops(maxAllowed);
-                      void runPathSearch(pathState.target, maxAllowed);
-                    }}
-                  >
-                    Try up to {maxAllowed} steps
-                  </button>
-                </>
-              )}
-            </p>
-          ) : (
-            <>
-              <p role="status" className="lead" style={{ marginBottom: 16 }}>
-                Found <b>{count(pathState.answer.paths.length, 'path')}</b> to{' '}
-                <b>{pathState.target.title}</b> (shortest is{' '}
-                {count(
-                  Math.min(...pathState.answer.paths.map((entry) => entry.hops.length)),
-                  'step',
-                )}
-                ).
-              </p>
-              {pathState.answer.paths.map((entry, idx) => {
-                const strandNodes = pathToStrandNodes({
-                  catalog,
-                  startStop,
-                  startTitle,
-                  startDatasetTitle,
-                  targetTitle: pathState.target.title,
-                  targetNode: pathState.target.node,
-                  path: entry,
-                  graph,
-                });
-                const trailStops = pathToTrailStops(catalog, startStop, entry, graph.datasets);
-                return (
-                  <div key={idx} className="path-result">
-                    <div className="path-strand-wrap">
-                      <Strand
-                        nodes={strandNodes}
-                        label={`Path ${idx + 1}: ${count(entry.hops.length, 'step')} from ${startTitle} to ${pathState.target.title}`}
-                      />
-                    </div>
-                    {trailStops && (
-                      <p style={{ marginTop: 8 }}>
-                        <button
-                          type="button"
-                          className="link strong"
-                          onClick={() => onFollowTrail(trailStops)}
-                        >
-                          Open these {count(entry.hops.length, 'step')} in the panes above
-                        </button>
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
-            </>
-          )}
-          {Boolean(pathState.answer.filteredCount) && (
-            <p className="quiet small" style={{ marginTop: 12 }}>
-              Some paths passed through withheld records and were left out.
-            </p>
-          )}
-          {pathState.answer.truncated && (
-            <p className="quiet small" style={{ marginTop: 8 }}>
-              More paths may exist beyond the first {pathState.answer.paths.length}.
-            </p>
-          )}
-        </div>
+        <PathAnswer
+          catalog={catalog}
+          startStop={startStop}
+          startTitle={startTitle}
+          startDatasetTitle={startDatasetTitle}
+          graph={graph}
+          target={pathState.target}
+          hops={pathState.hops}
+          answer={pathState.answer}
+          onMoreSteps={
+            pathState.hops < maxAllowed
+              ? () => {
+                  setMaxHops(maxAllowed);
+                  void runPathSearch(pathState.target, maxAllowed);
+                }
+              : undefined
+          }
+          maxAllowed={maxAllowed}
+          onFollowTrail={onFollowTrail}
+        />
       )}
     </section>
+  );
+}
+
+type AnswerProps = Omit<Props, 'startKeys'> & {
+  target: TargetCandidate;
+  hops: number;
+  maxAllowed: number;
+  answer: GraphPathAnswer;
+  onMoreSteps?: () => void;
+};
+
+/** What the search found. A search that stopped early never says that there is no path. */
+export function PathAnswer({
+  catalog,
+  startStop,
+  startTitle,
+  startDatasetTitle,
+  graph,
+  target,
+  hops,
+  maxAllowed,
+  answer: { paths, more, unread, filteredWithheld },
+  onMoreSteps,
+  onFollowTrail,
+}: AnswerProps) {
+  return (
+    <div className="path-results" style={{ marginTop: 24 }}>
+      {paths.length === 0 ? (
+        <p role="status" className="lead">
+          {unread ? (
+            <>
+              We found no path between this row and <b>{target.title}</b>, but there were too many
+              links to check them all. One may still exist.
+            </>
+          ) : filteredWithheld ? (
+            <>
+              No path between this row and <b>{target.title}</b> can be shown.
+            </>
+          ) : (
+            <>
+              No path found between this row and <b>{target.title}</b> within {count(hops, 'step')}.
+            </>
+          )}
+          {!unread && onMoreSteps && (
+            <>
+              {' '}
+              <button type="button" className="link strong" onClick={onMoreSteps}>
+                Try up to {maxAllowed} steps
+              </button>
+            </>
+          )}
+        </p>
+      ) : (
+        <>
+          <p role="status" className="lead" style={{ marginBottom: 16 }}>
+            Found <b>{count(paths.length, 'path')}</b> to <b>{target.title}</b>. The shortest one
+            here has {count(Math.min(...paths.map((entry) => entry.hops.length)), 'step')}.
+          </p>
+          {paths.map((entry, idx) => {
+            const strandNodes = pathToStrandNodes({
+              catalog,
+              startStop,
+              startTitle,
+              startDatasetTitle,
+              targetTitle: target.title,
+              targetNode: target.node,
+              path: entry,
+              graph,
+            });
+            const trailStops = pathToTrailStops(catalog, startStop, entry, graph.datasets);
+            return (
+              <div key={idx} className="path-result">
+                <div className="path-strand-wrap">
+                  <Strand
+                    nodes={strandNodes}
+                    label={`Path ${idx + 1}: ${count(entry.hops.length, 'step')} from ${startTitle} to ${target.title}`}
+                  />
+                </div>
+                {trailStops && (
+                  <p style={{ marginTop: 8 }}>
+                    <button
+                      type="button"
+                      className="link strong"
+                      onClick={() => onFollowTrail(trailStops)}
+                    >
+                      Open these {count(entry.hops.length, 'step')} in the panes above
+                    </button>
+                  </p>
+                )}
+              </div>
+            );
+          })}
+          {unread ? (
+            <p className="quiet small" style={{ marginTop: 8 }}>
+              There were too many links to check them all, so other paths may exist, even shorter
+              ones.
+            </p>
+          ) : (
+            more && (
+              <p className="quiet small" style={{ marginTop: 8 }}>
+                More paths exist than the {paths.length} shown here.
+              </p>
+            )
+          )}
+        </>
+      )}
+      {Boolean(filteredWithheld) && (
+        <p className="quiet small" style={{ marginTop: 12 }}>
+          Some paths pass through withheld records and were left out.
+        </p>
+      )}
+      <p className="quiet small" style={{ marginTop: 8 }}>
+        Links that the catalog marks as ended or set aside are not followed.
+      </p>
+    </div>
   );
 }
