@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import {
+  buildFanoutTable,
   humanizeEdgeId,
   nodeRefFromStop,
   parseDirectKey,
   pathToStrandNodes,
   pathToTrailStops,
+  pickExpansionFrontiers,
   sameNodeRef,
+  scoreInsightPath,
+  selectDiverseInsightPaths,
+  stitchWavePaths,
   stopFromGraphNode,
   targetFromSearchHit,
   type GraphPathEntry,
@@ -314,4 +319,96 @@ test('disclosedGraphMetadata omits withheld datasets and GraphQueryClient.suppor
   const configured = new GraphQueryClient({ service: { fetch: async () => new Response() } });
   assert.equal(configured.supportsCatalog(snapshot), true);
   assert.equal(configured.supportsCatalog({ ...snapshot, graphIndexUrl: undefined }), false);
+});
+
+test('scoreInsightPath and selectDiverseInsightPaths rank rare cross-dataset bridges above sibling echoes and redundant prefixes', () => {
+  const bridge2: GraphPathEntry = {
+    hops: [
+      { edgeId: 'urn:ct:video_channel', direction: 'out', target: { dataset: 'channels', key: ['c1'] }, weight: 1 },
+      { edgeId: 'urn:ct:channel_committee', direction: 'out', target: { dataset: 'committees', key: ['cm1'] }, weight: 1 },
+    ],
+    score: 1,
+  };
+  const bridge3: GraphPathEntry = {
+    hops: [
+      ...bridge2.hops,
+      { edgeId: 'urn:ct:committee_roster', direction: 'out', target: { dataset: 'rosters', key: ['114'] }, weight: 1 },
+    ],
+    score: 1,
+  };
+  const weightedExternal: GraphPathEntry = {
+    hops: [
+      { edgeId: 'urn:ct:video_channel', direction: 'out', target: { dataset: 'channels', key: ['c1'] }, weight: 2 },
+      {
+        edgeId: 'urn:ct:channel_ext',
+        direction: 'out',
+        target: { dataset: 'orgs', key: ['Q42'], external: true, externalCatalog: 'wikidata' },
+        weight: 2,
+      },
+    ],
+    score: 2,
+  };
+  // 15 noisy sibling videos on the same channel
+  const echoes: GraphPathEntry[] = Array.from({ length: 15 }, (_, i) => ({
+    hops: [
+      { edgeId: 'urn:ct:video_channel', direction: 'out', target: { dataset: 'channels', key: ['c1'] }, weight: 1 },
+      { edgeId: 'urn:ct:video_channel', direction: 'in', target: { dataset: 'videos', key: [`v-${i}`] }, weight: 1 },
+    ],
+    score: 1,
+  }));
+
+  const all = [bridge2, bridge3, weightedExternal, ...echoes];
+  const fanout = buildFanoutTable('videos', all);
+  const sBridge3 = scoreInsightPath('videos', bridge3, fanout);
+  const sEcho = scoreInsightPath('videos', echoes[0]!, fanout);
+  assert.ok(sBridge3.weight > sEcho.weight * 5, `expected bridge (${sBridge3.weight}) >> echo (${sEcho.weight})`);
+  assert.match(sBridge3.reason, /bridges 4 datasets/);
+
+  const top = selectDiverseInsightPaths('videos', all, fanout, 3);
+  assert.equal(top.length, 3);
+  // Top 2 must be weightedExternal and bridge3 (never sibling echoes!), and bridge2 prefix is suppressed below distinct destinations
+  const topEnds = top.slice(0, 2).map((item) => item.path.hops.at(-1)!.target.dataset);
+  assert.ok(topEnds.includes('orgs'));
+  assert.ok(topEnds.includes('rosters'));
+  assert.ok(!topEnds.includes('videos'));
+});
+
+test('stitchWavePaths and pickExpansionFrontiers expand cycle-free up to maxHops', () => {
+  const start = { dataset: 'organizations', key: ['org-1'] };
+  const prefix: GraphPathEntry = {
+    hops: [
+      { edgeId: 'e1', direction: 'in', target: { dataset: 'witness-orgs', key: ['wo-1'] } },
+      { edgeId: 'e2', direction: 'out', target: { dataset: 'witnesses', key: ['w-1'] } },
+    ],
+    score: 1.5,
+  };
+  const fanout = buildFanoutTable('organizations', [prefix]);
+  const frontiers = pickExpansionFrontiers('organizations', [prefix], fanout, new Set(['organizations']), 2, 2);
+  assert.equal(frontiers.length, 1);
+
+  const stitched = stitchWavePaths(
+    start,
+    prefix,
+    [
+      // Cycle back to start -> rejected
+      { hops: [{ edgeId: 'e3', direction: 'out', target: { dataset: 'organizations', key: ['org-1'] } }] },
+      // Cycle back to prefix hop -> rejected
+      { hops: [{ edgeId: 'e3', direction: 'in', target: { dataset: 'witness-orgs', key: ['wo-1'] } }] },
+      // Valid 2-hop extension -> 4 hops total
+      {
+        hops: [
+          { edgeId: 'e3', direction: 'out', target: { dataset: 'meetings', key: ['m-1'] } },
+          { edgeId: 'e4', direction: 'out', target: { dataset: 'recordings', key: ['r-1'] } },
+        ],
+        score: 2,
+      },
+    ],
+    4,
+  );
+  assert.equal(stitched.length, 1);
+  assert.equal(stitched[0]!.hops.length, 4);
+  assert.equal(stitched[0]!.score, 3);
+
+  // Exceeding maxHops=3 is dropped
+  assert.equal(stitchWavePaths(start, prefix, stitched.map((p) => ({ hops: p.hops.slice(2) })), 3).length, 0);
 });

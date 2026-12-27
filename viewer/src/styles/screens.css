@@ -578,6 +578,20 @@ textarea.code {
   padding-top: 20px;
   border-top: var(--line-divide);
 }
+.path-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  margin-bottom: 10px;
+}
+.path-meta b {
+  color: var(--ink);
+}
+.path-weight {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
 @media (min-width: 821px) {
   .path-strand-wrap {
     overflow-x: auto;

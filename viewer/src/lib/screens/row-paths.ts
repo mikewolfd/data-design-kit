@@ -266,3 +266,244 @@ export function sameNodeRef(a: GraphNodeRefInput, b: GraphNodeRefInput): boolean
     a.key.every((part, idx) => String(part) === String(b.key[idx]))
   );
 }
+
+export type RankedInsightPath = {
+  path: GraphPathEntry;
+  weight: number;
+  uniqueDatasets: number;
+  reason: string;
+};
+
+function graphNodeKey(node: { dataset: string; key: readonly (string | number)[]; external?: boolean }): string {
+  return `${node.external ? 'ext' : 'loc'}\0${node.dataset}\0${node.key.map(String).join('\0')}`;
+}
+
+function fanoutEdgeKey(srcDataset: string, edgeId: string, dstDataset: string): string {
+  return `${srcDataset}\0${edgeId}\0${dstDataset}`;
+}
+
+/** Counts empirical edge fan-out per `(sourceDataset, edgeId, targetDataset)` across discovered paths for Adamic–Adar specificity weighting. */
+export function buildFanoutTable(
+  startDataset: string,
+  paths: readonly GraphPathEntry[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  const seenStep = new Set<string>();
+  for (const entry of paths) {
+    let src = startDataset;
+    for (const hop of entry.hops) {
+      const dst = hop.target.dataset;
+      const uniqueEdge = `${src}\0${hop.edgeId}\0${graphNodeKey(hop.target)}`;
+      if (!seenStep.has(uniqueEdge)) {
+        seenStep.add(uniqueEdge);
+        const key = fanoutEdgeKey(src, hop.edgeId, dst);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      src = dst;
+    }
+  }
+  return counts;
+}
+
+/**
+ * Scores a multi-hop path by graph insight weight:
+ * - Rewards bridging distinct datasets and penalizes sibling echoes returning to the starting dataset.
+ * - Applies Adamic–Adar inverse-log fan-out specificity so rare cross-entity bridges outrank high-degree hub noise.
+ * - Incorporates edge/path weights, cross-catalog links, historical date spans, and conflict signals.
+ */
+export function scoreInsightPath(
+  startDataset: string,
+  path: GraphPathEntry,
+  fanout: ReadonlyMap<string, number>,
+): { weight: number; uniqueDatasets: number; reason: string } {
+  if (!path.hops.length) return { weight: 0, uniqueDatasets: 1, reason: '' };
+  const datasets = [startDataset, ...path.hops.map((hop) => hop.target.dataset)];
+  const uniqueDatasets = new Set(datasets).size;
+  const endDataset = path.hops.at(-1)!.target.dataset;
+  const isEcho = endDataset === startDataset;
+  const echoFactor = isEcho ? 0.35 : 1.0;
+  const repeatRatio = uniqueDatasets / datasets.length;
+  const crossBonus = 1.0 + 0.65 * (uniqueDatasets - 1);
+
+  const edgeWeights = path.hops
+    .map((hop) => hop.weight)
+    .filter((w): w is number => typeof w === 'number' && Number.isFinite(w) && w > 0);
+  const edgeGeo = edgeWeights.length
+    ? Math.pow(
+        edgeWeights.reduce((acc, w) => acc * w, 1),
+        1 / edgeWeights.length,
+      )
+    : 1.0;
+  const pathScore =
+    typeof path.score === 'number' && Number.isFinite(path.score) && path.score > 0
+      ? Math.sqrt(path.score)
+      : 1.0;
+
+  let specProduct = 1.0;
+  let minFanout = Number.POSITIVE_INFINITY;
+  let src = startDataset;
+  for (const hop of path.hops) {
+    const f = fanout.get(fanoutEdgeKey(src, hop.edgeId, hop.target.dataset)) ?? 1;
+    if (f < minFanout) minFanout = f;
+    specProduct *= 1 / Math.log2(2 + f);
+    src = hop.target.dataset;
+  }
+  const specificity = Math.pow(specProduct, 1 / path.hops.length);
+
+  const hasConflict = path.hops.some((hop) => Boolean(hop.edgeState?.conflict));
+  const hasExternal = path.hops.some((hop) => Boolean(hop.target.external));
+  const hasTimeSpan = path.hops.some(
+    (hop) => typeof hop.startYear === 'number' && hop.startYear > 0,
+  );
+  let signalBonus = 1.0;
+  if (hasConflict) signalBonus += 0.35;
+  if (hasExternal) signalBonus += 0.25;
+  if (hasTimeSpan) signalBonus += 0.15;
+
+  const depthFactor = 1.0 + 0.2 * Math.min(path.hops.length - 1, 5);
+  const weight =
+    echoFactor * repeatRatio * crossBonus * edgeGeo * pathScore * specificity * signalBonus * depthFactor;
+
+  const tags: string[] = [];
+  if (uniqueDatasets >= 3) tags.push(`bridges ${uniqueDatasets} datasets`);
+  else if (!isEcho) tags.push('cross-dataset link');
+  else tags.push('same dataset via shared link');
+  if (hasExternal) tags.push('crosses into external catalog');
+  if (hasConflict) tags.push('conflicting record');
+  if (hasTimeSpan) tags.push('dated link');
+  else if (!isEcho && minFanout <= 2 && path.hops.length >= 2) tags.push('rare bridge');
+
+  return {
+    weight: Math.round(weight * 1000) / 1000,
+    uniqueDatasets,
+    reason: tags.join(' · '),
+  };
+}
+
+/** Stitches wave extensions onto a frontier path while enforcing simple cycle-free paths within `maxHops`. */
+export function stitchWavePaths(
+  startNode: GraphNodeRefInput,
+  prefix: GraphPathEntry,
+  extensions: readonly GraphPathEntry[],
+  maxHops: number,
+): GraphPathEntry[] {
+  const visited = new Set<string>([
+    graphNodeKey({ dataset: startNode.dataset, key: startNode.key, external: false }),
+    ...prefix.hops.map((hop) => graphNodeKey(hop.target)),
+  ]);
+  const out: GraphPathEntry[] = [];
+  for (const ext of extensions) {
+    if (!ext.hops.length || prefix.hops.length + ext.hops.length > maxHops) continue;
+    const localVisited = new Set(visited);
+    let cyclic = false;
+    for (const hop of ext.hops) {
+      const k = graphNodeKey(hop.target);
+      if (localVisited.has(k)) {
+        cyclic = true;
+        break;
+      }
+      localVisited.add(k);
+    }
+    if (cyclic) continue;
+    const combinedScore =
+      typeof prefix.score === 'number' &&
+      Number.isFinite(prefix.score) &&
+      typeof ext.score === 'number' &&
+      Number.isFinite(ext.score)
+        ? prefix.score * ext.score
+        : (prefix.score ?? ext.score);
+    out.push({
+      hops: [...prefix.hops, ...ext.hops],
+      ...(combinedScore !== undefined ? { score: combinedScore } : {}),
+    });
+  }
+  return out;
+}
+
+/** Picks the top non-external, non-echo, distinct-dataset frontiers of length `targetHopLen` to expand deeper. */
+export function pickExpansionFrontiers(
+  startDataset: string,
+  paths: readonly GraphPathEntry[],
+  fanout: ReadonlyMap<string, number>,
+  seenDatasets: ReadonlySet<string>,
+  maxCount: number,
+  targetHopLen: number,
+): GraphPathEntry[] {
+  const candidates = paths
+    .filter((entry) => {
+      if (entry.hops.length !== targetHopLen) return false;
+      const tail = entry.hops.at(-1)!.target;
+      return !tail.external && !seenDatasets.has(tail.dataset);
+    })
+    .map((entry) => ({ entry, score: scoreInsightPath(startDataset, entry, fanout).weight }))
+    .sort((a, b) => b.score - a.score);
+  const picked: GraphPathEntry[] = [];
+  const chosenDatasets = new Set<string>();
+  for (const { entry } of candidates) {
+    const ds = entry.hops.at(-1)!.target.dataset;
+    if (chosenDatasets.has(ds)) continue;
+    chosenDatasets.add(ds);
+    picked.push(entry);
+    if (picked.length >= maxCount) break;
+  }
+  return picked;
+}
+
+/** Selects top diverse multi-hop paths ranked by graph insight weight (suppressing duplicate destinations and redundant prefixes). */
+export function selectDiverseInsightPaths(
+  startDataset: string,
+  paths: readonly GraphPathEntry[],
+  fanout: ReadonlyMap<string, number>,
+  limit = 5,
+): RankedInsightPath[] {
+  const deduped = new Map<string, { path: GraphPathEntry; info: ReturnType<typeof scoreInsightPath>; seq: string[] }>();
+  for (const path of paths) {
+    if (!path.hops.length) continue;
+    const seq = path.hops.map((hop) => graphNodeKey(hop.target));
+    const endKey = seq.at(-1)!;
+    const info = scoreInsightPath(startDataset, path, fanout);
+    const prev = deduped.get(endKey);
+    if (!prev || info.weight > prev.info.weight) {
+      deduped.set(endKey, { path, info, seq });
+    }
+  }
+  const pool = [...deduped.values()];
+  const selected: { path: GraphPathEntry; info: ReturnType<typeof scoreInsightPath>; seq: string[] }[] = [];
+  const usedEndDatasets = new Map<string, number>();
+
+  while (selected.length < limit && pool.length > 0) {
+    let bestIdx = 0;
+    let bestEffective = -1;
+    for (let i = 0; i < pool.length; i += 1) {
+      const item = pool[i]!;
+      const endDs = item.path.hops.at(-1)!.target.dataset;
+      const dsRepeats = usedEndDatasets.get(endDs) ?? 0;
+      const isPrefixOfSelected = selected.some(
+        (chosen) =>
+          chosen.seq.length > item.seq.length &&
+          item.seq.every((nodeKey, idx) => chosen.seq[idx] === nodeKey),
+      );
+      const effective =
+        item.info.weight *
+        Math.pow(0.55, dsRepeats) *
+        (isPrefixOfSelected ? 0.35 : 1.0);
+      if (effective > bestEffective) {
+        bestEffective = effective;
+        bestIdx = i;
+      }
+    }
+    const [winner] = pool.splice(bestIdx, 1);
+    if (!winner) break;
+    selected.push(winner);
+    const endDs = winner.path.hops.at(-1)!.target.dataset;
+    usedEndDatasets.set(endDs, (usedEndDatasets.get(endDs) ?? 0) + 1);
+  }
+
+  return selected.map(({ path, info }) => ({
+    path,
+    weight: info.weight,
+    uniqueDatasets: info.uniqueDatasets,
+    reason: info.reason,
+  }));
+}
+
