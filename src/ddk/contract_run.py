@@ -247,6 +247,7 @@ def write_job(
         # A separate query shows the rows, because a rule's own query returns one count.
         queries += [{"name": _query_name(table, "rows", rule["query"]), "sql": f"SELECT * FROM ({rule['rowsSql']}\n) AS _rows LIMIT {SHOWN_ROWS}"}
                     for rule in rules["rules"] if rule["kind"] == "rows"]
+        queries += [{"name": _query_name(table, "blank", "key"), "sql": item["sql"]} for item in rules["warnings"]]
     spec = {
         "id": job_id, "scratch": str(output / "scratch"), "inputs": inputs, "steps": steps,
         "outputs": [_output(table, output / "data" / f"{table.name}.parquet") for table in tables], "queries": queries,
@@ -415,10 +416,16 @@ def _compare_with_previous(
 
 
 def _show_rows(report: dict[str, Any], declaration: Mapping[str, Any], done: Mapping[str, Any]) -> None:
-    """Add one check for each rule that listed rows, with a line for each row."""
+    """Add one check for each rule that listed rows, with a line for each row, and a warning for each key with blanks."""
     builder = ReportBuilder(report["scope"]["projects"][0], required_groups=(GROUP,))
     for query in done["result"]["queries"]:
         table, purpose, name = query["name"].split(".", 2)
+        if purpose == "blank" and query["data"][0]["n"]:
+            message = (f"{table}: rows with a blank in a primary key column that isn't marked as required: {query['data'][0]['n']}. "
+                       "Fill the blanks, or leave the column out of the key.")
+            builder.add(REQUIREMENT, GROUP, f"{table}/blank-key", "failed", required=False, evidence="executed",
+                        diagnostics=[diagnostic("CATALOG-RUN-BLANK-KEY", message, path="job.json", severity="warning")],
+                        evidence_records=[done["evidence"]])
         if purpose != "rows" or not query["data"]:
             continue
         binding = declaration["qualityQueries"][f"{table}.rule.{name}"]

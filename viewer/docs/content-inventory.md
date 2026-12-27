@@ -2428,7 +2428,7 @@ Used by: dataset, table, ask.
 | Save the first … | Keep |
 | Saved the first …. There are more that aren’t in the file. | Keep |
 | the only row | Keep |
-| Saved …. The file opens in Excel, Google Sheets or Numbers. | Keep |
+| Saved …. The file opens in Excel, Google Sheets or Numbers. Text that they would run as a formula starts with an apostrophe. | Keep |
 | Download it again | Keep |
 | It needs more than … of the publisher’s files, which is too much for a browser. | Keep |
 | It took more than 10 minutes. | Keep |

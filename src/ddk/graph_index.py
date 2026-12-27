@@ -361,20 +361,23 @@ def resolve_graph_specs(
             _, src_public = public_tables[src_nt.dataset]
             dst_public = None if dst_nt.external else public_tables[dst_nt.dataset][1]
             rel_entry = rel_map.get(edge_id)
-            if rel_entry is not None:
-                rel_doc, _ = rel_entry
-                src_fields, src_each = _endpoint_fields_and_each(rel_doc["source"])
-                dst_fields, dst_each = _endpoint_fields_and_each(rel_doc["target"])
-                for col in src_fields:
-                    _require(col in src_public, f"Graph edge {edge_id!r} references non-public source field {col!r}.")
-                if dst_public is not None:
-                    for col in dst_fields:
-                        _require(col in dst_public, f"Graph edge {edge_id!r} references non-public target field {col!r}.")
-                nulls = _validate_null_mode(rel_doc.get("nulls", "skip"), edge_id)
-            else:
-                src_fields, src_each = src_nt.key_columns, False
-                dst_fields, dst_each = dst_nt.key_columns, False
-                nulls = "skip"
+            _require(rel_entry is not None,
+                     f"Graph edge {edge_id!r} is not a declared link of this catalog, so the columns it joins are unknown.")
+            rel_doc, _ = rel_entry
+            declared_src, declared_dst = rel_doc["source"], rel_doc["target"]
+            # An offer can walk a link from its other end.
+            if alias_map.get(declared_src["dataset"], declared_src["dataset"]) != src_nt.dataset:
+                declared_src, declared_dst = declared_dst, declared_src
+            _require(alias_map.get(declared_src["dataset"], declared_src["dataset"]) == src_nt.dataset,
+                     f"Graph edge {edge_id!r} starts at {src_nt.dataset!r}, which is no end of the declared link.")
+            src_fields, src_each = _endpoint_fields_and_each(declared_src)
+            dst_fields, dst_each = _endpoint_fields_and_each(declared_dst)
+            for col in src_fields:
+                _require(col in src_public, f"Graph edge {edge_id!r} references non-public source field {col!r}.")
+            if dst_public is not None:
+                for col in dst_fields:
+                    _require(col in dst_public, f"Graph edge {edge_id!r} references non-public target field {col!r}.")
+            nulls = _validate_null_mode(rel_doc.get("nulls", "skip"), edge_id)
             _require(et["origin"] in _ORIGINS, f"Unsupported edge origin {et['origin']!r}.")
             src_when = validate_when_clause(et.get("sourceWhen"), field_names=src_public)
             dst_when = validate_when_clause(et.get("targetWhen"), field_names=dst_public)

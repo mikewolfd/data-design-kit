@@ -25,6 +25,7 @@ from ddk.odcs_sql_runner import (
     _parse_duckdb_cli_json_stream,
     evaluate_catalog_quality,
     evaluate_parquet_quality,
+    format_quality_report_human,
 )
 from ddk.quality import QualityOperationalError, QualityResources
 
@@ -697,6 +698,7 @@ def _statuses(path: Path, column: dict, engine: str, rows: pa.Array) -> dict[str
 
 INTEGERS = pa.array([1, 2, 2, 50, None], pa.int64())
 TEXTS = pa.array(["a", "b", "None", None, "1"])
+NOT_A_NUMBER = pa.array([5.0, float("nan"), None], pa.float64())
 CENTS = pa.array([Decimal("8.62"), Decimal("17.19")], pa.decimal128(12, 2))
 DAYS = pa.array([date(1999, 1, 1), date(2020, 1, 1)])
 ORDERS = pa.array([{"id": 4, "code": "a"}, {"id": None, "code": "b"}, None])
@@ -805,6 +807,19 @@ def test_nan_is_never_read_as_the_number_beside_it(tmp_path: Path):
     if "docspec" in _quality_engines():
         with pytest.raises(CodedError, match="NaN") as caught:
             _statuses(tmp_path, column, "docspec", rows)
+        assert caught.value.code == "QUALITY-FILES-INVALID"
+
+
+def test_nan_is_not_at_least_anything(tmp_path: Path):
+    """DuckDB sorts NaN above every number, so a lower limit has to refuse it by name. DocSpec refuses the file."""
+    column = {"name": "n", "logicalType": "number", "logicalTypeOptions": {"minimum": 0},
+              "quality": [{"id": "more", "mustBeGreaterThan": 0}, {"id": "other", "mustNotBe": 7}]}
+    for engine in _require_duckdb_engines():
+        assert _statuses(tmp_path, column, engine, NOT_A_NUMBER) == {
+            "n:minimum": "failed", "more": "failed", "other": "passed"}, engine
+    if "docspec" in _quality_engines():
+        with pytest.raises(CodedError, match="NaN") as caught:
+            _statuses(tmp_path, column, "docspec", NOT_A_NUMBER)
         assert caught.value.code == "QUALITY-FILES-INVALID"
 
 
@@ -2055,3 +2070,32 @@ def test_cli_quality_counters_malformed_manifest_and_blank_data_dir_return_exit_
         )
         assert run.returncode == 2, (bad_manifest, run.stdout, run.stderr)
         assert json.loads(run.stdout)["decision"] == "error"
+
+
+def _key_report(path: Path, contract: dict, rows: list[dict], engine: str) -> dict:
+    pq.write_table(pa.Table.from_pylist(rows, schema=pa.schema([("a", pa.int64()), ("b", pa.int64())])), path / "t.parquet")
+    names = [{"name": name, "logicalType": "integer", **contract.get(name, {})} for name in ("a", "b")]
+    schema = {"name": "t", "properties": names, "customProperties": contract.get("customProperties", [])}
+    return evaluate_parquet_quality(path / "t.parquet", schema, engine=engine)
+
+
+def test_a_blank_key_is_reported_and_fails_no_table(tmp_path: Path):
+    key = {name: {"primaryKey": True, "primaryKeyPosition": place} for place, name in enumerate("ab", 1)}
+    for engine in _quality_engines():
+        for rows, blanks in (([{"a": 1, "b": None}, {"a": 2, "b": None}], 2), ([{"a": 1, "b": 1}, {"a": 1, "b": 2}], 0)):
+            report = _key_report(tmp_path, key, rows, engine)
+            [found] = report["datasets"]
+            assert (report["decision"], report["violations"], report["rules_checked"]) == ("passed", [], 1), engine
+            assert [(item["id"], item["observed"]) for item in found["warnings"]] == ([("primary_key:not_null", blanks)] if blanks else [])
+            assert ("WARNING" in format_quality_report_human(report)) is bool(blanks)
+        # A blank in a required column breaks the contract's own rule, so it still fails.
+        required = {**key, "b": {**key["b"], "required": True}}
+        report = _key_report(tmp_path, required, [{"a": 1, "b": None}], engine)
+        assert (report["decision"], report["datasets"][0]["warnings"]) == ("failed", []), engine
+
+
+def test_a_row_identity_may_leave_a_part_blank_once(tmp_path: Path):
+    identity = {"customProperties": [{"vendor": "ddk", "property": "rowIdentity", "value": ["a", "b"]}]}
+    for engine in _quality_engines():
+        for rows, decision in (([{"a": 1, "b": None}] * 2, "failed"), ([{"a": 1, "b": None}, {"a": 2, "b": None}], "passed")):
+            assert _key_report(tmp_path, identity, rows, engine)["decision"] == decision, engine

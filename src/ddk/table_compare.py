@@ -9,6 +9,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from hashlib import file_digest
+import math
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +194,13 @@ def _share(part: int, whole: int) -> float:
     return part / whole if whole else 0.0
 
 
+def _shifted(before: _Stats, after: _Stats, limit: float) -> bool:
+    if math.isfinite(before.total) and math.isfinite(after.total):
+        return abs(after.total - before.total) > limit * before.size
+    # An infinite value leaves no average to measure from, so any other average is a change.
+    return str(before.total) != str(after.total)
+
+
 def _column_changes(before: _Stats, rows_before: int, after: _Stats, rows_after: int,
                     limits: Tolerance) -> Iterator[tuple[str, str]]:
     """Every change to one column in one group, so that accepting one never hides another."""
@@ -207,7 +215,7 @@ def _column_changes(before: _Stats, rows_before: int, after: _Stats, rows_after:
         yield "IMPACT-DATA-ZERO", f"was zero in {zeros_before:.0%} of rows and now {zeros_after:.0%}"
     if filled_after - filled_before > limits.filled:
         yield "IMPACT-DATA-FILLED", f"was filled in {filled_before:.0%} of rows and now {filled_after:.0%}"
-    if before.filled and abs(after.total - before.total) > limits.values * before.size:
+    if before.filled and _shifted(before, after, limits.values):
         yield "IMPACT-DATA-SHIFT", f"averaged {before.total:,.4g} and now averages {after.total:,.4g}"
 
 
@@ -255,17 +263,28 @@ def _keyed(side: _Side, keys: Sequence[str], path: Path, place: str) -> pa.Table
     return table.append_column(place, pa.array(range(table.num_rows), pa.int64()))
 
 
+def _as_decimal(values: pa.ChunkedArray, scale: int) -> pa.ChunkedArray:
+    if pa.types.is_integer(values.type):
+        values = values.cast(pa.decimal128(20, 0))
+    return values.cast(pa.decimal256(76, scale))
+
+
 def _different(old: pa.ChunkedArray, new: pa.ChunkedArray) -> pa.ChunkedArray:
     """Which rows hold another value. Empty text and NaN count as blank."""
     old, new = _group_values(old), _group_values(new)
     if _family(old.type) == "number":
         if pa.types.is_integer(old.type) and pa.types.is_integer(new.type):
             changed = pc.not_equal(old, new)
+        elif not any(pa.types.is_floating(values.type) for values in (old, new)):
+            # A decimal is exact, so a cent is a change in any amount.
+            scale = max(getattr(values.type, "scale", 0) for values in (old, new))
+            old, new = (_as_decimal(values, scale) for values in (old, new))
+            changed = pc.not_equal(old, new)
         else:
             old, new = (values.cast(pa.float64(), safe=False) for values in (old, new))
             size = pc.max_element_wise(pc.abs(old), pc.abs(new))
-            changed = pc.and_(pc.not_equal(old, new),
-                              pc.invert(pc.less_equal(pc.abs(pc.subtract(old, new)), pc.multiply(size, SAME_NUMBER))))
+            near = pc.less_equal(pc.abs(pc.subtract(old, new)), pc.multiply(size, SAME_NUMBER))
+            changed = pc.and_(pc.not_equal(old, new), pc.invert(pc.and_(near, pc.is_finite(size))))
     else:
         if _family(old.type) == "text":
             old, new = (pc.if_else(pc.equal(values, ""), None, values.cast(pa.large_string())) for values in (old, new))
@@ -273,16 +292,34 @@ def _different(old: pa.ChunkedArray, new: pa.ChunkedArray) -> pa.ChunkedArray:
     return pc.if_else(pc.xor(pc.is_null(old), pc.is_null(new)), True, pc.fill_null(changed, False))
 
 
+def _same_type(old: pa.ChunkedArray, new: pa.ChunkedArray) -> tuple[pa.ChunkedArray, pa.ChunkedArray] | None:
+    """Both columns in one type that holds every value, or None when there isn't one."""
+    for kind in (old.type, new.type):
+        try:
+            return old.cast(kind), new.cast(kind)
+        except pa.ArrowException:
+            continue
+    if _family(old.type) == "number" and not any(pa.types.is_floating(values.type) for values in (old, new)):
+        scale = max(getattr(values.type, "scale", 0) for values in (old, new))
+        return _as_decimal(old, scale), _as_decimal(new, scale)
+    return None
+
+
 def _row_findings(base: _Side, candidate: _Side, keys: Sequence[str], groups: Sequence[str],
                   paths: tuple[Path, Path]) -> Iterator[Finding]:
     """Rows that came or went, and every value that is not the same, for each group."""
     before, after = _keyed(base, keys, paths[0], "old"), _keyed(candidate, keys, paths[1], "new")
     names = before.column_names[:-1]
-    try:
-        after = after.cast(pa.schema([*(before.schema.field(name) for name in names), after.schema.field("new")]))
-        joined = before.join(after, names, join_type="full outer").combine_chunks()
-    except pa.ArrowException:
-        return  # The key's type changed, which is a finding of its own.
+    for index, name in enumerate(keys):
+        old, new = before.column(index), after.column(index)
+        if _family(base.columns[name]) != _family(candidate.columns[name]):
+            return  # The key's type changed, which is a finding of its own.
+        if (same := _same_type(old, new)) is None:
+            yield Finding("IMPACT-DATA-TYPE", f"was {old.type} and is now {new.type}, so rows can't be matched by it",
+                          column=name)
+            return
+        before, after = before.set_column(index, names[index], same[0]), after.set_column(index, names[index], same[1])
+    joined = before.join(after, names, join_type="full outer").combine_chunks()
     shown = [*groups, *(name for name in keys if name not in groups)]
 
     def grouped(side: _Side, rows: pa.ChunkedArray) -> Iterator[tuple[dict[str, Any], int, dict[str, Any], int]]:

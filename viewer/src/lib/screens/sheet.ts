@@ -2,7 +2,7 @@
 import type { ExactBinding, ExactValue, ReadRequest } from '../../domain/types';
 import { rowsSql, type SheetOrder } from '../engine/sql';
 import { count } from './names';
-import { cell, csvLine, sheetMark, type Row, type RowColumn } from './rows';
+import { cell, sheetLine, sheetMark, type Row, type RowColumn } from './rows';
 
 /** One sheet of Excel holds 1,048,576 rows. */
 export const mostSheetRows = 1_000_000;
@@ -57,8 +57,8 @@ export function sheetOf(rows: Row[], columns: RowColumn[], types: Record<string,
   const plain = (name: string, value: unknown) =>
     timed(name) && typeof value === 'string' ? value.replace('T', ' ').replace(/Z$/, '') : value;
   const lines = [
-    csvLine(columns.map(({ name }) => (zoned(name) ? `${name} (UTC)` : name))),
-    ...rows.map((row) => csvLine(columns.map(({ name }) => plain(name, cell(row, name))))),
+    sheetLine(columns.map(({ name }) => (zoned(name) ? `${name} (UTC)` : name))),
+    ...rows.map((row) => sheetLine(columns.map(({ name }) => plain(name, cell(row, name))))),
   ];
   return new Blob([sheetMark, lines.join('\r\n'), '\r\n'], { type: 'text/csv;charset=utf-8' });
 }

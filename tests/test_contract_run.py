@@ -388,6 +388,18 @@ def test_a_row_that_a_join_misses_is_counted(project: Path, tmp_path: Path) -> N
     assert report["metadata"]["run"]["tables"]["votes"]["unmatched"] == {"place": 1}
 
 
+def test_a_blank_key_warns_and_keeps_the_run(project: Path, tmp_path: Path) -> None:
+    """CASE-CATALOG-016-BLANK-KEY: a key column that isn't required may hold blanks, and the report says how many."""
+    contract = project.with_name("votes.odcs.json")
+    _edit(contract, lambda value: _property(value, "Code").pop("required", None))
+    project.with_name("votes-2022.csv").write_text("votes,place\n7,ADAMZ\n")
+    report = _run(project, tmp_path / "out")
+    assert report["decision"] == "passed", report
+    found = [item for check in report["checks"] for item in check["diagnostics"] if item["code"] == "CATALOG-RUN-BLANK-KEY"]
+    assert [(item["severity"], "required: 1." in item["message"]) for item in found] == [("warning", True)]
+    assert (tmp_path / "out/data/votes.parquet").exists()
+
+
 def test_one_empty_file_stops_the_run(project: Path, tmp_path: Path) -> None:
     """The other year still has rows, so only the count for each file can show the loss."""
     project.with_name("votes-2022.csv").write_text("votes,place\n")

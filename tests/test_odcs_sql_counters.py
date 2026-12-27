@@ -580,3 +580,19 @@ def test_decimal_json_numbers_and_duckdb_timestamp_offsets(tmp_path: Path):
         == "CAST('2025-01-01T00:00:00Z' AS TIMESTAMP)"
     )
     assert format_sql_literal("2025-01-01", "date", dialect="duckdb") == "DATE '2025-01-01'"
+
+
+@pytest.mark.parametrize(("nulls", "expected"), [("skip", (3, 2, 1, 1)), ("reject", (3, 3, 1, 2))])
+def test_a_blank_key_counts_against_a_link_that_rejects_blanks(nulls: str, expected: tuple[int, ...]):
+    duckdb = pytest.importorskip("duckdb")
+    catalog = {
+        "datasets": [{"alias": "orders"}, {"alias": "customers"}],
+        "relationships": [{"id": "urn:ex:r", "match": "equal", "nulls": nulls,
+                           "source": {"dataset": "orders", "paths": [[{"field": "customer"}]]},
+                           "target": {"dataset": "customers", "paths": [[{"field": "id"}]]}}],
+    }
+    [query] = compile_relationship_join_metrics_queries(catalog, table_schema=None, dialect="duckdb")["queries"]
+    with duckdb.connect() as connection:
+        connection.execute("CREATE TABLE orders AS SELECT * FROM (VALUES (1), (9), (NULL)) t(customer)")
+        connection.execute("CREATE TABLE customers AS SELECT * FROM (VALUES (1), (NULL)) t(id)")
+        assert connection.execute(query["sql"]).fetchone() == expected

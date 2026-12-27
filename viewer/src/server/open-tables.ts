@@ -4,6 +4,7 @@ import type { CatalogField, CatalogSnapshot, ExactBinding, FieldPath } from '../
 import { partName, type OpenTable } from '../lib/engine/sql';
 import { isWithheldDataset } from '../lib/dataset-products';
 import { filesOf } from '../lib/screens/open-files';
+import { isLoopbackHost, isPrivateHost, plainHost } from './public-host';
 import {
   definedColumnKind,
   disclosedDatasetColumns,
@@ -13,6 +14,11 @@ import {
 import { fail } from './shared';
 
 const mostTables = 32;
+/** The query server fetches these itself, so an address inside a private network is refused here. */
+const isPublic = (url: string) => {
+  const host = plainHost(new URL(url));
+  return !isLoopbackHost(host) && !isPrivateHost(host);
+};
 
 /** Whether a part holds more than one plain value and the catalog shows nothing under it. */
 function partsHidden(path: FieldPath, paths: FieldPath[], fields?: CatalogField[]): boolean {
@@ -47,6 +53,7 @@ export function openTables(snapshot: CatalogSnapshot, bindings: unknown): OpenTa
       !dataset ||
       isWithheldDataset(dataset) ||
       !found ||
+      !found.urls.every(isPublic) ||
       !version ||
       found.file.version !== version.id ||
       ![dataset.id, dataset.alias].includes(version.dataset)
