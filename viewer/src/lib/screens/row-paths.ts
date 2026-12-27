@@ -1,7 +1,7 @@
 /** Pure helpers turning `/api/graph` multi-step paths into plain-English Strand diagrams and Follow trails. */
 import type { Node as StrandNode } from '../../../style-guide/src/components/Strand';
 import { isExactNumber } from '../../domain/exact';
-import type { GraphNodeRefInput } from '../../server/ports';
+import type { GraphNodeRefInput } from '../../domain/types';
 import { rowHref, type Stop } from './follow';
 import { columnWords } from './names';
 import type { RowGraphMetadata } from './row-source';
@@ -37,8 +37,12 @@ export type GraphPathEntry = {
 export type GraphPathAnswer = {
   catalog: string;
   paths: GraphPathEntry[];
-  filteredCount?: number;
-  truncated?: boolean;
+  /** More paths were found than were sent. */
+  more?: boolean;
+  /** The search stopped before it followed every link, so what it didn't find may still be there. */
+  unread?: boolean;
+  /** Paths left out because they pass through a table the catalog withholds. */
+  filteredWithheld?: number;
 };
 
 export type SearchRowHit = {
@@ -72,7 +76,10 @@ export function keyPartFromValue(value: unknown): string | number | undefined {
 }
 
 /** Builds a `/api/graph` node reference from a Follow stop and its ordered primary-key columns. */
-export function nodeRefFromStop(stop: Stop, keys: readonly string[]): GraphNodeRefInput | undefined {
+export function nodeRefFromStop(
+  stop: Stop,
+  keys: readonly string[],
+): GraphNodeRefInput | undefined {
   if (!keys.length) return undefined;
   const parts: (string | number)[] = [];
   for (const column of keys) {
@@ -147,7 +154,10 @@ function yearSpan(hop: GraphPathHop): string {
 function tieLabel(hop: GraphPathHop, edges?: Record<string, string>): string {
   const base = humanizeEdgeId(hop.edgeId, edges);
   const years = yearSpan(hop);
-  return years ? `${base} (${years})` : base;
+  /* `asserted` is false on every link read backwards, so it says nothing about doubt. */
+  const doubt = hop.edgeState?.conflict ? 'sources disagree' : '';
+  const notes = [years, doubt].filter(Boolean).join(', ');
+  return notes ? `${base} (${notes})` : base;
 }
 
 /** Converts a local disclosed graph node into a Follow stop so it can open in the table or side-by-side panes. */
@@ -177,8 +187,16 @@ export function pathToStrandNodes(options: {
   path: GraphPathEntry;
   graph: RowGraphMetadata;
 }): StrandNode[] {
-  const { catalog, startStop, startTitle, startDatasetTitle, targetTitle, targetNode, path, graph } =
-    options;
+  const {
+    catalog,
+    startStop,
+    startTitle,
+    startDatasetTitle,
+    targetTitle,
+    targetNode,
+    path,
+    graph,
+  } = options;
   const nodes: StrandNode[] = [
     {
       kind: startDatasetTitle,
