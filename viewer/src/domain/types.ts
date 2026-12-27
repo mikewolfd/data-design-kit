@@ -614,10 +614,11 @@ export type ReadRequest = ExactBinding & {
   /** Answer at once, with the size of each column, when the file says the page would be far too large to send. */
   refuseLarge?: boolean;
   columns?: string[];
-  /** `contains` finds text anywhere in a text column, whatever its capital letters. It has to read the whole column. */
+  /** `contains` finds text anywhere in a text column, whatever its capital letters. It has to read the whole column.
+   * `zip5` finds the ZIP Codes that start with these five digits, with or without the last four. */
   filters?: {
     column: string;
-    op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains';
+    op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains' | 'zip5';
     value: unknown;
   }[];
   /** `as` puts text in the order of the dates, numbers or words it holds, however they are written. */
@@ -700,7 +701,7 @@ export type EvidenceResult = {
 export * from './source-gaps';
 export * from './row-actions';
 
-/** A navigable view of a declared equality relationship, never persisted. */
+/** A navigable view of a declared relationship, never persisted. */
 export type RecordLink = {
   relationshipId: string;
   direction: 'forward' | 'reverse';
@@ -714,4 +715,6 @@ export type RecordLink = {
   sourceFields: string[];
   targetFields: string[];
   when?: RelationshipWhenDiscriminator;
+  /** What has to agree, when it is not simply the whole of each value. */
+  matching?: string;
 };

@@ -20,7 +20,13 @@ import { disclosedDatasetColumns } from './read-disclosure';
 import { fail, isHttpErrorLike, LIMITS, readBoundedBody } from './shared';
 
 type Skipped = { catalogId: string; reason: string };
-type Found = { results: unknown[]; hasMore: boolean; skippedCatalogs?: Skipped[] };
+type Found = {
+  results: unknown[];
+  hasMore: boolean;
+  /** The search server gave up on part of its work, so it can have missed rows. */
+  degraded?: boolean;
+  skippedCatalogs?: Skipped[];
+};
 type Options = NonNullable<Parameters<SearchEnginePort['search']>[1]>;
 
 type NegotiatedCaps = {
@@ -627,6 +633,7 @@ export class RowSearch implements SearchEnginePort {
       hasMore: found.some(({ hasMore }) => hasMore) || (!single && results.length > until),
       page,
       limit,
+      ...(found.some(({ degraded }) => degraded) ? { degraded: true } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
     };
   }
@@ -841,6 +848,8 @@ export class RowSearch implements SearchEnginePort {
       ];
     });
     if (answer.unread && !results.length) skippedCatalogs.push({ catalogId, reason: UNREAD });
+    /* Named here too, because a search of several catalogs has to say which one it was. */
+    if (answer.degraded) skippedCatalogs.push({ catalogId, reason: 'search_interrupted' });
     return {
       results,
       hasMore: answer.more || (answer.unread && results.length > 0),

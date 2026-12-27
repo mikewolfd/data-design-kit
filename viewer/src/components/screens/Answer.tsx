@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { mostWords } from '../../lib/screens/ask';
 import type { Counted } from '../../lib/screens/counts';
-import { easyTexts } from '../../lib/screens/easy';
+import { easyTexts, roundsNumbers } from '../../lib/screens/easy';
 import { apart, count } from '../../lib/screens/names';
 import {
   cell,
@@ -93,6 +93,16 @@ export function Answer({
   const leading = columns[0];
   /* One row has the page to itself, so each value is shown in full. A table would cut long text short. */
   const alone = rows.length === 1 && !bars;
+  /* One row shows its values in full, and so do bars. Only the sentence above it can round. */
+  const rounded =
+    !bars &&
+    (alone
+      ? Boolean(end) && roundsNumbers(rows, rows, [end!.column])
+      : roundsNumbers(
+          rows,
+          rows.slice(0, shown),
+          showing.map(({ name }) => name),
+        ));
   return (
     <>
       {/* One row speaks for itself, so only a screen reader is told that it arrived. */}
@@ -114,6 +124,13 @@ export function Answer({
           {more
             ? `These are the first ${rows.length}. The rest are not shown here.`
             : 'The source did not say whether there are more.'}
+        </p>
+      )}
+      {rounded && (
+        <p className="quiet" style={{ marginBottom: 16 }}>
+          {alone
+            ? 'The number above is rounded. The exact one is below.'
+            : 'Numbers are rounded here. Open a row for the exact ones, or download the rows.'}
         </p>
       )}
       <CountNotes tables={counted} />

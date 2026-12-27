@@ -16,6 +16,7 @@ import {
   selectDiverseInsightPaths,
   stitchWavePaths,
   targetFromSearchHit,
+  worthShowing,
   type GraphPathAnswer,
   type GraphPathEntry,
   type RankedInsightPath,
@@ -144,7 +145,7 @@ export function RowPathFinder({
           const fanout = buildFanoutTable(startNode.dataset, allPaths);
           return {
             fanout,
-            ranked: selectDiverseInsightPaths(startNode.dataset, allPaths, fanout, 5),
+            ranked: worthShowing(selectDiverseInsightPaths(startNode.dataset, allPaths, fanout, 5)),
           };
         };
 
@@ -361,10 +362,8 @@ export function RowPathFinder({
   return (
     <section className="section" aria-labelledby="row-path-finder-heading">
       <div className="head">
-        <h2 id="row-path-finder-heading">Notable connections (up to {maxHops} steps)</h2>
-        <p className="quiet">
-          Ranked by cross-dataset reach and link specificity, or search for any specific row below
-        </p>
+        <h2 id="row-path-finder-heading">Find how this row connects to another</h2>
+        <p className="quiet">Searches up to {maxAllowed} steps through linked records</p>
       </div>
       <form
         className="find-value"
@@ -512,7 +511,7 @@ export function RowPathFinder({
                 setPathState({ kind: 'idle' });
               }}
             >
-              Back to notable connections
+              Clear this search
             </button>
           </p>
 
@@ -579,82 +578,67 @@ export function RowPathFinder({
             </p>
           )}
 
-          {(autoState.kind === 'ready' ||
-            (autoState.kind === 'loading' && autoState.paths.length > 0)) && (
+          {autoState.kind !== 'failed' && autoState.paths.length > 0 && (
             <>
-              {autoState.paths.length === 0 ? (
-                <p role="status" className="quiet">
-                  {autoState.kind === 'ready' && autoState.unread
-                    ? 'There were too many links to check them all. Connections may still exist.'
-                    : autoState.kind === 'ready' && autoState.filteredWithheld > 0
-                      ? 'No connection from this row can be shown.'
-                      : 'No multi-step graph links were found from this row yet.'}
+              <h3>Notable connections</h3>
+              <p className="quiet">
+                Paths that reach other datasets through less common links come first.
+              </p>
+              <p role="status" className="small quiet" style={{ marginBottom: 16 }}>
+                {autoState.kind === 'loading'
+                  ? `Showing top ${count(autoState.paths.length, 'connection')} so far. Looking further, up to ${maxHops} steps…`
+                  : `Top ${count(autoState.paths.length, 'connection')} from the ${count(autoState.totalExplored, 'path')} checked.`}
+              </p>
+              {autoState.paths.map((item, idx) => {
+                const strandNodes = pathToStrandNodes({
+                  catalog,
+                  startStop,
+                  startTitle,
+                  startDatasetTitle,
+                  path: item.path,
+                  graph,
+                });
+                const trailStops = pathToTrailStops(catalog, startStop, item.path, graph.datasets);
+                return (
+                  <div key={idx} className="path-result">
+                    <p className="path-meta small quiet">
+                      <b>{count(item.path.hops.length, 'step')}</b>
+                      {item.reason ? ` · ${item.reason}` : ''}
+                    </p>
+                    <div className="path-strand-wrap">
+                      <Strand
+                        nodes={strandNodes}
+                        label={`Notable connection ${idx + 1}: ${count(item.path.hops.length, 'step')} (${item.reason})`}
+                      />
+                    </div>
+                    {trailStops && (
+                      <p style={{ marginTop: 8 }}>
+                        <button
+                          type="button"
+                          className="link strong"
+                          onClick={() => onFollowTrail(trailStops)}
+                        >
+                          Open {steps(item.path.hops.length)} in the panes above
+                        </button>
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              {autoState.kind === 'ready' && autoState.unread && (
+                <p className="quiet small" style={{ marginTop: 8 }}>
+                  There were too many links to check them all, so other notable connections may
+                  exist.
                 </p>
-              ) : (
-                <>
-                  <p role="status" className="small quiet" style={{ marginBottom: 16 }}>
-                    {autoState.kind === 'loading'
-                      ? `Showing top ${count(autoState.paths.length, 'connection')} so far — checking deeper bridges up to ${maxHops} steps…`
-                      : `Top ${count(autoState.paths.length, 'connection')} by graph insight weight (from ${count(autoState.totalExplored, 'path')} checked).`}
-                  </p>
-                  {autoState.paths.map((item, idx) => {
-                    const strandNodes = pathToStrandNodes({
-                      catalog,
-                      startStop,
-                      startTitle,
-                      startDatasetTitle,
-                      path: item.path,
-                      graph,
-                    });
-                    const trailStops = pathToTrailStops(
-                      catalog,
-                      startStop,
-                      item.path,
-                      graph.datasets,
-                    );
-                    return (
-                      <div key={idx} className="path-result">
-                        <p className="path-meta small quiet">
-                          <b>{count(item.path.hops.length, 'step')}</b>
-                          {item.reason ? ` · ${item.reason}` : ''}{' '}
-                          <span className="path-weight">insight {item.weight.toFixed(2)}</span>
-                        </p>
-                        <div className="path-strand-wrap">
-                          <Strand
-                            nodes={strandNodes}
-                            label={`Notable connection ${idx + 1}: ${count(item.path.hops.length, 'step')} (${item.reason})`}
-                          />
-                        </div>
-                        {trailStops && (
-                          <p style={{ marginTop: 8 }}>
-                            <button
-                              type="button"
-                              className="link strong"
-                              onClick={() => onFollowTrail(trailStops)}
-                            >
-                              Open these {count(item.path.hops.length, 'step')} in the panes above
-                            </button>
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {autoState.kind === 'ready' && autoState.unread && (
-                    <p className="quiet small" style={{ marginTop: 8 }}>
-                      There were too many links to check them all, so other notable connections may
-                      exist.
-                    </p>
-                  )}
-                  {autoState.kind === 'ready' && autoState.filteredWithheld > 0 && (
-                    <p className="quiet small" style={{ marginTop: 12 }}>
-                      Some paths pass through withheld records and were left out.
-                    </p>
-                  )}
-                  <p className="quiet small" style={{ marginTop: 8 }}>
-                    Links that the catalog marks as ended or set aside are not followed.
-                  </p>
-                </>
               )}
+              {autoState.kind === 'ready' && autoState.filteredWithheld > 0 && (
+                <p className="quiet small" style={{ marginTop: 12 }}>
+                  Some paths pass through withheld records and were left out.
+                </p>
+              )}
+              <p className="quiet small" style={{ marginTop: 8 }}>
+                Links that the catalog marks as ended or set aside are not followed.
+              </p>
             </>
           )}
         </div>
@@ -662,6 +646,8 @@ export function RowPathFinder({
     </section>
   );
 }
+
+const steps = (hops: number) => (hops === 1 ? 'this step' : `these ${count(hops, 'step')}`);
 
 type AnswerProps = Omit<Props, 'startKeys'> & {
   target: TargetCandidate;
@@ -745,7 +731,7 @@ export function PathAnswer({
                       className="link strong"
                       onClick={() => onFollowTrail(trailStops)}
                     >
-                      Open these {count(entry.hops.length, 'step')} in the panes above
+                      Open {steps(entry.hops.length)} in the panes above
                     </button>
                   </p>
                 )}

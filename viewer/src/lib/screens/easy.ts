@@ -98,6 +98,15 @@ export function easyValues(rows: Row[], column: string): (value: unknown) => Eas
     return { text: shownText(value) };
   };
 }
+/** Whether a number of these columns loses digits in the rows on show. A shortened code isn't a number. */
+export const roundsNumbers = (rows: Row[], shown: Row[], columns: string[]): boolean =>
+  columns.some((column) => {
+    const say = easyValues(rows, column);
+    return shown.some((row) => {
+      const { exact } = say(cell(row, column));
+      return exact !== undefined && !isHash(exact);
+    });
+  });
 export const easyTexts = (rows: Row[], column: string): ((value: unknown) => string) => {
   const say = easyValues(rows, column);
   return (value) => say(value).text;

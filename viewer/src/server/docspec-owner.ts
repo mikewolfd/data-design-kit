@@ -376,7 +376,7 @@ function sqlNeClause(col: string, literalSql: string): string {
  * as a float, read text without an offset as local time in the column's zone, and overflow when it
  * converts far dates.
  */
-function typedSql(col: string, { op, value }: { op: Exclude<StructuredFilterOp, 'contains'>; value: unknown }, node: SchemaTree | undefined) {
+function typedSql(col: string, { op, value }: { op: Exclude<StructuredFilterOp, 'contains' | 'zip5'>; value: unknown }, node: SchemaTree | undefined) {
   const element = node?.element;
   if (!element) return undefined;
   const unit = timestampUnit(element);
@@ -459,6 +459,10 @@ function buildLocalStructuredReadSql(options: {
     if (flt.op === 'contains') {
       if (node && !isTextColumn(node)) fail('invalid_filter', `${flt.column} does not hold text.`, 400);
       whereClauses.push(`strpos(lower(${col}), ${toSqlLiteral(String(flt.value).toLowerCase())}) > 0`);
+      continue;
+    }
+    if (flt.op === 'zip5') {
+      whereClauses.push(`regexp_like(CAST(${col} AS VARCHAR), ${toSqlLiteral(`^${String(flt.value)}(-?[0-9]{4})?$`)})`);
       continue;
     }
     const typed = typedSql(col, { ...flt, op: flt.op }, node);

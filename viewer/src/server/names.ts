@@ -64,7 +64,10 @@ export async function namedColumns(
   const ownName = nameFields(columnsOf(snapshot, own), own.alias).length > 0;
   /* Only a link to exactly one row can say what an ID stands for. */
   const usable = [...usableRoutes(snapshot, routes, releaseId)].filter(
-    ({ route, destination, sourceFields, targetFields }) =>
+    ({ route, destination, sourceFields, targetFields, listed }) =>
+      /* A name is looked up by the whole of one value. */
+      !listed &&
+      !route.rule &&
       /* A longer key, such as a vote and a senator, never says which of its columns the name is for. */
       sourceFields.length === 1 &&
       isKey(route.target, destination, targetFields) &&

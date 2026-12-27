@@ -23,7 +23,8 @@ export const ASSEMBLY = 'urn:ddk:catalog:assembly';
 export const OUTPUT_SET = 'urn:ddk:catalog:output-set';
 export const TRANSPORT = 'ddk-exact-json-v1' as const;
 
-export type StructuredFilterOp = 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains';
+export type StructuredFilterOp =
+  'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains' | 'zip5';
 export interface StructuredFilterSpec {
   column: string;
   op: StructuredFilterOp;
@@ -231,6 +232,7 @@ const VALID_FILTER_OPS = new Set<StructuredFilterOp>([
   'gte',
   'in',
   'contains',
+  'zip5',
 ]);
 
 export function checkedColumns(value: unknown): string[] | undefined {
@@ -248,6 +250,9 @@ export function checkedColumns(value: unknown): string[] | undefined {
   }
   return out;
 }
+
+/** The most values one “in” filter takes. */
+export const LIST_FILTER_VALUES = 256;
 
 export function checkedFilters(value: unknown): StructuredFilterSpec[] | undefined {
   if (value === undefined) return undefined;
@@ -267,7 +272,9 @@ export function checkedFilters(value: unknown): StructuredFilterSpec[] | undefin
       fail('invalid_filter', 'Each filter requires a comparison value.');
     if (
       item.op === 'in' &&
-      (!Array.isArray(item.value) || item.value.length === 0 || item.value.length > 256)
+      (!Array.isArray(item.value) ||
+        item.value.length === 0 ||
+        item.value.length > LIST_FILTER_VALUES)
     )
       fail('invalid_filter', 'Filter operator "in" requires a bounded non-empty array of values.');
     if (
@@ -275,6 +282,8 @@ export function checkedFilters(value: unknown): StructuredFilterSpec[] | undefin
       (typeof item.value !== 'string' || !item.value.trim() || item.value.length > 2000)
     )
       fail('invalid_filter', 'Filter operator "contains" requires some text to look for.');
+    if (item.op === 'zip5' && !(typeof item.value === 'string' && /^[0-9]{5}$/.test(item.value)))
+      fail('invalid_filter', 'Filter operator "zip5" requires a ZIP Code of five digits.');
     return { column: item.column, op: item.op as StructuredFilterOp, value: item.value };
   });
 }

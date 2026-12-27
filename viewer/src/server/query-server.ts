@@ -96,6 +96,8 @@ async function ask(server: CloudflareServiceFetcherLike, question: Question): Pr
 }
 
 const keptSeconds = 3600;
+/** A live file changes without a new version, so its answer is kept only for many readers who ask at once. */
+const liveSeconds = 60;
 /** SQL that can answer differently each time it is asked. */
 const changing =
   /\b(random|setseed|uuid|gen_random_uuid|now|today|current_\w+|get_current_\w+|sample|tablesample|version)\b/i;
@@ -108,6 +110,7 @@ async function askOrRecall(
   server: CloudflareServiceFetcherLike,
   question: Question,
   bindings: Bindings,
+  seconds: number,
 ): Promise<Answer> {
   const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
   if (!cache || changing.test(question.sql)) return ask(server, question);
@@ -125,7 +128,7 @@ async function askOrRecall(
       new Response(JSON.stringify(answer), {
         headers: {
           'content-type': 'application/json',
-          'cache-control': `public, max-age=${keptSeconds}`,
+          'cache-control': `public, max-age=${seconds}`,
         },
       }),
     )
@@ -144,7 +147,16 @@ async function answered(
     if (refusal) return { ...nothing, status: refusal.status, reason: refusal.reason };
   }
   const tables = openTables(snapshot, bindings);
-  const { rows, columns, more } = await askOrRecall(server, { tables, sql, limit }, bindings);
+  const read = Object.values(bindings).map(({ representationId }) => representationId);
+  const live = snapshot.catalog.representations.some(
+    ({ id, sourceMode }) => sourceMode === 'live_external' && read.includes(id),
+  );
+  const { rows, columns, more } = await askOrRecall(
+    server,
+    { tables, sql, limit },
+    bindings,
+    live ? liveSeconds : keptSeconds,
+  );
   return resultBudget({
     status: 'ok',
     bindings,
