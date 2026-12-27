@@ -987,13 +987,21 @@ function csvText(value: unknown): string {
   if (isNonFinite(value)) return value.value;
   return isGroup(value) ? formatExactValue(written(value)) : valueText(value);
 }
-export const csvLine = (values: unknown[]): string =>
-  values
-    .map((value) => {
-      const text = csvText(value);
-      return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-    })
-    .join(',');
+const csvLineOf = (texts: string[]): string =>
+  texts.map((text) => (/[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text)).join(',');
+export const csvLine = (values: unknown[]): string => csvLineOf(values.map(csvText));
+
+/** A spreadsheet runs text that starts like this as a formula, whoever wrote it. */
+const formula = /^[\s\0]*[=+\-@\uFF1D\uFF0B\uFF0D\uFF20]|^[\t\r]/;
+/** Numbers, dates and phone numbers can start with a sign, and nothing in them can run. */
+const harmless = /^[-+]?(?:[\d\s.,:/()%$€£-]*(?:\de[-+]?\d+)?|Infinity)$/i;
+/** The same line for a file that a spreadsheet opens. A leading apostrophe keeps text from being run as a formula. */
+export const sheetLine = (values: unknown[]): string =>
+  csvLineOf(
+    values
+      .map(csvText)
+      .map((text) => (formula.test(text) && !harmless.test(text) ? `'${text}` : text)),
+  );
 /** Excel reads accents only when a file starts with this mark. */
 export const sheetMark = '\uFEFF';
 

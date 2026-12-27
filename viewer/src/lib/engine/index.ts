@@ -3,7 +3,7 @@ import type { AsyncDuckDB, AsyncDuckDBConnection } from '@duckdb/duckdb-wasm';
 import type { ExactObject, ExactValue } from '../../domain/types';
 import engineUrl from 'virtual:duckdb-engine';
 import workerUrl from '@duckdb/duckdb-wasm/dist/duckdb-browser-base.worker.js?url';
-import { csvLine, sheetMark } from '../screens/rows';
+import { sheetLine, sheetMark } from '../screens/rows';
 import { mustSendParts, watchReads } from './reads';
 import {
   answerSql,
@@ -238,13 +238,13 @@ export async function makeSheet(work: Work & { onRows: (rows: number) => void })
         /* Rows can only be sent as they're read without a prepared statement. Preparing it first still refuses a second one. */
         await (await connection.prepare(sql)).close();
         lines = [sheetMark];
-        add(csvLine(columns.map(sheetName)));
+        add(sheetLine(columns.map(sheetName)));
         for await (const batch of await connection.send(sql, true)) {
           if (over) break;
           const values = columns.map(({ type }, at) => ({ type, from: batch.getChildAt(at) }));
           for (let at = 0; at < batch.numRows; at += 1) {
             if (rows === work.limit) return sheet('rows');
-            add(csvLine(values.map(({ type, from }) => sheetValue(from?.get(at), type))));
+            add(sheetLine(values.map(({ type, from }) => sheetValue(from?.get(at), type))));
             rows += 1;
           }
           work.onRows(rows);

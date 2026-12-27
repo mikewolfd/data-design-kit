@@ -32,6 +32,7 @@ import { parquetCompressors } from './parquet-compressors';
 import type { ExactObject, ExactValue } from '../domain/types';
 import type { CatalogReadOptions, ObjectByteStorePort } from './ports';
 import { ParquetWindowBudget, readParquetWindow, singlePageRange } from './parquet-window';
+import { isLoopbackHost, isPrivateHost, plainHost } from './public-host';
 import { columnUse, markExactScalar, type ColumnKind } from './read-disclosure';
 import { fail, failWithSizes, LIMITS, sha256HexWeb, ViewerError } from './shared';
 
@@ -144,51 +145,6 @@ export interface RemoteReadOutput {
   errorCode?: string;
 }
 
-const LOOPBACK_HOSTS = new Set([
-  '127.0.0.1',
-  'localhost',
-  '::1',
-  '[::1]',
-  '0:0:0:0:0:0:0:1',
-  '[0:0:0:0:0:0:0:1]',
-]);
-
-function isLoopbackHost(host: string): boolean {
-  if (LOOPBACK_HOSTS.has(host)) return true;
-  if (/^127(?:\.\d{1,3}){3}$/.test(host)) return true;
-  const bare = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  return bare === '::1' || bare === '::ffff:127.0.0.1' || bare === '::ffff:7f00:1';
-}
-
-function isPrivateOrForbiddenHost(host: string): boolean {
-  const bare = (host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host).toLowerCase();
-  if (
-    bare === '0.0.0.0' ||
-    bare === '::' ||
-    bare === '0:0:0:0:0:0:0:0' ||
-    bare === 'metadata.google.internal' ||
-    bare.endsWith('.internal')
-  ) {
-    return true;
-  }
-  const v4Mapped = bare.startsWith('::ffff:') ? bare.slice(7) : bare;
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(v4Mapped);
-  if (ipv4) {
-    const a = Number(ipv4[1]);
-    const b = Number(ipv4[2]);
-    if (a === 0 || a === 10 || a === 127) return a !== 127;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-  }
-  if (bare.includes(':')) {
-    if (bare.startsWith('fc') || bare.startsWith('fd')) return true;
-    if (/^fe[89ab]/.test(bare)) return true;
-  }
-  return false;
-}
-
 export function isHttpUrl(location: string): boolean {
   return location.startsWith('http://') || location.startsWith('https://');
 }
@@ -206,11 +162,11 @@ export function validateRemoteParquetUrl(rawUrl: string, allowInsecureHttp = fal
   if (parsed.username || parsed.password) {
     fail('remote_url', 'Remote Parquet URL must not embed credentials.', 400);
   }
-  const host = parsed.hostname.toLowerCase();
+  const host = plainHost(parsed);
   if (!host) {
     fail('remote_url', 'Remote Parquet URL requires a host.', 400);
   }
-  if (isPrivateOrForbiddenHost(host)) {
+  if (isPrivateHost(host)) {
     fail('remote_url', 'Remote Parquet host address is forbidden.', 403);
   }
   const loopback = isLoopbackHost(host);

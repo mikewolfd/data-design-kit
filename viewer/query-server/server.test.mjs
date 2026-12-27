@@ -102,6 +102,30 @@ test('only the named files and shown columns can be read, and nothing can be cha
   }
 });
 
+test('a table is read by its name, because its file can hold columns the catalog hides', async () => {
+  const file = `${folder}/gifts.parquet`;
+  for (const sql of [
+    `SELECT secret FROM read_parquet('${file}')`,
+    `SELECT secret FROM read_parquet('${folder}/gifts' || '.parquet')`,
+    `SELECT secret FROM system.main."Parquet_Scan"(['${file}'])`,
+    `SELECT secret FROM read_parquet/* a note */('${file}')`,
+    `SELECT * FROM parquet_metadata('${file}')`,
+    `SELECT secret FROM '${file}'`,
+    `SELECT secret FROM "${file}"`,
+    `SELECT secret FROM gifts, '${file}'`,
+    `SELECT secret FROM '${folder}/./gifts.parquet'`,
+    `FROM (SUMMARIZE '${file}')`,
+    'SELECT secret FROM "https://publisher.example/gifts".parquet',
+  ]) {
+    const said = await ask(sql);
+    assert.equal(said.problem, 'sql', `${sql}: ${JSON.stringify(said)}`);
+    assert.match(said.says, /^Permission Error: .*by its name/, sql);
+  }
+  /* Other addresses are ordinary values. */
+  const fine = "SELECT count(*) AS n FROM gifts WHERE donor <> 'https://publisher.example/a'";
+  assert.deepEqual((await ask(fine)).rows, [{ n: 30 }]);
+});
+
 test('the engine’s own settings, secrets and lists can’t be read', async () => {
   for (const sql of [
     'SELECT * FROM duckdb_settings()',
@@ -123,6 +147,9 @@ test('the engine’s own settings, secrets and lists can’t be read', async () 
     'SELECT * FROM (/* a note */ show threads)',
     'SELECT * FROM (-- a note\nshow threads)',
     'SELECT * FROM enable_logging()',
+    'SELECT * FROM (SUMMARIZE SHOW threads)',
+    'SELECT * FROM (DESCRIBE SHOW threads)',
+    'SELECT current_query()',
   ]) {
     const said = await ask(sql);
     assert.equal(said.problem, 'sql', `${sql}: ${JSON.stringify(said)}`);
@@ -148,11 +175,15 @@ test('every function of the engine that can stand for a table is refused or know
     .flat();
   const values =
     /^(generate_series|range|repeat|repeat_row|unnest|json_each|json_tree|histogram(_values)?|icu_calendar_names|pg_timezone_names|sql_tokenize|summary|test_all_types|test_vector_types|seq_scan|arrow_scan(_dumb)?)$/;
-  /* These open files, and the lock refuses every file but the question's own. */
-  const files = /^(read_\w+|parquet_\w+|glob|sniff_csv)$/;
+  /* This lists files, and the lock refuses every file but the question's own. */
+  const files = /^glob$/;
   for (const name of names) {
     if (values.test(name) || files.test(name)) continue;
-    assert.match(String((await ask(`SELECT * FROM ${name}()`)).says), /own settings/, name);
+    assert.match(
+      String((await ask(`SELECT * FROM ${name}()`)).says),
+      /own settings|by its name/,
+      name,
+    );
   }
 });
 
