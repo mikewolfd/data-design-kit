@@ -697,6 +697,7 @@ def _statuses(path: Path, column: dict, engine: str, rows: pa.Array) -> dict[str
 
 INTEGERS = pa.array([1, 2, 2, 50, None], pa.int64())
 TEXTS = pa.array(["a", "b", "None", None, "1"])
+NOT_A_NUMBER = pa.array([5.0, float("nan"), None], pa.float64())
 CENTS = pa.array([Decimal("8.62"), Decimal("17.19")], pa.decimal128(12, 2))
 DAYS = pa.array([date(1999, 1, 1), date(2020, 1, 1)])
 ORDERS = pa.array([{"id": 4, "code": "a"}, {"id": None, "code": "b"}, None])
@@ -777,7 +778,11 @@ def test_a_rule_compares_what_it_says(tmp_path: Path, rows: pa.Array, logical: s
     (INTEGERS, {"required": True, "quality": [{"id": "none", "metric": "nullValues", "mustBe": 0}]}, {"none": "failed"}),
     # A rule can't take the place of the key by its name.
     (INTEGERS, {"primaryKey": True, "quality": [{"id": "n:unique", "metric": "nullValues", "mustBe": 1}]},
-     {"n:unique": "passed", "primary_key:unique": "failed"}),
+     {"n:unique": "passed", "primary_key:unique": "failed", "primary_key:not_null": "failed"}),
+    # NaN sorts above every number, and is not at least anything.
+    (NOT_A_NUMBER, {"logicalType": "number", "logicalTypeOptions": {"minimum": 0},
+                    "quality": [{"id": "n:more", "mustBeGreaterThan": 0}, {"id": "n:other", "mustNotBe": 7}]},
+     {"n:minimum": "failed", "n:more": "failed", "n:other": "passed"}),
     # DuckDB takes column names that differ only in case for one.
     (INTEGERS, {"quality": [{"id": "Rule", "metric": "nullValues"},
                             {"id": "rule", "metric": "invalidValues", "arguments": {"validValues": [1, 2, 50]}}]},
@@ -2055,3 +2060,23 @@ def test_cli_quality_counters_malformed_manifest_and_blank_data_dir_return_exit_
         )
         assert run.returncode == 2, (bad_manifest, run.stdout, run.stderr)
         assert json.loads(run.stdout)["decision"] == "error"
+
+
+def _key_statuses(path: Path, contract: dict, rows: list[dict], engine: str) -> dict[str, str]:
+    pq.write_table(pa.Table.from_pylist(rows, schema=pa.schema([("a", pa.int64()), ("b", pa.int64())])), path / "t.parquet")
+    names = [{"name": name, "logicalType": "integer", **contract.get(name, {})} for name in ("a", "b")]
+    schema = {"name": "t", "properties": names, "customProperties": contract.get("customProperties", [])}
+    [found] = evaluate_parquet_quality(path / "t.parquet", schema, engine=engine)["datasets"]
+    return {item["id"]: item["status"] for item in found["results"]}
+
+
+def test_a_blank_key_is_never_taken_for_a_good_one(tmp_path: Path):
+    key = {name: {"primaryKey": True, "primaryKeyPosition": place} for place, name in enumerate("ab", 1)}
+    identity = {"customProperties": [{"vendor": "ddk", "property": "rowIdentity", "value": ["a", "b"]}]}
+    twice, once, whole = ([{"a": 1, "b": None}] * 2, [{"a": 1, "b": None}, {"a": 2, "b": None}], [{"a": 1, "b": 1}, {"a": 1, "b": 2}])
+    for engine in _quality_engines():
+        for rows, blank in ((twice, "failed"), (once, "failed"), (whole, "passed")):
+            assert _key_statuses(tmp_path, key, rows, engine)["primary_key:not_null"] == blank, engine
+        # A row identity may leave a part blank, as long as no other row does the same.
+        for rows, repeated in ((twice, "failed"), (once, "passed"), (whole, "passed")):
+            assert _key_statuses(tmp_path, identity, rows, engine) == {"primary_key:unique": repeated}, engine

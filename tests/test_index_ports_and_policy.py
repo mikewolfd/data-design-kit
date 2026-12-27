@@ -1651,3 +1651,31 @@ def test_wave1a_nits_opted_in_edge_cap_and_multicolumn_lookup_key_encoding(
         adapter.put_file("idx/item.bin", src_file)
     assert list((tmp_path / "put-fail-bucket").rglob(".put-*")) == []
 
+
+
+def test_a_graph_offer_joins_by_the_declared_columns_or_not_at_all() -> None:
+    catalog = {
+        "id": "urn:cat",
+        "datasets": [{"alias": "vessels"}, {"alias": "berths"}],
+        "relationships": [{"id": "urn:rel:home", "nulls": "skip", "source": {"dataset": "vessels", "fields": ["home"]},
+                           "target": {"dataset": "berths", "fields": ["id"]}}],
+    }
+    tables = {"vessels": ({"alias": "vessels"}, {"id": {}, "home": {}}), "berths": ({"alias": "berths"}, {"id": {}})}
+
+    def edge(edge_id: str, origin: str, first: str, second: str) -> Any:
+        offer = {
+            "nodeTables": [{"nodeIndex": at, "external": False, "dataset": name, "key": ["id"]}
+                           for at, name in enumerate((first, second))],
+            "edgeTypes": [{"edgeTypeId": 0, "id": edge_id, "origin": origin, "sourceNode": 0, "targetNode": 1,
+                           "sourceWhen": None, "targetWhen": None, "crossCatalogStub": False}],
+        }
+        [found] = resolve_graph_specs(catalog, tables, graph_offer=offer)[1]
+        return found.source_fields, found.target_fields
+
+    assert edge("urn:rel:home", "catalog", "vessels", "berths") == (("home",), ("id",))
+    assert edge("urn:rel:home", "catalog", "berths", "vessels") == (("id",), ("home",))
+    # Both tables have an `id`, and joining on it would link rows that have nothing to do with each other.
+    for edge_id, origin, first in (("urn:rel:worked-out", "derived", "vessels"), ("urn:rel:home", "catalog", "other")):
+        with pytest.raises(CodedError) as refused:
+            edge(edge_id, origin, first, "berths")
+        assert refused.value.code == "CATALOG-GRAPH-INDEX"

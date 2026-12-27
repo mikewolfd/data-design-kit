@@ -331,12 +331,12 @@ def tables_read(schema_obj: Mapping[str, Any]) -> Iterator[str]:
         owners += owner.get("properties") or ()
 
 
-def _duplicates(columns: list[str], table: str) -> str:
-    """Counts the values, or combinations of values, that more than one row has."""
+def _duplicates(columns: list[str], table: str, blanks: bool = False) -> str:
+    """Counts the values, or combinations of values, that more than one row has. A row with a blank counts only on request."""
     listed = ", ".join(columns)
     present = " AND ".join(f"{column} IS NOT NULL" for column in columns)
-    return (f"SELECT COUNT(*) FROM (SELECT {listed} FROM {table} "
-            f"WHERE {present} GROUP BY {listed} HAVING COUNT(*) > 1) AS _dup")
+    where = "" if blanks else f"WHERE {present} "
+    return f"SELECT COUNT(*) FROM (SELECT {listed} FROM {table} {where}GROUP BY {listed} HAVING COUNT(*) > 1) AS _dup"
 
 
 # The limits of `logicalTypeOptions` and what a wrong value looks like.
@@ -491,8 +491,8 @@ def compile_odcs_quality_counters(
             count_sql = f"SELECT COALESCE(100.0 * ({count_sql}) / NULLIF(({all_rows}), 0), 0)"
         add_measured(rule_id, kind, preferred, count_sql, _expected(quality, "_measured.n"), description)
 
-    def add_duplicates(quality, rule_id, preferred, columns, description):
-        sql = _duplicates(columns, quoted_table)
+    def add_duplicates(quality, rule_id, preferred, columns, description, blanks=False):
+        sql = _duplicates(columns, quoted_table, blanks)
         if _exact_count(quality):
             add_query(rule_id, "uniqueness", preferred, sql, description, quality.get("mustBe") or 0)
         else:
@@ -554,6 +554,11 @@ def compile_odcs_quality_counters(
         def not_matching(pattern):
             return f"NOT {regex_fn}({col}, {format_sql_literal(pattern)})"
 
+        def is_nan():
+            """NaN counts as more than every number, so it would pass a lower limit."""
+            can_be = _is_type(dtype, "floating") if dtype is not None else lt in (None, "number")
+            return "" if not can_be else f" OR lower(CAST({col} AS VARCHAR)) = 'nan'"
+
         def add_wrong(quality, rule_id, kind, wrong, description):
             if _means_none(quality):
                 add_counter(rule_id, kind, wrong, description)
@@ -614,7 +619,10 @@ def compile_odcs_quality_counters(
                 if (limit := bound(options[key])) is None:
                     refuse(f"{name}:{key}", f"The column can't be compared with {options[key]!r}.")
                 else:
-                    add_limit(key, "range", f"{col} {operator} {limit}", f"be {words} {options[key]}")
+                    wrong = f"{col} {operator} {limit}"
+                    if operator.startswith("<") and (nan := is_nan()):
+                        wrong = f"({wrong}{nan})"
+                    add_limit(key, "range", wrong, f"be {words} {options[key]}")
         if "multipleOf" in options:
             step = options["multipleOf"]
             # Binary fractions such as 0.1 have no exact multiples.
@@ -666,7 +674,8 @@ def compile_odcs_quality_counters(
                 wrong = tests[0] if len(tests) == 1 else f"({' OR '.join(tests)})"
                 add_wrong(q, raw_id, "pattern" if valid is None else "enum", f"{col} IS NOT NULL AND {wrong}", desc)
             elif metric == "" and (wrong := _outside(q, col, bound)):
-                add_counter(raw_id, "range", f"{col} IS NOT NULL AND ({wrong})", desc)
+                lower = any(q.get(key) is not None and operator.startswith("<") for key, operator in _VALUE_RULES.items())
+                add_counter(raw_id, "range", f"{col} IS NOT NULL AND ({wrong}{is_nan() if lower else ''})", desc)
             else:
                 refuse(raw_id, f"Unsupported property quality rule {q.get('type') or 'library'}:{metric or 'unknown'}.")
 
@@ -710,6 +719,13 @@ def compile_odcs_quality_counters(
         )
         if isinstance(prop.get("name"), str) and prop["name"]
     ]
+    # A primary key has no blanks. A row identity can have some, so two rows with the same ones are repeated there.
+    declared = {p["name"]: p for p in schema_obj.get("properties") or () if isinstance(p, dict) and _is_text(p.get("name"))}
+    optional = [column for column in pk_cols if declared[column].get("required") is not True]
+    if optional:
+        blank = " OR ".join(f"{quote_sql_ident(column)} IS NULL" for column in optional)
+        add_counter("primary_key:not_null", "not_null", blank, f"Primary key ({', '.join(pk_cols)}) must have no blanks.")
+    is_identity = not pk_cols
     if not pk_cols:
         for cp in schema_obj.get("customProperties", ()) or ():
             if isinstance(cp, dict) and cp.get("vendor") == "ddk" and cp.get("property") == "rowIdentity":
@@ -718,7 +734,7 @@ def compile_odcs_quality_counters(
                     break
     if pk_cols and not (len(pk_cols) == 1 and pk_cols[0] in unique_columns):
         add_duplicates({}, "primary_key:unique", f"odcs_pk_{table_slug}", [quote_sql_ident(column) for column in pk_cols],
-                       f"Primary key ({', '.join(pk_cols)}) must have no duplicate values.")
+                       f"Primary key ({', '.join(pk_cols)}) must have no duplicate values.", blanks=is_identity)
 
     queries = []
     if scalar_projections:
@@ -846,6 +862,9 @@ def compile_relationship_join_metrics_queries(
             src_clauses = [*([src_when_pred] if src_when_pred else ()), *(f"{quote_sql_ident(sf)} IS NOT NULL" for sf in src_fields)]
             tgt_where = f" WHERE {' AND '.join(tgt_clauses)}"
             src_where = f" WHERE {' AND '.join(src_clauses)}"
+            if nulls == "reject":
+                # A blank key is an invalid one here, so its row is counted and matches nothing.
+                eligible_pred, src_where = "TRUE", s_where
             join_cond = " AND ".join(
                 f"_tgt.{quote_sql_ident(tf)} = _src.{quote_sql_ident(sf)}"
                 for sf, tf in zip(src_fields, tgt_fields)

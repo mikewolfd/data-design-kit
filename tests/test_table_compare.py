@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -164,6 +165,45 @@ def test_with_a_key_a_replaced_row_is_found(tmp_path: Path) -> None:
     assert _found(result) == [("IMPACT-DATA-KEY-LOST", None, PA_2024), ("IMPACT-DATA-KEY-NEW", None, PA_2024)]
     assert [item.message for item in result.findings] == [
         "has 1 rows that are gone, such as place PA3", "has 1 rows that are new, such as place PA99"]
+
+
+def _pair(tmp_path: Path, old: pa.Table, new: pa.Table) -> list[tuple[str, str | None]]:
+    for name, table in (("old", old), ("new", new)):
+        pq.write_table(table, tmp_path / f"{name}.parquet")
+    result = compare_tables(tmp_path / "old.parquet", tmp_path / "new.parquet", keys=["id"], limits=LOOSE)
+    return [(item.rule, item.column) for item in result.findings]
+
+
+@pytest.mark.parametrize(("old", "new", "far"), [
+    (pa.int32(), pa.int64(), 3_000_000_000), (pa.int64(), pa.int32(), 7), (pa.int64(), pa.float64(), 2.5),
+    (pa.int64(), pa.decimal128(12, 2), Decimal("2.50")), (pa.string(), pa.large_string(), "z"),
+])
+def test_rows_are_still_matched_when_the_key_gets_another_type(
+        tmp_path: Path, old: pa.DataType, new: pa.DataType, far: Any) -> None:
+    first = "a" if pa.types.is_string(old) else 1
+    before = pa.table({"id": pa.array([first], old), "n": ["was"]})
+    after = pa.table({"id": pa.array([first, far], new), "n": ["is", "is"]})
+    found = _pair(tmp_path, before, after)
+    assert {("IMPACT-DATA-KEY-NEW", None), ("IMPACT-DATA-CHANGED", "n")} <= set(found)
+
+
+def test_a_key_that_fits_neither_type_is_a_finding(tmp_path: Path) -> None:
+    before = pa.table({"id": pa.array([2**53 + 1], pa.int64()), "n": ["was"]})
+    after = pa.table({"id": pa.array([0.5], pa.float64()), "n": ["is"]})
+    assert ("IMPACT-DATA-TYPE", "id") in _pair(tmp_path, before, after)
+
+
+@pytest.mark.parametrize(("kind", "was", "now", "changed"), [
+    (pa.decimal128(18, 2), Decimal("1000000000.00"), Decimal("1000000000.50"), True),
+    (pa.decimal128(18, 2), Decimal("5.00"), Decimal("5.00"), False),
+    (pa.float64(), float("inf"), float("-inf"), True),
+    (pa.float64(), float("inf"), float("inf"), False),
+])
+def test_an_exact_amount_and_an_infinite_one_are_compared_exactly(
+        tmp_path: Path, kind: pa.DataType, was: Any, now: Any, changed: bool) -> None:
+    before, after = (pa.table({"id": [1], "n": pa.array([value], kind)}) for value in (was, now))
+    assert (("IMPACT-DATA-CHANGED", "n") in _pair(tmp_path, before, after)) is changed
+    assert bool(_pair(tmp_path, before, after)) is changed
 
 
 @pytest.mark.parametrize("keys", [["county"], ["place"], ["drop_boxes"]])
