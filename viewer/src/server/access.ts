@@ -13,6 +13,7 @@ import {
   parseExactData,
   validNumber,
 } from '../domain/exact';
+import { zipFive } from '../domain/link-rules';
 import { textContains, textOrder } from '../domain/order';
 import type {
   CatalogSnapshot,
@@ -220,6 +221,7 @@ function compareExactValues(a: unknown, b: unknown): number {
 function rowMatchesFilterSpec(row: ExactObject, spec: StructuredFilterSpec): boolean {
   const actual = exactObjectField(row, spec.column);
   if (spec.op === 'contains') return typeof actual === 'string' && textContains(actual, spec.value);
+  if (spec.op === 'zip5') return zipFive(actual) === spec.value;
   if (spec.op === 'eq') return exactEqual(actual, normalizeExactComparatorValue(spec.value) ?? (spec.value as ExactValue));
   if (spec.op === 'ne') return !exactEqual(actual, normalizeExactComparatorValue(spec.value) ?? (spec.value as ExactValue));
   if (spec.op === 'in') {

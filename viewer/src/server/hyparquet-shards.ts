@@ -9,6 +9,7 @@ import {
   validNumber,
 } from '../domain/exact';
 import { dateText, exactDateDays, parseIsoDateDays, timestampTick } from '../domain/temporal';
+import { zipFive } from '../domain/link-rules';
 import { textContains, textOrder, type SortAs } from '../domain/order';
 import type { FieldPath } from '../domain/types';
 import {
@@ -53,7 +54,7 @@ function readUint32LE(buf: Uint8Array, offset: number): number {
 
 export interface RemoteFilterSpec {
   column: string;
-  op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains';
+  op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'in' | 'contains' | 'zip5';
   value: unknown;
 }
 
@@ -639,6 +640,7 @@ export function scalarMatchesFilter(
     });
   }
   if (filter.op === 'contains') return typeof comp === 'string' && textContains(comp, filter.value);
+  if (filter.op === 'zip5') return zipFive(comp) === filter.value;
   const target = parseFilterComparable(node, filter.value);
   if (comp === null) {
     if (filter.op === 'eq') return target === null;
@@ -847,7 +849,7 @@ export function buildHyparquetFilter(
   for (const f of filters) {
     const node = colByName.get(f.column);
     // Bounds and Bloom filters say nothing about the middle of a text.
-    if (!node || f.op === 'contains') continue;
+    if (!node || f.op === 'contains' || f.op === 'zip5') continue;
     if (f.op === 'in') {
       if (!Array.isArray(f.value) || f.value.length === 0) continue;
       const converted = f.value.map((item) => toHyparquetPushdownValue(node, item));

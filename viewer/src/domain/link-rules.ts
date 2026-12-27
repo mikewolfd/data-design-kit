@@ -2,13 +2,17 @@
 import { exactObjectField, isObject } from './exact';
 import type { ExactObject, FieldPath } from './types';
 
-type KeyFilter = { op: 'eq' | 'in' | 'gte' | 'lt'; value: unknown };
+type KeyFilter = { op: 'gte' | 'lt' | 'zip5'; value: unknown };
 type LinkRule = {
   /** What has to agree, to follow “Matched by”. */
   words: string;
   /** The filters that find the same key at the other end. Nothing when the value holds no such key. */
   filters: (value: string) => KeyFilter[] | undefined;
 };
+
+/** The first five digits of a ZIP Code, with or without its last four. A six-digit code of another country is not one. */
+export const zipFive = (value: unknown): string | undefined =>
+  typeof value === 'string' ? /^([0-9]{5})(?:-?[0-9]{4})?$/.exec(value)?.[1] : undefined;
 
 /** The rules of DDK-CATALOG-004 that this viewer can run. Each treats both ends alike, so a link reads the same both ways. */
 const linkRules = new Map<string, LinkRule>([
@@ -17,25 +21,19 @@ const linkRules = new Map<string, LinkRule>([
     {
       words: 'the first five digits of the ZIP Code',
       filters(value) {
-        const zip = /^[0-9]{5}/.exec(value)?.[0];
-        /* Every text that starts with these digits sorts from them up to the next last character. */
+        const zip = zipFive(value);
+        /*
+         * Every text that starts with these digits sorts from them up to the next last character, so only that part
+         * of a sorted file is read. The last filter leaves out a longer code there that isn't a ZIP Code.
+         */
         const next = zip && zip.slice(0, 4) + String.fromCharCode(zip.charCodeAt(4) + 1);
         return zip
           ? [
               { op: 'gte', value: zip },
               { op: 'lt', value: next },
+              { op: 'zip5', value: zip },
             ]
           : undefined;
-      },
-    },
-  ],
-  [
-    'urn:ddk:rule:ein-digits@1.0.0',
-    {
-      words: 'the nine digits of the EIN, with or without its hyphen',
-      filters(value) {
-        const [, first, rest] = /^([0-9]{2})-?([0-9]{7})$/.exec(value) ?? [];
-        return first ? [{ op: 'in', value: [`${first}${rest}`, `${first}-${rest}`] }] : undefined;
       },
     },
   ],

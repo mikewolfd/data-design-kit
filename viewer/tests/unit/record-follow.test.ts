@@ -74,19 +74,12 @@ const LINKS: Record<string, Link> = {
     index: true,
   },
   'a ZIP Code matches by its first five digits, both ways': {
-    source: { zip: ['string', '01069-1507', '010691507', '01069', '0106', 'M5V 2T6', null, '01070-0001', '99999-0001'] },
-    target: { zip5: ['string', '01069', '01070', '01069', '01068', '0106', '99999', null] },
+    source: { zip: ['string', '01069-1507', '010691507', '01069', '0106', 'M5V 2T6', null, '01070-0001', '99999-0001', '010690'] },
+    target: { zip5: ['string', '01069', '01070', '01069', '01068', '0106', '99999', null, '010691', '01069-15', '010691507'] },
     keys: [['zip', 'zip5']],
-    pairs: [[0, 0], [0, 2], [1, 0], [1, 2], [2, 0], [2, 2], [6, 1], [7, 5]],
+    pairs: [[0, 0], [0, 2], [0, 9], [1, 0], [1, 2], [1, 9], [2, 0], [2, 2], [2, 9], [6, 1], [7, 5]],
     rule: 'urn:ddk:rule:zip-first-five',
     index: true,
-  },
-  'an EIN matches with or without its hyphen': {
-    source: { ein: ['string', '12-3456789', '987654321', '1-23456789', null] },
-    target: { ein: ['string', '123456789', '12-3456789', '98-7654321', '1-23456789'] },
-    keys: [['ein', 'ein']],
-    pairs: [[0, 0], [0, 1], [1, 2]],
-    rule: 'urn:ddk:rule:ein-digits',
   },
   'each value of a list is looked up': {
     source: { ids: ['list_string', ['A', 'B', 'A'], ['C'], [], null, ['none'], [null]] },
