@@ -191,7 +191,6 @@ test('a table that changed since its index is named, and one that hides a column
 
 test('what the row search cannot do is refused, never left out', async () => {
   for (const extra of [
-    { date_from: '2026-01-01' },
     { filters: { port: ['Brest'] } },
     { must: ['Brest'] },
     { resultMode: 'by_collection' as const },
@@ -208,6 +207,50 @@ test('what the row search cannot do is refused, never left out', async () => {
   await assert.rejects(engine.facets({ query: 'x' }, { snapshot: snapshot('sea') }), {
     code: 'search_not_supported',
   });
+});
+
+test('a date filter goes to the ordinary search, or is refused with what to do instead', async (t) => {
+  const warned = t.mock.method(console, 'warn', () => {});
+  const refusing = (capabilities: string[]) =>
+    (async (url: string) =>
+      url.endsWith('/capabilities')
+        ? Response.json({ schema_version: 'ddk-search-graph-v2', capabilities })
+        : Response.json({ problem: 'unsupported' }, { status: 501 })) as typeof fetch;
+  const dated = { query: 'swift', date_from: '2026-01-01' };
+  const sea = snapshot('sea');
+  const search = (others: SearchEnginePort, fetcher: typeof fetch, request: object = dated) =>
+    new RowSearch(others, undefined, fetcher).search(request, { snapshot: sea });
+  const working = { ...none, isConfigured: () => true };
+  const nothing = { ...working, search: async () => ({ results: [], hasMore: false }) };
+  const unable = { ...working, search: async () => Promise.reject(new Error('No dates here.')) };
+  const left = [{ catalogId: 'sea', reason: 'unsupported_date_field' }];
+  const skipping = { ...working, search: async () => ({ results: [], skippedCatalogs: left }) };
+  /* One offers dates and then refuses, one doesn't offer them, and one is of the first kind. */
+  for (const fetcher of [refusing(['sparse', 'dates']), refusing(['sparse']), server().fetcher]) {
+    assert.deepEqual((await search(working, fetcher)).results, ['other']);
+    assert.deepEqual((await search(nothing, fetcher)).results, []);
+    for (const others of [none, unable, skipping])
+      await assert.rejects(search(others, fetcher), {
+        code: 'search_not_supported',
+        message: /can't filter by date.*filter on its date column/,
+      });
+  }
+  await assert.rejects(search(working, refusing(['sparse']), { query: 'swift' }), {
+    code: 'search_not_supported',
+  });
+  assert.equal(warned.mock.callCount(), 0);
+});
+
+test('a row search that fails is logged without the words asked, though another one answers', async (t) => {
+  const warned = t.mock.method(console, 'warn', () => {});
+  const down = (async () => Response.json({ problem: 'broken' }, { status: 503 })) as typeof fetch;
+  const working = { ...none, isConfigured: () => true };
+  const engine = new RowSearch(working, undefined, down);
+  const found = await engine.search({ query: 'swift' }, { snapshot: snapshot('sea') });
+  assert.deepEqual(found.results, ['other']);
+  const [call] = warned.mock.calls;
+  assert.match(JSON.stringify(call!.arguments), /"catalog":"sea","reason":"search_unavailable"/);
+  assert.doesNotMatch(JSON.stringify(call!.arguments), /swift/);
 });
 
 test('a server that fails, or answers for another catalog, is an error', async () => {

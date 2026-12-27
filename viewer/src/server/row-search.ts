@@ -119,6 +119,16 @@ const V2_BASE_UNDERSTOOD = new Set(
   'catalogId catalogIds dataset query identifier limit page matching searchMode'.split(' '),
 );
 
+const asksForDates = (request: SereneDbSearchRequestInput) =>
+  isSet(request.date_from) || isSet(request.date_to) || isSet(request.date_field);
+/** The ordinary search may know dates, so a refusal says what to do only when that one can't answer either. */
+const noDates = (): never =>
+  fail(
+    'search_not_supported',
+    "This catalog's row search can't filter by date. Leave out date_from, date_to and date_field, or read or query the table with a filter on its date column.",
+    501,
+  );
+
 const FACETS_UNDERSTOOD = new Set(['catalogId', 'dataset', 'query', 'filters', 'field', 'limit']);
 
 function checkBasicSearchFields(request: SereneDbSearchRequestInput) {
@@ -159,6 +169,7 @@ function checkBasicSearchFields(request: SereneDbSearchRequestInput) {
 }
 
 function checkV1Request(request: SereneDbSearchRequestInput) {
+  if (asksForDates(request)) noDates();
   const extra = Object.entries(request).filter(
     ([name, value]) => !V1_UNDERSTOOD.has(name) && isSet(value) && value !== 'ranked',
   );
@@ -190,6 +201,7 @@ function translateV2Request(
   caps: ReadonlySet<string>,
   datasetAlias?: string,
 ) {
+  if (asksForDates(request) && !caps.has('dates')) noDates();
   const allowed = new Set(V2_BASE_UNDERSTOOD);
   if (caps.has('hybrid')) allowed.add('hybrid');
   if (caps.has('dates')) {
@@ -239,10 +251,7 @@ function translateV2Request(
   }
 
   let dateRange: { from?: string | null; to?: string | null; field?: string } | undefined;
-  const hasDate = isSet(request.date_from) || isSet(request.date_to) || isSet(request.date_field);
-  if (hasDate) {
-    if (!caps.has('dates'))
-      fail('invalid_search_request', 'This catalog does not support date range filters.');
+  if (asksForDates(request)) {
     dateRange = {
       ...(request.date_from !== undefined ? { from: request.date_from } : {}),
       ...(request.date_to !== undefined ? { to: request.date_to } : {}),
@@ -559,8 +568,8 @@ export class RowSearch implements SearchEnginePort {
   }
 
   /**
-   * A catalog's own row search, or the ordinary one when that server fails or stops before it finds a row. When the
-   * ordinary one has nothing either, the first answer stands. A cursor belongs to the server that gave it.
+   * A catalog's own row search, or the ordinary one when that server fails, stops before it finds a row, or can't
+   * filter by date. When the ordinary one has nothing either, the first answer stands. A cursor belongs to the server that gave it.
    */
   private async rowsOr(
     request: SereneDbSearchRequestInput,
@@ -578,10 +587,24 @@ export class RowSearch implements SearchEnginePort {
           (first.value as Found).skippedCatalogs?.some(
             ({ reason }) => reason === UNREAD || reason.endsWith(`:${CUT_SHORT}`),
           );
-    if (!failed || !this.others.isConfigured() || isSet(request.after)) return own;
+    const dateless =
+      first.status === 'rejected' &&
+      isHttpErrorLike(first.reason) &&
+      first.reason.code === 'search_not_supported' &&
+      asksForDates(request);
+    /* The ordinary search can hide a server that keeps failing, so it is logged. The words asked are left out. */
+    if (failed)
+      console.warn('row search gave no full answer', {
+        catalog: snapshot.id,
+        reason:
+          first.status === 'rejected' ? first.reason.code : (first.value as Found).skippedCatalogs,
+      });
+    if (!(failed || dateless) || !this.others.isConfigured() || isSet(request.after)) return own;
     const second = (await ordinary().catch(() => undefined)) as Found | undefined;
     signal?.throwIfAborted();
-    return second?.results?.length ? second : own;
+    /* An ordinary search that did filter by date may truly find nothing, unless it left a catalog out. */
+    const foundNone = dateless && second?.results && !second.skippedCatalogs?.length;
+    return second && (second.results?.length || foundNone) ? second : own;
   }
 
   async searchAll(
@@ -793,7 +816,12 @@ export class RowSearch implements SearchEnginePort {
         translated.payload,
         signal,
         /* Not pinned to the catalog: the answer names each table's version, and `isCurrent` checks it. */
-      );
+      ).catch((error: unknown) => {
+        /* A server can offer dates although none of this catalog's indexes holds them. */
+        const refused = isHttpErrorLike(error) && error.code === 'search_not_supported';
+        if (refused && translated.dateRange) noDates();
+        throw error;
+      });
     } else {
       const v1 = checkV1Request(request);
       limit = v1.limit;
