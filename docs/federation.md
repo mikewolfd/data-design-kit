@@ -262,6 +262,8 @@ An entry of `rowSearch` lets a viewer look for words inside the rows of one cata
 
 A build or refresh treats a row search with a missing table or column the way it treats a pick. A DDK version older than this feature drops `rowSearch` when it refreshes a federation.
 
+An index can be older than the catalog. A search still answers, and names each table that changed since as `older_index`. Facets, exact keys and graph lookups refuse with `catalog_mismatch` until the index is built again. When the row search server fails or stops before it finds a row, the viewer asks its ordinary search, if that covers the catalog.
+
 ## List records of two catalogs together
 
 Two catalogs can hold the same records and name the groups they belong to in different ways. An entry of `combinedViews` lists those records once per group, newest first:
