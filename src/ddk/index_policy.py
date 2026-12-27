@@ -24,8 +24,13 @@ from .serenedb_policy import (
 )
 
 Plane = Literal["search_bundle", "exact_key", "csr_graph", "olap_only"]
+ConduitMode = Literal["fsgx_conduit", "exclude_from_graph"]
 
 DEFAULT_EDGE_CAP = 5_000_000
+DEFAULT_CONDUIT_IN_REL_THRESHOLD = 12
+CONDUIT_MODES: tuple[str, ...] = ("fsgx_conduit", "exclude_from_graph")
+DEFAULT_CONDUIT_MODE: ConduitMode = "fsgx_conduit"
+DEFAULT_SENTINEL_CODES: frozenset[int] = frozenset({-66, -77, -88, -99})
 DEFAULT_FAIL_CLOSED_UNKNOWN_TABLE = True
 DEFAULT_SKIP_UNREPRESENTED_DATASETS = True
 DEFAULT_INCLUDE_EXTERNAL_GRAPH_STUBS = True
@@ -325,6 +330,10 @@ class IndexRoutingPolicy:
     """Declarative 4-plane routing policy defaults matching the frozen v2 contract."""
 
     edge_cap: int = DEFAULT_EDGE_CAP
+    conduit_in_rel_threshold: int | None = DEFAULT_CONDUIT_IN_REL_THRESHOLD
+    conduit_mode: ConduitMode = DEFAULT_CONDUIT_MODE
+    conduit_opt_out: frozenset[str] = field(default_factory=frozenset)
+    sentinel_codes: frozenset[int] = field(default_factory=lambda: DEFAULT_SENTINEL_CODES)
     fail_closed_unknown_table: bool = DEFAULT_FAIL_CLOSED_UNKNOWN_TABLE
     skip_unrepresented_datasets: bool = DEFAULT_SKIP_UNREPRESENTED_DATASETS
     include_external_graph_stubs: bool = DEFAULT_INCLUDE_EXTERNAL_GRAPH_STUBS
@@ -343,6 +352,7 @@ class TableRoute:
     key_columns: tuple[str, ...] = ()
     lookup_indexes: tuple[LookupIndexSpec, ...] = ()
     layer: str | None = None
+    is_conduit: bool = False
 
 
 @dataclass(frozen=True)
@@ -354,6 +364,7 @@ class RoutingPlan:
     routes: tuple[TableRoute, ...]
     skipped_unrepresented: tuple[str, ...]
     olap_only_tables: tuple[str, ...]
+    conduit_datasets: tuple[str, ...] = ()
 
 
 def _validate_planes(planes: Sequence[str], dataset: str) -> tuple[Plane, ...]:
@@ -369,6 +380,56 @@ def _validate_planes(planes: Sequence[str], dataset: str) -> tuple[Plane, ...]:
     if not cleaned:
         raise CodedError("CATALOG-INDEX-POLICY", f"Table {dataset!r} must declare at least one plane.")
     return tuple(cleaned)
+
+
+def representation_row_counts(catalog: Mapping[str, Any]) -> dict[str, int]:
+    """Return declared non-negative ``representation.rowCount`` values keyed by dataset alias."""
+    alias_map = _dataset_alias_map(catalog)
+    version_to_alias: dict[str, str] = {}
+    for version in catalog.get("versions", ()):
+        if not isinstance(version, Mapping):
+            continue
+        vid = version.get("id")
+        ds_ref = version.get("dataset")
+        if isinstance(vid, str) and vid and isinstance(ds_ref, str) and ds_ref:
+            version_to_alias[vid] = alias_map.get(ds_ref, ds_ref)
+    counts: dict[str, int] = {}
+    for rep in catalog.get("representations", ()):
+        if not isinstance(rep, Mapping):
+            continue
+        row_count = rep.get("rowCount")
+        if type(row_count) is not int or row_count < 0:
+            continue
+        alias: str | None = None
+        vid = rep.get("version")
+        if isinstance(vid, str) and vid in version_to_alias:
+            alias = version_to_alias[vid]
+        elif isinstance(rep.get("dataset"), str) and rep["dataset"]:
+            alias = alias_map.get(rep["dataset"], rep["dataset"])
+        if alias is not None:
+            prev = counts.get(alias)
+            counts[alias] = row_count if prev is None else max(prev, row_count)
+    return counts
+
+
+def relationship_in_degrees(catalog: Mapping[str, Any], alias_map: Mapping[str, str]) -> dict[str, int]:
+    """Count distinct incoming equal-match relationship types targeting each internal dataset."""
+    seen_by_target: dict[str, set[Any]] = {}
+    for idx, rel in enumerate(catalog.get("relationships", ())):
+        if not isinstance(rel, Mapping):
+            continue
+        if rel.get("match", "equal") != "equal":
+            continue
+        target = rel.get("target")
+        if not isinstance(target, Mapping) or target.get("external"):
+            continue
+        t_ref = target.get("dataset")
+        if not isinstance(t_ref, str) or not t_ref:
+            continue
+        t_alias = alias_map.get(t_ref, t_ref)
+        rel_key = rel.get("id") if isinstance(rel.get("id"), str) and rel.get("id") else idx
+        seen_by_target.setdefault(t_alias, set()).add(rel_key)
+    return {alias: len(ids) for alias, ids in seen_by_target.items()}
 
 
 def _relationship_datasets(catalog: Mapping[str, Any], alias_map: Mapping[str, str]) -> set[str]:
@@ -397,6 +458,21 @@ def resolve_catalog_planes(
     active_policy = policy or IndexRoutingPolicy()
     if type(active_policy.edge_cap) is not int or active_policy.edge_cap < 0:
         raise CodedError("CATALOG-INDEX-POLICY", "edge_cap must be a non-negative integer.")
+    if active_policy.conduit_in_rel_threshold is not None and (
+        type(active_policy.conduit_in_rel_threshold) is not int or active_policy.conduit_in_rel_threshold < 0
+    ):
+        raise CodedError("CATALOG-INDEX-POLICY", "conduit_in_rel_threshold must be None or a non-negative integer.")
+    if active_policy.conduit_mode not in CONDUIT_MODES:
+        raise CodedError(
+            "CATALOG-INDEX-POLICY",
+            f"Unknown conduit_mode {active_policy.conduit_mode!r}; expected one of {', '.join(CONDUIT_MODES)}.",
+        )
+    for code in active_policy.sentinel_codes:
+        if type(code) is not int or not (-128 <= code < 0):
+            raise CodedError(
+                "CATALOG-INDEX-POLICY",
+                f"sentinel_codes entries must be integers in [-128, -1] (got {code!r}).",
+            )
     resolved = descriptor or SearchDescriptorResolver.resolve(catalog)
     alias_map = _dataset_alias_map(catalog)
     known_datasets = {
@@ -405,6 +481,8 @@ def resolve_catalog_planes(
         if isinstance(ds, Mapping) and isinstance(ds.get("alias"), str) and ds["alias"]
     }
     graph_participants = _relationship_datasets(catalog, alias_map)
+    in_degrees = relationship_in_degrees(catalog, alias_map)
+    conduit_threshold = active_policy.conduit_in_rel_threshold or 0
     normalized_explicit: dict[str, tuple[Plane, ...]] = {}
     for raw_name, raw_planes in active_policy.explicit_planes.items():
         norm = alias_map.get(raw_name, raw_name)
@@ -424,12 +502,14 @@ def resolve_catalog_planes(
             raise CodedError("CATALOG-INDEX-POLICY", f"Conflicting edge_counts entries for {norm!r}.")
         counts[norm] = raw_count
     opt_in = {alias_map.get(raw_name, raw_name) for raw_name in active_policy.edge_cap_opt_in}
+    conduit_opt_out = {alias_map.get(raw_name, raw_name) for raw_name in active_policy.conduit_opt_out}
 
     checked_tables = list(dict.fromkeys([
         *(requested_tables or ()),
         *active_policy.explicit_planes.keys(),
         *(edge_counts or {}).keys(),
         *active_policy.edge_cap_opt_in,
+        *active_policy.conduit_opt_out,
     ]))
     skipped: list[str] = []
     for name in checked_tables:
@@ -454,6 +534,7 @@ def resolve_catalog_planes(
     search_datasets = {entry["dataset"] for entry in resolved.sources.values() if isinstance(entry.get("dataset"), str)}
     routes: list[TableRoute] = []
     olap_only: list[str] = []
+    conduit_datasets: list[str] = []
     for ds in catalog.get("datasets", ()):
         if not isinstance(ds, Mapping) or not isinstance(ds.get("alias"), str):
             continue
@@ -482,6 +563,8 @@ def resolve_catalog_planes(
         )
         est = counts.get(alias)
         over_cap = est is not None and est > active_policy.edge_cap and alias not in opt_in
+        in_deg = in_degrees.get(alias, 0)
+        is_conduit = bool(conduit_threshold and in_deg >= conduit_threshold and alias not in conduit_opt_out)
 
         reasons: list[str] = []
         if explicit_for_alias is not None:
@@ -504,12 +587,20 @@ def resolve_catalog_planes(
                 if over_cap:
                     planes.append("olap_only")
                     reasons.append(f"edge count {est} exceeds edge_cap {active_policy.edge_cap}")
+                elif is_conduit and active_policy.conduit_mode == "exclude_from_graph":
+                    planes.append("olap_only")
+                    reasons.append(f"conduit target in-degree {in_deg} >= threshold {conduit_threshold}")
                 else:
                     planes.append("csr_graph")
                     reasons.append("graph relationship participant")
             if not planes:
                 planes.append("olap_only")
                 reasons.append("no index plane declared")
+
+        if is_conduit:
+            if active_policy.conduit_mode == "fsgx_conduit" and "csr_graph" in planes:
+                reasons.append(f"conduit hub (in-degree {in_deg} >= threshold {conduit_threshold})")
+            conduit_datasets.append(alias)
 
         final_planes = _validate_planes(planes, alias)
         if final_planes == ("olap_only",):
@@ -523,6 +614,7 @@ def resolve_catalog_planes(
                 key_columns=pk,
                 lookup_indexes=lookups,
                 layer=resolved.layers.get(alias),
+                is_conduit=is_conduit,
             )
         )
 
@@ -532,4 +624,5 @@ def resolve_catalog_planes(
         routes=tuple(routes),
         skipped_unrepresented=tuple(skipped),
         olap_only_tables=tuple(olap_only),
+        conduit_datasets=tuple(conduit_datasets),
     )

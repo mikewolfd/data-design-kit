@@ -266,6 +266,25 @@ def _parser():
     idx_build.add_argument("--max-file-bytes", type=int, default=256 << 20, help="Limit per input file")
     idx_build.add_argument("--max-rows", type=int, default=5_000_000, help="Limit per table")
     idx_build.add_argument("--edge-cap", type=int, default=5_000_000, help="Default CSR graph edge cap")
+    idx_build.add_argument(
+        "--conduit-in-rel-threshold",
+        type=int,
+        default=12,
+        help="Mark internal target tables with >= N distinct incoming graph edge types as conduits (0 disables)",
+    )
+    idx_build.add_argument(
+        "--conduit-mode",
+        choices=("fsgx_conduit", "exclude_from_graph"),
+        default="fsgx_conduit",
+        help="How detected high-fan-in conduit tables are handled in the graph plane",
+    )
+    idx_build.add_argument(
+        "--olap-only",
+        action="append",
+        default=[],
+        metavar="DATASET",
+        help="Route a declared dataset exclusively to olap_only (repeatable)",
+    )
     idx_build.add_argument("--include-external-stubs", action=argparse.BooleanOptionalAction, default=True)
     idx_build.set_defaults(severity=())
 
@@ -907,8 +926,8 @@ def _index_build(args):
     )
     from .row_search import build_catalog_indexes
 
-    if args.max_file_bytes <= 0 or args.max_rows <= 0 or args.edge_cap < 0:
-        raise UsageError("Expected positive file/row limits and a non-negative edge cap")
+    if args.max_file_bytes <= 0 or args.max_rows <= 0 or args.edge_cap < 0 or args.conduit_in_rel_threshold < 0:
+        raise UsageError("Expected positive file/row limits and non-negative edge/conduit caps")
     engine = load_index_engine(args.engine)
     search_packer = engine if isinstance(engine, SearchIndexPackerPort) else None
     exact_key_packer = engine if isinstance(engine, ExactKeyPackerPort) else None
@@ -920,7 +939,10 @@ def _index_build(args):
         )
     policy = IndexRoutingPolicy(
         edge_cap=args.edge_cap,
+        conduit_in_rel_threshold=(None if args.conduit_in_rel_threshold == 0 else args.conduit_in_rel_threshold),
+        conduit_mode=args.conduit_mode,
         include_external_graph_stubs=bool(args.include_external_stubs),
+        explicit_planes={ds: ("olap_only",) for ds in args.olap_only},
     )
     return build_catalog_indexes(
         read_json(args.profile).value,

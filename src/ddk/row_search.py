@@ -27,6 +27,7 @@ from .federation_offers import (
     searched_columns,
 )
 from .graph_index import (
+    detect_conduit_node_indices,
     graph_row_columns,
     iter_graph_streams,
     resolve_graph_specs,
@@ -37,6 +38,7 @@ from .index_policy import (
     RowKeyCodec,
     SearchDescriptorResolver,
     _dataset_alias_map,
+    representation_row_counts,
     resolve_catalog_planes,
 )
 from .index_ports import (
@@ -435,12 +437,18 @@ def build_catalog_indexes(
             if isinstance(n, Mapping) and not n.get("external") and isinstance(n.get("dataset"), str)
         )
 
+    declared_row_counts = {
+        alias: count
+        for alias, count in representation_row_counts(catalog).items()
+        if alias in public_by_alias
+    }
+    effective_edge_counts: dict[str, int] = {**declared_row_counts, **(edge_counts or {})}
     descriptor = SearchDescriptorResolver.resolve(catalog)
     routing_plan = resolve_catalog_planes(
         catalog,
         public_by_alias,
         policy=active_policy,
-        edge_counts=edge_counts,
+        edge_counts=effective_edge_counts or None,
         requested_tables=requested_tables,
         descriptor=descriptor,
     )
@@ -877,6 +885,7 @@ def build_catalog_indexes(
             and isinstance(link.get("source"), Mapping)
             and link["source"].get("catalog") == name
         ]
+        normalized_conduit_opt_out = {alias_map.get(ds, ds) for ds in active_policy.conduit_opt_out}
         node_tables, edge_specs = (
             resolve_graph_specs(
                 catalog,
@@ -886,14 +895,30 @@ def build_catalog_indexes(
                 include_external_stubs=active_policy.include_external_graph_stubs,
                 edge_cap=active_policy.edge_cap,
                 edge_cap_opt_in=active_policy.edge_cap_opt_in,
-                edge_counts=edge_counts,
+                edge_counts=effective_edge_counts or None,
                 graph_offer=graph_offer,
                 excluded_datasets=excluded_from_graph,
+                conduit_in_rel_threshold=active_policy.conduit_in_rel_threshold,
+                conduit_mode=active_policy.conduit_mode,
+                conduit_opt_out=normalized_conduit_opt_out,
             )
             if should_build_graph
             else ([], [])
         )
         if node_tables and edge_specs:
+            conduit_indices = (
+                detect_conduit_node_indices(
+                    node_tables,
+                    edge_specs,
+                    threshold=active_policy.conduit_in_rel_threshold,
+                    opt_out=normalized_conduit_opt_out,
+                )
+                if active_policy.conduit_mode == "fsgx_conduit" and active_policy.conduit_in_rel_threshold
+                else frozenset()
+            )
+            conduit_node_datasets = sorted(
+                nt.dataset for nt in node_tables if not nt.external and nt.node_index in conduit_indices
+            )
             public_cols_by_ds = {ds: cols for ds, (_, cols) in public_by_alias.items()}
             required_graph_cols = graph_row_columns(node_tables, edge_specs, public_cols_by_ds)
             graph_sources: dict[str, dict[str, Any]] = {}
@@ -940,10 +965,11 @@ def build_catalog_indexes(
                 ds: {k: v for k, v in src.items() if k != "catalogSha256"}
                 for ds, src in sorted(graph_sources.items())
             }
-            graph_meta = {
+            graph_meta: dict[str, Any] = {
                 "includeExternalStubs": active_policy.include_external_graph_stubs,
                 "nodeTables": node_tables_doc,
                 "edgeTypes": edge_types_doc,
+                **({"conduitNodeTables": conduit_node_datasets} if conduit_node_datasets else {}),
             }
             graph_source_digest = _sha(_bytes({
                 "format": V2_MANIFEST_SCHEMA,
@@ -973,11 +999,27 @@ def build_catalog_indexes(
                         edge_cap=active_policy.edge_cap,
                         max_rows=max_rows,
                         edge_cap_opt_in=normalized_opt_in,
+                        conduit_node_indices=conduit_indices,
+                        sentinel_codes=active_policy.sentinel_codes,
                     )
                     packed = scratch_path / "index"
                     packed.mkdir(parents=True, exist_ok=True)
                     graph_res = graph_packer.pack_graph(catalog_id, node_tables, nodes, edge_specs, edges_iter, packed)
                     verify_packer_return(graph_res, GRAPH_PACKER_RETURN_KEYS, packed, "GraphIndexPackerPort")
+                    fsgx_fields: dict[str, Any] = {}
+                    packed_manifest_path = packed / str(graph_res["manifest_file"])
+                    if packed_manifest_path.is_file():
+                        packed_manifest = parse_json(packed_manifest_path.read_bytes())
+                        if isinstance(packed_manifest, Mapping) and "fsgxAudienceScope" in packed_manifest:
+                            scope = packed_manifest["fsgxAudienceScope"]
+                            _require(
+                                scope == "public",
+                                f"Graph sidecar audienceScope must be 'public' (got {scope!r}).",
+                                "CATALOG-GRAPH-INDEX",
+                            )
+                            fsgx_fields["fsgxAudienceScope"] = scope
+                            if "fsgxHeaderBytes" in packed_manifest:
+                                fsgx_fields["fsgxHeaderBytes"] = int(packed_manifest["fsgxHeaderBytes"])
                     digest = _tree_sha(packed, graph_meta)
                     if not (folder / digest).exists():
                         packed.rename(folder / digest)
@@ -991,6 +1033,8 @@ def build_catalog_indexes(
                     "includeExternalStubs": active_policy.include_external_graph_stubs,
                     "nodeTables": node_tables_doc,
                     "edgeTypes": edge_types_doc,
+                    **({"conduitNodeTables": conduit_node_datasets} if conduit_node_datasets else {}),
+                    **fsgx_fields,
                 }
                 rebuilt_graph = True
 
@@ -1016,5 +1060,6 @@ def build_catalog_indexes(
         },
         "skippedUnrepresented": list(routing_plan.skipped_unrepresented),
         "olapOnly": list(routing_plan.olap_only_tables),
+        "conduitDatasets": list(routing_plan.conduit_datasets),
     }
 

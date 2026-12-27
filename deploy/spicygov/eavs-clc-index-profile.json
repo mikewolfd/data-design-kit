@@ -1,0 +1,250 @@
+{
+  "catalogs": {
+    "eavs-clc": {
+      "id": "urn:eavs-clc:catalog",
+      "title": "Data & Democracy",
+      "lockSha256": "f3c16df0cf116583f99e96d14115876293d7b3271a3fb4faa5cf95bfc6aff097",
+      "url": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/releases/b71df95067ca6d202ae6b040c91fd9a13fa78367717fb24f21aa736bc63a68af/catalog/catalog.ddk.json",
+      "current": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json"
+    }
+  },
+  "rowSearch": [
+    {
+      "catalog": "eavs-clc",
+      "url": "https://ddk-row-search.civictechdc.workers.dev/eavs-clc",
+      "schemaVersion": "ddk-search-graph-v2",
+      "capabilities": ["sparse", "facets", "dates", "cursors"],
+      "tables": [
+        {
+          "dataset": "dim-state",
+          "title": "state_full",
+          "text": ["State_Abbr", "state_fips", "ocd_id", "eavs_reporting_grain", "admin_authority_grain"],
+          "facets": ["is_territory", "has_county_election_admin"],
+          "metadataFields": ["State_Abbr", "state_fips", "eavs_reporting_grain", "admin_authority_grain"]
+        },
+        {
+          "dataset": "dim-county-2022",
+          "title": "county_name",
+          "text": ["county_fips_2022", "State_Abbr", "state_fips", "eavs_reporting_grain"],
+          "facets": ["State_Abbr", "is_ct_planning_region"],
+          "metadataFields": ["county_fips_2022", "State_Abbr", "state_fips", "is_ct_planning_region"]
+        },
+        {
+          "dataset": "dim-county-2020",
+          "title": "county_name",
+          "text": ["county_fips_2020", "State_Abbr", "state_fips"],
+          "facets": ["State_Abbr", "is_ct_legacy_county"],
+          "metadataFields": ["county_fips_2020", "State_Abbr", "state_fips", "is_ct_legacy_county"]
+        },
+        {
+          "dataset": "dim-cd-119",
+          "title": "cd_name",
+          "text": ["cd_geoid_119", "State_Abbr", "state_fips", "cd_code"],
+          "facets": ["State_Abbr"],
+          "metadataFields": ["cd_geoid_119", "State_Abbr", "state_fips", "cd_code"]
+        },
+        {
+          "dataset": "timeseries",
+          "title": "Jurisdiction_Name",
+          "text": ["eavs_row_id", "FIPSCode", "county_fips", "State_Full", "State_Abbr", "regist_com", "sdr_com"],
+          "facets": ["State_Abbr", "Year"],
+          "metadataFields": ["eavs_row_id", "FIPSCode", "county_fips", "State_Abbr", "Year"]
+        },
+        {
+          "dataset": "verified-voting-2024",
+          "title": "verifier_jurisdiction",
+          "text": ["verifier_state", "fips_10_digit", "verifier_primary_manufacturer", "verifier_manufacturers", "verifier_dre_models", "equipment_types"],
+          "facets": ["State_Abbr", "verifier_has_paperless_dre"],
+          "metadataFields": ["Year", "State_Abbr", "fips_10_digit", "verifier_primary_manufacturer", "verifier_has_paperless_dre"]
+        },
+        {
+          "dataset": "purcell-litigation-cases",
+          "title": "case_name",
+          "text": ["case_parties", "court_name", "docket_number", "citation_primary", "summary_excerpt", "State_Abbr", "topics"],
+          "date": "date_filed",
+          "link": "source_url",
+          "facets": ["State_Abbr", "court_level", "purcell_mentioned_flag", "is_voting_rights_case"],
+          "metadataFields": ["case_uid", "State_Abbr", "court_name", "docket_number", "Year", "status"]
+        },
+        {
+          "dataset": "law-in-force-events",
+          "title": "policy",
+          "text": ["State_Abbr", "value", "citation_raw", "citation_normalized", "notes", "source_name"],
+          "date": "effective_date",
+          "link": "source_url",
+          "facets": ["State_Abbr", "policy", "is_judicial_override"],
+          "metadataFields": ["event_id", "State_Abbr", "policy", "value", "effective_date", "end_date"]
+        },
+        {
+          "dataset": "irs-990-funder-filings-summary",
+          "title": "funder_name",
+          "text": ["funder_ein", "tax_period", "form_type", "object_id"],
+          "link": "source_url",
+          "facets": ["form_type", "tax_year"],
+          "metadataFields": ["summary_uid", "funder_ein", "tax_year", "form_type", "xml_grants_extracted_usd"]
+        },
+        {
+          "dataset": "irs-990-election-grants-2021-2025",
+          "title": "recipient_name",
+          "text": ["funder_name", "funder_ein", "recipient_ein", "recipient_city", "recipient_state", "purpose_text"],
+          "link": "xml_source_url",
+          "facets": ["recipient_state", "tax_year", "is_government_grantee"],
+          "metadataFields": ["grant_uid", "funder_ein", "recipient_ein", "county_fips_2022", "tax_year", "total_grant_usd"]
+        },
+        {
+          "dataset": "usps-fast-facility-routing-2026",
+          "title": "processing_facility_name",
+          "text": ["zip5", "zip3", "primary_county_fips_2022", "state_abbr", "processing_facility_city", "processing_facility_state", "processing_facility_type", "processing_label"],
+          "facets": ["state_abbr", "is_rto_gt50mi_corridor", "is_cross_state_processing"],
+          "metadataFields": ["zip5", "zip3", "primary_county_fips_2022", "state_abbr", "processing_facility_tier", "distance_to_processing_miles"]
+        },
+        {
+          "dataset": "verified-voting-audit-recount-laws",
+          "title": "jurisdiction_name",
+          "text": ["State_Abbr", "audit_citations_parsed", "audit_summary_text", "recount_citations_parsed", "recount_summary_text"],
+          "link": "audit_law_url",
+          "facets": ["State_Abbr", "rla_authorized_or_required_flag", "audit_statute_required_flag"],
+          "metadataFields": ["State_Abbr", "audit_statute_required_flag", "rla_authorized_or_required_flag", "audit_binding_flag"]
+        }
+      ]
+    }
+  ],
+  "exactKeyIndex": [
+    {
+      "catalog": "eavs-clc",
+      "url": "https://ddk-row-search.civictechdc.workers.dev/eavs-clc",
+      "tables": [
+        {
+          "dataset": "dim-state",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_State_Abbr", "fields": ["State_Abbr"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_state_fips", "fields": ["state_fips"], "keyEncoding": "raw", "cardinality": "one-to-one"}
+          ],
+          "payloadFields": ["State_Abbr", "state_fips", "state_full", "ocd_id", "is_territory", "eavs_reporting_grain", "admin_authority_grain"]
+        },
+        {
+          "dataset": "dim-county-2022",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_county_fips_2022", "fields": ["county_fips_2022"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_State_Abbr", "fields": ["State_Abbr"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["county_fips_2022", "state_fips", "State_Abbr", "county_name", "is_ct_planning_region", "eavs_reporting_grain"]
+        },
+        {
+          "dataset": "dim-county-2020",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_county_fips_2020", "fields": ["county_fips_2020"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_State_Abbr", "fields": ["State_Abbr"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["county_fips_2020", "state_fips", "State_Abbr", "county_name", "is_ct_legacy_county"]
+        },
+        {
+          "dataset": "dim-cd-118",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_cd_geoid_118", "fields": ["cd_geoid_118"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_State_Abbr", "fields": ["State_Abbr"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["cd_geoid_118", "cd_name", "State_Abbr", "state_fips", "cd_code"]
+        },
+        {
+          "dataset": "dim-cd-119",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_cd_geoid_119", "fields": ["cd_geoid_119"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_State_Abbr", "fields": ["State_Abbr"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["cd_geoid_119", "cd_name", "State_Abbr", "state_fips", "cd_code"]
+        },
+        {
+          "dataset": "dim-cd-120",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_cd_geoid_120", "fields": ["cd_geoid_120"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_State_Abbr", "fields": ["State_Abbr"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["cd_geoid_120", "cd_name", "State_Abbr", "state_fips", "cd_code"]
+        },
+        {
+          "dataset": "timeseries",
+          "hashShardCount": 4,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_eavs_row_id", "fields": ["eavs_row_id"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_FIPSCode", "fields": ["FIPSCode"], "keyEncoding": "raw", "cardinality": "one-to-many"},
+            {"name": "by_county_fips", "fields": ["county_fips"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["eavs_row_id", "Year", "State_Abbr", "FIPSCode", "county_fips", "Jurisdiction_Name"]
+        },
+        {
+          "dataset": "transparency-scorecard-jurisdiction",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_eavs_row_id", "fields": ["eavs_row_id"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_county_fips", "fields": ["county_fips"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["eavs_row_id", "Year", "State_Abbr", "FIPSCode", "county_fips", "Jurisdiction_Name", "completeness_tier"]
+        },
+        {
+          "dataset": "usps-rto-county-exposure-2026",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_county_fips_2022", "fields": ["county_fips_2022"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_State_Abbr", "fields": ["State_Abbr"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["county_fips_2022", "State_Abbr", "county_name", "rto_postmark_lag_risk_tier", "primary_processing_facility_name"]
+        },
+        {
+          "dataset": "verified-voting-2024",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_fips_10_digit", "fields": ["fips_10_digit"], "keyEncoding": "raw", "cardinality": "one-to-many"},
+            {"name": "by_State_Abbr", "fields": ["State_Abbr"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["Year", "State_Abbr", "fips_10_digit", "verifier_jurisdiction", "verifier_primary_manufacturer", "verifier_has_paperless_dre"]
+        },
+        {
+          "dataset": "usps-fast-facility-routing-2026",
+          "hashShardCount": 4,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_zip5", "fields": ["zip5"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_primary_county_fips_2022", "fields": ["primary_county_fips_2022"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["zip5", "zip3", "primary_county_fips_2022", "state_abbr", "processing_facility_name", "processing_facility_tier"]
+        },
+        {
+          "dataset": "irs-990-funder-filings-summary",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_funder_ein", "fields": ["funder_ein"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["summary_uid", "funder_ein", "funder_name", "tax_year", "form_type"]
+        },
+        {
+          "dataset": "purcell-litigation-cases",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_case_uid", "fields": ["case_uid"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_State_Abbr", "fields": ["State_Abbr"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["case_uid", "State_Abbr", "case_name", "court_name", "Year", "status"]
+        }
+      ]
+    }
+  ]
+}

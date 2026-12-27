@@ -1652,7 +1652,6 @@ def test_wave1a_nits_opted_in_edge_cap_and_multicolumn_lookup_key_encoding(
     assert list((tmp_path / "put-fail-bucket").rglob(".put-*")) == []
 
 
-
 def test_a_graph_offer_joins_by_the_declared_columns_or_not_at_all() -> None:
     catalog = {
         "id": "urn:cat",
@@ -1679,3 +1678,229 @@ def test_a_graph_offer_joins_by_the_declared_columns_or_not_at_all() -> None:
         with pytest.raises(CodedError) as refused:
             edge(edge_id, origin, first, "berths")
         assert refused.value.code == "CATALOG-GRAPH-INDEX"
+
+
+def test_conduit_guard_representation_row_counts_and_sentinel_weights(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Catalog-agnostic star-schema conduit guard, rowCount cap routing, and sentinel weight handling."""
+    from ddk.graph_index import detect_conduit_node_indices
+    from ddk.index_policy import representation_row_counts
+
+    star_catalog: dict[str, Any] = {
+        "id": "urn:example:fleet:catalog:public",
+        "datasets": [
+            {"alias": "hub", "id": "urn:example:fleet:dataset:hub"},
+            {"alias": "huge", "id": "urn:example:fleet:dataset:huge"},
+            {"alias": "spoke-a", "id": "urn:example:fleet:dataset:spoke-a"},
+            {"alias": "spoke-b", "id": "urn:example:fleet:dataset:spoke-b"},
+            {"alias": "spoke-c", "id": "urn:example:fleet:dataset:spoke-c"},
+            {"alias": "detail", "id": "urn:example:fleet:dataset:detail"},
+        ],
+        "versions": [
+            {"id": f"urn:v:{name}", "dataset": f"urn:example:fleet:dataset:{name}"}
+            for name in ("hub", "huge", "spoke-a", "spoke-b", "spoke-c", "detail")
+        ],
+        "representations": [
+            {"id": "urn:r:hub", "version": "urn:v:hub", "rowCount": 2},
+            {"id": "urn:r:huge", "version": "urn:v:huge", "rowCount": 6_000_000},
+            {"id": "urn:r:spoke-a", "version": "urn:v:spoke-a", "rowCount": 2},
+            {"id": "urn:r:spoke-b", "version": "urn:v:spoke-b", "rowCount": 2},
+            {"id": "urn:r:spoke-c", "version": "urn:v:spoke-c", "rowCount": 2},
+            {"id": "urn:r:detail", "version": "urn:v:detail", "rowCount": 2},
+        ],
+        "identities": [
+            {"dataset": "hub", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "hub_id"}]}]},
+            {"dataset": "huge", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "huge_id"}]}]},
+            {"dataset": "spoke-a", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "a_id"}]}]},
+            {"dataset": "spoke-b", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "b_id"}]}]},
+            {"dataset": "spoke-c", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "c_id"}]}]},
+            {"dataset": "detail", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "d_id"}]}]},
+        ],
+        "relationships": [
+            {"id": "urn:rel:a-hub", "match": "equal", "nulls": "skip", "source": {"dataset": "spoke-a", "fields": ["hub_id"]}, "target": {"dataset": "hub", "fields": ["hub_id"]}},
+            {"id": "urn:rel:b-hub", "match": "equal", "nulls": "skip", "source": {"dataset": "spoke-b", "fields": ["hub_id"]}, "target": {"dataset": "hub", "fields": ["hub_id"]}},
+            {"id": "urn:rel:c-hub", "match": "equal", "nulls": "skip", "source": {"dataset": "spoke-c", "fields": ["hub_id"]}, "target": {"dataset": "hub", "fields": ["hub_id"]}},
+            {"id": "urn:rel:huge-hub", "match": "equal", "nulls": "skip", "source": {"dataset": "huge", "fields": ["hub_id"]}, "target": {"dataset": "hub", "fields": ["hub_id"]}},
+            {"id": "urn:rel:detail-a", "match": "equal", "nulls": "skip", "source": {"dataset": "detail", "fields": ["a_id"]}, "target": {"dataset": "spoke-a", "fields": ["a_id"]}},
+        ],
+        "extensions": {
+            "urn:ddk:search:source-map": {
+                "spoke-a": {"dataset": "spoke-a"},
+            }
+        },
+    }
+
+    assert representation_row_counts(star_catalog)["huge"] == 6_000_000
+
+    parquet_files = {
+        "hub": _parquet(hub_id=["H1", "H2"]),
+        "huge": _parquet(huge_id=["X1"], hub_id=["H1"]),
+        "spoke-a": _parquet(a_id=["A1", "A2"], hub_id=["H1", "H2"]),
+        "spoke-b": _parquet(b_id=["B1"], hub_id=["H1"]),
+        "spoke-c": _parquet(c_id=["C1"], hub_id=["H1"]),
+        "detail": _parquet(d_id=["D1", "D2"], a_id=["A1", "A2"], weight=[-88, 1]),
+    }
+
+    def star_index(*_: Any) -> tuple[dict[str, Any], dict[str, Any], dict[tuple[str, str], Any]]:
+        tables = {
+            ("fleet", ds): (
+                {
+                    "alias": ds,
+                    "location": ds,
+                    "sha256": sha256(data).hexdigest(),
+                    "byteSize": len(data),
+                    "catalogSha256": "b" * 64,
+                    "binding": {"datasetId": f"urn:example:fleet:dataset:{ds}", "versionId": "v1"},
+                },
+                dict.fromkeys(pq.read_schema(BytesIO(data)).names),
+            )
+            for ds, data in parquet_files.items()
+        }
+        return {"fleet": star_catalog}, {"fleet": {"catalogSha256": "b" * 64}}, tables
+
+    monkeypatch.setattr(row_search, "_catalog_index", star_index)
+
+    # 1. Default fsgx_conduit mode: auto-routes `huge` (> 5M declared rowCount) to olap_only,
+    #    marks `hub` nodes with hub_class=1 (non-hub=0), and encodes sentinel weight -88 as NaN.
+    class _FsgxCapturingEngine(_FakeV2Engine):
+        def __init__(self, scope: str = "public") -> None:
+            super().__init__()
+            self._scope = scope
+
+        def pack_graph(
+            self,
+            catalog_id: str,
+            node_tables: Any,
+            nodes: Any,
+            edge_specs: Any,
+            edges: Any,
+            output_dir: Path,
+        ) -> dict[str, Any]:
+            res = super().pack_graph(catalog_id, node_tables, nodes, edge_specs, edges, output_dir)
+            (output_dir / "graph.json").write_text(
+                json_dumps({"fsgxAudienceScope": self._scope, "fsgxHeaderBytes": 256}),
+                encoding="utf-8",
+            )
+            return res
+
+    eng = _FsgxCapturingEngine()
+    built = row_search.build_catalog_indexes(
+        {"catalogs": {"fleet": {}}},
+        {"fleet": tmp_path},
+        "fleet",
+        tmp_path / "fsgx-out",
+        graph_packer=eng,
+        files=_MemoryFiles(parquet_files),
+        policy=IndexRoutingPolicy(conduit_in_rel_threshold=3),
+    )
+    assert "huge" in built["olapOnly"]
+    assert built["conduitDatasets"] == ["hub"]
+    g_manifest = built["planes"]["graph"]
+    assert g_manifest["conduitNodeTables"] == ["hub"]
+    assert g_manifest["fsgxAudienceScope"] == "public"
+    assert g_manifest["fsgxHeaderBytes"] == 256
+    assert "huge" not in {nt["dataset"] for nt in g_manifest["nodeTables"]}
+
+    _, nt_list, n_list, es_list, e_list = eng.graph_calls[0]
+    hub_idx = next(nt.node_index for nt in nt_list if nt.dataset == "hub")
+    assert all(n.hub_class == 1 for n in n_list if n.node_index == hub_idx)
+    assert all(n.hub_class == 0 for n in n_list if n.node_index != hub_idx)
+    sent_edges = [e for e in e_list if e.sentinel_code is not None]
+    assert len(sent_edges) == 1
+    assert sent_edges[0].sentinel_code == -88
+    assert sent_edges[0].fsgx_weight is not None and sent_edges[0].fsgx_weight != sent_edges[0].fsgx_weight  # NaN
+    assert sent_edges[0].weight == 0.0
+
+    # 2. Fail-closed on non-public fsgxAudienceScope.
+    with pytest.raises(CodedError, match="audienceScope"):
+        row_search.build_catalog_indexes(
+            {"catalogs": {"fleet": {}}},
+            {"fleet": tmp_path},
+            "fleet",
+            tmp_path / "priv-out",
+            graph_packer=_FsgxCapturingEngine(scope="enclave_private"),
+            files=_MemoryFiles(parquet_files),
+            policy=IndexRoutingPolicy(conduit_in_rel_threshold=3),
+        )
+
+    # 3. exclude_from_graph mode drops hub + its incoming edges and keeps detail->spoke-a contiguous.
+    ex_eng = _FakeV2Engine()
+    ex_built = row_search.build_catalog_indexes(
+        {"catalogs": {"fleet": {}}},
+        {"fleet": tmp_path},
+        "fleet",
+        tmp_path / "ex-out",
+        graph_packer=ex_eng,
+        files=_MemoryFiles(parquet_files),
+        policy=IndexRoutingPolicy(conduit_in_rel_threshold=3, conduit_mode="exclude_from_graph"),
+    )
+    ex_nodes = ex_built["planes"]["graph"]["nodeTables"]
+    assert [n["nodeIndex"] for n in ex_nodes] == list(range(len(ex_nodes)))
+    assert {n["dataset"] for n in ex_nodes} == {"detail", "spoke-a"}
+    assert len(ex_built["planes"]["graph"]["edgeTypes"]) == 1
+
+    # 4. Negative controls: threshold=None disables; opt_out exempts; below-threshold stays normal;
+    #    non-sentinel negative weights still fail closed.
+    dis_eng = _FakeV2Engine()
+    row_search.build_catalog_indexes(
+        {"catalogs": {"fleet": {}}},
+        {"fleet": tmp_path},
+        "fleet",
+        tmp_path / "dis-out",
+        graph_packer=dis_eng,
+        files=_MemoryFiles(parquet_files),
+        policy=IndexRoutingPolicy(conduit_in_rel_threshold=None),
+    )
+    assert all(n.hub_class is None for n in dis_eng.graph_calls[0][2])
+
+    opt_eng = _FakeV2Engine()
+    opt_built = row_search.build_catalog_indexes(
+        {"catalogs": {"fleet": {}}},
+        {"fleet": tmp_path},
+        "fleet",
+        tmp_path / "opt-out",
+        graph_packer=opt_eng,
+        files=_MemoryFiles(parquet_files),
+        policy=IndexRoutingPolicy(conduit_in_rel_threshold=3, conduit_opt_out=frozenset({"hub"})),
+    )
+    assert opt_built["conduitDatasets"] == []
+    assert all(n.hub_class is None for n in opt_eng.graph_calls[0][2])
+
+    assert detect_conduit_node_indices(nt_list, es_list, threshold=4) == frozenset()
+    assert detect_conduit_node_indices(nt_list, es_list, threshold=3) == frozenset({hub_idx})
+
+    nt_d = GraphNodeTableSpec(0, False, "detail", ("d_id",))
+    nt_a = GraphNodeTableSpec(1, False, "spoke-a", ("a_id",))
+    es_da = GraphEdgeSpec(0, "urn:rel:da", "catalog", 0, 1, ("a_id",), ("a_id",))
+    with pytest.raises(CodedError) as bad_neg:
+        build_graph_streams(
+            [nt_d, nt_a],
+            [es_da],
+            lambda ds, cols: [{"d_id": "D1", "a_id": "A1", "weight": -5}] if ds == "detail" else [{"a_id": "A1"}],
+            sentinel_codes=frozenset({-66, -77, -88, -99}),
+        )
+    assert bad_neg.value.code == "CATALOG-GRAPH-INDEX"
+
+    # 5. CLI flags wire through cleanly.
+    mod = ModuleType("fake_conduit_cli_engine")
+    mod.engine = _FakeV2Engine()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "fake_conduit_cli_engine", mod)
+    prof_path = tmp_path / "fleet-prof.json"
+    prof_path.write_text(json_dumps({"catalogs": {"fleet": {}}}), encoding="utf-8")
+    rc = cli.main([
+        "index-build",
+        str(prof_path),
+        "--catalog", "fleet",
+        "--peer-catalog", f"fleet={tmp_path}",
+        "--engine", "fake_conduit_cli_engine",
+        "--output", str(tmp_path / "cli-out"),
+        "--conduit-in-rel-threshold", "3",
+        "--conduit-mode", "exclude_from_graph",
+        "--olap-only", "detail",
+    ])
+    assert rc == 0
+    cli_manifest = parse_json((tmp_path / "cli-out/fleet/current.json").read_bytes())
+    assert cli_manifest["planes"]["graph"] is None
+

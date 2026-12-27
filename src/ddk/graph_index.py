@@ -10,7 +10,13 @@ import re
 from typing import Any
 
 from .documents import CodedError, DocumentError, json_dumps, parse_json
-from .index_policy import DEFAULT_EDGE_CAP, RowKeyCodec, _dataset_alias_map
+from .index_policy import (
+    CONDUIT_MODES,
+    DEFAULT_CONDUIT_MODE,
+    DEFAULT_EDGE_CAP,
+    RowKeyCodec,
+    _dataset_alias_map,
+)
 from .index_ports import (
     GraphEdgeSpec,
     GraphEdgeStreamItem,
@@ -233,6 +239,82 @@ def _validate_null_mode(nulls: Any, edge_id: str) -> str:
     return str(nulls)
 
 
+def detect_conduit_node_indices(
+    node_tables: Sequence[GraphNodeTableSpec],
+    edge_specs: Sequence[GraphEdgeSpec],
+    *,
+    threshold: int | None,
+    opt_out: Container[str] = (),
+) -> frozenset[int]:
+    """Return internal ``node_index`` values targeted by at least ``threshold`` distinct edge types."""
+    if threshold is None or threshold == 0:
+        return frozenset()
+    _require(type(threshold) is int and threshold > 0, "conduit_in_rel_threshold must be a positive integer.")
+    incoming: dict[int, set[int]] = {}
+    for es in edge_specs:
+        incoming.setdefault(es.target_node, set()).add(es.edge_type_id)
+    found: set[int] = set()
+    for nt in node_tables:
+        if nt.external or nt.dataset in opt_out:
+            continue
+        if len(incoming.get(nt.node_index, ())) >= threshold:
+            found.add(nt.node_index)
+    return frozenset(found)
+
+
+def _prune_excluded_conduits(
+    node_tables: list[GraphNodeTableSpec],
+    edge_specs: list[GraphEdgeSpec],
+    *,
+    threshold: int | None,
+    opt_out: Container[str],
+) -> tuple[list[GraphNodeTableSpec], list[GraphEdgeSpec]]:
+    """Drop edges targeting conduit nodes and compact surviving node/edge specs contiguously."""
+    conduit_idxs = detect_conduit_node_indices(node_tables, edge_specs, threshold=threshold, opt_out=opt_out)
+    if not conduit_idxs:
+        return node_tables, edge_specs
+    kept_edges = [es for es in edge_specs if es.target_node not in conduit_idxs]
+    used_nodes = {es.source_node for es in kept_edges} | {es.target_node for es in kept_edges}
+    old_to_new: dict[int, int] = {}
+    new_nodes: list[GraphNodeTableSpec] = []
+    for nt in node_tables:
+        if nt.node_index not in used_nodes:
+            continue
+        new_idx = len(new_nodes)
+        old_to_new[nt.node_index] = new_idx
+        new_nodes.append(
+            GraphNodeTableSpec(
+                node_index=new_idx,
+                external=nt.external,
+                dataset=nt.dataset,
+                key_columns=nt.key_columns,
+                catalog=nt.catalog,
+                dataset_id=nt.dataset_id,
+                version_id=nt.version_id,
+                live=nt.live,
+            )
+        )
+    new_edges = [
+        GraphEdgeSpec(
+            edge_type_id=eid,
+            edge_id=es.edge_id,
+            origin=es.origin,
+            source_node=old_to_new[es.source_node],
+            target_node=old_to_new[es.target_node],
+            source_fields=es.source_fields,
+            target_fields=es.target_fields,
+            nulls=es.nulls,
+            source_when=es.source_when,
+            target_when=es.target_when,
+            cross_catalog_stub=es.cross_catalog_stub,
+            source_each=es.source_each,
+            target_each=es.target_each,
+        )
+        for eid, es in enumerate(kept_edges)
+    ]
+    return new_nodes, new_edges
+
+
 def resolve_graph_specs(
     catalog: Mapping[str, Any],
     public_tables: Mapping[str, tuple[Mapping[str, Any], Mapping[str, Any]]],
@@ -245,11 +327,24 @@ def resolve_graph_specs(
     edge_counts: Mapping[str, int] | None = None,
     graph_offer: Mapping[str, Any] | None = None,
     excluded_datasets: Container[str] = (),
+    conduit_in_rel_threshold: int | None = None,
+    conduit_mode: str = DEFAULT_CONDUIT_MODE,
+    conduit_opt_out: Container[str] = (),
 ) -> tuple[list[GraphNodeTableSpec], list[GraphEdgeSpec]]:
     """Resolve contiguous ``GraphNodeTableSpec`` and ``GraphEdgeSpec`` lists for one catalog."""
+    _require(
+        conduit_mode in CONDUIT_MODES,
+        f"Unknown conduit_mode {conduit_mode!r}; expected one of {', '.join(CONDUIT_MODES)}.",
+    )
+    if conduit_in_rel_threshold is not None:
+        _require(
+            type(conduit_in_rel_threshold) is int and conduit_in_rel_threshold >= 0,
+            "conduit_in_rel_threshold must be None or a non-negative integer.",
+        )
     alias_map = _dataset_alias_map(catalog)
     counts = edge_counts or {}
     opt_in = {alias_map.get(name, name) for name in edge_cap_opt_in}
+    normalized_conduit_opt_out = {alias_map.get(name, name) for name in conduit_opt_out}
     excluded = {alias_map.get(name, name) for name in excluded_datasets}
     same_catalog_names = {n for n in (catalog.get("id"), catalog_alias) if isinstance(n, str) and n}
     rel_map = _edge_spec_lookup_map(catalog, federation_links)
@@ -398,6 +493,13 @@ def resolve_graph_specs(
                     target_each=dst_each,
                 )
             )
+        if conduit_mode == "exclude_from_graph" and conduit_in_rel_threshold:
+            return _prune_excluded_conduits(
+                node_tables,
+                edge_specs,
+                threshold=conduit_in_rel_threshold,
+                opt_out=normalized_conduit_opt_out,
+            )
         return node_tables, edge_specs
 
     candidates: list[tuple[Mapping[str, Any], str]] = [
@@ -476,6 +578,13 @@ def resolve_graph_specs(
                 target_each=dst_each,
             )
         )
+    if conduit_mode == "exclude_from_graph" and conduit_in_rel_threshold:
+        return _prune_excluded_conduits(
+            node_tables,
+            edge_specs,
+            threshold=conduit_in_rel_threshold,
+            opt_out=normalized_conduit_opt_out,
+        )
     return node_tables, edge_specs
 
 
@@ -499,15 +608,23 @@ def _normalize_temporal(row: Mapping[str, Any]) -> tuple[int, int | None]:
     return start_year, raw_end
 
 
-def _normalize_weight(row: Mapping[str, Any]) -> float:
+def _normalize_weight(
+    row: Mapping[str, Any],
+    sentinel_codes: Container[int] = (),
+) -> tuple[float, float | None, int | None]:
     raw = row.get("weight")
     if raw is None:
-        return 1.0
+        return 1.0, None, None
+    if type(raw) is int and raw in sentinel_codes and -128 <= raw < 0:
+        return 0.0, float("nan"), raw
     _require(
-        not isinstance(raw, bool) and isinstance(raw, (int, float)) and math.isfinite(float(raw)),
-        f"Invalid edge weight {raw!r}; expected a finite number.",
+        not isinstance(raw, bool)
+        and isinstance(raw, (int, float))
+        and math.isfinite(float(raw))
+        and float(raw) >= 0.0,
+        f"Invalid edge weight {raw!r}; expected a non-negative finite number or declared sentinel code.",
     )
-    return float(raw)
+    return float(raw), None, None
 
 
 def _normalize_bool_flag(row: Mapping[str, Any], field_name: str, default: bool) -> bool:
@@ -535,11 +652,15 @@ def iter_graph_streams(
     edge_cap: int = DEFAULT_EDGE_CAP,
     max_rows: int = 5_000_000,
     edge_cap_opt_in: Container[str] = (),
+    conduit_node_indices: Container[int] = (),
+    sentinel_codes: Container[int] = (),
 ) -> tuple[list[GraphNodeRecord], Iterator[GraphEdgeStreamItem]]:
     """Assign dense ``u32`` node IDs and return ``(nodes, lazy_edges_iterator)``."""
     _require(type(edge_cap) is int and edge_cap >= 0, "edge_cap must be a non-negative integer.")
     _require(type(max_rows) is int and max_rows > 0, "max_rows must be a positive integer.")
     opt_in = set(edge_cap_opt_in)
+    conduit_set = frozenset(conduit_node_indices)
+    mark_hubs = bool(conduit_set)
 
     node_by_key: dict[int, dict[str, int]] = {nt.node_index: {} for nt in node_tables}
     nodes: list[GraphNodeRecord] = []
@@ -564,6 +685,7 @@ def iter_graph_streams(
                 key=key_tuple,
                 external=nt.external,
                 external_catalog=nt.catalog if nt.external else None,
+                hub_class=(1 if nt.node_index in conduit_set else 0) if mark_hubs else None,
             )
         )
         return assigned
@@ -663,7 +785,7 @@ def iter_graph_streams(
                     continue
                 src_nid = node_by_key[nt.node_index][_tuple_hash_key(pk_tuple)]
                 start_year, end_year = _normalize_temporal(row)
-                weight = _normalize_weight(row)
+                weight, fsgx_weight, sentinel_code = _normalize_weight(row, sentinel_codes)
                 current = _normalize_bool_flag(row, "current", True)
                 asserted = _normalize_bool_flag(row, "asserted", True)
                 conflict = _normalize_bool_flag(row, "conflict", False)
@@ -708,6 +830,8 @@ def iter_graph_streams(
                                 start_year=start_year,
                                 end_year=end_year,
                                 weight=weight,
+                                sentinel_code=sentinel_code,
+                                fsgx_weight=fsgx_weight,
                             )
                             continue
                         matched_targets = target_lookup[es.edge_type_id].get(lookup_key, ())
@@ -731,6 +855,8 @@ def iter_graph_streams(
                                 start_year=start_year,
                                 end_year=end_year,
                                 weight=weight,
+                                sentinel_code=sentinel_code,
+                                fsgx_weight=fsgx_weight,
                             )
 
     return nodes, _edge_generator()
@@ -745,6 +871,8 @@ def build_graph_streams(
     edge_cap: int = DEFAULT_EDGE_CAP,
     max_rows: int = 5_000_000,
     edge_cap_opt_in: Container[str] = (),
+    conduit_node_indices: Container[int] = (),
+    sentinel_codes: Container[int] = (),
 ) -> tuple[list[GraphNodeRecord], list[GraphEdgeStreamItem]]:
     """Assign dense ``u32`` node IDs and return materialized ``(nodes, edges)`` lists."""
     nodes, edges_iter = iter_graph_streams(
@@ -755,6 +883,8 @@ def build_graph_streams(
         edge_cap=edge_cap,
         max_rows=max_rows,
         edge_cap_opt_in=edge_cap_opt_in,
+        conduit_node_indices=conduit_node_indices,
+        sentinel_codes=sentinel_codes,
     )
     return nodes, list(edges_iter)
 
