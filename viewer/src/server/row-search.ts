@@ -54,6 +54,11 @@ export const WORKER_ERROR_REASONS: Record<
   ],
 };
 
+/** The search looked at as many similar rows as it may, and none held every word. */
+const UNREAD = 'similar_rows_unread';
+/** The search server gave no answer, which says nothing about the rows. */
+const UNANSWERED = new Set(['search_unavailable', 'search_interrupted']);
+
 function broken(): never {
   return fail(...WORKER_ERROR_REASONS.broken);
 }
@@ -536,8 +541,31 @@ export class RowSearch implements SearchEnginePort {
   ): Promise<Record<string, unknown>> {
     const { snapshot, signal } = options;
     return snapshot && this.targetUrl(snapshot)
-      ? this.rows(request, snapshot, signal)
+      ? this.rowsOr(request, snapshot, () => this.others.search(request, options), signal)
       : this.others.search(request, options);
+  }
+
+  /**
+   * A catalog's own row search, or the ordinary one when that server fails or stops before it finds a row. When the
+   * ordinary one has nothing either, the first answer stands. A cursor belongs to the server that gave it.
+   */
+  private async rowsOr(
+    request: SereneDbSearchRequestInput,
+    snapshot: CatalogSnapshot,
+    ordinary: () => Promise<Record<string, unknown>>,
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const own = this.rows(request, snapshot, signal);
+    const [first] = await Promise.allSettled([own]);
+    signal?.throwIfAborted();
+    const failed =
+      first.status === 'rejected'
+        ? isHttpErrorLike(first.reason) && UNANSWERED.has(first.reason.code)
+        : (first.value as Found).skippedCatalogs?.some(({ reason }) => reason === UNREAD);
+    if (!failed || !this.others.isConfigured() || isSet(request.after)) return own;
+    const second = (await ordinary().catch(() => undefined)) as Found | undefined;
+    signal?.throwIfAborted();
+    return second?.results?.length ? second : own;
   }
 
   async searchAll(
@@ -565,7 +593,12 @@ export class RowSearch implements SearchEnginePort {
     const parts = [
       ...own.map((snapshot) => ({
         ids: [snapshot.id],
-        work: this.rows(part, snapshot, options.signal),
+        work: this.rowsOr(
+          part,
+          snapshot,
+          () => this.ask(part, [snapshot], options),
+          options.signal,
+        ),
       })),
       ...(rest.length
         ? [{ ids: rest.map(({ id }) => id), work: this.ask(part, rest, options) }]
@@ -742,7 +775,7 @@ export class RowSearch implements SearchEnginePort {
         `${baseUrl}/search`,
         translated.payload,
         signal,
-        this.pinHeader(snapshot, caps),
+        /* Not pinned to the catalog: the answer names each table's version, and `isCurrent` checks it. */
       );
     } else {
       const v1 = checkV1Request(request);
@@ -807,8 +840,7 @@ export class RowSearch implements SearchEnginePort {
         },
       ];
     });
-    if (answer.unread && !results.length)
-      skippedCatalogs.push({ catalogId, reason: 'similar_rows_unread' });
+    if (answer.unread && !results.length) skippedCatalogs.push({ catalogId, reason: UNREAD });
     return {
       results,
       hasMore: answer.more || (answer.unread && results.length > 0),
