@@ -2,11 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
-import { easyValues } from '../../lib/screens/easy';
+import { roundsNumbers } from '../../lib/screens/easy';
 import { count } from '../../lib/screens/names';
 import { codeWords, isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
 import { cell, lower, rowsToShow, type Front, type Told } from '../../lib/screens/rows';
-import { isHash } from '../../lib/screens/hashes';
 import type { Linked } from '../../lib/screens/named';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
@@ -160,13 +159,11 @@ export function RowsFront({
       : [picture.kind === 'kinds' ? picture.column.name : front.columns[1]?.name]),
   ].filter((name): name is string => Boolean(name));
   /* Said only where a number in view lost digits. */
-  const rounded = front.columns.some((column) => {
-    const say = easyValues(front.rows, column.name);
-    return beside.some((index) => {
-      const { exact } = say(cell(front.rows[index]!, column.name));
-      return exact !== undefined && !isHash(exact);
-    });
-  });
+  const rounded = roundsNumbers(
+    front.rows,
+    beside.map((index) => front.rows[index]!),
+    front.columns.map(({ name }) => name),
+  );
   const notes = [
     !from && rounded && 'Numbers are rounded here. The Rows page has the exact ones.',
     note,
