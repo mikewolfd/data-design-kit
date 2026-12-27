@@ -572,6 +572,24 @@ textarea.code {
   min-height: 7em;
   max-height: 70vh;
 }
+/* Multi-step row paths (up to 6 hops): allow desktop horizontal scrolling so 7-node strands stay readable. */
+.path-result + .path-result {
+  margin-top: 24px;
+  padding-top: 20px;
+  border-top: var(--line-divide);
+}
+@media (min-width: 821px) {
+  .path-strand-wrap {
+    overflow-x: auto;
+    padding-bottom: 8px;
+  }
+  .path-strand-wrap .strand {
+    min-width: max-content;
+  }
+  .path-strand-wrap .node {
+    flex: 0 0 180px;
+  }
+}
 /* On a phone the page's own tab already says "Rows", so the rows start sooner. The words stay for screen readers. */
 @media (max-width: 600px) {
   .wide-only {

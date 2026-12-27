@@ -13,6 +13,8 @@ import type {
 } from './ports';
 import { findDatasetByAliasOrId } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
+import { plainTitle } from '../lib/screens/names';
+import type { RowGraphMetadata } from '../lib/screens/row-source';
 import { resolveWorkerCatalogUrl, WORKER_ERROR_REASONS, workerErrorFromStatus } from './row-search';
 import { fail, LIMITS, readBoundedBody } from './shared';
 
@@ -121,6 +123,41 @@ function isDisclosedLocalDataset(
   return { alias: dataset.alias, id: dataset.id, disclosed };
 }
 
+/** Disclosed dataset labels, primary-key columns, and relationship labels for the 6-hop row path finder UI. */
+export function disclosedGraphMetadata(snapshot: CatalogSnapshot): RowGraphMetadata {
+  const datasets: RowGraphMetadata['datasets'] = {};
+  const disclosedIds = new Set<string>();
+  for (const dataset of snapshot.catalog.datasets) {
+    if (!isDisclosedLocalDataset(snapshot, dataset.id)) continue;
+    disclosedIds.add(dataset.id);
+    disclosedIds.add(dataset.alias);
+    const keys = datasetKeyColumns(snapshot, dataset);
+    if (!keys.length) continue;
+    datasets[dataset.alias] = {
+      title: plainTitle(snapshot, dataset).title,
+      keys,
+    };
+  }
+  const edges: Record<string, string> = {};
+  for (const rel of snapshot.catalog.relationships) {
+    if (!disclosedIds.has(rel.source.dataset)) continue;
+    if (
+      !('external' in rel.target && rel.target.external) &&
+      (!rel.target.dataset || !disclosedIds.has(rel.target.dataset))
+    )
+      continue;
+    const meaning = rel.meaning?.trim();
+    if (meaning && meaning.length <= 64) {
+      edges[rel.id] = meaning.replace(/\.$/, '');
+    }
+  }
+  return {
+    maxHops: LIMITS.graphMaxHops,
+    datasets,
+    edges,
+  };
+}
+
 function validateNodeRef(
   snapshot: CatalogSnapshot,
   node: GraphNodeRefInput | undefined,
@@ -191,6 +228,10 @@ export class ExactResolveClient implements ExactResolvePort {
 
   isConfigured(): boolean {
     return Boolean(this.service || this.baseUrl);
+  }
+
+  supportsCatalog(snapshot: CatalogSnapshot): boolean {
+    return Boolean(resolveWorkerCatalogUrl(snapshot.graphIndexUrl, this.baseUrl, snapshot.id));
   }
 
   async resolve(
@@ -496,6 +537,10 @@ export class GraphQueryClient implements GraphQueryPort {
 
   isConfigured(): boolean {
     return Boolean(this.service || this.baseUrl);
+  }
+
+  supportsCatalog(snapshot: CatalogSnapshot): boolean {
+    return Boolean(resolveWorkerCatalogUrl(snapshot.graphIndexUrl, this.baseUrl, snapshot.id));
   }
 
   private checkTarget(

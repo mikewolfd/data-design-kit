@@ -2,6 +2,7 @@ import { labelOf } from '../../../../lib/screens/counts';
 import type { APIRoute } from 'astro';
 import { datasetView, findDataset, type Asked } from '../../../../lib/screens/dataset-view';
 import { resolveRequestContainer } from '../../../../server/container';
+import { disclosedGraphMetadata } from '../../../../server/graph-query';
 import { json, withApi } from '../../../../server/http';
 import { compactById } from '../../../../server/screens';
 import { boundedText, fail } from '../../../../server/shared';
@@ -30,6 +31,10 @@ export const GET: APIRoute = ({ params, url, locals, request }) =>
         join.from === view.key ? [join.to] : join.to === view.key ? [join.from] : [],
       ),
     );
+    const supportsGraph = container.graphQuery?.supportsCatalog
+      ? container.graphQuery.supportsCatalog(snapshot)
+      : Boolean(container.graphQuery?.isConfigured() && snapshot.graphIndexUrl);
+    const graph = supportsGraph ? disclosedGraphMetadata(snapshot) : undefined;
     const source: RowSource = {
       place: { ...view.place, dataset: dataset.alias },
       title: view.title,
@@ -45,6 +50,7 @@ export const GET: APIRoute = ({ params, url, locals, request }) =>
         const entry = entries.get(key);
         return entry && !entry.rows ? [{ key, title: entry.title }] : [];
       }),
+      ...(graph && Object.keys(graph.datasets).length > 0 ? { graph } : {}),
     };
     return json(source);
   });
