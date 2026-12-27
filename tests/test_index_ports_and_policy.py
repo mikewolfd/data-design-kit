@@ -1680,6 +1680,125 @@ def test_a_graph_offer_joins_by_the_declared_columns_or_not_at_all() -> None:
         assert refused.value.code == "CATALOG-GRAPH-INDEX"
 
 
+def test_a_list_column_joins_only_item_by_item() -> None:
+    catalog = {
+        "id": "urn:cat",
+        "datasets": [{"alias": "bills"}, {"alias": "committees"}],
+        "identities": [{"dataset": name, "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "id"}]}]}
+                       for name in ("bills", "committees")],
+        "relationships": [{"id": "urn:rel:referred", "nulls": "skip",
+                           "source": {"dataset": "bills", "paths": [[{"field": "referred"}, {"each": True}]]},
+                           "target": {"dataset": "committees", "paths": [[{"field": "id"}]]}}],
+    }
+    tables = {name: ({"alias": name}, {"id": "string"}) for name in ("bills", "committees")}
+    offer = {
+        "nodeTables": [{"nodeIndex": at, "external": False, "dataset": name, "key": ["id"]}
+                       for at, name in enumerate(("bills", "committees"))],
+        "edgeTypes": [{"edgeTypeId": 0, "id": "urn:rel:referred", "origin": "catalog", "sourceNode": 0, "targetNode": 1,
+                       "sourceWhen": None, "targetWhen": None, "crossCatalogStub": False}],
+    }
+    lists = {"bills": {"referred"}}
+    for chosen in (offer, None):
+        [found] = resolve_graph_specs(catalog, tables, graph_offer=chosen, list_columns=lists)[1]
+        assert (found.source_fields, found.source_each) == (("referred",), True)
+
+    def refused(**changed: Any) -> None:
+        with pytest.raises(CodedError) as error:
+            resolve_graph_specs(catalog, tables, **{"graph_offer": offer, "list_columns": lists, **changed})
+        assert error.value.code == "CATALOG-GRAPH-INDEX"
+
+    # A list that is not public stays out, and a list is never a key or a condition.
+    refused(list_columns=None)
+    refused(graph_offer={**offer, "nodeTables": [{**offer["nodeTables"][0], "key": ["referred"]}, offer["nodeTables"][1]]})
+    refused(graph_offer={**offer, "edgeTypes": [{**offer["edgeTypes"][0], "sourceWhen": {"field": "referred", "equals": "x"}}]})
+    catalog["relationships"][0]["source"] = {"dataset": "bills", "paths": [[{"field": "referred"}]]}
+    refused()
+
+
+def test_only_whole_public_lists_of_single_values_can_be_joined() -> None:
+    text = {"logicalType": "string"}
+    properties = [
+        {"name": "open", "logicalType": "array", "items": text},
+        {"name": "withheld", "logicalType": "array", "items": text},
+        {"name": "ungranted", "logicalType": "array", "items": text},
+        {"name": "records", "logicalType": "array", "items": {"logicalType": "object", "properties": [{"name": "id", **text}]}},
+        {"name": "single", **text},
+    ]
+    paths = [[{"field": "single"}]]
+    for name in ("open", "withheld", "records"):
+        paths += [[{"field": name}], [{"field": name}, {"each": True}]]
+    catalog = {
+        "audience": "public",
+        "datasets": [{"alias": "bills", "withheldColumns": ["withheld"]}, {"alias": "secret", "disclosure": "withheld"}],
+        "extensions": {"urn:ddk:catalog:assembly": {
+            "datasetDefinitions": {"bills": {"properties": properties}, "secret": {"properties": properties}},
+            "disclosedDefinitionPaths": {"bills": paths, "secret": paths},
+        }},
+    }
+    assert row_search._public_list_columns(catalog) == {"bills": {"open"}}
+
+
+def test_an_index_records_how_each_link_joins_and_a_changed_link_is_built_again(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    raw = _parquet(id=["A", "B"], home=["B", "A"], other=["A", "A"], tags=[["A", "B"], []], end_year=[1990, None])
+    link = {"id": "urn:rel:home", "match": "equal", "nulls": "skip", "meaning": "Where it lives.",
+            "source": {"dataset": "ships", "paths": [[{"field": "home"}]]},
+            "target": {"dataset": "ships", "paths": [[{"field": "id"}]]}}
+    text = {"logicalType": "string"}
+    definition = {"properties": [{"name": "tags", "logicalType": "array", "items": text},
+                                 *({"name": name, **text} for name in ("id", "home", "other"))]}
+    catalog = {
+        "id": "urn:cat", "audience": "public", "datasets": [{"alias": "ships"}],
+        "identities": [{"dataset": "ships", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "id"}]}]}],
+        "relationships": [link],
+        "extensions": {"urn:ddk:catalog:assembly": {
+            "datasetDefinitions": {"ships": definition},
+            "disclosedDefinitionPaths": {"ships": [[{"field": "tags"}], [{"field": "tags"}, {"each": True}],
+                                                   *([{"field": name}] for name in ("id", "home", "other"))]},
+        }},
+    }
+    node = {"alias": "ships", "location": "ships", "sha256": sha256(raw).hexdigest(), "byteSize": len(raw),
+            "catalogSha256": "a" * 64, "binding": {"datasetId": "urn:ships", "versionId": "v1"}}
+    monkeypatch.setattr(row_search, "_catalog_index", lambda *_: (
+        {"harbor": catalog}, {"harbor": {"catalogSha256": "a" * 64}},
+        {("harbor", "ships"): (node, {**dict.fromkeys(("id", "home", "other"), "string"), "end_year": "integer"})},
+    ))
+
+    def build() -> tuple[Any, bool]:
+        made = row_search.build_catalog_indexes(
+            {"catalogs": {"harbor": {}}}, {"harbor": tmp_path}, "harbor", tmp_path / "out",
+            graph_packer=_FakeV2Engine(), files=_MemoryFiles({"ships": raw}))
+        return made["planes"]["graph"], made["rebuilt"]["graph"]
+
+    graph, rebuilt = build()
+    assert rebuilt
+    assert [node["live"] for node in graph["nodeTables"]] == [False]
+    [edge] = graph["edgeTypes"]
+    assert edge["link"] == {name: link[name] for name in ("source", "target", "match", "nulls")}
+
+    assert graph["nodeTables"][0]["edgeColumns"] == ["end_year"]
+    assert graph["linksLeftOut"] == []
+
+    link["meaning"] = "Said better."
+    assert build() == (graph, False)
+
+    # A link the graph can't use is named, and needs no new graph.
+    named = {**link, "id": "urn:rel:named", "match": "casefold"}
+    catalog["relationships"].append(named)
+    assert build() == ({**graph, "linksLeftOut": [{"id": "urn:rel:named", "link": {**edge["link"], "match": "casefold"}}]}, False)
+    catalog["relationships"].remove(named)
+
+    # The link keeps its id and the file is the same, but other rows are joined.
+    link["source"] = {"dataset": "ships", "paths": [[{"field": "other"}]]}
+    changed, rebuilt = build()
+    assert rebuilt and changed["edgeTypes"][0]["link"]["source"] == link["source"]
+
+    link["source"] = {"dataset": "ships", "paths": [[{"field": "tags"}, {"each": True}]]}
+    listed, rebuilt = build()
+    assert rebuilt and listed["edges"] == 2
+
+
 def test_conduit_guard_representation_row_counts_and_sentinel_weights(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -1861,6 +1980,21 @@ def test_conduit_guard_representation_row_counts_and_sentinel_weights(
     assert sorted(e.sentinel_code for e in sent_edges) == [-88, -55]  # P1-4 + P2-3
     assert all(e.fsgx_weight is not None and e.fsgx_weight != e.fsgx_weight for e in sent_edges)
     assert all(e.weight == 0.0 for e in sent_edges)
+
+    # Leaving a hub out renumbers the tables. What the index says about them follows, and every dropped link is named.
+    without_hub = row_search.build_catalog_indexes(
+        {"catalogs": {"fleet": {}}},
+        {"fleet": tmp_path},
+        "fleet",
+        tmp_path / "no-hub-out",
+        graph_packer=_FakeV2Engine(),
+        files=_MemoryFiles(parquet_files),
+        policy=IndexRoutingPolicy(conduit_in_rel_threshold=3, conduit_mode="exclude_from_graph"),
+    )["planes"]["graph"]
+    assert {nt["dataset"]: nt["edgeColumns"] for nt in without_hub["nodeTables"]} == {"spoke-a": [], "detail": ["weight"]}
+    assert [edge["id"] for edge in without_hub["edgeTypes"]] == ["urn:rel:detail-a"]
+    assert {link["id"] for link in without_hub["linksLeftOut"]} == {
+        "urn:rel:a-hub", "urn:rel:b-hub", "urn:rel:c-hub", "urn:rel:huge-hub"}
 
     # P1-3: caller edge_counts keyed by dataset ID overrides representation.rowCount without conflict.
     override_eng = _FakeV2Engine()

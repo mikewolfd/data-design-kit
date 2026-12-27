@@ -74,6 +74,7 @@ export type GraphManifestMeta = {
   includeExternalStubs?: boolean;
   nodeTables: Record<string, unknown>[];
   edgeTypes: Record<string, unknown>[];
+  linksLeftOut?: { id: string; link: Record<string, unknown> }[];
 };
 export type SearchGraphManifestV2 = {
   schema_version: 'ddk-search-graph-v2';

@@ -229,6 +229,31 @@ def graph_row_columns(
     return by_dataset
 
 
+def link_definition(link: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the parts of a declared link that decide which rows it joins, as its catalog states them."""
+    return {name: link[name] for name in ("source", "target", "match", "nulls", "when", "rule") if name in link}
+
+
+def links_left_out(links: Mapping[str, Mapping[str, Any]], edge_specs: Sequence[GraphEdgeSpec]) -> list[dict[str, Any]]:
+    """List the declared links that a graph does without, so a later reader can tell them from links that are new."""
+    kept = {es.edge_id for es in edge_specs}
+    return [{"id": edge_id, "link": link_definition(link)} for edge_id, link in links.items() if edge_id not in kept]
+
+
+def edge_state_columns(
+    node: GraphNodeTableSpec, edge_specs: Sequence[GraphEdgeSpec], public_columns: Container[str],
+) -> list[str]:
+    """Name the columns whose values are copied from this table's rows into the edges that start there."""
+    if all(es.source_node != node.node_index for es in edge_specs):
+        return []
+    return [name for name in (*_OPTIONAL_EDGE_TEMPORAL_FIELDS, *_OPTIONAL_EDGE_STATE_FIELDS) if name in public_columns]
+
+
+def _joinable(fields: Sequence[str], each: bool, scalars: Container[str], lists: Container[str]) -> bool:
+    """A list column joins only item by item."""
+    return all(name in scalars or (each and name in lists) for name in fields)
+
+
 def _validate_null_mode(nulls: Any, edge_id: str) -> str:
     if nulls == "match":
         raise CodedError(
@@ -330,11 +355,17 @@ def resolve_graph_specs(
     edge_counts: Mapping[str, int] | None = None,
     graph_offer: Mapping[str, Any] | None = None,
     excluded_datasets: Container[str] = (),
+    list_columns: Mapping[str, Container[str]] | None = None,
     conduit_in_rel_threshold: int | None = None,
     conduit_mode: str = DEFAULT_CONDUIT_MODE,
     conduit_opt_out: Container[str] = (),
 ) -> tuple[list[GraphNodeTableSpec], list[GraphEdgeSpec]]:
-    """Resolve contiguous ``GraphNodeTableSpec`` and ``GraphEdgeSpec`` lists for one catalog."""
+    """Resolve contiguous ``GraphNodeTableSpec`` and ``GraphEdgeSpec`` lists for one catalog.
+
+    ``public_tables`` holds single-value columns, which can be keys and conditions. ``list_columns`` names each table's
+    public lists of single values, which only an ``each`` endpoint may use.
+    """
+    lists = list_columns or {}
     _require(
         conduit_mode in CONDUIT_MODES,
         f"Unknown conduit_mode {conduit_mode!r}; expected one of {', '.join(CONDUIT_MODES)}.",
@@ -481,10 +512,12 @@ def resolve_graph_specs(
             src_fields, src_each = _endpoint_fields_and_each(declared_src)
             dst_fields, dst_each = _endpoint_fields_and_each(declared_dst)
             for col in src_fields:
-                _require(col in src_public, f"Graph edge {edge_id!r} references non-public source field {col!r}.")
+                _require(_joinable([col], src_each, src_public, lists.get(src_nt.dataset, ())),
+                         f"Graph edge {edge_id!r} references non-public source field {col!r}.")
             if dst_public is not None:
                 for col in dst_fields:
-                    _require(col in dst_public, f"Graph edge {edge_id!r} references non-public target field {col!r}.")
+                    _require(_joinable([col], dst_each, dst_public, lists.get(dst_nt.dataset, ())),
+                             f"Graph edge {edge_id!r} references non-public target field {col!r}.")
             nulls = _validate_null_mode(rel_doc.get("nulls", "skip"), edge_id)
             _require(et["origin"] in _ORIGINS, f"Unsupported edge origin {et['origin']!r}.")
             src_when = validate_when_clause(et.get("sourceWhen"), field_names=src_public)
@@ -547,7 +580,7 @@ def resolve_graph_specs(
         src_fields, src_each = _endpoint_fields_and_each(src)
         dst_fields, dst_each = _endpoint_fields_and_each(dst)
         _, src_public = public_tables[src_alias]
-        if not all(f in src_public for f in src_fields):
+        if not _joinable(src_fields, src_each, src_public, lists.get(src_alias, ())):
             continue
         src_when = validate_when_clause(src.get("when"), field_names=src_public)
         dst_catalog = dst.get("catalog")
@@ -566,7 +599,7 @@ def resolve_graph_specs(
             if dst_alias in excluded or dst_alias not in public_tables:
                 continue
             _, dst_public = public_tables[dst_alias]
-            if not all(f in dst_public for f in dst_fields):
+            if not _joinable(dst_fields, dst_each, dst_public, lists.get(dst_alias, ())):
                 continue
             dst_when = validate_when_clause(dst.get("when"), field_names=dst_public)
             dst_idx = ensure_internal(dst_alias)

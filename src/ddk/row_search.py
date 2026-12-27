@@ -19,6 +19,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 import unicodedata
 
+from .catalog_query import column_use, defined_column_kind, disclosed_dataset_field_paths
 from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json
 from .federation import _bytes, _catalog_index
 from .federation_offers import (
@@ -28,9 +29,13 @@ from .federation_offers import (
     searched_columns,
 )
 from .graph_index import (
+    _edge_spec_lookup_map,
     detect_conduit_node_indices,
+    edge_state_columns,
     graph_row_columns,
     iter_graph_streams,
+    link_definition,
+    links_left_out,
     resolve_graph_specs,
     verify_packer_return,
 )
@@ -500,6 +505,19 @@ def _write_spill_line(
     else:
         handles.move_to_end(shard_id)
     fh.write(line)
+
+
+def _public_list_columns(catalog: Mapping[str, Any]) -> dict[str, set[str]]:
+    """Return each table's fully public columns that hold a list of single values."""
+    definitions = ((catalog.get("extensions") or {}).get("urn:ddk:catalog:assembly") or {}).get("datasetDefinitions") or {}
+    found: dict[str, set[str]] = {}
+    for dataset in catalog.get("datasets", ()):
+        properties = (definitions.get(dataset["alias"]) or {}).get("properties") or ()
+        lists = {prop["name"] for prop in properties if defined_column_kind(prop) == "scalar-list"}
+        if lists and dataset.get("disclosure") != "withheld":
+            paths = disclosed_dataset_field_paths(dict(catalog), dataset) or []
+            found[dataset["alias"]] = {name for name in lists if column_use(paths, name, "scalar-list") == "whole"}
+    return found
 
 
 def build_catalog_indexes(
@@ -1019,6 +1037,7 @@ def build_catalog_indexes(
             and isinstance(link.get("source"), Mapping)
             and link["source"].get("catalog") == name
         ]
+        list_columns = _public_list_columns(catalog)
         normalized_conduit_opt_out = {alias_map.get(ds, ds) for ds in active_policy.conduit_opt_out}
         node_tables, edge_specs = (
             resolve_graph_specs(
@@ -1032,6 +1051,7 @@ def build_catalog_indexes(
                 edge_counts=effective_edge_counts or None,
                 graph_offer=graph_offer,
                 excluded_datasets=excluded_from_graph,
+                list_columns=list_columns,
                 conduit_in_rel_threshold=active_policy.conduit_in_rel_threshold,
                 conduit_mode=active_policy.conduit_mode,
                 conduit_opt_out=normalized_conduit_opt_out,
@@ -1040,6 +1060,10 @@ def build_catalog_indexes(
             else ([], [])
         )
         if node_tables and edge_specs:
+            public_cols_by_ds = {
+                ds: {*cols, *list_columns.get(ds, ())} for ds, (_, cols) in public_by_alias.items()
+            }
+            declared_links = _edge_spec_lookup_map(catalog, fed_links)
             conduit_indices = (
                 detect_conduit_node_indices(
                     node_tables,
@@ -1054,7 +1078,6 @@ def build_catalog_indexes(
                 nt.dataset for nt in node_tables if not nt.external and nt.node_index in conduit_indices
             )
             graph_conduit_datasets = conduit_node_datasets
-            public_cols_by_ds = {ds: cols for ds, (_, cols) in public_by_alias.items()}
             required_graph_cols = graph_row_columns(node_tables, edge_specs, public_cols_by_ds)
             graph_sources: dict[str, dict[str, Any]] = {}
             for nt in node_tables:
@@ -1079,6 +1102,8 @@ def build_catalog_indexes(
                         "datasetId": nt.dataset_id,
                         "versionId": nt.version_id,
                         "key": list(nt.key_columns),
+                        "live": nt.live,
+                        "edgeColumns": edge_state_columns(nt, edge_specs, public_cols_by_ds[nt.dataset]),
                     }
                 )
                 for nt in node_tables
@@ -1093,6 +1118,8 @@ def build_catalog_indexes(
                     "sourceWhen": dict(es.source_when) if es.source_when is not None else None,
                     "targetWhen": dict(es.target_when) if es.target_when is not None else None,
                     "crossCatalogStub": es.cross_catalog_stub,
+                    # A reader of a later release compares this with its own catalog.
+                    "link": link_definition(declared_links[es.edge_id][0]),
                 }
                 for es in edge_specs
             ]
@@ -1122,8 +1149,7 @@ def build_catalog_indexes(
                     scratch_path = Path(scratch)
 
                     def row_loader(alias: str, columns: list[str]) -> Iterator[dict[str, Any]]:
-                        _, public_cols = public_by_alias[alias]
-                        selected = [col for col in columns if col in public_cols]
+                        selected = [col for col in columns if col in public_cols_by_ds[alias]]
                         return _load_table_rows(files, graph_sources[alias], scratch_path, selected, alias, max_bytes)
 
                     normalized_opt_in = {alias_map.get(ds, ds) for ds in active_policy.edge_cap_opt_in}
@@ -1167,6 +1193,9 @@ def build_catalog_indexes(
                     **fsgx_fields,
                 }
                 rebuilt_graph = True
+            # Kept out of the source digest: a link the graph does without changes nothing in its files.
+            graph_manifest["linksLeftOut"] = links_left_out(
+                {edge_id: link for edge_id, (link, _) in declared_links.items()}, edge_specs)
 
     doc: dict[str, Any] = {
         "schema_version": V2_MANIFEST_SCHEMA,

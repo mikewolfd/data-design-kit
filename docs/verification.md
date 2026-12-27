@@ -2,6 +2,17 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 27, 2026 an index that is older than its catalog
+
+Facets, exact keys and graph lookups compare what an index was made from with the catalog shown, table by table and link by link, instead of the checksum of the whole catalog. `ddk index-build` records how each link joins, and accepts links that start from a public list of single values. Python 3.13 and Node 22 on Linux, without a DocSpec program or DuckDB, with a made-up engine and made-up tables.
+
+| Check | Result |
+| --- | --- |
+| `viewer/tests/unit/index-match.test.ts`: the real search server and the three clients, for descriptions only, a changed table, key or link, a missing version, a live file, withheld columns, a new link, a column's new type, an index replaced in between, and an older search server | 15 passed |
+| `tests/test_index_ports_and_policy.py`, `tests/test_row_search.py` and `tests/test_search_graph_v2_contract.py` | 44 passed. 1 failed for want of DuckDB, as on main |
+| All Python and viewer unit tests | The failures left fail the same way without this change |
+| Any live index or catalog, and a deployed search server | `not_run` |
+
 ## December 26, 2026 engine-agnostic v2 search, exact-key, and graph indexes
 
 `ddk index-build`, `ddk index-publish`, `viewer/search-server/`, `/api/resolve`, `/api/graph`, and MCP tools (`catalog_resolve_key`, `catalog_graph_neighbors`, `catalog_graph_paths`) support declarative v2 search, hash-sharded exact-key, and graph planes through engine-agnostic Python and Worker DI ports (`examples/search-graph-v2-wire.json`). Python 3.12/3.13, Node 22, and Cloudflare Workers on macOS, without a DocSpec program.
