@@ -1,6 +1,8 @@
 /** Row search from the reader's request to the stored rows. Only the search engine and the bucket are stand-ins. */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import ts from 'typescript';
 import { limits, lookup, type RowTable } from '../../search-server/rows';
 import { rowSearchWorker } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
@@ -318,4 +320,12 @@ test('a new catalog release does not stop a search of tables it left alone', asy
   assert.deepEqual((await found('v0')).skippedCatalogs, [
     { catalogId: 'sea', reason: 'ships:older_index' },
   ]);
+});
+
+test('the search server keeps no logs, because its engine logs the words of a search that finds nothing', () => {
+  const file = new URL('../../search-server/wrangler.jsonc', import.meta.url);
+  const { config, error } = ts.parseConfigFileTextToJson(file.href, readFileSync(file, 'utf8'));
+  assert.equal(error, undefined);
+  assert.equal(config.observability.enabled, undefined);
+  assert.equal(config.observability.logs.enabled, false);
 });
