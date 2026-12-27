@@ -1375,6 +1375,24 @@ function withoutScopes<T extends object>(found: T): T {
   return { ...found, ...(request ? { request: asked } : {}), ...(engine ? { engine: by } : {}) };
 }
 
+const moreMayMatch =
+  'More rows may match than this search lists, so never count these rows or call them all. For a count or a full list, use catalog_query, or catalog_read with a filter.';
+/** A list of hits can end where the search stopped looking, so an answer that is not complete says so in words. */
+function withLimits<T extends object>(found: T): T {
+  const { hasMore, pageLimitReached, verificationLimitReached, skippedCatalogs } = found as {
+    hasMore?: boolean;
+    pageLimitReached?: boolean;
+    verificationLimitReached?: boolean;
+    skippedCatalogs?: { reason?: string }[];
+  };
+  const stopped = skippedCatalogs?.some(({ reason }) =>
+    /(^|:)(not_fully_searched|similar_rows_unread)$/.test(reason ?? ''),
+  );
+  return hasMore || pageLimitReached || verificationLimitReached || stopped
+    ? { ...found, note: moreMayMatch }
+    : found;
+}
+
 /** Reads fewer rows when those asked for are too large to send, and says so, so that long texts still get an answer. */
 async function readWhatFits(deps: McpDeps, request: Parameters<McpDeps['access']['read']>[0]) {
   try {
@@ -2097,7 +2115,8 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         throw rpcError(ErrorCode.MethodNotFound, `Unknown MCP tool: ${String(toolName)}`);
       }
 
-      if (toolName === 'catalog_search') toolOutput = withHitPages(toolOutput, origin);
+      if (toolName === 'catalog_search')
+        toolOutput = withLimits(withHitPages(toolOutput, origin) as object);
       const structured =
         toolOutput && typeof (toolOutput as any).toJSON === 'function'
           ? ((toolOutput as any).toJSON() as Record<string, unknown>)

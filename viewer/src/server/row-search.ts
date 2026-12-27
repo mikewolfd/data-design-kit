@@ -26,6 +26,8 @@ type Found = {
   hasMore: boolean;
   /** The search server gave up on part of its work, so it can have missed rows. */
   degraded?: boolean;
+  /** The list ends where the ordinary search stops ranking, not where the matching rows end. */
+  pageLimitReached?: boolean;
   skippedCatalogs?: Skipped[];
 };
 type Options = NonNullable<Parameters<SearchEnginePort['search']>[1]>;
@@ -587,7 +589,8 @@ export class RowSearch implements SearchEnginePort {
     const failed =
       first.status === 'rejected'
         ? isHttpErrorLike(first.reason) && UNANSWERED.has(first.reason.code)
-        : !(first.value as Found).results?.length &&
+        : Number(request.page ?? 1) === 1 &&
+          !(first.value as Found).results?.length &&
           (first.value as Found).skippedCatalogs?.some(
             ({ reason }) => reason === UNREAD || reason.endsWith(`:${CUT_SHORT}`),
           );
@@ -671,6 +674,7 @@ export class RowSearch implements SearchEnginePort {
       page,
       limit,
       ...(found.some(({ degraded }) => degraded) ? { degraded: true } : {}),
+      ...(found.some(({ pageLimitReached }) => pageLimitReached) ? { pageLimitReached: true } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
     };
   }

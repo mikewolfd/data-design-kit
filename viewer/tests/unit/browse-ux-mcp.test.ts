@@ -1199,6 +1199,23 @@ test('MCP catalog_browse looks for a subject in every catalog when none is named
     { ...deps, searchEngine: { isConfigured: () => true, searchAll } } as any,
   );
   assert.deepEqual(asked, ['first', 'second'], 'a row search that names no catalog asks every one');
+
+  const noteOn = async (found: object) =>
+    ((await handleMcpRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_search', arguments: { query: 'bills' } } },
+      { ...deps, searchEngine: { isConfigured: () => true, searchAll: async () => ({ results: [], ...found }) } } as any,
+    )) as any).result.structuredContent.note;
+  const cut = (reason: string) => ({ hasMore: false, skippedCatalogs: [{ catalogId: 'first', reason }] });
+  for (const partial of [
+    { hasMore: true },
+    { hasMore: false, pageLimitReached: true },
+    { hasMore: false, verificationLimitReached: true },
+    cut('bills:not_fully_searched'),
+    cut('similar_rows_unread'),
+  ])
+    assert.match(await noteOn(partial), /never count these rows.*catalog_query/, JSON.stringify(partial));
+  for (const whole of [{ hasMore: false }, cut('bills:older_index')])
+    assert.equal(await noteOn(whole), undefined);
 });
 
 test('MCP catalog_browse offers the tables of every subject, and names what only mentions a word', async () => {
