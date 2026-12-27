@@ -140,7 +140,7 @@ A site can answer full-text or hybrid row searches, exact-key resolutions, and b
 [`search-server/`](../search-server) serves the index bucket through `searchGraphWorker` (with `rowSearchWorker` kept as a backward-compatible alias). **DDK doesn't include a search or graph engine.** You supply a pluggable engine implementing both halves:
 
 - **Build time (Python):** a `ddk.index_engines` entry point or Python module implementing the v2 packer ports (`SearchIndexPackerPort`, `ExactKeyPackerPort`, `GraphIndexPackerPort`). Legacy v1 sparse-only modules exporting `pack(documents, folder)` remain supported via `ddk row-search-index`.
-- **Serve time (TypeScript/ESM):** a `SearchGraphWorkerEngine` object implementing the capabilities you expose (`capabilities`, `search`, `searchV2`, `facets`, `resolve`, `graphNeighbors`, `graphPaths`). A bare legacy `Engine` function `(bucket, folder, words, limit, context) => Promise<string[]>` is still accepted for v1 sparse-only deployments. Git ignores `search-server/engine.mjs` and `.engine`.
+- **Serve time (TypeScript/ESM):** a `SearchGraphWorkerEngine` object implementing the capabilities you expose (`capabilities`, `search`, `searchV2`, `facets`, `resolve`, `graphNeighbors`, `graphPaths`). A bare legacy `Engine` function `(bucket, folder, words, limit, context) => Promise<string[]>` is still accepted for v1 sparse-only deployments. Export it as `engine` from `search-server/engine.mjs`, and keep any files it loads in `search-server/.engine/`. Git ignores both, and the site builds and passes its tests without them.
 
 `searchGraphWorker` exposes seven routes, all returning `Cache-Control: no-store`:
 
@@ -150,7 +150,7 @@ A site can answer full-text or hybrid row searches, exact-key resolutions, and b
 - `POST /:catalog/facets` — facet counts for one indexed dataset
 - `POST /:catalog/resolve` — exact-key lookup against hash-sharded lookup tables
 - `POST /:catalog/graph/neighbors` — bounded one-hop neighbor traversal (`out`, `in`, or `both`)
-- `POST /:catalog/graph/paths` — bounded path traversal (`maxHops <= 2`)
+- `POST /:catalog/graph/paths` — bounded path traversal (`maxHops <= 6`)
 
 Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached in memory before revalidation; values are strictly capped at `30_000` ms (30 seconds). When a caller sends `x-ddk-catalog-sha256`, the Worker verifies it against the manifest, performs at most one TTL bypass refresh on a mismatch, and returns HTTP `409` if the live manifest still differs.
 
@@ -181,7 +181,7 @@ Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached
 
    For v2 local development, pass `--storage-root <dir>` to `ddk index-publish` or upload with `wrangler r2 object put --local`, then run `npm run dev` from `search-server/`. (`npm run upload` is only for legacy v1 `ddk row-search-index` manifests.)
 
-3. Deploy the Worker from `search-server/` (`npm run deploy`) and publish the federation manifest pointing to the Worker's base URL followed by the catalog name.
+3. Put your engine in place, deploy the Worker from `search-server/` (`npm run deploy`; it stops if `engine.mjs` is missing) and publish the federation manifest pointing to the Worker's base URL followed by the catalog name.
 
 **Connecting the viewer (Cloudflare and Node parity).** Both `cloudflare` and `node-local` viewer containers share the same client wiring for `rowSearch`, `exactResolve`, and `graphQuery`:
 

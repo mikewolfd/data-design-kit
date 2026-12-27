@@ -11,5 +11,7 @@ playwright-report/
 outputs/
 
 .playwright-mcp/
-# Local engine scratch directory.
+# The search engine you supply. This repository is public, so it never holds one.
 search-server/.engine/
+search-server/engine.mjs
+search-server/vendor/
