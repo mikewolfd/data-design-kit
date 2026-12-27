@@ -595,8 +595,9 @@ export class GraphQueryClient implements GraphQueryPort {
       direction: hop.direction,
       target: safeTarget,
       ...(isObject(hop.edgeState) ? { edgeState: hop.edgeState } : {}),
+      /* The index writes year 0 for a link with no known start. */
       ...(hop.startYear === null || Number.isInteger(hop.startYear)
-        ? { startYear: hop.startYear }
+        ? { startYear: hop.startYear === 0 ? null : hop.startYear }
         : {}),
       ...(hop.endYear === null || Number.isInteger(hop.endYear) ? { endYear: hop.endYear } : {}),
       ...(typeof hop.weight === 'number' && Number.isFinite(hop.weight)
