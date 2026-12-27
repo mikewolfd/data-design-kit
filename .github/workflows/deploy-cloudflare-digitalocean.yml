@@ -21,6 +21,10 @@ on:
         required: false
         default: ''
         type: string
+      replace_site:
+        description: Type "replace the site" to confirm. The Worker in viewer/wrangler.jsonc and the search index will then hold only this catalog
+        required: true
+        type: string
       rebuild_index:
         description: Force full SereneDB index rebuild even when input URI is unchanged
         required: false
@@ -48,6 +52,10 @@ on:
         required: false
         default: ''
         type: string
+      replace_site:
+        description: Type "replace the site" to confirm. The Worker in viewer/wrangler.jsonc and the search index will then hold only this catalog
+        required: true
+        type: string
       rebuild_index:
         description: Force full SereneDB index rebuild
         required: false
@@ -69,6 +77,11 @@ jobs:
     outputs:
       lock_sha256: ${{ steps.build.outputs.lock_sha256 }}
     steps:
+      - name: Refuse unless replacing the site was confirmed
+        if: inputs.replace_site != 'replace the site'
+        run: |
+          echo "::error::This replaces every catalog on the site, and its search index, with one. Set replace_site to 'replace the site' to go on."
+          exit 1
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           filter: blob:none

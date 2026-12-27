@@ -48,7 +48,7 @@ Each entry pins an `id`, a catalog `directory` and its `lockSha256`. Add `permit
 | `DDK_VIEWER_INCLUDE_EXAMPLES` | `0` hides the two synthetic catalogs |
 | `DDK_VIEWER_THEME_CONFIG`, `DDK_VIEWER_THEME_JSON` | [Branding and colors](docs/themes.md), from a file on Node or inline JSON on either platform |
 | `DDK_VIEWER_DOCSPEC_BINARY` | Default DocSpec executable. `DDK_DOCSPEC_BIN` and `DDK_DOCSPEC_BINARY` are also read |
-| `DDK_SERENEDB_URL` | Full-text search service. Without it, record search is not configured |
+| `DDK_SERENEDB_URL` | Full-text search service. Without it, record search is not configured. `wrangler.jsonc` leaves it out; `keep_vars` there keeps the value a running Worker has, and a new Worker needs it set once |
 | `DDK_FEDERATION_URL` | Address of the published list of catalogs the Cloudflare build shows, ending in `/current.json`. Catalogs, their names and the links between them come from it, so adding one needs no deployment. `wrangler.jsonc` sets the SpicyGov list |
 | `DDK_SITE_URL` | The public address search engines should list, where the site answers on more than one. `sitemap.xml`, `robots.txt` and each page's canonical link use it. Without it they use the address that was asked. `wrangler.jsonc` sets the SpicyGov site |
 | `DDK_CATALOG_REGISTRATIONS` | Catalogs shown beside that list on the Cloudflare build. An entry with the ID of a listed catalog only adds what the list leaves out: its row search and a description |
