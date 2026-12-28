@@ -1,0 +1,125 @@
+{
+  "catalogs": {
+    "congressional-tech": {
+      "id": "urn:congressional-tech:catalog:archive",
+      "title": "Congressional Tech",
+      "lockSha256": "7793a2acf8689d469402489ce16ab4aa6fd2376ce97f2ef11cd17b517d051b43",
+      "url": "https://congressional-data.spicygov.ai/ddk-catalogs/congressional-tech/releases/837c0e56296ff5cc48209cb771156704159060c3af38f51353ccb07b7d992f00/catalog/catalog.ddk.json",
+      "current": "https://congressional-data.spicygov.ai/ddk-catalogs/congressional-tech/current.json"
+    }
+  },
+  "rowSearch": [
+    {
+      "catalog": "congressional-tech",
+      "url": "https://row-search.internal/congressional-tech",
+      "schemaVersion": "ddk-search-graph-v2",
+      "capabilities": ["sparse", "facets", "dates", "cursors"],
+      "tables": [
+        {
+          "dataset": "witnesses",
+          "title": "name",
+          "text": ["position", "organization", "on_behalf_of", "location", "panel", "witness_type", "occasion", "source", "package_id"],
+          "date": "last_listed_on",
+          "link": "page_url",
+          "facets": ["witness_type", "occasion", "source", "testified", "listing_status", "retirement_status"],
+          "metadataFields": ["witness_key", "event_id", "package_id", "witness_type", "occasion", "source", "testified"]
+        },
+        {
+          "dataset": "witness-key-map",
+          "title": "old_key",
+          "text": ["witness_key", "status", "basis", "occasion", "source"],
+          "facets": ["status", "basis", "occasion", "source"],
+          "metadataFields": ["old_key", "witness_key", "status", "basis"]
+        },
+        {
+          "dataset": "bills",
+          "title": "title",
+          "text": ["bill_id", "short_title", "sponsor_bioguide_id", "latest_action_text", "stage", "policy_area", "public_law_number"],
+          "date": "introduced",
+          "facets": ["stage", "policy_area"],
+          "metadataFields": ["bill_id", "short_title", "sponsor_bioguide_id", "stage", "policy_area", "public_law_number"]
+        },
+        {
+          "dataset": "committees",
+          "title": "name",
+          "text": ["system_code", "chamber", "committee_type", "parent_system_code"],
+          "link": "website",
+          "facets": ["chamber", "committee_type", "is_current"],
+          "metadataFields": ["system_code", "chamber", "committee_type", "parent_system_code", "is_current"]
+        },
+        {
+          "dataset": "meetings",
+          "title": "title",
+          "text": ["chamber", "meeting_type", "status", "access", "outcome", "outcome_reason"],
+          "date": "meeting_date",
+          "facets": ["chamber", "meeting_type", "status", "congress", "access", "not_held"],
+          "metadataFields": ["event_id", "chamber", "meeting_date", "meeting_type", "congress", "status"]
+        },
+        {
+          "dataset": "members",
+          "title": "name",
+          "text": ["bioguide_id"],
+          "metadataFields": ["bioguide_id", "name"]
+        },
+        {
+          "dataset": "nominations",
+          "title": "description",
+          "text": ["nomination_id", "organization", "latest_action_text"],
+          "date": "received",
+          "facets": ["organization"],
+          "metadataFields": ["nomination_id", "organization", "received", "latest_action_date"]
+        }
+      ]
+    }
+  ],
+  "exactKeyIndex": [
+    {
+      "catalog": "congressional-tech",
+      "url": "https://row-search.internal/congressional-tech",
+      "tables": [
+        {
+          "dataset": "witnesses",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_witness_key", "fields": ["witness_key"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_event_id", "fields": ["event_id"], "keyEncoding": "raw", "cardinality": "one-to-many"},
+            {"name": "by_bioguide_id", "fields": ["bioguide_id"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["witness_key", "name", "organization", "event_id", "package_id", "witness_type", "occasion", "source"]
+        },
+        {
+          "dataset": "witness-key-map",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_old_key", "fields": ["old_key"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_witness_key", "fields": ["witness_key"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "statusField": "status",
+          "successorField": "witness_key",
+          "payloadFields": ["old_key", "witness_key", "status", "basis", "occasion", "source"]
+        },
+        {
+          "dataset": "bills",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_bill_id", "fields": ["bill_id"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_sponsor_bioguide_id", "fields": ["sponsor_bioguide_id"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["bill_id", "title", "short_title", "sponsor_bioguide_id", "stage", "policy_area"]
+        },
+        {
+          "dataset": "members",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_bioguide_id", "fields": ["bioguide_id"], "keyEncoding": "raw", "cardinality": "one-to-one"}
+          ],
+          "payloadFields": ["bioguide_id", "name"]
+        }
+      ]
+    }
+  ]
+}

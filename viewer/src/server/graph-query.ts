@@ -235,7 +235,7 @@ export class ExactResolveClient implements ExactResolvePort {
   }
 
   supportsCatalog(snapshot: CatalogSnapshot): boolean {
-    return Boolean(resolveWorkerCatalogUrl(snapshot.graphIndexUrl, this.baseUrl, snapshot.id));
+    return Boolean(resolveWorkerCatalogUrl(snapshot.exactKeyUrl, this.baseUrl, snapshot.id));
   }
 
   async resolve(

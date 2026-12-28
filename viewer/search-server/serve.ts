@@ -33,8 +33,17 @@ export type Env = {
   ROW_SEARCH_BUCKET: Bucket;
   /** Optional manifest revalidation TTL in milliseconds, strictly capped at 30_000 ms. */
   MANIFEST_TTL_MS?: string;
+  /** Single-table (Workers Free-safe) subrequest budget, integer in [1, 45]. */
+  MAX_SUBREQUESTS?: string;
+  /** Multi-table fanout (Workers Paid) subrequest budget, integer in [MAX_SUBREQUESTS, 180]. */
+  MAX_FANOUT_SUBREQUESTS?: string;
   /** Optional Workers AI binding for hybrid query embedding inside the injected adapter. */
   AI?: unknown;
+};
+
+export type SubrequestBudget = {
+  maxSubrequests: number;
+  maxFanoutSubrequests: number;
 };
 /** Finds the rows of one index that have any of the words, best first. `folder` is where its files are in the bucket. */
 export type Engine = (
@@ -50,6 +59,7 @@ export interface SearchGraphWorkerContext {
   executionCtx: unknown;
   manifest: AnyRowManifest;
   catalogName: string;
+  subrequestBudget: SubrequestBudget;
 }
 
 export interface SearchGraphWorkerEngine {
@@ -145,6 +155,80 @@ function manifestTtlMs(env: Env): number {
   const raw = Number(env.MANIFEST_TTL_MS);
   if (!Number.isFinite(raw) || raw < 0) return freshFor;
   return Math.min(freshFor, Math.floor(raw));
+}
+
+function parseBoundedIntVar(raw: string | undefined, fallback: number, name: string): number {
+  if (raw === undefined || !raw.trim()) return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`${name} must be a positive integer string.`);
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`${name} must be a positive integer string.`);
+  }
+  return value;
+}
+
+/** Resolve and fail-closed validate single-table (<= 45, Free-safe) and fanout (<= 180, Paid) subrequest caps. */
+export function resolveSubrequestBudgets(env: Env): SubrequestBudget {
+  const maxSubrequests = parseBoundedIntVar(
+    env.MAX_SUBREQUESTS,
+    limits.maxSubrequests,
+    'MAX_SUBREQUESTS',
+  );
+  if (maxSubrequests > limits.maxSubrequests) {
+    throw new Error(
+      `MAX_SUBREQUESTS (${maxSubrequests}) exceeds single-table limit (${limits.maxSubrequests}).`,
+    );
+  }
+  const maxFanoutSubrequests = parseBoundedIntVar(
+    env.MAX_FANOUT_SUBREQUESTS,
+    limits.maxFanoutSubrequests,
+    'MAX_FANOUT_SUBREQUESTS',
+  );
+  if (maxFanoutSubrequests < maxSubrequests || maxFanoutSubrequests > limits.maxFanoutSubrequests) {
+    throw new Error(
+      `MAX_FANOUT_SUBREQUESTS (${maxFanoutSubrequests}) must be between MAX_SUBREQUESTS (${maxSubrequests}) and ${limits.maxFanoutSubrequests}.`,
+    );
+  }
+  return { maxSubrequests, maxFanoutSubrequests };
+}
+
+function subrequestLimitForRoute(
+  route: MatchedRoute['route'],
+  body: Record<string, unknown>,
+  budget: SubrequestBudget,
+): number {
+  return route === 'search_v2' && typeof body.dataset !== 'string'
+    ? budget.maxFanoutSubrequests
+    : budget.maxSubrequests;
+}
+
+function reportedSubrequests(result: unknown): number | undefined {
+  if (!isRecord(result)) return undefined;
+  if (typeof result.subrequests === 'number' && Number.isFinite(result.subrequests)) {
+    return result.subrequests;
+  }
+  if (
+    isRecord(result.rangeGets) &&
+    typeof result.rangeGets.total === 'number' &&
+    Number.isFinite(result.rangeGets.total)
+  ) {
+    return result.rangeGets.total;
+  }
+  return undefined;
+}
+
+function sayWithinBudget(
+  result: unknown,
+  route: MatchedRoute['route'],
+  body: Record<string, unknown>,
+  budget: SubrequestBudget,
+): Response {
+  const used = reportedSubrequests(result);
+  const limit = subrequestLimitForRoute(route, body, budget);
+  return used !== undefined && used > limit ? problem('interrupted', 504) : say(result);
 }
 
 function normalizeEngine(input: Engine | SearchGraphWorkerEngine): SearchGraphWorkerEngine {
@@ -639,6 +723,7 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         return problem('question', 400);
 
       try {
+        const subrequestBudget = resolveSubrequestBudgets(env);
         const ttlMs = manifestTtlMs(env);
         let loaded = await manifestOf(env.ROW_SEARCH_BUCKET, name, ttlMs);
         if (!loaded) return problem('missing', 404);
@@ -665,6 +750,7 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           executionCtx: context,
           manifest,
           catalogName: name,
+          subrequestBudget,
         };
 
         if (route === 'capabilities') {
@@ -681,13 +767,16 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         if (route === 'search_v2') {
           const body = parsedBody as Record<string, unknown>;
           if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
-            return say(
+            return sayWithinBudget(
               await engine.searchV2(
                 env.ROW_SEARCH_BUCKET,
                 manifest,
                 { ...body, matching: body.matching ?? 'all' },
                 workerCtx,
               ),
+              route,
+              body,
+              subrequestBudget,
             );
           }
           const sparseOnly =
@@ -718,7 +807,12 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           if (!engine.facets) return problem('unsupported', 501);
           const exists = searchTablesOf(manifest).some((table) => table.dataset === body.dataset);
           if (!exists) return problem('missing', 404);
-          return say(await engine.facets(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx));
+          return sayWithinBudget(
+            await engine.facets(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx),
+            route,
+            body,
+            subrequestBudget,
+          );
         }
 
         if (route === 'resolve') {
@@ -729,7 +823,12 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
             (table) => table.dataset === body.dataset,
           );
           if (!exists) return problem('missing', 404);
-          return say(await engine.resolve(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx));
+          return sayWithinBudget(
+            await engine.resolve(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx),
+            route,
+            body,
+            subrequestBudget,
+          );
         }
 
         if (route === 'graph_neighbors') {
@@ -738,7 +837,12 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
             return problem('missing', 404);
           }
-          return say(await engine.graphNeighbors(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx));
+          return sayWithinBudget(
+            await engine.graphNeighbors(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx),
+            route,
+            body,
+            subrequestBudget,
+          );
         }
 
         if (route === 'graph_paths') {
@@ -747,7 +851,12 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
             return problem('missing', 404);
           }
-          return say(await engine.graphPaths(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx));
+          return sayWithinBudget(
+            await engine.graphPaths(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx),
+            route,
+            body,
+            subrequestBudget,
+          );
         }
 
         return problem('missing', 404);

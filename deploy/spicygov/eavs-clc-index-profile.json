@@ -11,7 +11,7 @@
   "rowSearch": [
     {
       "catalog": "eavs-clc",
-      "url": "https://ddk-row-search.civictechdc.workers.dev/eavs-clc",
+      "url": "https://row-search.internal/eavs-clc",
       "schemaVersion": "ddk-search-graph-v2",
       "capabilities": ["sparse", "facets", "dates", "cursors"],
       "tables": [
@@ -112,7 +112,7 @@
   "exactKeyIndex": [
     {
       "catalog": "eavs-clc",
-      "url": "https://ddk-row-search.civictechdc.workers.dev/eavs-clc",
+      "url": "https://row-search.internal/eavs-clc",
       "tables": [
         {
           "dataset": "dim-state",

@@ -12,12 +12,15 @@ from .graph_index import validate_when_clause, when_clause_fields
 from .index_ports import (
     CARDINALITIES,
     EXACT_KEY_SHARD_HASH,
+    INDEX_OFFERS_EXT,
     KEY_ENCODINGS,
     LEGACY_ROW_SEARCH_SCHEMA,
     MAX_ROW_SEARCH_TABLES_PER_QUERY,
     V1_GRAPH_OFFER_SCHEMA,
     V2_MANIFEST_SCHEMA,
 )
+
+INDEX_OFFER_FIELDS = ("rowSearch", "exactKeyIndex", "graphIndex", "browserGraph")
 
 _MOST = 24
 _MOST_NON_SEARCH_TABLES = 256
@@ -431,3 +434,52 @@ def resolve_browser_graph(entries: Any, tables: Tables) -> tuple[list[Any], list
         else:
             kept.append(entry)
     return kept, missing
+
+
+def resolve_catalog_index_offers(
+    catalog: Mapping[str, Any],
+    tables: Tables,
+    *,
+    catalog_name: str,
+) -> tuple[dict[str, list[Any]], list[str]]:
+    """Validate optional catalog-level ``urn:ddk:catalog:index-offers`` using the federation offer resolvers."""
+    extensions = catalog.get("extensions")
+    if not isinstance(extensions, Mapping) or INDEX_OFFERS_EXT not in extensions:
+        return {}, []
+    raw = extensions[INDEX_OFFERS_EXT]
+    _require(isinstance(raw, Mapping), f"{INDEX_OFFERS_EXT} for {catalog_name} must be an object")
+    unexpected = sorted(set(raw) - set(INDEX_OFFER_FIELDS))
+    _require(
+        not unexpected,
+        f"{INDEX_OFFERS_EXT} for {catalog_name} has unexpected field(s): {', '.join(unexpected)}",
+    )
+    resolvers = {
+        "rowSearch": resolve_row_search,
+        "exactKeyIndex": resolve_exact_key_index,
+        "graphIndex": resolve_graph_index,
+        "browserGraph": resolve_browser_graph,
+    }
+    catalog_id = catalog.get("id")
+    kept_by_field: dict[str, list[Any]] = {}
+    missing_all: list[str] = []
+    for field in INDEX_OFFER_FIELDS:
+        if field not in raw:
+            continue
+        entry = raw[field]
+        _require(
+            isinstance(entry, Mapping),
+            f"{INDEX_OFFERS_EXT}.{field} for {catalog_name} must be an object",
+        )
+        declared_catalog = entry.get("catalog")
+        if declared_catalog is not None:
+            _require(
+                isinstance(declared_catalog, str)
+                and declared_catalog in {catalog_name, catalog_id},
+                f"{INDEX_OFFERS_EXT}.{field} catalog {declared_catalog!r} does not match {catalog_name!r}",
+            )
+        normalized = {**entry, "catalog": catalog_name}
+        kept, missing = resolvers[field]([normalized], tables)
+        if kept:
+            kept_by_field[field] = kept
+        missing_all.extend(missing)
+    return kept_by_field, missing_all

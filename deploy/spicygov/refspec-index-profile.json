@@ -1,0 +1,145 @@
+{
+  "catalogs": {
+    "refspec": {
+      "id": "urn:refspec:catalog:public",
+      "title": "RefSpec",
+      "lockSha256": "d68afae1f8679b52375248a917531526b2643dd7e238f33a7b15184db9adc73f",
+      "url": "https://data.spicygov.ai/ddk-catalogs/refspec/releases/da4d9c382855dbbe91c96e410d76f42b18882233da53f4ec2890cb73e41dc57c/catalog/catalog.ddk.json",
+      "current": "https://data.spicygov.ai/ddk-catalogs/refspec/current.json"
+    }
+  },
+  "rowSearch": [
+    {
+      "catalog": "refspec",
+      "url": "https://row-search.internal/refspec",
+      "schemaVersion": "ddk-search-graph-v2",
+      "capabilities": ["sparse", "facets", "cursors"],
+      "tables": [
+        {
+          "dataset": "agency-registry-organizations",
+          "title": "name",
+          "text": ["resource_iri", "slug", "short_name", "parent"],
+          "facets": ["parent"],
+          "metadataFields": ["resource_iri", "fr_id", "slug", "name", "short_name", "parent"]
+        },
+        {
+          "dataset": "agency-projection",
+          "title": "pref_label",
+          "text": ["source_value", "source_value_kind", "org", "parent_org", "relation", "basis"],
+          "facets": ["source_value_kind", "relation", "evidence_tier", "warrant"],
+          "metadataFields": ["source_value_kind", "source_value", "org", "relation", "evidence_tier", "warrant"]
+        },
+        {
+          "dataset": "agency-projection-unresolved",
+          "title": "pref_label",
+          "text": ["source_value", "source_value_kind", "source_org", "source_parent_org", "reason", "reasoning"],
+          "facets": ["source_value_kind", "reason"],
+          "metadataFields": ["source_value_kind", "source_value", "source_org", "reason"]
+        },
+        {
+          "dataset": "agency-anchors",
+          "title": "anchor",
+          "text": ["resource_iri"],
+          "metadataFields": ["anchor", "resource_iri", "fr_id"]
+        },
+        {
+          "dataset": "atlas-concepts",
+          "title": "pref_label",
+          "text": ["resource", "definition", "scheme", "source_release"],
+          "facets": ["scheme", "source_release"],
+          "metadataFields": ["resource", "pref_label", "scheme", "source_release"]
+        },
+        {
+          "dataset": "atlas-labels",
+          "title": "label",
+          "text": ["label_id", "resource", "role", "language"],
+          "facets": ["role", "language"],
+          "metadataFields": ["label_id", "resource", "role", "language"]
+        },
+        {
+          "dataset": "atlas-schemes",
+          "title": "name",
+          "text": ["scheme"],
+          "metadataFields": ["scheme", "name"]
+        },
+        {
+          "dataset": "identifier-definitions",
+          "title": "name",
+          "text": ["concept", "description", "pattern", "multiplicity"],
+          "facets": ["multiplicity"],
+          "metadataFields": ["name", "concept", "multiplicity", "source_sha256"]
+        },
+        {
+          "dataset": "agency-registry-events",
+          "title": "event_id",
+          "text": ["effective_date", "date_basis", "result", "result_publisher_name", "functions_taken", "reasoning"],
+          "facets": ["date_basis", "evidence_tier", "warrant"],
+          "metadataFields": ["event_id", "effective_date", "result", "evidence_tier", "warrant"]
+        },
+        {
+          "dataset": "agency-registry-aliases",
+          "title": "name_key",
+          "text": ["alias_id", "target", "target_publisher_name", "fr_resource", "fr_publisher_name", "fr_relation", "reasoning"],
+          "facets": ["fr_relation"],
+          "metadataFields": ["alias_id", "name_key", "target", "fr_resource", "fr_relation"]
+        },
+        {
+          "dataset": "agency-registry-bridges",
+          "title": "subject_publisher_name",
+          "text": ["candidate_id", "subject", "subject_parent", "object", "object_publisher_name", "object_parent", "relation", "basis", "reasoning"],
+          "facets": ["relation", "evidence_tier", "warrant"],
+          "metadataFields": ["candidate_id", "subject", "object", "relation", "evidence_tier", "warrant"]
+        }
+      ]
+    }
+  ],
+  "exactKeyIndex": [
+    {
+      "catalog": "refspec",
+      "url": "https://row-search.internal/refspec",
+      "tables": [
+        {
+          "dataset": "agency-registry-organizations",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_resource_iri", "fields": ["resource_iri"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_slug", "fields": ["slug"], "keyEncoding": "raw", "cardinality": "one-to-many"},
+            {"name": "by_fr_id", "fields": ["fr_id"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["resource_iri", "fr_id", "slug", "name", "short_name", "parent"]
+        },
+        {
+          "dataset": "agency-projection",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_source_value", "fields": ["source_value"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_org", "fields": ["org"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["source_value_kind", "source_value", "org", "pref_label", "relation", "evidence_tier"]
+        },
+        {
+          "dataset": "agency-anchors",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_anchor", "fields": ["anchor"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_resource_iri", "fields": ["resource_iri"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["anchor", "resource_iri", "fr_id"]
+        },
+        {
+          "dataset": "identifier-definitions",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {"name": "by_name", "fields": ["name"], "keyEncoding": "raw", "cardinality": "one-to-one"},
+            {"name": "by_concept", "fields": ["concept"], "keyEncoding": "raw", "cardinality": "one-to-many"}
+          ],
+          "payloadFields": ["name", "concept", "multiplicity", "source_sha256"]
+        }
+      ]
+    }
+  ]
+}

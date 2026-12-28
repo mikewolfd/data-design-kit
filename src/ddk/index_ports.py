@@ -16,6 +16,7 @@ from .documents import CodedError
 LEGACY_ROW_SEARCH_SCHEMA = "ddk-row-search-v1"
 V2_MANIFEST_SCHEMA = "ddk-search-graph-v2"
 V1_GRAPH_OFFER_SCHEMA = "ddk-graph-index-v1"
+INDEX_OFFERS_EXT = "urn:ddk:catalog:index-offers"
 
 PLANES = ("search_bundle", "exact_key", "csr_graph", "olap_only")
 KEY_ENCODINGS = ("raw", "at", "hex", "colon")
@@ -27,8 +28,27 @@ EXACT_KEY_SHARD_HASH = "sha256_be_u32_mod"
 MANIFEST_REVALIDATION_TTL_MS = 30_000
 MANIFEST_CACHE_CONTROL = "no-store"
 MAX_ROW_SEARCH_TABLES_PER_QUERY = 12
-WORKER_MAX_SUBREQUESTS = 45
+WORKER_MAX_SINGLE_TABLE_SUBREQUESTS = 45
+WORKER_MAX_SUBREQUESTS = WORKER_MAX_SINGLE_TABLE_SUBREQUESTS
+WORKER_MAX_FANOUT_SUBREQUESTS = 180
 ENTRY_POINT_GROUP = "ddk.index_engines"
+
+
+def validate_subrequest_budgets(single_table: int, fanout: int) -> tuple[int, int]:
+    """Validate single-table (Workers Free-safe, <= 45) and fanout (Workers Paid, <= 180) subrequest caps."""
+    if type(single_table) is not int or not (1 <= single_table <= WORKER_MAX_SINGLE_TABLE_SUBREQUESTS):
+        raise CodedError(
+            "CATALOG-INDEX-POLICY",
+            f"Single-table subrequest budget must be an integer between 1 and "
+            f"{WORKER_MAX_SINGLE_TABLE_SUBREQUESTS} (got {single_table!r}).",
+        )
+    if type(fanout) is not int or not (single_table <= fanout <= WORKER_MAX_FANOUT_SUBREQUESTS):
+        raise CodedError(
+            "CATALOG-INDEX-POLICY",
+            f"Fanout subrequest budget must be an integer between {single_table} and "
+            f"{WORKER_MAX_FANOUT_SUBREQUESTS} (got {fanout!r}).",
+        )
+    return single_table, fanout
 
 SEARCH_PACKER_RETURN_KEYS = (
     "engine_id",

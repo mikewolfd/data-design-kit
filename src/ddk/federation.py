@@ -16,7 +16,9 @@ from .catalog_query import defined_column_kind, disclosed_dataset_columns
 from .documents import CodedError, json_dumps
 from .federation_derive import derive_cross_catalog_joins
 from .federation_offers import (
+    INDEX_OFFER_FIELDS,
     resolve_browser_graph,
+    resolve_catalog_index_offers,
     resolve_exact_key_index,
     resolve_feeds,
     resolve_graph_index,
@@ -657,6 +659,22 @@ def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_de
         if field in profile:
             federation[field], missing = resolve(profile[field], index)
             _require(drop_missing_offers or not missing, f"Unpublished {field}: " + "; ".join(missing))
+    # Inherit self-declared catalog index offers when the federation profile does not specify that catalog.
+    profile_covered = {
+        field: {
+            entry["catalog"]
+            for entry in profile.get(field, ())
+            if isinstance(entry, Mapping) and isinstance(entry.get("catalog"), str)
+        }
+        for field in INDEX_OFFER_FIELDS
+    }
+    for name in sorted(catalogs):
+        cat_offers, cat_missing = resolve_catalog_index_offers(catalogs[name], index, catalog_name=name)
+        _require(drop_missing_offers or not cat_missing, f"Unpublished catalog index offers for {name}: " + "; ".join(cat_missing))
+        for field, entries in cat_offers.items():
+            if name in profile_covered[field]:
+                continue
+            federation.setdefault(field, []).extend(entries)
     if "example" in profile:
         example = profile["example"]
         _require(set(example) == {"description", "path", "start", "end"}

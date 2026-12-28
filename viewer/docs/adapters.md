@@ -154,6 +154,26 @@ A site can answer full-text or hybrid row searches, exact-key resolutions, and b
 
 Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached in memory before revalidation; values are strictly capped at `30_000` ms (30 seconds). When a caller sends `x-ddk-catalog-sha256`, the Worker verifies it against the manifest, performs at most one TTL bypass refresh on a mismatch, and returns HTTP `409` if the live manifest still differs.
 
+**Subrequest budgets (`45` single-table / Free vs `180` fanout / Paid).** `searchGraphWorker` enforces explicit integer env vars via `resolveSubrequestBudgets`:
+
+- `MAX_SUBREQUESTS` (default `"45"`, allowed `1..45`): single-table operations (`/:catalog/facets`, `/:catalog/resolve`, `/:catalog/graph/neighbors`, `/:catalog/graph/paths`, and `/:catalog/search` scoped to a `dataset`). This leaves headroom below the 50-subrequest Cloudflare Workers Free limit so single-table operations never silently breach `45`.
+- `MAX_FANOUT_SUBREQUESTS` (default `"180"`, allowed `MAX_SUBREQUESTS..180`): unscoped multi-table `/:catalog/search` fanout on Workers Paid.
+
+Invalid or out-of-range settings fail closed with `503`. When an engine reports `subrequests` (or `rangeGets.total`) above the route's budget, the Worker returns `504` (`{ "problem": "interrupted" }`, mapped to `search_interrupted` by the viewer).
+
+**Staging an external engine before deploy.** Keep Git free of `engine.mjs`, `.engine/`, `vendor/`, and `*.wasm` (enforced by `viewer/tests/unit/search-server-files.test.ts`). Use `search-server/stage.mjs` to copy an external engine entry and runtime package directory (for example a `vpack-wasm-pkg` build) out-of-tree with SHA-256 verification before `wrangler deploy`:
+
+```sh
+node search-server/stage.mjs \
+  --engine-entry /path/to/engine.mjs \
+  --wasm-dir /path/to/vpack-wasm-pkg \
+  --manifest /path/to/engine.sha256.json
+
+node search-server/stage.mjs --check --manifest /path/to/engine.sha256.json
+```
+
+Pass `--clean` to remove staged `engine.mjs` and `.engine/` artifacts after a deploy.
+
 **When the catalog is newer than its index**, the viewer asks what the index was made from and compares it with the catalog. Facets and exact keys need the one table they read to have the same version and key. A graph question needs every table and link in the graph to be the same, because a path can cross any of them, and no link that the index hasn't seen, because it would call the rows that link joins unconnected. Links that a build leaves out on purpose are recorded as `linksLeftOut` and don't count as new. Then the viewer repeats the question for the release that the index was made from, so an index replaced in between is refused. It refuses with `catalog_mismatch` when anything differs or can't be compared: a missing version, a live file, an index built before links were recorded, or a search server from before `?tables=1`. Facets are also refused when the catalog now withholds a column that the index searches, and graph questions when it withholds a column copied into the links, such as `end_year` or `quarantined`. Other withheld columns, and links that join on them, are left out of the answer. A link left out because its column was withheld stays missing after the column is shown, until the index is built again.
 
 **Cost.** Nothing runs while nobody queries. Prices were read on December 24, 2026. What you pay depends on your tables and your engine:
@@ -195,6 +215,7 @@ Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached
   ```
 
 - For an individual catalog not on a federation list, set `rowSearchUrl`, `exactKeyUrl`, or `graphIndexUrl` on its entry in `DDK_CATALOG_REGISTRATIONS` (`http://localhost` works there too).
+- A catalog may also self-advertise its offers inside `catalog.ddk.json` under `extensions["urn:ddk:catalog:index-offers"]` using the exact same `rowSearch`, `exactKeyIndex`, `graphIndex`, and `browserGraph` object shapes (with `catalog` optional). Precedence is `DDK_CATALOG_REGISTRATIONS` override > `federation.json` offer > `catalog.ddk.json` offer. `ddk` federation builds inherit non-overridden catalog offers automatically, and the viewer reads them fail-closed (including on cold-start `/api/search` and `/api/facets` requests).
 
 **To keep it current**, re-run `ddk index-build` and `ddk index-publish --replace-all` after each release that changes rows, keys or links. A release that changes only descriptions doesn't need it. Only tables whose inputs or engine changed are rebuilt; immutable artifact objects carry `public, max-age=31536000, immutable` while `current.json` carries `no-store`. When a release hides a column or removes rows for privacy, rebuild and publish with `--replace-all` immediately so stale shards are deleted from the bucket: the viewer enforces disclosure fail-closed, but the Worker answers direct callers from whatever shards remain.
 

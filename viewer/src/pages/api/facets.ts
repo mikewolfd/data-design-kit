@@ -23,8 +23,10 @@ export const POST: APIRoute = ({ request, locals }) =>
       );
     }
     const snapshot = await container.catalogService.snapshot(catalogId);
+    const engine =
+      snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     return json(
-      await container.searchEngine.facets(payload, {
+      await engine.facets(payload, {
         snapshot,
         audience: snapshot?.audience,
         signal: request.signal,

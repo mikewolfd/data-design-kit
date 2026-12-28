@@ -366,3 +366,92 @@ test('prepared indexes come from the host of the list, unless the site has stora
     'https://own.example/ddk-indexes/filings/current.json',
   ]);
 });
+
+test('catalog self-advertised index offers are discovered natively and overridden by registrations', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const { fileURLToPath } = await import('node:url');
+  const { sha256HexWeb } = await import('../../src/server/cloudflare-platform');
+  const { ExactResolveClient } = await import('../../src/server/graph-query');
+  const { CATALOG_INDEX_OFFERS_EXT } = await import('../../src/lib/offers');
+
+  const wsDir = resolve(fileURLToPath(new URL('../..', import.meta.url)), 'fixtures/watershed');
+  const cat = JSON.parse(readFileSync(resolve(wsDir, 'catalog.ddk.json'), 'utf8'));
+  const repBytes = readFileSync(resolve(wsDir, 'catalog.report.json'));
+  const lock = JSON.parse(readFileSync(resolve(wsDir, 'catalog.lock.json'), 'utf8'));
+  cat.extensions[CATALOG_INDEX_OFFERS_EXT] = {
+    rowSearch: {
+      url: 'https://catalog-offer.example/ws',
+      schemaVersion: 'ddk-search-graph-v2',
+      capabilities: ['sparse', 'facets'],
+    },
+    exactKeyIndex: {
+      url: 'https://catalog-offer.example/ws',
+      tables: [
+        {
+          dataset: cat.datasets[0].alias,
+          lookupIndexes: [
+            { name: 'by_id', fields: ['id'], keyEncoding: 'raw', cardinality: 'one-to-one' },
+          ],
+        },
+      ],
+    },
+  };
+  const catBytes = new TextEncoder().encode(JSON.stringify(cat));
+  const catSha = await sha256HexWeb(catBytes);
+  const repSha = await sha256HexWeb(repBytes);
+  lock.extensions['urn:ddk:catalog:output-set'] = lock.extensions['urn:ddk:catalog:output-set'].map(
+    (entry: any) =>
+      entry.path === 'catalog.ddk.json'
+        ? { ...entry, sha256: catSha }
+        : entry.path === 'catalog.report.json'
+          ? { ...entry, sha256: repSha }
+          : entry,
+  );
+  const lockBytes = new TextEncoder().encode(JSON.stringify(lock));
+  const lockSha = await sha256HexWeb(lockBytes);
+  const files = new Map<string, Uint8Array>([
+    ['ws/catalog.lock.json', lockBytes],
+    ['ws/catalog.ddk.json', catBytes],
+    ['ws/catalog.report.json', repBytes],
+  ]);
+  const store = {
+    head: async (key: string) => ({ size: files.get(key)?.byteLength }),
+    getBytes: async (key: string) => files.get(key)!,
+  };
+
+  // Without any DDK_CATALOG_REGISTRATIONS URL override, catalog.ddk.json offers are discovered.
+  const discovered = new CloudflareEdgeCatalogService(store, [
+    { id: 'ws', prefix: 'ws', lockSha256: lockSha, audience: 'public' },
+  ]);
+  assert.equal(discovered.hasRowSearch(), false);
+  const snap = await discovered.snapshot('ws');
+  assert.equal(snap.rowSearchUrl, 'https://catalog-offer.example/ws');
+  assert.equal(snap.exactKeyUrl, 'https://catalog-offer.example/ws');
+  assert.equal(snap.graphIndexUrl, undefined);
+  assert.equal(snap.capabilities.search, true);
+  assert.equal(snap.capabilities.exactResolve, true);
+  assert.equal(snap.capabilities.graph, undefined);
+  assert.equal(discovered.hasRowSearch(), true);
+  assert.equal(discovered.hasExactKeyIndex(), true);
+  assert.equal(discovered.hasGraphIndex(), false);
+
+  // ExactResolveClient.supportsCatalog inspects exactKeyUrl, not graphIndexUrl.
+  const resolver = new ExactResolveClient({ fetchImpl: fetch });
+  assert.equal(resolver.supportsCatalog(snap), true);
+  assert.equal(resolver.supportsCatalog({ ...snap, exactKeyUrl: undefined, graphIndexUrl: 'https://g.example/ws' }), false);
+
+  // Explicit registration URL overrides catalog self-advertisement.
+  const overridden = new CloudflareEdgeCatalogService(store, [
+    {
+      id: 'ws',
+      prefix: 'ws',
+      lockSha256: lockSha,
+      audience: 'public',
+      rowSearchUrl: 'https://override.example/ws',
+    },
+  ]);
+  const ovSnap = await overridden.snapshot('ws');
+  assert.equal(ovSnap.rowSearchUrl, 'https://override.example/ws');
+  assert.equal(ovSnap.exactKeyUrl, 'https://catalog-offer.example/ws');
+});

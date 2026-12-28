@@ -133,6 +133,10 @@ export const limits = {
   questionBytes: 4096,
   answerBytes: 512 * 1024,
   manifestTtlMs: 30_000,
+  /** Subrequest budget for single-table (Workers Free-safe) operations. */
+  maxSubrequests: 45,
+  /** Explicit multi-table fanout subrequest budget (Workers Paid). */
+  maxFanoutSubrequests: 180,
   maxHops: 6,
   maxNeighbors: 100,
   maxResolveMatches: 50,

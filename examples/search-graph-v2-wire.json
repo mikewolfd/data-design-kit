@@ -21,6 +21,8 @@
     "max_row_search_tables_per_query": 12,
     "max_meta_entries_hint": 12,
     "worker_max_subrequests": 45,
+    "worker_max_single_table_subrequests": 45,
+    "worker_max_fanout_subrequests": 180,
     "manifest_revalidation_ttl_ms": 30000,
     "manifest_cache_control": "no-store",
     "exact_key_shard_hash": "sha256_be_u32_mod"

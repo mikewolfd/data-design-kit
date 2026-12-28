@@ -7,8 +7,16 @@ from pathlib import Path
 import pytest
 
 from ddk.combined_view import CombinedView, combined_view
+from ddk.documents import CodedError
 from ddk.federation import build_federation
-from ddk.federation_offers import resolve_feeds, resolve_views
+from ddk.federation_offers import (
+    resolve_catalog_index_offers,
+    resolve_exact_key_index,
+    resolve_feeds,
+    resolve_row_search,
+    resolve_views,
+)
+from ddk.index_ports import INDEX_OFFERS_EXT
 from test_federation import BASE, federation  # noqa: F401
 
 
@@ -100,3 +108,157 @@ def test_a_feed_reaches_the_manifest_only_for_a_live_file_at_the_reviewed_place(
 def test_the_reviewed_file_reads():
     profile = json.loads((Path(__file__).parents[1] / "deploy/spicygov/federation.json").read_bytes())
     assert [CombinedView(v).name for v in profile["combinedViews"]] == ["fcc-filings"]
+
+
+def test_catalog_index_offers_reuse_validators_and_fail_closed():
+    tables = {
+        ("north", "stations"): ({"alias": "stations"}, dict.fromkeys(["code", "name", "region"])),
+    }
+    catalog = {
+        "id": "urn:example:north",
+        "extensions": {
+            INDEX_OFFERS_EXT: {
+                "rowSearch": {
+                    "url": "https://index.example/north",
+                    "schemaVersion": "ddk-search-graph-v2",
+                    "capabilities": ["sparse", "facets"],
+                    "tables": [{"dataset": "stations", "title": "name", "text": ["code"], "facets": ["region"]}],
+                },
+                "exactKeyIndex": {
+                    "catalog": "urn:example:north",
+                    "url": "https://index.example/north",
+                    "tables": [
+                        {
+                            "dataset": "stations",
+                            "lookupIndexes": [
+                                {"name": "by_code", "fields": ["code"], "keyEncoding": "raw", "cardinality": "one-to-one"}
+                            ],
+                        }
+                    ],
+                },
+            }
+        },
+    }
+    kept, missing = resolve_catalog_index_offers(catalog, tables, catalog_name="north")
+    assert not missing
+    assert kept["rowSearch"][0]["catalog"] == "north"
+    assert kept["exactKeyIndex"][0]["catalog"] == "north"
+
+    # Planted negative controls: mismatched catalog, unknown field, non-object extension, withheld facet column.
+    wrong_cat = deepcopy(catalog)
+    wrong_cat["extensions"][INDEX_OFFERS_EXT]["rowSearch"]["catalog"] = "other"
+    with pytest.raises(CodedError, match="does not match"):
+        resolve_catalog_index_offers(wrong_cat, tables, catalog_name="north")
+
+    extra_key = deepcopy(catalog)
+    extra_key["extensions"][INDEX_OFFERS_EXT]["unknownOffer"] = {}
+    with pytest.raises(CodedError, match="unexpected field"):
+        resolve_catalog_index_offers(extra_key, tables, catalog_name="north")
+
+    with pytest.raises(CodedError, match="must be an object"):
+        resolve_catalog_index_offers({"id": "urn:example:north", "extensions": {INDEX_OFFERS_EXT: []}}, tables, catalog_name="north")
+
+    withheld = deepcopy(catalog)
+    withheld["extensions"][INDEX_OFFERS_EXT]["rowSearch"]["tables"][0]["facets"] = ["secret"]
+    kept_w, missing_w = resolve_catalog_index_offers(withheld, tables, catalog_name="north")
+    assert "rowSearch" not in kept_w and any("secret" in msg for msg in missing_w)
+
+
+@pytest.mark.parametrize("federation", [("works",)], indirect=True)
+def test_build_federation_inherits_catalog_index_offers_and_honors_profile_override(federation):
+    profile, peers, _ = federation
+    works_dir = Path(peers["works"])
+    cat_path = works_dir / "catalog.ddk.json"
+    lock_path = works_dir / "catalog.lock.json"
+    cat = json.loads(cat_path.read_bytes())
+    lock = json.loads(lock_path.read_bytes())
+    cols = [p["name"] for p in cat["extensions"]["urn:ddk:catalog:assembly"]["datasetDefinitions"]["works"]["properties"]]
+    cat.setdefault("extensions", {})[INDEX_OFFERS_EXT] = {
+        "rowSearch": {
+            "url": "https://catalog-offer.example/works",
+            "schemaVersion": "ddk-search-graph-v2",
+            "capabilities": ["sparse", "facets"],
+            "tables": [{"dataset": "works", "title": cols[0], "text": [], "facets": [cols[0]]}],
+        }
+    }
+    raw_cat = (json.dumps(cat) + "\n").encode()
+    cat_path.write_bytes(raw_cat)
+    from hashlib import sha256
+    for entry in lock["extensions"]["urn:ddk:catalog:output-set"]:
+        if entry["path"] == "catalog.ddk.json":
+            entry["sha256"] = sha256(raw_cat).hexdigest()
+    raw_lock = (json.dumps(lock) + "\n").encode()
+    lock_path.write_bytes(raw_lock)
+    updated_profile = deepcopy(profile)
+    updated_profile["catalogs"]["works"]["lockSha256"] = sha256(raw_lock).hexdigest()
+
+    files = build_federation(updated_profile, peers)
+    fed_doc = json.loads(next(v for k, v in files.items() if k.endswith("/federation.json")))
+    assert fed_doc["rowSearch"][0]["url"] == "https://catalog-offer.example/works"
+
+    # Explicit federation profile offer overrides catalog self-advertisement.
+    override_profile = deepcopy(updated_profile)
+    override_profile["rowSearch"] = [{
+        "catalog": "works",
+        "url": "https://override.example/works",
+        "tables": [{"dataset": "works", "title": cols[0], "text": []}],
+    }]
+    files_ov = build_federation(override_profile, peers)
+    fed_ov = json.loads(next(v for k, v in files_ov.items() if k.endswith("/federation.json")))
+    assert [e["url"] for e in fed_ov["rowSearch"]] == ["https://override.example/works"]
+
+    # When profile drops a catalog's rowSearch offer under drop_missing_offers, catalog offer must not sneak back in.
+    dropped_profile = deepcopy(updated_profile)
+    dropped_profile["rowSearch"] = [{
+        "catalog": "works",
+        "url": "https://override.example/works",
+        "tables": [{"dataset": "works", "title": "nonexistent_col", "text": []}],
+    }]
+    files_drop = build_federation(dropped_profile, peers, drop_missing_offers=True)
+    fed_drop = json.loads(next(v for k, v in files_drop.items() if k.endswith("/federation.json")))
+    assert fed_drop["rowSearch"] == []
+
+
+def test_spicygov_index_profiles_declare_facets_and_no_dead_workers_dev_urls():
+    deploy_dir = Path(__file__).parents[1] / "deploy/spicygov"
+    for filename, catalog_name in (
+        ("eavs-clc-index-profile.json", "eavs-clc"),
+        ("congressional-tech-index-profile.json", "congressional-tech"),
+        ("refspec-index-profile.json", "refspec"),
+    ):
+        raw = (deploy_dir / filename).read_text(encoding="utf-8")
+        assert "civictechdc.workers.dev" not in raw, f"Dead workers.dev URL left in {filename}"
+        prof = json.loads(raw)
+        tables = {}
+        for entry in prof.get("rowSearch", ()):
+            assert "facets" in entry.get("capabilities", ()), f"{filename} missing facets capability"
+            assert entry["catalog"] == catalog_name
+            for tbl in entry["tables"]:
+                cols = {
+                    tbl["title"],
+                    *tbl.get("text", ()),
+                    *([tbl["date"]] if "date" in tbl else []),
+                    *([tbl["link"]] if "link" in tbl else []),
+                    *tbl.get("facets", ()),
+                    *tbl.get("metadataFields", ()),
+                }
+                prev = tables.setdefault((catalog_name, tbl["dataset"]), ({"alias": tbl["dataset"]}, {}))
+                prev[1].update(dict.fromkeys(cols))
+        for entry in prof.get("exactKeyIndex", ()):
+            for tbl in entry["tables"]:
+                cols = {
+                    *tbl.get("payloadFields", ()),
+                    *(f for lk in tbl["lookupIndexes"] for f in lk["fields"]),
+                    *([tbl["statusField"]] if tbl.get("statusField") else []),
+                    *([tbl["successorField"]] if tbl.get("successorField") else []),
+                }
+                prev = tables.setdefault((catalog_name, tbl["dataset"]), ({"alias": tbl["dataset"]}, {}))
+                prev[1].update(dict.fromkeys(cols))
+        kept_rs, missing_rs = resolve_row_search(prof["rowSearch"], tables)
+        assert kept_rs and not missing_rs, f"{filename}: {missing_rs}"
+        kept_ek, missing_ek = resolve_exact_key_index(prof["exactKeyIndex"], tables)
+        assert kept_ek and not missing_ek, f"{filename}: {missing_ek}"
+
+    ct = json.loads((deploy_dir / "congressional-tech-index-profile.json").read_text(encoding="utf-8"))
+    witnesses = next(t for t in ct["rowSearch"][0]["tables"] if t["dataset"] == "witnesses")
+    assert witnesses["facets"]

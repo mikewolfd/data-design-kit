@@ -125,8 +125,10 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         ? { citation_roles: rawSingleCitationRoles.split(',').map((s) => s.trim()).filter(Boolean) }
         : {}),
     };
+    const engine =
+      snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     return json(
-      await withSearchReadFallback(snapshot, req.dataset, () => container.searchEngine.search(req, {
+      await withSearchReadFallback(snapshot, req.dataset, () => engine.search(req, {
         snapshot,
         audience: snapshot.audience,
         signal: request.signal,
@@ -179,8 +181,10 @@ export const POST: APIRoute = ({ request, locals }) =>
         }),
       );
     }
+    const engine =
+      snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     return json(
-      await withSearchReadFallback(snapshot, payload.dataset, () => container.searchEngine.search(payload, {
+      await withSearchReadFallback(snapshot, payload.dataset, () => engine.search(payload, {
         snapshot,
         audience: snapshot.audience,
         signal: request.signal,

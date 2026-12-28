@@ -21,7 +21,12 @@ import {
   resolveEffectiveSearchSources,
   SOURCE_ID_RE,
 } from '../domain/search-source';
-import { isBrowserGraphOffer, isRowSearchUrl, type Offers } from '../lib/offers';
+import {
+  isBrowserGraphOffer,
+  isRowSearchUrl,
+  readCatalogIndexOffers,
+  type Offers,
+} from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
 import { exactObjectField, isObject, parseMetadata } from '../domain/exact';
 import type {
@@ -632,15 +637,24 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   }
 
   hasRowSearch(): boolean {
-    return [...this.registrations.values()].some(({ rowSearchUrl }) => rowSearchUrl);
+    return (
+      [...this.registrations.values()].some(({ rowSearchUrl }) => rowSearchUrl) ||
+      [...this.cache.values()].some(({ snapshot }) => snapshot.rowSearchUrl)
+    );
   }
 
   hasExactKeyIndex(): boolean {
-    return [...this.registrations.values()].some(({ exactKeyUrl }) => exactKeyUrl);
+    return (
+      [...this.registrations.values()].some(({ exactKeyUrl }) => exactKeyUrl) ||
+      [...this.cache.values()].some(({ snapshot }) => snapshot.exactKeyUrl)
+    );
   }
 
   hasGraphIndex(): boolean {
-    return [...this.registrations.values()].some(({ graphIndexUrl }) => graphIndexUrl);
+    return (
+      [...this.registrations.values()].some(({ graphIndexUrl }) => graphIndexUrl) ||
+      [...this.cache.values()].some(({ snapshot }) => snapshot.graphIndexUrl)
+    );
   }
 
   isFederated(): boolean {
@@ -1003,7 +1017,14 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const hasOwnSearchMap =
       resolveEffectiveSearchSources({ catalog, searchSourceMap }, catalog.audience).targets.size >
       0;
-    const searchEnabled = Boolean(reg.rowSearchUrl || (this.searchConfigured && hasOwnSearchMap));
+    const catalogOffers = readCatalogIndexOffers(catalog, reg.id);
+    const effectiveRowSearchUrl = reg.rowSearchUrl ?? catalogOffers.rowSearch?.url;
+    const effectiveExactKeyUrl = reg.exactKeyUrl ?? catalogOffers.exactKeyIndex?.url;
+    const effectiveGraphIndexUrl = reg.graphIndexUrl ?? catalogOffers.graphIndex?.url;
+    const effectiveBrowserGraph = reg.browserGraph ?? catalogOffers.browserGraph;
+    const searchEnabled = Boolean(
+      effectiveRowSearchUrl || (this.searchConfigured && hasOwnSearchMap),
+    );
 
     const snapshot: CatalogSnapshot = {
       id: reg.id,
@@ -1028,18 +1049,18 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         inBrowser: true,
         ...(this.queryServer ? { assistantSql: true } : {}),
         search: searchEnabled,
-        ...(reg.exactKeyUrl ? { exactResolve: true } : {}),
-        ...(reg.graphIndexUrl ? { graph: true } : {}),
+        ...(effectiveExactKeyUrl ? { exactResolve: true } : {}),
+        ...(effectiveGraphIndexUrl ? { graph: true } : {}),
         rowAction: true,
         rowActionKinds: ['inspect_row', 'follow_relationship'],
       },
       definitions: (ext[ASSEMBLY_EXT]?.datasetDefinitions ?? {}) as Record<string, CatalogField>,
       ...(reg.searchCollection ? { searchCollection: reg.searchCollection } : {}),
       ...(searchSourceMap ? { searchSourceMap } : {}),
-      ...(reg.rowSearchUrl ? { rowSearchUrl: reg.rowSearchUrl } : {}),
-      ...(reg.exactKeyUrl ? { exactKeyUrl: reg.exactKeyUrl } : {}),
-      ...(reg.graphIndexUrl ? { graphIndexUrl: reg.graphIndexUrl } : {}),
-      ...(reg.browserGraph ? { browserGraph: reg.browserGraph } : {}),
+      ...(effectiveRowSearchUrl ? { rowSearchUrl: effectiveRowSearchUrl } : {}),
+      ...(effectiveExactKeyUrl ? { exactKeyUrl: effectiveExactKeyUrl } : {}),
+      ...(effectiveGraphIndexUrl ? { graphIndexUrl: effectiveGraphIndexUrl } : {}),
+      ...(effectiveBrowserGraph ? { browserGraph: effectiveBrowserGraph } : {}),
       ...(sourceGaps ? { sourceGaps } : {}),
       ...(availabilitySummaries ? { availabilitySummaries } : {}),
     };

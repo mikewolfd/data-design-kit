@@ -1,10 +1,18 @@
 /** Row search from the reader's request to the stored rows. Only the search engine and the bucket are stand-ins. */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
 import { limits, lookup, type RowTable } from '../../search-server/rows';
-import { rowSearchWorker } from '../../search-server/serve';
+import {
+  resolveSubrequestBudgets,
+  rowSearchWorker,
+  searchGraphWorker,
+} from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { rowsMentioning } from '../../src/server/cross-catalog';
 import type {
@@ -611,4 +619,179 @@ test('a deploy keeps what the search server needs', () => {
     VERIFY_ETAGS: 'true',
     VERIFY_META_SHA256: 'true',
   });
+});
+
+test('subrequest budgets fail closed on misconfiguration and cap single-table vs fanout routes', async () => {
+  const dummyBucket = { get: async () => null };
+  assert.deepEqual(resolveSubrequestBudgets({ ROW_SEARCH_BUCKET: dummyBucket }), {
+    maxSubrequests: 45,
+    maxFanoutSubrequests: 180,
+  });
+  assert.deepEqual(
+    resolveSubrequestBudgets({
+      ROW_SEARCH_BUCKET: dummyBucket,
+      MAX_SUBREQUESTS: '30',
+      MAX_FANOUT_SUBREQUESTS: '90',
+    }),
+    { maxSubrequests: 30, maxFanoutSubrequests: 90 },
+  );
+  for (const vars of [
+    { MAX_SUBREQUESTS: '46' },
+    { MAX_SUBREQUESTS: '0' },
+    { MAX_SUBREQUESTS: '45.5' },
+    { MAX_FANOUT_SUBREQUESTS: '181' },
+    { MAX_SUBREQUESTS: '40', MAX_FANOUT_SUBREQUESTS: '39' },
+    { MAX_FANOUT_SUBREQUESTS: 'abc' },
+  ]) {
+    assert.throws(() => resolveSubrequestBudgets({ ROW_SEARCH_BUCKET: dummyBucket, ...vars }));
+  }
+
+  const manifest = {
+    schema_version: 'ddk-search-graph-v2' as const,
+    catalog: 'urn:sea',
+    capabilities: ['sparse', 'facets', 'graph_paths'],
+    planes: {
+      search: [describe('ships')],
+      graph: {
+        index: 'a'.repeat(64),
+        nodes: 1,
+        edges: 0,
+        nodeTables: [],
+        edgeTypes: [],
+      },
+    },
+  };
+  const worker = searchGraphWorker({
+    capabilities: ['sparse', 'facets', 'graph_paths'],
+    searchV2: async (_b, _m, req) => ({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:sea',
+      tables: [],
+      rows: [],
+      more: false,
+      unread: false,
+      subrequests: req.dataset ? 46 : req.query === 'fanout overflow' ? 181 : 120,
+    }),
+    facets: async () => ({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:sea',
+      dataset: 'ships',
+      facets: {},
+      subrequests: 46,
+    }),
+    graphPaths: async () => ({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:sea',
+      paths: [],
+      rangeGets: { total: 46 },
+    }),
+  });
+  const bucket = {
+    get: async (key: string) =>
+      key === 'sea/current.json' ? { json: async () => manifest } : null,
+  };
+  const call = (path: string, body: object, extraEnv: Record<string, string> = {}) =>
+    worker.fetch(
+      new Request(`https://rows.example${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      }),
+      { ROW_SEARCH_BUCKET: bucket, ...extraEnv },
+      {},
+    );
+
+  // Scoped single-table search, facets, and graph paths exceeding 45 -> 504 interrupted.
+  assert.equal((await call('/sea/search', { query: 'swift', dataset: 'ships' })).status, 504);
+  assert.equal((await call('/sea/facets', { dataset: 'ships' })).status, 504);
+  assert.equal(
+    (await call('/sea/graph/paths', { start: { dataset: 'ships', key: ['S-1'] } })).status,
+    504,
+  );
+  // Unscoped multi-table fanout allows 120 (<= 180) and refuses 181 (> 180).
+  assert.equal((await call('/sea/search', { query: 'fanout ok' })).status, 200);
+  assert.equal((await call('/sea/search', { query: 'fanout overflow' })).status, 504);
+  // Out-of-range MAX_SUBREQUESTS fails closed with 503.
+  assert.equal(
+    (await call('/sea/search', { query: 'fanout ok' }, { MAX_SUBREQUESTS: '46' })).status,
+    503,
+  );
+});
+
+test('stage.mjs stages external engine and wasm directory with SHA-256 verification', () => {
+  const stageScript = new URL('../../search-server/stage.mjs', import.meta.url).pathname;
+  const root = mkdtempSync(join(tmpdir(), 'ddk-stage-test-'));
+  try {
+    const src = join(root, 'src');
+    const wasmDir = join(src, 'runtime-pkg');
+    const dest = join(root, 'dest');
+    mkdirSync(wasmDir, { recursive: true });
+    mkdirSync(dest, { recursive: true });
+
+    const entryBytes = 'export const engine = { capabilities: [] };\n';
+    const wasmBytes = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const entryPath = join(src, 'engine.mjs');
+    const wasmPath = join(wasmDir, 'module.wasm');
+    writeFileSync(entryPath, entryBytes);
+    writeFileSync(wasmPath, wasmBytes);
+
+    const sha = (buf: string | Buffer) => createHash('sha256').update(buf).digest('hex');
+    const manifestPath = join(root, 'manifest.json');
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        'engine.mjs': sha(entryBytes),
+        '.engine/runtime-pkg/module.wasm': sha(wasmBytes),
+      }),
+    );
+
+    const stagedOut = execFileSync(
+      process.execPath,
+      [stageScript, '--engine-entry', entryPath, '--wasm-dir', wasmDir, '--manifest', manifestPath, '--dest', dest],
+      { encoding: 'utf8' },
+    );
+    assert.equal(JSON.parse(stagedOut).status, 'staged');
+
+    const checkOut = execFileSync(
+      process.execPath,
+      [stageScript, '--check', '--manifest', manifestPath, '--dest', dest],
+      { encoding: 'utf8' },
+    );
+    assert.equal(JSON.parse(checkOut).status, 'verified');
+
+    // Tampering staged bytes fails --check closed.
+    writeFileSync(join(dest, '.engine/runtime-pkg/module.wasm'), Buffer.from([0xff]));
+    assert.throws(() =>
+      execFileSync(process.execPath, [stageScript, '--check', '--manifest', manifestPath, '--dest', dest], {
+        stdio: 'pipe',
+      }),
+    );
+
+    // Symlink inside runtime dir is refused.
+    symlinkSync(entryPath, join(wasmDir, 'escape.mjs'));
+    assert.throws(() =>
+      execFileSync(
+        process.execPath,
+        [stageScript, '--engine-entry', entryPath, '--wasm-dir', wasmDir, '--dest', dest],
+        { stdio: 'pipe' },
+      ),
+    );
+
+    // Path traversal in manifest is refused.
+    const badManifest = join(root, 'bad-manifest.json');
+    writeFileSync(badManifest, JSON.stringify({ '../escape.mjs': sha(entryBytes) }));
+    assert.throws(() =>
+      execFileSync(process.execPath, [stageScript, '--check', '--manifest', badManifest, '--dest', dest], {
+        stdio: 'pipe',
+      }),
+    );
+
+    // --clean removes staged files.
+    const cleanOut = execFileSync(process.execPath, [stageScript, '--clean', '--dest', dest], {
+      encoding: 'utf8',
+    });
+    assert.equal(JSON.parse(cleanOut).status, 'cleaned');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

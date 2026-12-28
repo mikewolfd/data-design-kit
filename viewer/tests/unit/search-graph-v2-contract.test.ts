@@ -57,6 +57,10 @@ test('frozen v2 wire contract matches Viewer/Worker routes, limits, and error co
   assert.equal(facetsRes.totalMatching, 42);
   assert.ok(contract.policy_defaults.manifest_revalidation_ttl_ms <= 30_000);
   assert.equal(contract.policy_defaults.manifest_cache_control, 'no-store');
+  assert.equal(contract.policy_defaults.worker_max_subrequests, limits.maxSubrequests);
+  assert.equal(contract.policy_defaults.worker_max_single_table_subrequests, 45);
+  assert.equal(contract.policy_defaults.worker_max_fanout_subrequests, limits.maxFanoutSubrequests);
+  assert.equal(limits.maxFanoutSubrequests, 180);
   assert.equal(contract.bucket_manifest.planes.exactKeys[0].hashShardCount, 16);
   assert.equal(contract.federation_offers.browserGraph.length, 1);
 

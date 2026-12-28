@@ -4,7 +4,14 @@ import importlib.util
 from pathlib import Path
 import re
 
-from ddk.documents import parse_json
+from ddk.documents import CodedError, parse_json
+from ddk.index_ports import (
+    INDEX_OFFERS_EXT,
+    WORKER_MAX_FANOUT_SUBREQUESTS,
+    WORKER_MAX_SINGLE_TABLE_SUBREQUESTS,
+    WORKER_MAX_SUBREQUESTS,
+    validate_subrequest_budgets,
+)
 from ddk.row_search import FORMAT as LEGACY_ROW_SEARCH_FORMAT
 
 ROOT = Path(__file__).parents[1]
@@ -71,7 +78,10 @@ def test_frozen_v2_wire_contract_structure_routes_and_compatibility():
     assert defaults["skip_unrepresented_datasets"] is True
     assert defaults["binary_storage_boundary"] == "dedicated_index_bucket_only"
     assert defaults["max_row_search_tables_per_query"] == 12
-    assert defaults["worker_max_subrequests"] == 45
+    assert defaults["worker_max_subrequests"] == WORKER_MAX_SUBREQUESTS == 45
+    assert defaults["worker_max_single_table_subrequests"] == WORKER_MAX_SINGLE_TABLE_SUBREQUESTS == 45
+    assert defaults["worker_max_fanout_subrequests"] == WORKER_MAX_FANOUT_SUBREQUESTS == 180
+    assert INDEX_OFFERS_EXT == "urn:ddk:catalog:index-offers"
     assert defaults["manifest_revalidation_ttl_ms"] <= 30_000
     assert defaults["manifest_cache_control"] == "no-store"
     assert defaults["exact_key_shard_hash"] == "sha256_be_u32_mod"
@@ -216,3 +226,24 @@ def test_frozen_v2_contract_has_zero_published_catalog_or_engine_names():
     lower = raw.lower()
     for forbidden in ("fast-search", "fast_search", "fast-graph", "fast_graph", "vpack", "fsek", "fshi", "roaring"):
         assert forbidden not in lower, f"Engine-specific identifier leaked: {forbidden}"
+
+
+def test_subrequest_budget_contract_and_negative_controls():
+    assert validate_subrequest_budgets(45, 180) == (45, 180)
+    assert validate_subrequest_budgets(1, 45) == (1, 45)
+    assert validate_subrequest_budgets(30, 90) == (30, 90)
+    for bad_single, bad_fanout in (
+        (0, 45),
+        (-1, 45),
+        (46, 180),
+        (45, 44),
+        (45, 181),
+        (True, 180),
+        (45, False),
+    ):
+        try:
+            validate_subrequest_budgets(bad_single, bad_fanout)  # type: ignore[arg-type]
+        except CodedError as exc:
+            assert exc.code == "CATALOG-INDEX-POLICY"
+        else:
+            raise AssertionError(f"Expected CodedError for ({bad_single!r}, {bad_fanout!r})")
