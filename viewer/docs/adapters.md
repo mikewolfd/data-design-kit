@@ -161,12 +161,12 @@ Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached
 
 Invalid or out-of-range settings fail closed with `503`. When an engine reports `subrequests` (or `rangeGets.total`) above the route's budget, the Worker returns `504` (`{ "problem": "interrupted" }`, mapped to `search_interrupted` by the viewer).
 
-**Staging an external engine before deploy.** Keep Git free of `engine.mjs`, `.engine/`, `vendor/`, and `*.wasm` (enforced by `viewer/tests/unit/search-server-files.test.ts`). Use `search-server/stage.mjs` to copy an external engine entry and runtime package directory (for example a `vpack-wasm-pkg` build) out-of-tree with SHA-256 verification before `wrangler deploy`:
+**Staging an external engine before deploy.** Keep Git free of `engine.mjs`, `.engine/`, `vendor/`, and `*.wasm` (enforced by `viewer/tests/unit/search-server-files.test.ts`). Use `search-server/stage.mjs` to copy an external engine entry and runtime package directory (for example an `engine-wasm-pkg` build) out-of-tree with SHA-256 verification before `wrangler deploy`:
 
 ```sh
 node search-server/stage.mjs \
   --engine-entry /path/to/engine.mjs \
-  --wasm-dir /path/to/vpack-wasm-pkg \
+  --wasm-dir /path/to/engine-wasm-pkg \
   --manifest /path/to/engine.sha256.json
 
 node search-server/stage.mjs --check --manifest /path/to/engine.sha256.json

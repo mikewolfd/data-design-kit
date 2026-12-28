@@ -205,19 +205,28 @@ function subrequestLimitForRoute(
     : budget.maxSubrequests;
 }
 
-function reportedSubrequests(result: unknown): number | undefined {
-  if (!isRecord(result)) return undefined;
-  if (typeof result.subrequests === 'number' && Number.isFinite(result.subrequests)) {
-    return result.subrequests;
+function countBucketSubrequests(bucket: Bucket): { bucket: Bucket; count: () => number } {
+  let used = 0;
+  return {
+    bucket: {
+      async get(key, options) {
+        used += 1;
+        return bucket.get(key, options);
+      },
+    },
+    count: () => used,
+  };
+}
+
+function checkReportedCounter(
+  raw: unknown,
+): { kind: 'ok'; value: number } | { kind: 'interrupted' } | { kind: 'broken' } {
+  if (raw === undefined) return { kind: 'ok', value: 0 };
+  if (typeof raw !== 'number' || Number.isNaN(raw) || raw < 0 || raw === -Infinity) {
+    return { kind: 'broken' };
   }
-  if (
-    isRecord(result.rangeGets) &&
-    typeof result.rangeGets.total === 'number' &&
-    Number.isFinite(result.rangeGets.total)
-  ) {
-    return result.rangeGets.total;
-  }
-  return undefined;
+  if (raw === Infinity) return { kind: 'interrupted' };
+  return { kind: 'ok', value: raw };
 }
 
 function sayWithinBudget(
@@ -225,10 +234,22 @@ function sayWithinBudget(
   route: MatchedRoute['route'],
   body: Record<string, unknown>,
   budget: SubrequestBudget,
+  bucketCount: number,
 ): Response {
-  const used = reportedSubrequests(result);
   const limit = subrequestLimitForRoute(route, body, budget);
-  return used !== undefined && used > limit ? problem('interrupted', 504) : say(result);
+  let maxUsed = bucketCount;
+  if (isRecord(result)) {
+    const reported = [
+      checkReportedCounter(result.subrequests),
+      checkReportedCounter(isRecord(result.rangeGets) ? result.rangeGets.total : undefined),
+    ];
+    for (const check of reported) {
+      if (check.kind === 'broken') return problem('broken', 503);
+      if (check.kind === 'interrupted') return problem('interrupted', 504);
+      if (check.value > maxUsed) maxUsed = check.value;
+    }
+  }
+  return maxUsed > limit ? problem('interrupted', 504) : say(result);
 }
 
 function normalizeEngine(input: Engine | SearchGraphWorkerEngine): SearchGraphWorkerEngine {
@@ -724,8 +745,9 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
 
       try {
         const subrequestBudget = resolveSubrequestBudgets(env);
+        const counted = countBucketSubrequests(env.ROW_SEARCH_BUCKET);
         const ttlMs = manifestTtlMs(env);
-        let loaded = await manifestOf(env.ROW_SEARCH_BUCKET, name, ttlMs);
+        let loaded = await manifestOf(counted.bucket, name, ttlMs);
         if (!loaded) return problem('missing', 404);
 
         if (shaPin) {
@@ -734,7 +756,7 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
               ? loaded.manifest.catalogSha256
               : undefined;
           if ((!actualSha || actualSha !== shaPin) && loaded.fromCache) {
-            loaded = await manifestOf(env.ROW_SEARCH_BUCKET, name, ttlMs, true);
+            loaded = await manifestOf(counted.bucket, name, ttlMs, true);
             if (!loaded) return problem('missing', 404);
             actualSha =
               loaded.manifest.schema_version === 'ddk-search-graph-v2'
@@ -760,8 +782,16 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         if (route === 'search_v1') {
           const question = questionOf(parsedBody)!;
           if (!engine.search) return problem('unsupported', 501);
-          const answer = await runSparse(env.ROW_SEARCH_BUCKET, name, manifest, question, context);
-          return answer ? say(answer) : problem('missing', 404);
+          const answer = await runSparse(counted.bucket, name, manifest, question, context);
+          return answer
+            ? sayWithinBudget(
+                answer,
+                route,
+                parsedBody as Record<string, unknown>,
+                subrequestBudget,
+                counted.count(),
+              )
+            : problem('missing', 404);
         }
 
         if (route === 'search_v2') {
@@ -769,7 +799,7 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
             return sayWithinBudget(
               await engine.searchV2(
-                env.ROW_SEARCH_BUCKET,
+                counted.bucket,
                 manifest,
                 { ...body, matching: body.matching ?? 'all' },
                 workerCtx,
@@ -777,6 +807,7 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
               route,
               body,
               subrequestBudget,
+              counted.count(),
             );
           }
           const sparseOnly =
@@ -792,14 +823,20 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
             limit: body.limit,
             page: body.page,
           })!;
-          const answer = await runSparse(env.ROW_SEARCH_BUCKET, name, manifest, question, context);
+          const answer = await runSparse(counted.bucket, name, manifest, question, context);
           if (!answer) return problem('missing', 404);
-          return say({
-            schema_version: 'ddk-search-graph-v2',
-            ...answer,
-            nextCursor: null,
-            degraded: false,
-          });
+          return sayWithinBudget(
+            {
+              schema_version: 'ddk-search-graph-v2',
+              ...answer,
+              nextCursor: null,
+              degraded: false,
+            },
+            route,
+            body,
+            subrequestBudget,
+            counted.count(),
+          );
         }
 
         if (route === 'facets') {
@@ -808,10 +845,11 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           const exists = searchTablesOf(manifest).some((table) => table.dataset === body.dataset);
           if (!exists) return problem('missing', 404);
           return sayWithinBudget(
-            await engine.facets(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx),
+            await engine.facets(counted.bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,
+            counted.count(),
           );
         }
 
@@ -824,10 +862,11 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           );
           if (!exists) return problem('missing', 404);
           return sayWithinBudget(
-            await engine.resolve(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx),
+            await engine.resolve(counted.bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,
+            counted.count(),
           );
         }
 
@@ -838,10 +877,11 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
             return problem('missing', 404);
           }
           return sayWithinBudget(
-            await engine.graphNeighbors(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx),
+            await engine.graphNeighbors(counted.bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,
+            counted.count(),
           );
         }
 
@@ -852,10 +892,11 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
             return problem('missing', 404);
           }
           return sayWithinBudget(
-            await engine.graphPaths(env.ROW_SEARCH_BUCKET, manifest, body, workerCtx),
+            await engine.graphPaths(counted.bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,
+            counted.count(),
           );
         }
 

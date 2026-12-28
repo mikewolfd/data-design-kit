@@ -840,6 +840,7 @@ def test_federation_offers_v2_row_search_exact_keys_graph_and_browser_graph(fede
         "catalog": "works",
         "url": "https://index.example/works/browser-graph/current.json",
         "format": "compact-csr-v1",
+        "maxBytes": 16_777_216,
     }
     files = build_federation(
         {
@@ -1408,6 +1409,7 @@ def test_federation_offers_p2_hardening_and_refresh_left_out(
         "catalog": "notes",
         "url": "https://index.example/notes/browser-graph/current.json",
         "format": "compact-csr-v1",
+        "maxBytes": 16_777_216,
     }
     fed_profile = {
         **profile,

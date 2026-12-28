@@ -676,6 +676,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
             reg.searchSourceMap &&
             Object.keys(reg.searchSourceMap).length > 0),
         );
+        const exactKeyUrl = cached?.exactKeyUrl ?? reg.exactKeyUrl;
+        const graphIndexUrl = cached?.graphIndexUrl ?? reg.graphIndexUrl;
+        const browserGraph = cached?.browserGraph ?? reg.browserGraph;
         return {
           id: reg.id,
           ...(catalogId ? { catalogId } : {}),
@@ -690,17 +693,17 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           audience: cached?.audience ?? reg.audience ?? this.defaultAudience,
           admission: cached ? ('admitted' as const) : ('not_loaded' as const),
           ...(reg.searchCollection ? { searchCollection: reg.searchCollection } : {}),
-          ...(reg.exactKeyUrl ? { exactKeyUrl: reg.exactKeyUrl } : {}),
-          ...(reg.graphIndexUrl ? { graphIndexUrl: reg.graphIndexUrl } : {}),
-          ...(reg.browserGraph ? { browserGraph: reg.browserGraph } : {}),
+          ...(exactKeyUrl ? { exactKeyUrl } : {}),
+          ...(graphIndexUrl ? { graphIndexUrl } : {}),
+          ...(browserGraph ? { browserGraph } : {}),
           ...(cached
             ? catalogRouteMetadata(cached)
-            : configuredSearchHint || reg.exactKeyUrl || reg.graphIndexUrl
+            : configuredSearchHint || exactKeyUrl || graphIndexUrl
               ? {
                   capabilities: {
                     ...(configuredSearchHint ? { search: true } : {}),
-                    ...(reg.exactKeyUrl ? { exactResolve: true } : {}),
-                    ...(reg.graphIndexUrl ? { graph: true } : {}),
+                    ...(exactKeyUrl ? { exactResolve: true } : {}),
+                    ...(graphIndexUrl ? { graph: true } : {}),
                   },
                 }
               : {}),

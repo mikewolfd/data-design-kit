@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { catalogRouteMetadata } from './catalog-routes';
 import { resolveEffectiveSearchSources } from '../domain/search-source';
 import type { CatalogSnapshot, Website } from '../domain/types';
+import { readCatalogIndexOffers } from '../lib/offers';
 import { noPicks, readPicks, type Picks } from '../lib/screens/picks';
 import { readWebsites } from '../lib/websites';
 import { loadImpact } from './impact';
@@ -62,14 +63,28 @@ export class NodeLocalCatalogService implements CatalogServicePort {
   }
 
   private withSearch(snap: CatalogSnapshot): CatalogSnapshot {
-    const searchEnabled = Boolean(this.searchEngine?.isConfigured()) &&
-      resolveEffectiveSearchSources(snap, snap.audience).targets.size > 0;
+    const catalogOffers = readCatalogIndexOffers(snap.catalog, snap.id);
+    const rowSearchUrl = snap.rowSearchUrl ?? catalogOffers.rowSearch?.url;
+    const exactKeyUrl = snap.exactKeyUrl ?? catalogOffers.exactKeyIndex?.url;
+    const graphIndexUrl = snap.graphIndexUrl ?? catalogOffers.graphIndex?.url;
+    const browserGraph = snap.browserGraph ?? catalogOffers.browserGraph;
+    const searchEnabled = Boolean(
+      rowSearchUrl ||
+        (this.searchEngine?.isConfigured() &&
+          resolveEffectiveSearchSources(snap, snap.audience).targets.size > 0),
+    );
     return {
       ...snap,
       ...websiteOf(snap.id),
+      ...(rowSearchUrl ? { rowSearchUrl } : {}),
+      ...(exactKeyUrl ? { exactKeyUrl } : {}),
+      ...(graphIndexUrl ? { graphIndexUrl } : {}),
+      ...(browserGraph ? { browserGraph } : {}),
       capabilities: {
         ...snap.capabilities,
         search: searchEnabled,
+        ...(exactKeyUrl ? { exactResolve: true } : {}),
+        ...(graphIndexUrl ? { graph: true } : {}),
         rowAction: snap.capabilities.read || snap.capabilities.query,
       },
     };

@@ -716,6 +716,76 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
     (await call('/sea/search', { query: 'fanout ok' }, { MAX_SUBREQUESTS: '46' })).status,
     503,
   );
+
+  // Non-finite / negative reported counters fail closed (504 on +Infinity, 503 on NaN/-1/-Infinity).
+  for (const [reported, expectedStatus] of [
+    [Number.POSITIVE_INFINITY, 504],
+    [Number.NEGATIVE_INFINITY, 503],
+    [Number.NaN, 503],
+    [-1, 503],
+  ] as const) {
+    const badWorker = searchGraphWorker({
+      capabilities: ['sparse', 'facets'],
+      facets: async () => ({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        dataset: 'ships',
+        facets: {},
+        subrequests: reported,
+      }),
+    });
+    const res = await badWorker.fetch(
+      new Request('https://rows.example/sea/facets', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ dataset: 'ships' }),
+      }),
+      { ROW_SEARCH_BUCKET: bucket },
+      {},
+    );
+    assert.equal(res.status, expectedStatus, `expected ${expectedStatus} for ${String(reported)}`);
+  }
+
+  // Max across subrequests and rangeGets.total catches understated subrequests.
+  const understatedWorker = searchGraphWorker({
+    capabilities: ['sparse', 'graph_paths'],
+    graphPaths: async () => ({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:sea',
+      paths: [],
+      subrequests: 2,
+      rangeGets: { total: 46 },
+    }),
+  });
+  const underRes = await understatedWorker.fetch(
+    new Request('https://rows.example/sea/graph/paths', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ start: { dataset: 'ships', key: ['S-1'] } }),
+    }),
+    { ROW_SEARCH_BUCKET: bucket },
+    {},
+  );
+  assert.equal(underRes.status, 504);
+
+  // Actual R2 bucket.get() count is enforced even when the engine omits subrequests.
+  const chattyWorker = searchGraphWorker({
+    capabilities: ['sparse', 'facets'],
+    facets: async (b) => {
+      for (let i = 0; i < 46; i++) await b.get(`chunk-${i}`);
+      return { schema_version: 'ddk-search-graph-v2', catalog: 'urn:sea', dataset: 'ships', facets: {} };
+    },
+  });
+  const chattyRes = await chattyWorker.fetch(
+    new Request('https://rows.example/sea/facets', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dataset: 'ships' }),
+    }),
+    { ROW_SEARCH_BUCKET: bucket },
+    {},
+  );
+  assert.equal(chattyRes.status, 504);
 });
 
 test('stage.mjs stages external engine and wasm directory with SHA-256 verification', () => {
@@ -785,6 +855,41 @@ test('stage.mjs stages external engine and wasm directory with SHA-256 verificat
         stdio: 'pipe',
       }),
     );
+
+    // Partial swap failure rolls back both engine.mjs and .engine/ cleanly.
+    const prevEntry = '// previous entry\n';
+    const prevWasm = Buffer.from([0x01, 0x02, 0x03]);
+    writeFileSync(join(dest, 'engine.mjs'), prevEntry);
+    mkdirSync(join(dest, '.engine/prev-pkg'), { recursive: true });
+    writeFileSync(join(dest, '.engine/prev-pkg/keep.wasm'), prevWasm);
+    const cleanWasmDir = join(src, 'runtime-pkg-clean');
+    mkdirSync(cleanWasmDir, { recursive: true });
+    writeFileSync(join(cleanWasmDir, 'module.wasm'), wasmBytes);
+    const hookPath = join(root, 'fail-fourth-rename.mjs');
+    writeFileSync(
+      hookPath,
+      [
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        'const realRename = fs.renameSync;',
+        'let count = 0;',
+        'fs.renameSync = (from, to) => {',
+        '  count += 1;',
+        "  if (count === 4) throw new Error('simulated rename failure');",
+        '  return realRename(from, to);',
+        '};',
+        'syncBuiltinESMExports();',
+      ].join('\n'),
+    );
+    assert.throws(() =>
+      execFileSync(
+        process.execPath,
+        ['--import', hookPath, stageScript, '--engine-entry', entryPath, '--wasm-dir', cleanWasmDir, '--dest', dest],
+        { stdio: 'pipe' },
+      ),
+    );
+    assert.equal(readFileSync(join(dest, 'engine.mjs'), 'utf8'), prevEntry);
+    assert.deepEqual(readFileSync(join(dest, '.engine/prev-pkg/keep.wasm')), prevWasm);
 
     // --clean removes staged files.
     const cleanOut = execFileSync(process.execPath, [stageScript, '--clean', '--dest', dest], {

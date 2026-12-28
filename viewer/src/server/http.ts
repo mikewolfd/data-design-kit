@@ -3,6 +3,54 @@ import { LIMITS, ViewerError, fail, isHttpErrorLike } from './shared';
 
 let active = 0;
 const MAX_ACTIVE = 32;
+export const PUBLIC_CORS_PATHS = new Set([
+  '/api/search',
+  '/api/facets',
+  '/api/resolve',
+  '/api/graph',
+]);
+export const PUBLIC_CORS_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Max-Age': '600',
+});
+
+export function isPublicAudience(locals?: unknown): boolean {
+  const runtimeAudience = (
+    locals as { runtime?: { env?: { DDK_VIEWER_AUDIENCE?: unknown } } } | undefined
+  )?.runtime?.env?.DDK_VIEWER_AUDIENCE;
+  const effective =
+    runtimeAudience !== undefined ? runtimeAudience : process.env.DDK_VIEWER_AUDIENCE;
+  return effective === 'public';
+}
+
+export function isPublicCorsRequest(pathname: string, locals?: unknown): boolean {
+  return PUBLIC_CORS_PATHS.has(pathname) && isPublicAudience(locals);
+}
+
+export function publicCorsPreflightResponse(): Response {
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...PUBLIC_CORS_HEADERS,
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+export function withPublicCorsHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [key, value] of Object.entries(PUBLIC_CORS_HEADERS)) {
+    headers.set(key, value);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 export const json = (value: unknown, status = 200): Response =>
   new Response(JSON.stringify(value), {
     status,

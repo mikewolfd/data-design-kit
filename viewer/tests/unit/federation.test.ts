@@ -454,4 +454,176 @@ test('catalog self-advertised index offers are discovered natively and overridde
   const ovSnap = await overridden.snapshot('ws');
   assert.equal(ovSnap.rowSearchUrl, 'https://override.example/ws');
   assert.equal(ovSnap.exactKeyUrl, 'https://catalog-offer.example/ws');
+
+  // list() exposes discovered exactKeyUrl after snapshot admission.
+  const listed = (await discovered.list()).catalogs.find((c: any) => c.id === 'ws');
+  assert.equal(listed.exactKeyUrl, 'https://catalog-offer.example/ws');
+});
+
+test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and public-only CORS', async () => {
+  const { GET: searchGet, POST: searchPost } = await import('../../src/pages/api/search');
+  const { handleMcpRequest } = await import('../../src/pages/api/mcp');
+  const { NodeLocalCatalogService } = await import('../../src/server/node-platform');
+  const {
+    isPublicCorsRequest,
+    publicCorsPreflightResponse,
+    withPublicCorsHeaders,
+  } = await import('../../src/server/http');
+  const { CATALOG_INDEX_OFFERS_EXT } = await import('../../src/lib/offers');
+
+  const selfSnap = {
+    id: 'harbor',
+    catalogId: 'urn:harbor',
+    title: 'Harbor',
+    description: 'Harbor',
+    mode: 'application',
+    audience: 'public',
+    rowSearchUrl: 'https://catalog-offer.example/harbor',
+    catalog: {
+      id: 'urn:harbor',
+      datasets: [{ id: 'urn:harbor:ships', alias: 'ships' }],
+      releases: [],
+      versions: [],
+      representations: [],
+      extensions: {
+        [CATALOG_INDEX_OFFERS_EXT]: {
+          rowSearch: { url: 'https://catalog-offer.example/harbor', schemaVersion: 'ddk-search-graph-v2', capabilities: ['sparse', 'facets'] },
+          exactKeyIndex: {
+            url: 'https://catalog-offer.example/harbor',
+            tables: [{ dataset: 'ships', lookupIndexes: [{ name: 'by_id', fields: ['id'], keyEncoding: 'raw', cardinality: 'one-to-one' }] }],
+          },
+        },
+      },
+    },
+    definitions: {},
+    identity: { catalogSha256: 'a'.repeat(64), reportSha256: 'b'.repeat(64), lockSha256: 'c'.repeat(64) },
+    capabilities: { read: true, query: false, search: true },
+  } as any;
+
+  const calls: string[] = [];
+  const unconfigured = {
+    isConfigured: () => false,
+    catalogs: async () => ({}),
+    search: async () => assert.fail('unconfigured search should not be called'),
+    facets: async () => assert.fail('unconfigured facets should not be called'),
+    record: async () => assert.fail('unconfigured record should not be called'),
+  };
+  const fakeRowSearch = {
+    isConfigured: () => true,
+    catalogs: async () => ({}),
+    search: async () => {
+      calls.push('search');
+      return { results: [], hasMore: false, page: 1, limit: 20 };
+    },
+    searchAll: async () => {
+      calls.push('searchAll');
+      return { results: [], hasMore: false, page: 1, limit: 20 };
+    },
+    facets: async () => {
+      calls.push('facets');
+      return { facets: {} };
+    },
+    record: async () => {
+      calls.push('record');
+      return {};
+    },
+  };
+  const svc = {
+    list: async () => ({ catalogs: [{ id: 'harbor', capabilities: { search: true } }], unavailable: [] }),
+    snapshot: async () => selfSnap,
+  };
+
+  setTestPlatformContainer({
+    provider: 'cloudflare',
+    searchHostProvider: 'local',
+    searchHost: {} as never,
+    catalogService: svc as never,
+    searchEngine: unconfigured as never,
+    rowSearch: fakeRowSearch as never,
+  });
+  try {
+    const getCross = await searchGet({
+      url: new URL('https://viewer.example/api/search?catalogIds=harbor&q=boat'),
+      request: new Request('https://viewer.example/api/search?catalogIds=harbor&q=boat'),
+      locals: {},
+    } as never);
+    assert.equal(getCross.status, 200);
+    const postCross = await searchPost({
+      request: new Request('https://viewer.example/api/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ catalogIds: ['harbor'], query: 'boat' }),
+      }),
+      locals: {},
+    } as never);
+    assert.equal(postCross.status, 200);
+    const mcpSearch = await handleMcpRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_search', arguments: { catalogIds: ['harbor'], query: 'boat' } } },
+      { access: svc as never, store: svc as never, searchEngine: unconfigured as never, rowSearch: fakeRowSearch as never },
+    );
+    assert.equal(mcpSearch.error, undefined);
+    const mcpFacets = await handleMcpRequest(
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'catalog_facets', arguments: { catalogId: 'harbor', dataset: 'ships' } } },
+      { access: svc as never, store: svc as never, searchEngine: unconfigured as never, rowSearch: fakeRowSearch as never },
+    );
+    assert.equal(mcpFacets.error, undefined);
+    assert.deepEqual(calls, ['searchAll', 'searchAll', 'searchAll', 'facets']);
+
+    // Without rowSearchUrl and without a configured searchEngine, MCP still refuses with 503.
+    const noOfferSnap = { ...selfSnap, rowSearchUrl: undefined };
+    const mcpRefused = await handleMcpRequest(
+      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'catalog_facets', arguments: { catalogId: 'harbor', dataset: 'ships' } } },
+      {
+        access: { ...svc, snapshot: async () => noOfferSnap } as never,
+        store: { ...svc, snapshot: async () => noOfferSnap } as never,
+        searchEngine: unconfigured as never,
+        rowSearch: fakeRowSearch as never,
+      },
+    );
+    assert.ok(mcpRefused.error || (mcpRefused.result as any)?.isError);
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+
+  // NodeLocalCatalogService discovers catalog.ddk.json offers natively.
+  const nodeSvc = new NodeLocalCatalogService(unconfigured as never);
+  const nodeSnap = (nodeSvc as any).withSearch({ ...selfSnap, rowSearchUrl: undefined });
+  assert.equal(nodeSnap.rowSearchUrl, 'https://catalog-offer.example/harbor');
+  assert.equal(nodeSnap.exactKeyUrl, 'https://catalog-offer.example/harbor');
+  assert.equal(nodeSnap.capabilities.search, true);
+  assert.equal(nodeSnap.capabilities.exactResolve, true);
+
+  // Public-only read-only CORS helper and fail-closed negative controls.
+  const prevAudience = process.env.DDK_VIEWER_AUDIENCE;
+  try {
+    process.env.DDK_VIEWER_AUDIENCE = 'public';
+    for (const path of ['/api/search', '/api/facets', '/api/resolve', '/api/graph']) {
+      assert.equal(isPublicCorsRequest(path, {}), true);
+    }
+    assert.equal(isPublicCorsRequest('/api/sql', {}), false);
+    assert.equal(
+      isPublicCorsRequest('/api/search', { runtime: { env: { DDK_VIEWER_AUDIENCE: 'local' } } }),
+      false,
+    );
+    process.env.DDK_VIEWER_AUDIENCE = 'local';
+    assert.equal(isPublicCorsRequest('/api/search', {}), false);
+    delete process.env.DDK_VIEWER_AUDIENCE;
+    assert.equal(isPublicCorsRequest('/api/search', {}), false);
+    assert.equal(
+      isPublicCorsRequest('/api/search', { runtime: { env: { DDK_VIEWER_AUDIENCE: 'private' } } }),
+      false,
+    );
+    const preflight = publicCorsPreflightResponse();
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal(preflight.headers.get('Access-Control-Allow-Methods'), 'GET, POST, OPTIONS');
+    assert.equal(preflight.headers.get('Access-Control-Allow-Headers'), 'Content-Type');
+    assert.equal(preflight.headers.get('Access-Control-Max-Age'), '600');
+    const wrapped = withPublicCorsHeaders(new Response('{"ok":true}', { status: 200 }));
+    assert.equal(wrapped.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal(await wrapped.text(), '{"ok":true}');
+  } finally {
+    if (prevAudience === undefined) delete process.env.DDK_VIEWER_AUDIENCE;
+    else process.env.DDK_VIEWER_AUDIENCE = prevAudience;
+  }
 });

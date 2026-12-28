@@ -94,4 +94,20 @@ test('readCatalogIndexOffers reads self-declared catalog offers and rejects fore
   };
   assert.deepEqual(readCatalogIndexOffers(foreign, 'sea'), {});
   assert.deepEqual(readCatalogIndexOffers({ extensions: { [CATALOG_INDEX_OFFERS_EXT]: [] } }, 'sea'), {});
+
+  // Internal graph nodeTable catalog must match the enclosing offer catalog.
+  const mismatchedNode = readOffers({
+    graphIndex: [
+      {
+        catalog: 'sea',
+        url: 'https://rows.example/sea',
+        schemaVersion: 'ddk-graph-index-v1',
+        nodeTables: [
+          { nodeIndex: 0, external: false, catalog: 'other', dataset: 'ships', key: ['id'] },
+        ],
+        edgeTypes: [],
+      },
+    ],
+  });
+  assert.deepEqual(mismatchedNode.graphIndex, []);
 });

@@ -10,9 +10,11 @@ from ddk.combined_view import CombinedView, combined_view
 from ddk.documents import CodedError
 from ddk.federation import build_federation
 from ddk.federation_offers import (
+    resolve_browser_graph,
     resolve_catalog_index_offers,
     resolve_exact_key_index,
     resolve_feeds,
+    resolve_graph_index,
     resolve_row_search,
     resolve_views,
 )
@@ -262,3 +264,84 @@ def test_spicygov_index_profiles_declare_facets_and_no_dead_workers_dev_urls():
     ct = json.loads((deploy_dir / "congressional-tech-index-profile.json").read_text(encoding="utf-8"))
     witnesses = next(t for t in ct["rowSearch"][0]["tables"] if t["dataset"] == "witnesses")
     assert witnesses["facets"]
+
+
+@pytest.mark.parametrize("bad_url", [
+    "http://rows.example/a",
+    "https://127.0.0.1/a",
+    "https://169.254.169.254/latest/meta-data",
+    "https://10.0.0.1/a",
+    "https://localhost/a",
+    "https://foo.localhost/a",
+    "https://user@rows.example/a",
+    "https://rows.example/../secret",
+    "https://rows.example/./x",
+    "https://rows.example:99999/a",
+    "https://intranet/a",
+])
+def test_index_offer_endpoints_reject_unsafe_urls_and_allow_internal_service_host(bad_url):
+    tables = {("north", "stations"): ({"alias": "stations"}, dict.fromkeys(["code", "name"]))}
+    with pytest.raises(CodedError) as err_rs:
+        resolve_row_search([{"catalog": "north", "url": bad_url, "tables": [{"dataset": "stations", "title": "name", "text": []}]}], tables)
+    assert err_rs.value.code == "CATALOG-FEDERATION"
+    with pytest.raises(CodedError):
+        resolve_exact_key_index([{
+            "catalog": "north",
+            "url": bad_url,
+            "tables": [{"dataset": "stations", "lookupIndexes": [{"name": "by_code", "fields": ["code"], "keyEncoding": "raw", "cardinality": "one-to-one"}]}],
+        }], tables)
+    with pytest.raises(CodedError):
+        resolve_graph_index([{
+            "catalog": "north",
+            "url": bad_url,
+            "nodeTables": [{"nodeIndex": 0, "external": False, "dataset": "stations", "key": ["code"]}],
+            "edgeTypes": [],
+        }], tables)
+    with pytest.raises(CodedError):
+        resolve_browser_graph([{"catalog": "north", "url": bad_url, "format": "compact-csr-v1", "maxBytes": 1024}], tables)
+
+    # Multi-label service-binding hostname remains accepted; browserGraph requires positive maxBytes.
+    kept, missing = resolve_row_search(
+        [{"catalog": "north", "url": "https://row-search.internal/north", "tables": [{"dataset": "stations", "title": "name", "text": []}]}],
+        tables,
+    )
+    assert kept and not missing
+    with pytest.raises(CodedError):
+        resolve_browser_graph([{"catalog": "north", "url": "https://index.example/g.bin", "format": "compact-csr-v1"}], tables)
+
+
+@pytest.mark.parametrize("federation", [("works",)], indirect=True)
+def test_build_federation_skips_stale_overridden_catalog_offer_with_strict_default(federation):
+    from hashlib import sha256
+
+    profile, peers, _ = federation
+    works_dir = Path(peers["works"])
+    cat_path = works_dir / "catalog.ddk.json"
+    lock_path = works_dir / "catalog.lock.json"
+    cat = json.loads(cat_path.read_bytes())
+    lock = json.loads(lock_path.read_bytes())
+    cols = [p["name"] for p in cat["extensions"]["urn:ddk:catalog:assembly"]["datasetDefinitions"]["works"]["properties"]]
+    cat.setdefault("extensions", {})[INDEX_OFFERS_EXT] = {
+        "rowSearch": {
+            "url": "https://stale.example/works",
+            "tables": [{"dataset": "deleted_table", "title": "gone", "text": []}],
+        }
+    }
+    raw_cat = (json.dumps(cat) + "\n").encode()
+    cat_path.write_bytes(raw_cat)
+    for entry in lock["extensions"]["urn:ddk:catalog:output-set"]:
+        if entry["path"] == "catalog.ddk.json":
+            entry["sha256"] = sha256(raw_cat).hexdigest()
+    raw_lock = (json.dumps(lock) + "\n").encode()
+    lock_path.write_bytes(raw_lock)
+
+    override_profile = deepcopy(profile)
+    override_profile["catalogs"]["works"]["lockSha256"] = sha256(raw_lock).hexdigest()
+    override_profile["rowSearch"] = [{
+        "catalog": "works",
+        "url": "https://override.example/works",
+        "tables": [{"dataset": "works", "title": cols[0], "text": []}],
+    }]
+    files = build_federation(override_profile, peers, drop_missing_offers=False)
+    fed_doc = json.loads(next(v for k, v in files.items() if k.endswith("/federation.json")))
+    assert [e["url"] for e in fed_doc["rowSearch"]] == ["https://override.example/works"]

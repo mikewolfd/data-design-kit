@@ -395,7 +395,7 @@ function whenDiscriminator(raw: unknown): RelationshipWhenDiscriminator | null |
   return whenClause(raw);
 }
 
-function graphNodeTable(raw: unknown): GraphNodeTableOffer | undefined {
+function graphNodeTable(raw: unknown, offerCatalog: string): GraphNodeTableOffer | undefined {
   const own = texts(raw, 'dataset');
   if (
     !own ||
@@ -412,6 +412,7 @@ function graphNodeTable(raw: unknown): GraphNodeTableOffer | undefined {
   if (raw.versionId !== undefined && !text(raw.versionId)) return undefined;
   if (raw.catalog !== undefined && !text(raw.catalog)) return undefined;
   if (raw.external && raw.catalog === undefined) return undefined;
+  if (!raw.external && raw.catalog !== undefined && raw.catalog !== offerCatalog) return undefined;
   return {
     nodeIndex: raw.nodeIndex,
     external: raw.external,
@@ -471,7 +472,11 @@ function graphIndex(raw: unknown): GraphIndexOffer | undefined {
     !Array.isArray(raw.edgeTypes)
   )
     return undefined;
-  const nodeTables = listOf(raw.nodeTables, graphNodeTable, maxTableEntries);
+  const nodeTables = listOf(
+    raw.nodeTables,
+    (item) => graphNodeTable(item, own.catalog),
+    maxTableEntries,
+  );
   if (!nodeTables.length || nodeTables.length !== raw.nodeTables.length) return undefined;
   const nodeByIndex = new Map(nodeTables.map((node) => [node.nodeIndex, node] as const));
   if (nodeByIndex.size !== nodeTables.length) return undefined;

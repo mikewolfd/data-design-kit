@@ -669,11 +669,15 @@ def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_de
         for field in INDEX_OFFER_FIELDS
     }
     for name in sorted(catalogs):
-        cat_offers, cat_missing = resolve_catalog_index_offers(catalogs[name], index, catalog_name=name)
+        skip_fields = {field for field in INDEX_OFFER_FIELDS if name in profile_covered[field]}
+        cat_offers, cat_missing = resolve_catalog_index_offers(
+            catalogs[name],
+            index,
+            catalog_name=name,
+            skip_fields=skip_fields,
+        )
         _require(drop_missing_offers or not cat_missing, f"Unpublished catalog index offers for {name}: " + "; ".join(cat_missing))
         for field, entries in cat_offers.items():
-            if name in profile_covered[field]:
-                continue
             federation.setdefault(field, []).extend(entries)
     if "example" in profile:
         example = profile["example"]

@@ -1,10 +1,15 @@
 import { defineMiddleware } from 'astro:middleware';
 import { oldLinkTarget } from './lib/screens/links';
+import {
+  isPublicCorsRequest,
+  publicCorsPreflightResponse,
+  withPublicCorsHeaders,
+} from './server/http';
 
 const loopback = /^(?:127\.0\.0\.1|localhost|\[::1\])$/;
 const oldPages = /^\/(workbench|datamap|ontology)\/?$/;
 
-export const onRequest = defineMiddleware(async ({ request, url, redirect }, next) => {
+export const onRequest = defineMiddleware(async ({ request, url, redirect, locals }, next) => {
   if (process.env.DDK_VIEWER_AUDIENCE === 'local') {
     const host = request.headers.get('host') ?? url.host;
     const origin = request.headers.get('origin');
@@ -16,8 +21,15 @@ export const onRequest = defineMiddleware(async ({ request, url, redirect }, nex
   /* A link typed without https would otherwise open unencrypted. Only the public site has a certificate. */
   if (process.env.DDK_PLATFORM === 'cloudflare' && url.protocol === 'http:' && !loopback.test(url.hostname))
     return redirect(`https://${url.host}${url.pathname}${url.search}`, 308);
+  const allowPublicCors = isPublicCorsRequest(url.pathname, locals);
+  if (allowPublicCors && request.method === 'OPTIONS') {
+    const preflight = publicCorsPreflightResponse();
+    preflight.headers.set('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+    return preflight;
+  }
   const moved = oldPages.test(url.pathname) ? oldLinkTarget(url.searchParams, url.pathname) : undefined;
-  const response = moved ? redirect(moved, 302) : await next();
+  const raw = moved ? redirect(moved, 302) : await next();
+  const response = allowPublicCors ? withPublicCorsHeaders(raw) : raw;
   response.headers.set('X-Content-Type-Options', 'nosniff');
   response.headers.set('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
   return response;

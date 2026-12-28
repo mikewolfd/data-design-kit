@@ -43,9 +43,6 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       if (url.searchParams.get('record')?.trim()) {
         fail('invalid_search_request', 'Record inspection requires a single catalogId.', 400);
       }
-      if (!container.searchEngine.searchAll) {
-        fail('search_error', 'Cross-catalog search is unavailable.', 501);
-      }
       const catalogIdsInput =
         rawCatalogIds === 'all'
           ? 'all'
@@ -55,6 +52,13 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         catalogIdsInput,
         request.signal,
       );
+      const engine =
+        snapshots.some((snap) => snap.rowSearchUrl) && container.rowSearch
+          ? container.rowSearch
+          : container.searchEngine;
+      if (!engine.searchAll) {
+        fail('search_error', 'Cross-catalog search is unavailable.', 501);
+      }
       const rawCitationRoles = url.searchParams.get('citation_roles')?.trim();
       const req: SereneDbSearchRequestInput = {
         catalogIds: catalogIdsInput,
@@ -72,7 +76,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           ? { citation_roles: rawCitationRoles.split(',').map((s) => s.trim()).filter(Boolean) }
           : {}),
       };
-      const res = await container.searchEngine.searchAll(req, {
+      const res = await engine.searchAll(req, {
         snapshots,
         explicitCatalogIds,
         signal: request.signal,
@@ -84,10 +88,12 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     if (!catalogId || !snapshot) {
       fail('invalid_search_request', 'catalogId is required for search.', 400);
     }
+    const engine =
+      snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     if (url.searchParams.get('catalogs') === '1') {
-      if (container.searchEngine.scopedCatalogMeta) {
+      if (engine.scopedCatalogMeta) {
         return json(
-          await container.searchEngine.scopedCatalogMeta(snapshot, {
+          await engine.scopedCatalogMeta(snapshot, {
             audience: snapshot.audience,
             dataset: url.searchParams.get('dataset')?.trim() || undefined,
             sourceId: url.searchParams.get('sourceId')?.trim() || undefined,
@@ -100,7 +106,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     const recordId = url.searchParams.get('record')?.trim() || undefined;
     if (recordId) {
       return json(
-        await container.searchEngine.record(recordId, {
+        await engine.record(recordId, {
           snapshot,
           audience: snapshot.audience,
           signal: request.signal,
@@ -125,8 +131,6 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         ? { citation_roles: rawSingleCitationRoles.split(',').map((s) => s.trim()).filter(Boolean) }
         : {}),
     };
-    const engine =
-      snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     return json(
       await withSearchReadFallback(snapshot, req.dataset, () => engine.search(req, {
         snapshot,
@@ -149,15 +153,19 @@ export const POST: APIRoute = ({ request, locals }) =>
       if (typeof payload.recordId === 'string' && payload.recordId.trim()) {
         fail('invalid_search_request', 'Record inspection requires a single catalogId.', 400);
       }
-      if (!container.searchEngine.searchAll) {
-        fail('search_error', 'Cross-catalog search is unavailable.', 501);
-      }
       const { snapshots, explicitCatalogIds, preSkipped } = await loadCrossCatalogSnapshots(
         container.catalogService,
         payload.catalogIds,
         request.signal,
       );
-      const res = await container.searchEngine.searchAll(payload, {
+      const engine =
+        snapshots.some((snap) => snap.rowSearchUrl) && container.rowSearch
+          ? container.rowSearch
+          : container.searchEngine;
+      if (!engine.searchAll) {
+        fail('search_error', 'Cross-catalog search is unavailable.', 501);
+      }
+      const res = await engine.searchAll(payload, {
         snapshots,
         explicitCatalogIds,
         signal: request.signal,
@@ -172,17 +180,17 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (!catalogId || !snapshot) {
       fail('invalid_search_request', 'catalogId is required for search.', 400);
     }
+    const engine =
+      snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     if (typeof payload.recordId === 'string' && payload.recordId.trim()) {
       return json(
-        await container.searchEngine.record(payload.recordId.trim(), {
+        await engine.record(payload.recordId.trim(), {
           snapshot,
           audience: snapshot.audience,
           signal: request.signal,
         }),
       );
     }
-    const engine =
-      snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     return json(
       await withSearchReadFallback(snapshot, payload.dataset, () => engine.search(payload, {
         snapshot,

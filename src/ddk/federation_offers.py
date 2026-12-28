@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
+from .catalog_access import CatalogError
 from .combined_view import CombinedView
 from .documents import CodedError
 from .graph_index import validate_when_clause, when_clause_fields
@@ -19,6 +21,7 @@ from .index_ports import (
     V1_GRAPH_OFFER_SCHEMA,
     V2_MANIFEST_SCHEMA,
 )
+from .publication import _validate_external_http_url
 
 INDEX_OFFER_FIELDS = ("rowSearch", "exactKeyIndex", "graphIndex", "browserGraph")
 
@@ -38,6 +41,24 @@ Tables = Mapping[tuple[str, str], tuple[Any, Any]]
 def _require(condition, message):
     if not condition:
         raise CodedError("CATALOG-FEDERATION", message)
+
+
+def _require_https_endpoint(url: Any, message: str) -> str:
+    """Validate an HTTPS endpoint with a non-traversal path, valid port, and public/multi-label DNS host."""
+    _require(isinstance(url, str) and bool(_HTTPS_ENDPOINT_RE.fullmatch(url)), message)
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError as exc:
+        raise CodedError("CATALOG-FEDERATION", message) from exc
+    segments = parsed.path.split("/")[1:]
+    _require(bool(segments) and all(seg not in ("", ".", "..") for seg in segments), message)
+    host = (parsed.hostname or "").lower()
+    _require("." in host and all(host.split(".")) and not host.endswith(".localhost"), message)
+    try:
+        return _validate_external_http_url(url, allow_insecure_http=False, allow_query=False)
+    except CatalogError as exc:
+        raise CodedError("CATALOG-FEDERATION", message) from exc
 
 
 def resolve_views(views: Any, tables: Tables) -> tuple[list[Any], list[str]]:
@@ -107,9 +128,11 @@ def resolve_row_search(searches: Any, tables: Tables) -> tuple[list[Any], list[s
         _require(
             isinstance(search, Mapping)
             and {"catalog", "url", "tables"} <= set(search) <= allowed_search_keys
-            and isinstance(search["catalog"], str)
-            and isinstance(search["url"], str)
-            and _HTTPS_ENDPOINT_RE.fullmatch(search["url"]),
+            and isinstance(search["catalog"], str),
+            "A row search needs a catalog, the HTTPS address that answers for it, with a path, and tables",
+        )
+        _require_https_endpoint(
+            search["url"],
             "A row search needs a catalog, the HTTPS address that answers for it, with a path, and tables",
         )
         if "schemaVersion" in search:
@@ -203,9 +226,11 @@ def resolve_exact_key_index(entries: Any, tables: Tables) -> tuple[list[Any], li
             isinstance(entry, Mapping)
             and set(entry) == {"catalog", "url", "tables"}
             and isinstance(entry["catalog"], str)
-            and bool(entry["catalog"])
-            and isinstance(entry["url"], str)
-            and _HTTPS_ENDPOINT_RE.fullmatch(entry["url"]),
+            and bool(entry["catalog"]),
+            "An exactKeyIndex needs a catalog, an HTTPS endpoint URL with a path, and tables",
+        )
+        _require_https_endpoint(
+            entry["url"],
             "An exactKeyIndex needs a catalog, an HTTPS endpoint URL with a path, and tables",
         )
         _require(entry["catalog"] not in seen, f"Repeated exactKeyIndex for {entry['catalog']}")
@@ -304,9 +329,11 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
             isinstance(entry, Mapping)
             and {"catalog", "url", "nodeTables", "edgeTypes"} <= set(entry) <= allowed_keys
             and isinstance(entry["catalog"], str)
-            and bool(entry["catalog"])
-            and isinstance(entry["url"], str)
-            and _HTTPS_ENDPOINT_RE.fullmatch(entry["url"]),
+            and bool(entry["catalog"]),
+            "A graphIndex needs catalog, HTTPS url with path, nodeTables, and edgeTypes",
+        )
+        _require_https_endpoint(
+            entry["url"],
             "A graphIndex needs catalog, HTTPS url with path, nodeTables, and edgeTypes",
         )
         schema_ver = entry.get("schemaVersion", V1_GRAPH_OFFER_SCHEMA)
@@ -402,7 +429,7 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
 
 
 def resolve_browser_graph(entries: Any, tables: Tables) -> tuple[list[Any], list[str]]:
-    """Validate optional ``browserGraph`` offers (HTTPS URL, format, optional maxBytes and 64-hex sha256)."""
+    """Validate optional ``browserGraph`` offers (HTTPS URL, format, positive maxBytes, optional 64-hex sha256)."""
     _require(isinstance(entries, list) and len(entries) <= _MOST, f"browserGraph must be a list of at most {_MOST}")
     kept: list[Any] = []
     missing: list[str] = []
@@ -412,18 +439,19 @@ def resolve_browser_graph(entries: Any, tables: Tables) -> tuple[list[Any], list
     for entry in entries:
         _require(
             isinstance(entry, Mapping)
-            and {"catalog", "url", "format"} <= set(entry) <= allowed_keys
+            and {"catalog", "url", "format", "maxBytes"} <= set(entry) <= allowed_keys
             and isinstance(entry["catalog"], str)
             and bool(entry["catalog"])
-            and isinstance(entry["url"], str)
-            and _HTTPS_ENDPOINT_RE.fullmatch(entry["url"])
             and isinstance(entry["format"], str)
             and bool(entry["format"]),
-            "A browserGraph needs a catalog, an HTTPS url with path, and a format",
+            "A browserGraph needs a catalog, an HTTPS url with path, a format, and maxBytes",
         )
-        if "maxBytes" in entry:
-            _require(type(entry["maxBytes"]) is int and entry["maxBytes"] > 0,
-                     "browserGraph maxBytes must be a positive integer")
+        _require_https_endpoint(
+            entry["url"],
+            "A browserGraph needs a catalog, an HTTPS url with path, a format, and maxBytes",
+        )
+        _require(type(entry["maxBytes"]) is int and entry["maxBytes"] > 0,
+                 "browserGraph maxBytes must be a positive integer")
         if "sha256" in entry:
             _require(isinstance(entry["sha256"], str) and bool(_HEX64_RE.fullmatch(entry["sha256"])),
                      "browserGraph sha256 must be 64 lowercase hexadecimal characters")
@@ -441,6 +469,7 @@ def resolve_catalog_index_offers(
     tables: Tables,
     *,
     catalog_name: str,
+    skip_fields: Collection[str] = (),
 ) -> tuple[dict[str, list[Any]], list[str]]:
     """Validate optional catalog-level ``urn:ddk:catalog:index-offers`` using the federation offer resolvers."""
     extensions = catalog.get("extensions")
@@ -460,10 +489,11 @@ def resolve_catalog_index_offers(
         "browserGraph": resolve_browser_graph,
     }
     catalog_id = catalog.get("id")
+    skipped = set(skip_fields)
     kept_by_field: dict[str, list[Any]] = {}
     missing_all: list[str] = []
     for field in INDEX_OFFER_FIELDS:
-        if field not in raw:
+        if field not in raw or field in skipped:
             continue
         entry = raw[field]
         _require(

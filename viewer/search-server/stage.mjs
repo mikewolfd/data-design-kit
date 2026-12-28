@@ -199,17 +199,31 @@ function stageIntoDir(destRoot, opts) {
     // Swap staged files into place with rollback on failure.
     const hadEntry = Boolean(lstatSync(targetEntry, { throwIfNoEntry: false }));
     const hadEngine = Boolean(lstatSync(targetEngine, { throwIfNoEntry: false }));
-    if (hadEntry) renameSync(targetEntry, backupEntry);
-    if (hadEngine) renameSync(targetEngine, backupEngine);
+    let backedUpEntry = false;
+    let backedUpEngine = false;
+    let swappedEntry = false;
+    let swappedEngine = false;
     try {
-      renameSync(entryTmp, targetEntry);
-      renameSync(engineTmp, targetEngine);
-    } catch (error) {
-      if (hadEntry && !lstatSync(targetEntry, { throwIfNoEntry: false })) {
-        renameSync(backupEntry, targetEntry);
+      if (hadEntry) {
+        renameSync(targetEntry, backupEntry);
+        backedUpEntry = true;
       }
-      if (hadEngine && !lstatSync(targetEngine, { throwIfNoEntry: false })) {
+      if (hadEngine) {
+        renameSync(targetEngine, backupEngine);
+        backedUpEngine = true;
+      }
+      renameSync(entryTmp, targetEntry);
+      swappedEntry = true;
+      renameSync(engineTmp, targetEngine);
+      swappedEngine = true;
+    } catch (error) {
+      if (swappedEngine) rmSync(targetEngine, { recursive: true, force: true });
+      if (swappedEntry) rmSync(targetEntry, { force: true });
+      if (backedUpEngine && !lstatSync(targetEngine, { throwIfNoEntry: false })) {
         renameSync(backupEngine, targetEngine);
+      }
+      if (backedUpEntry && !lstatSync(targetEntry, { throwIfNoEntry: false })) {
+        renameSync(backupEntry, targetEntry);
       }
       throw error;
     } finally {

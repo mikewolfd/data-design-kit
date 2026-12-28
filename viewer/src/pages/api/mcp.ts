@@ -98,6 +98,7 @@ export interface McpDeps {
       >
     >;
   searchEngine?: SearchEnginePort;
+  rowSearch?: SearchEnginePort;
   exactResolve?: ExactResolvePort;
   graphQuery?: GraphQueryPort;
   searchConfigured?: boolean;
@@ -1925,7 +1926,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         return resultBudget(response);
       } else if (toolName === 'catalog_search') {
-        if (!deps.searchEngine?.isConfigured()) {
+        if (!deps.searchEngine?.isConfigured() && !deps.rowSearch) {
           fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
         }
         const hasCatalogId = args.catalogId !== undefined;
@@ -1934,9 +1935,6 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
         }
         if (hasCatalogIds) {
-          if (!deps.searchEngine.searchAll) {
-            fail('search_error', 'Cross-catalog search is unavailable on this engine.', 501);
-          }
           const rawIds = args.catalogIds ?? 'all';
           const snapshots: CatalogSnapshot[] = [];
           const preSkipped: Array<{ catalogId: string; reason: string }> = [];
@@ -2015,7 +2013,17 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               400,
             );
           }
-          const searchOut = await deps.searchEngine.searchAll(args as SereneDbSearchRequestInput, {
+          const engine =
+            snapshots.some((snap) => snap.rowSearchUrl) && deps.rowSearch
+              ? deps.rowSearch
+              : deps.searchEngine;
+          if (!engine?.isConfigured()) {
+            fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
+          }
+          if (!engine.searchAll) {
+            fail('search_error', 'Cross-catalog search is unavailable on this engine.', 501);
+          }
+          const searchOut = await engine.searchAll(args as SereneDbSearchRequestInput, {
             snapshots,
             explicitCatalogIds,
             signal: deps.signal,
@@ -2038,8 +2046,13 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           }
           const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
           const targetSnap = resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId));
+          const engine =
+            targetSnap.rowSearchUrl && deps.rowSearch ? deps.rowSearch : deps.searchEngine;
+          if (!engine?.isConfigured()) {
+            fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
+          }
           toolOutput = await withSearchReadFallback(targetSnap, args.dataset, () =>
-            deps.searchEngine!.search(args as SereneDbSearchRequestInput, {
+            engine.search(args as SereneDbSearchRequestInput, {
               snapshot: targetSnap,
               audience: targetSnap.audience,
               signal: deps.signal,
@@ -2047,7 +2060,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           );
         }
       } else if (toolName === 'catalog_facets') {
-        if (!deps.searchEngine?.isConfigured()) {
+        if (!deps.searchEngine?.isConfigured() && !deps.rowSearch) {
           fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
         }
         const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
@@ -2056,7 +2069,12 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
         const targetSnap = resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId));
-        toolOutput = await deps.searchEngine.facets(args as SereneDbSearchRequestInput, {
+        const engine =
+          targetSnap.rowSearchUrl && deps.rowSearch ? deps.rowSearch : deps.searchEngine;
+        if (!engine?.isConfigured()) {
+          fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
+        }
+        toolOutput = await engine.facets(args as SereneDbSearchRequestInput, {
           snapshot: targetSnap,
           audience: targetSnap.audience,
         });
@@ -2275,6 +2293,7 @@ export const POST: APIRoute = ({ request, locals }) =>
       access: container.catalogService as unknown as McpDeps['access'],
       store: container.catalogService,
       searchEngine: container.searchEngine,
+      rowSearch: container.rowSearch,
       exactResolve: container.exactResolve,
       graphQuery: container.graphQuery,
       searchConfigured,
