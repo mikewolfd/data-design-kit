@@ -1,4 +1,6 @@
 import { parseRequest } from '../domain/exact';
+import { readLegacyLocalsEnv } from './container';
+import { getCloudflareWorkerEnv } from './runtime-target';
 import { LIMITS, ViewerError, fail, isHttpErrorLike } from './shared';
 
 let active = 0;
@@ -16,17 +18,17 @@ export const PUBLIC_CORS_HEADERS: Readonly<Record<string, string>> = Object.free
   'Access-Control-Max-Age': '600',
 });
 
-export function isPublicAudience(locals?: unknown): boolean {
-  const runtimeAudience = (
-    locals as { runtime?: { env?: { DDK_VIEWER_AUDIENCE?: unknown } } } | undefined
-  )?.runtime?.env?.DDK_VIEWER_AUDIENCE;
+export async function isPublicAudience(locals?: unknown): Promise<boolean> {
+  const workerEnv = readLegacyLocalsEnv(locals) ?? (await getCloudflareWorkerEnv());
   const effective =
-    runtimeAudience !== undefined ? runtimeAudience : globalThis.process?.env?.DDK_VIEWER_AUDIENCE;
+    workerEnv?.DDK_VIEWER_AUDIENCE !== undefined
+      ? workerEnv.DDK_VIEWER_AUDIENCE
+      : globalThis.process?.env?.DDK_VIEWER_AUDIENCE;
   return effective === 'public';
 }
 
-export function isPublicCorsRequest(pathname: string, locals?: unknown): boolean {
-  return PUBLIC_CORS_PATHS.has(pathname) && isPublicAudience(locals);
+export async function isPublicCorsRequest(pathname: string, locals?: unknown): Promise<boolean> {
+  return PUBLIC_CORS_PATHS.has(pathname) && (await isPublicAudience(locals));
 }
 
 export function publicCorsPreflightResponse(): Response {

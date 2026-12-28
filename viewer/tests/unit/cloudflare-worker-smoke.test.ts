@@ -68,6 +68,27 @@ test('the built Cloudflare Worker serves GET /api/catalogs and zero-eval GET/POS
 
     const catalogsRes = await ask('/api/catalogs');
     assert.equal(catalogsRes.status, 200, await catalogsRes.text());
+    assert.equal(catalogsRes.headers.get('Access-Control-Allow-Origin'), null);
+
+    // Public CORS endpoints must never crash with Astro v6 locals.runtime HTTP 500 under workerd.
+    const expectedCsp = "frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
+    for (const corsPath of ['/api/search', '/api/facets', '/api/resolve', '/api/graph']) {
+      const preflight = await ask(corsPath, { method: 'OPTIONS' });
+      assert.equal(preflight.status, 204, `OPTIONS ${corsPath} must return 204 preflight`);
+      assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), '*');
+      assert.equal(preflight.headers.get('Content-Security-Policy'), expectedCsp);
+      const res =
+        corsPath === '/api/search'
+          ? await ask(`${corsPath}?q=test`)
+          : await ask(corsPath, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: '{}',
+            });
+      assert.notEqual(res.status, 500, `${corsPath} must not return HTTP 500 under workerd`);
+      assert.equal(res.headers.get('Access-Control-Allow-Origin'), '*');
+      assert.equal(res.headers.get('Content-Security-Policy'), expectedCsp);
+    }
 
     // GET /api/mcp returns HTTP 200 tool discovery without crashing under workerd CSP.
     const mcpGetRes = await ask('/api/mcp');

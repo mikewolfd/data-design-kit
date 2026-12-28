@@ -29,7 +29,7 @@ export const onRequest = defineMiddleware(async ({ request, url, redirect, local
     !loopback.test(url.hostname)
   )
     return redirect(`https://${url.host}${url.pathname}${url.search}`, 308);
-  const allowPublicCors = isPublicCorsRequest(url.pathname, locals);
+  const allowPublicCors = await isPublicCorsRequest(url.pathname, locals);
   if (allowPublicCors && request.method === 'OPTIONS') {
     const preflight = publicCorsPreflightResponse();
     preflight.headers.set(

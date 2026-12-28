@@ -645,19 +645,23 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
   try {
     process.env.DDK_VIEWER_AUDIENCE = 'public';
     for (const path of ['/api/search', '/api/facets', '/api/resolve', '/api/graph']) {
-      assert.equal(isPublicCorsRequest(path, {}), true);
+      assert.equal(await isPublicCorsRequest(path, {}), true);
     }
-    assert.equal(isPublicCorsRequest('/api/sql', {}), false);
+    assert.equal(await isPublicCorsRequest('/api/sql', {}), false);
     assert.equal(
-      isPublicCorsRequest('/api/search', { runtime: { env: { DDK_VIEWER_AUDIENCE: 'local' } } }),
+      await isPublicCorsRequest('/api/search', {
+        runtime: { env: { DDK_VIEWER_AUDIENCE: 'local' } },
+      }),
       false,
     );
     process.env.DDK_VIEWER_AUDIENCE = 'local';
-    assert.equal(isPublicCorsRequest('/api/search', {}), false);
+    assert.equal(await isPublicCorsRequest('/api/search', {}), false);
     delete process.env.DDK_VIEWER_AUDIENCE;
-    assert.equal(isPublicCorsRequest('/api/search', {}), false);
+    assert.equal(await isPublicCorsRequest('/api/search', {}), false);
     assert.equal(
-      isPublicCorsRequest('/api/search', { runtime: { env: { DDK_VIEWER_AUDIENCE: 'private' } } }),
+      await isPublicCorsRequest('/api/search', {
+        runtime: { env: { DDK_VIEWER_AUDIENCE: 'private' } },
+      }),
       false,
     );
     // Workers/edge runtimes without globalThis.process must fail closed without throwing.
@@ -668,9 +672,11 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
         configurable: true,
         writable: true,
       });
-      assert.equal(isPublicCorsRequest('/api/search', {}), false);
+      assert.equal(await isPublicCorsRequest('/api/search', {}), false);
       assert.equal(
-        isPublicCorsRequest('/api/search', { runtime: { env: { DDK_VIEWER_AUDIENCE: 'public' } } }),
+        await isPublicCorsRequest('/api/search', {
+          runtime: { env: { DDK_VIEWER_AUDIENCE: 'public' } },
+        }),
         true,
       );
     } finally {
