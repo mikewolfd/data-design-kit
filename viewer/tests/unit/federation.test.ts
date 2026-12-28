@@ -439,7 +439,14 @@ test('catalog self-advertised index offers are discovered natively and overridde
   // ExactResolveClient.supportsCatalog inspects exactKeyUrl, not graphIndexUrl.
   const resolver = new ExactResolveClient({ fetchImpl: fetch });
   assert.equal(resolver.supportsCatalog(snap), true);
-  assert.equal(resolver.supportsCatalog({ ...snap, exactKeyUrl: undefined, graphIndexUrl: 'https://g.example/ws' }), false);
+  assert.equal(
+    resolver.supportsCatalog({
+      ...snap,
+      exactKeyUrl: undefined,
+      graphIndexUrl: 'https://g.example/ws',
+    }),
+    false,
+  );
 
   // Explicit registration URL overrides catalog self-advertisement.
   const overridden = new CloudflareEdgeCatalogService(store, [
@@ -464,11 +471,8 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
   const { GET: searchGet, POST: searchPost } = await import('../../src/pages/api/search');
   const { handleMcpRequest } = await import('../../src/pages/api/mcp');
   const { NodeLocalCatalogService } = await import('../../src/server/node-platform');
-  const {
-    isPublicCorsRequest,
-    publicCorsPreflightResponse,
-    withPublicCorsHeaders,
-  } = await import('../../src/server/http');
+  const { isPublicCorsRequest, publicCorsPreflightResponse, withPublicCorsHeaders } =
+    await import('../../src/server/http');
   const { CATALOG_INDEX_OFFERS_EXT } = await import('../../src/lib/offers');
 
   const selfSnap = {
@@ -487,16 +491,31 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
       representations: [],
       extensions: {
         [CATALOG_INDEX_OFFERS_EXT]: {
-          rowSearch: { url: 'https://catalog-offer.example/harbor', schemaVersion: 'ddk-search-graph-v2', capabilities: ['sparse', 'facets'] },
+          rowSearch: {
+            url: 'https://catalog-offer.example/harbor',
+            schemaVersion: 'ddk-search-graph-v2',
+            capabilities: ['sparse', 'facets'],
+          },
           exactKeyIndex: {
             url: 'https://catalog-offer.example/harbor',
-            tables: [{ dataset: 'ships', lookupIndexes: [{ name: 'by_id', fields: ['id'], keyEncoding: 'raw', cardinality: 'one-to-one' }] }],
+            tables: [
+              {
+                dataset: 'ships',
+                lookupIndexes: [
+                  { name: 'by_id', fields: ['id'], keyEncoding: 'raw', cardinality: 'one-to-one' },
+                ],
+              },
+            ],
           },
         },
       },
     },
     definitions: {},
-    identity: { catalogSha256: 'a'.repeat(64), reportSha256: 'b'.repeat(64), lockSha256: 'c'.repeat(64) },
+    identity: {
+      catalogSha256: 'a'.repeat(64),
+      reportSha256: 'b'.repeat(64),
+      lockSha256: 'c'.repeat(64),
+    },
     capabilities: { read: true, query: false, search: true },
   } as any;
 
@@ -529,7 +548,10 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
     },
   };
   const svc = {
-    list: async () => ({ catalogs: [{ id: 'harbor', capabilities: { search: true } }], unavailable: [] }),
+    list: async () => ({
+      catalogs: [{ id: 'harbor', capabilities: { search: true } }],
+      unavailable: [],
+    }),
     snapshot: async () => selfSnap,
   };
 
@@ -558,13 +580,33 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
     } as never);
     assert.equal(postCross.status, 200);
     const mcpSearch = await handleMcpRequest(
-      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_search', arguments: { catalogIds: ['harbor'], query: 'boat' } } },
-      { access: svc as never, store: svc as never, searchEngine: unconfigured as never, rowSearch: fakeRowSearch as never },
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'catalog_search', arguments: { catalogIds: ['harbor'], query: 'boat' } },
+      },
+      {
+        access: svc as never,
+        store: svc as never,
+        searchEngine: unconfigured as never,
+        rowSearch: fakeRowSearch as never,
+      },
     );
     assert.equal(mcpSearch.error, undefined);
     const mcpFacets = await handleMcpRequest(
-      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'catalog_facets', arguments: { catalogId: 'harbor', dataset: 'ships' } } },
-      { access: svc as never, store: svc as never, searchEngine: unconfigured as never, rowSearch: fakeRowSearch as never },
+      {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'catalog_facets', arguments: { catalogId: 'harbor', dataset: 'ships' } },
+      },
+      {
+        access: svc as never,
+        store: svc as never,
+        searchEngine: unconfigured as never,
+        rowSearch: fakeRowSearch as never,
+      },
     );
     assert.equal(mcpFacets.error, undefined);
     assert.deepEqual(calls, ['searchAll', 'searchAll', 'searchAll', 'facets']);
@@ -572,7 +614,12 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
     // Without rowSearchUrl and without a configured searchEngine, MCP still refuses with 503.
     const noOfferSnap = { ...selfSnap, rowSearchUrl: undefined };
     const mcpRefused = await handleMcpRequest(
-      { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'catalog_facets', arguments: { catalogId: 'harbor', dataset: 'ships' } } },
+      {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'catalog_facets', arguments: { catalogId: 'harbor', dataset: 'ships' } },
+      },
       {
         access: { ...svc, snapshot: async () => noOfferSnap } as never,
         store: { ...svc, snapshot: async () => noOfferSnap } as never,

@@ -773,7 +773,12 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
     capabilities: ['sparse', 'facets'],
     facets: async (b) => {
       for (let i = 0; i < 46; i++) await b.get(`chunk-${i}`);
-      return { schema_version: 'ddk-search-graph-v2', catalog: 'urn:sea', dataset: 'ships', facets: {} };
+      return {
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        dataset: 'ships',
+        facets: {},
+      };
     },
   });
   const chattyRes = await chattyWorker.fetch(
@@ -817,7 +822,17 @@ test('stage.mjs stages external engine and wasm directory with SHA-256 verificat
 
     const stagedOut = execFileSync(
       process.execPath,
-      [stageScript, '--engine-entry', entryPath, '--wasm-dir', wasmDir, '--manifest', manifestPath, '--dest', dest],
+      [
+        stageScript,
+        '--engine-entry',
+        entryPath,
+        '--wasm-dir',
+        wasmDir,
+        '--manifest',
+        manifestPath,
+        '--dest',
+        dest,
+      ],
       { encoding: 'utf8' },
     );
     assert.equal(JSON.parse(stagedOut).status, 'staged');
@@ -832,9 +847,13 @@ test('stage.mjs stages external engine and wasm directory with SHA-256 verificat
     // Tampering staged bytes fails --check closed.
     writeFileSync(join(dest, '.engine/runtime-pkg/module.wasm'), Buffer.from([0xff]));
     assert.throws(() =>
-      execFileSync(process.execPath, [stageScript, '--check', '--manifest', manifestPath, '--dest', dest], {
-        stdio: 'pipe',
-      }),
+      execFileSync(
+        process.execPath,
+        [stageScript, '--check', '--manifest', manifestPath, '--dest', dest],
+        {
+          stdio: 'pipe',
+        },
+      ),
     );
 
     // Symlink inside runtime dir is refused.
@@ -851,9 +870,13 @@ test('stage.mjs stages external engine and wasm directory with SHA-256 verificat
     const badManifest = join(root, 'bad-manifest.json');
     writeFileSync(badManifest, JSON.stringify({ '../escape.mjs': sha(entryBytes) }));
     assert.throws(() =>
-      execFileSync(process.execPath, [stageScript, '--check', '--manifest', badManifest, '--dest', dest], {
-        stdio: 'pipe',
-      }),
+      execFileSync(
+        process.execPath,
+        [stageScript, '--check', '--manifest', badManifest, '--dest', dest],
+        {
+          stdio: 'pipe',
+        },
+      ),
     );
 
     // Partial swap failure rolls back both engine.mjs and .engine/ cleanly.
@@ -884,7 +907,17 @@ test('stage.mjs stages external engine and wasm directory with SHA-256 verificat
     assert.throws(() =>
       execFileSync(
         process.execPath,
-        ['--import', hookPath, stageScript, '--engine-entry', entryPath, '--wasm-dir', cleanWasmDir, '--dest', dest],
+        [
+          '--import',
+          hookPath,
+          stageScript,
+          '--engine-entry',
+          entryPath,
+          '--wasm-dir',
+          cleanWasmDir,
+          '--dest',
+          dest,
+        ],
         { stdio: 'pipe' },
       ),
     );

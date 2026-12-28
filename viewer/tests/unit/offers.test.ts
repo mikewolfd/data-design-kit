@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
-import { CATALOG_INDEX_OFFERS_EXT, noOffers, readCatalogIndexOffers, readOffers } from '../../src/lib/offers';
+import {
+  CATALOG_INDEX_OFFERS_EXT,
+  noOffers,
+  readCatalogIndexOffers,
+  readOffers,
+} from '../../src/lib/offers';
 
 const [view] = profile.combinedViews;
 const [feed] = profile.feeds;
@@ -93,7 +98,10 @@ test('readCatalogIndexOffers reads self-declared catalog offers and rejects fore
     },
   };
   assert.deepEqual(readCatalogIndexOffers(foreign, 'sea'), {});
-  assert.deepEqual(readCatalogIndexOffers({ extensions: { [CATALOG_INDEX_OFFERS_EXT]: [] } }, 'sea'), {});
+  assert.deepEqual(
+    readCatalogIndexOffers({ extensions: { [CATALOG_INDEX_OFFERS_EXT]: [] } }, 'sea'),
+    {},
+  );
 
   // Internal graph nodeTable catalog must match the enclosing offer catalog.
   const mismatchedNode = readOffers({

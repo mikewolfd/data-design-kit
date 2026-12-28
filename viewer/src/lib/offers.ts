@@ -540,7 +540,9 @@ export type CatalogIndexOffers = {
 /** Reads self-advertised index offers from `catalog.extensions["urn:ddk:catalog:index-offers"]`. */
 export function readCatalogIndexOffers(catalog: unknown, catalogRef: string): CatalogIndexOffers {
   if (!isObject(catalog) || !text(catalogRef)) return {};
-  const ext = isObject(catalog.extensions) ? catalog.extensions[CATALOG_INDEX_OFFERS_EXT] : undefined;
+  const ext = isObject(catalog.extensions)
+    ? catalog.extensions[CATALOG_INDEX_OFFERS_EXT]
+    : undefined;
   if (!isObject(ext)) return {};
   const canonicalId = text(catalog.id) ? catalog.id : undefined;
   const normalize = (raw: unknown): Record<string, unknown> | undefined => {
@@ -552,7 +554,8 @@ export function readCatalogIndexOffers(catalog: unknown, catalogRef: string): Ca
     return { ...raw, catalog: catalogRef };
   };
   const rs = ext.rowSearch !== undefined ? rowSearch(normalize(ext.rowSearch)) : undefined;
-  const ek = ext.exactKeyIndex !== undefined ? exactKeyIndex(normalize(ext.exactKeyIndex)) : undefined;
+  const ek =
+    ext.exactKeyIndex !== undefined ? exactKeyIndex(normalize(ext.exactKeyIndex)) : undefined;
   const gi = ext.graphIndex !== undefined ? graphIndex(normalize(ext.graphIndex)) : undefined;
   const bg = ext.browserGraph !== undefined ? browserGraph(normalize(ext.browserGraph)) : undefined;
   return {
