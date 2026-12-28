@@ -3109,7 +3109,8 @@ export async function queryRemoteParquetShards(
           const batchSize =
             options.pointLookup ||
             sortedMode ||
-            (batchIdx > 0 && !(canSkipPureMatches && totalMatchedSoFar < offset))
+            (batchIdx > 0 &&
+              !(canSkipPureMatches && matched.length === 0 && totalMatchedSoFar <= offset))
               ? FILTER_RG_CONCURRENCY
               : 1;
           if (keysFirst && candIdx >= foundReady) {
@@ -3151,7 +3152,7 @@ export async function queryRemoteParquetShards(
             canSkipPureMatches &&
             batch.length === 1 &&
             matched.length === 0 &&
-            totalMatchedSoFar < offset &&
+            totalMatchedSoFar <= offset &&
             rowGroupPurelyMatchesEq(batch[0]!.rg, colByName, filters);
           if (pureBoundary) {
             const cand = batch[0]!;
@@ -3500,14 +3501,13 @@ export async function queryRemoteParquetShards(
           continue;
         }
 
-        const pureBoundarySkip =
+        const pureBoundary =
           canSkipPureMatches &&
           matched.length === 0 &&
-          totalMatchedSoFar < offset &&
+          totalMatchedSoFar <= offset &&
           totalMatchedSoFar + rgRows > offset &&
-          rowGroupPurelyMatchesEq(rg, colByName, filters)
-            ? offset - totalMatchedSoFar
-            : 0;
+          rowGroupPurelyMatchesEq(rg, colByName, filters);
+        const pureBoundarySkip = pureBoundary ? offset - totalMatchedSoFar : 0;
         if (pureBoundarySkip > 0) {
           totalMatchedSoFar += pureBoundarySkip;
         }
@@ -3516,13 +3516,13 @@ export async function queryRemoteParquetShards(
           : pureBoundarySkip;
         const remainingNeeded = unfilteredSliceMode
           ? Math.max(0, options.limit - matched.length)
-          : pureBoundarySkip > 0
+          : pureBoundary
             ? options.limit + 1
             : rgRows;
         const effectiveRowStart =
-          unfilteredSliceMode || pureBoundarySkip > 0 ? rgRowStart + startLocalIdx : rgRowStart;
+          unfilteredSliceMode || pureBoundary ? rgRowStart + startLocalIdx : rgRowStart;
         const effectiveRowEnd =
-          unfilteredSliceMode || pureBoundarySkip > 0
+          unfilteredSliceMode || pureBoundary
             ? Math.min(rgRowEnd, effectiveRowStart + remainingNeeded)
             : rgRowEnd;
 

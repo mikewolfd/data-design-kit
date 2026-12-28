@@ -200,6 +200,25 @@ pq.write_table(budget_table.replace_schema_metadata({'ddk.key_index.v1': json.du
                os.path.join(out, 'hot-budget-index.parquet'), compression='NONE', row_group_size=100,
                write_page_index=False, write_statistics=False, use_dictionary=False)
 
+# 5) Single-RG shard with misaligned page boundaries across two filter columns ('a' and 'b').
+# 'a' is pure 'x' for [0, 2500), mixed in [2500, 3000), 'z' in [3000, 4000).
+# 'b' is pure 'y' + padding for [0, 2200), mixed in [2200, 2400), 'w' in [2400, 4000).
+# Because 'b' has much larger values, data_page_size flushes 'b' far more often than 'a'.
+b_pure = 'y' + ('b' * 120)
+a_col = ['x'] * 2_500 + ['x' if i % 2 == 0 else 'z' for i in range(500)] + ['z'] * 1_000
+b_col = [b_pure] * 2_200 + [b_pure if i % 2 == 0 else 'w' for i in range(200)] + ['w'] * 1_600
+pq.write_table(
+    pa.table({'a': a_col, 'b': b_col, 'n': list(range(4_000))}),
+    os.path.join(out, 'hot-misaligned0.parquet'),
+    row_group_size=4_000,
+    write_batch_size=100,
+    data_page_size=20_000,
+    max_rows_per_page=1_000,
+    write_page_index=True,
+    use_dictionary=False,
+    compression='NONE',
+)
+
 bad = bytearray(open(os.path.join(out, 'by-owner.parquet'), 'rb').read())
 footer = len(bad) - 8 - int.from_bytes(bad[-8:-4], 'little')
 bad[footer:footer + 40] = bytes([255]) * 40
@@ -2085,13 +2104,14 @@ test('deep offset exhausting LOOKUP_BUDGET or FIND_TIME fails fast instead of fa
     'must never scan base shards on FIND_TIME exhaustion',
   );
 
-  // 3) Mid-body timeout abort from FIND_TIME also fails fast with deep_offset_unsupported.
+  // 3) Mid-body timeout abort after FIND_TIME expires fails fast with deep_offset_unsupported.
   t.mock.restoreAll();
+  let bodyClock = 0;
+  let bodyReqs = 0;
+  t.mock.method(Date, 'now', () => realNow() + bodyClock);
   const bodyTimeoutOpened = serve(t, (name) => {
-    if (
-      name === 'hot-budget-index' &&
-      bodyTimeoutOpened.filter((n) => n === 'hot-budget-index').length >= 3
-    ) {
+    if (name === 'hot-budget-index' && ++bodyReqs >= 3) {
+      bodyClock = 1_000;
       throw new ViewerError(
         'read_interrupted',
         'Remote Range body interrupted: The operation was aborted due to timeout',
@@ -2115,7 +2135,70 @@ test('deep offset exhausting LOOKUP_BUDGET or FIND_TIME fails fast instead of fa
     false,
   );
 
-  // 4) Negative controls: offset=0 timeout, missing index (404), and transient 502 mid-lookup still fall back to scan().
+  // 3b) Generic AbortError when the local FIND_TIME timer actually fires also fails fast.
+  t.mock.restoreAll();
+  clearParquetFooterCache();
+  let genericReqs = 0;
+  const genericOpened: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit = {}) => {
+    const name = new URL(String(input)).pathname.slice(1);
+    genericOpened.push(name);
+    if (name === 'hot-budget-index' && ++genericReqs >= 3) {
+      await new Promise<never>((_, reject) => {
+        init.signal?.addEventListener('abort', () =>
+          reject(new DOMException('This operation was aborted', 'AbortError')),
+        );
+      });
+    }
+    const bytes = files.get(name)!;
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/
+      .exec(new Headers(init.headers).get('range')!)!
+      .map(Number);
+    return new Response(bytes.subarray(start, end! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: '"v1"', 'content-range': `bytes ${start}-${end}/${bytes.length}` },
+    });
+  });
+  const genericTimedOut = await queryRemoteRows({
+    shards,
+    keyIndexes: [budgetIndex],
+    filters: [{ column: 'key', op: 'eq', value: 'hot' }],
+    offset: 500,
+    limit: 20,
+    timeoutMs: 180,
+  });
+  assert.equal(genericTimedOut.outcome, 'incomplete');
+  assert.equal(genericTimedOut.errorCode, 'deep_offset_unsupported');
+  assert.equal(genericTimedOut.telemetry.accessPath, 'key-index');
+  assert.equal(
+    genericOpened.some((n) => n !== 'hot-budget-index'),
+    false,
+  );
+
+  // 3c) Pre-deadline transient upstream socket timeout is NOT misclassified as deep_offset_unsupported.
+  t.mock.restoreAll();
+  let socketReqs = 0;
+  serve(t, (name) => {
+    if (name === 'hot-budget-index' && ++socketReqs >= 3) {
+      throw new ViewerError(
+        'read_interrupted',
+        'Remote Range request failed: upstream socket timed out',
+        502,
+      );
+    }
+  });
+  const socketTimedOut = await queryRemoteRows({
+    shards,
+    keyIndexes: [budgetIndex],
+    filters: [{ column: 'key', op: 'eq', value: 'hot' }],
+    offset: 500,
+    limit: 5,
+    timeoutMs: 10_000,
+  });
+  assert.equal(socketTimedOut.telemetry.accessPath, 'scan');
+  assert.equal(socketTimedOut.rows.length, 5);
+
+  // 4) Negative controls: offset=0 timeout, !inOrder at offset > 0, missing index (404), and transient 502 mid-lookup still fall back to scan().
   t.mock.restoreAll();
   let zeroOffsetClock = 0;
   let zeroOffsetReqs = 0;
@@ -2133,6 +2216,27 @@ test('deep offset exhausting LOOKUP_BUDGET or FIND_TIME fails fast instead of fa
   });
   assert.equal(zeroOffset.telemetry.accessPath, 'scan');
   assert.equal(zeroOffset.rows.length, 5);
+
+  // P1 negative control: !inOrder query (extra uncovered filter `n >= 0`) at offset > 0 passes offset=0
+  // into locate(), so exhausting LOOKUP_BUDGET must still fall back to scan() for Page-2 cursor continuity.
+  t.mock.restoreAll();
+  serve(t);
+  const notInOrder = await queryRemoteRows({
+    shards,
+    keyIndexes: [budgetIndex],
+    filters: [
+      { column: 'key', op: 'eq', value: 'hot' },
+      { column: 'n', op: 'gte', value: 0 },
+    ],
+    offset: 20,
+    limit: 5,
+    timeoutMs: 10_000,
+  });
+  assert.equal(notInOrder.telemetry.accessPath, 'scan');
+  assert.deepEqual(
+    notInOrder.rows.map((r: any) => Number(r.n.$number)),
+    [20, 21, 22, 23, 24],
+  );
 
   t.mock.restoreAll();
   serve(t, (name) => {
@@ -2184,5 +2288,142 @@ test('deep offset exhausting LOOKUP_BUDGET or FIND_TIME fails fast instead of fa
   assert.equal(
     apiOpened.some((n) => n !== 'hot-budget-index'),
     false,
+  );
+});
+
+test('pureBoundary caps exact RG-boundary offsets and limit=0 on both lateMaterialize and direct paths', async (t) => {
+  serve(t);
+  const indexShard = shardOf('hot-pure-index', 12_000);
+
+  // Exact RG-boundary offset=1,000 after skipping pure RG 1 ('hot' rows 1,000..1,999) lands at row 0 of RG 2.
+  const exactBoundary = await queryRemoteParquetShards({
+    shards: [indexShard],
+    columns: ['__row_pos'],
+    filters: [{ column: 'key', op: 'eq', value: 'hot' }],
+    offset: 1_000,
+    limit: 10,
+    deadline: Date.now() + 10_000,
+  });
+  assert.deepEqual(
+    exactBoundary.rows.map((r: any) => Number(r.__row_pos.$number)),
+    Array.from({ length: 10 }, (_, i) => 2_000 + i),
+  );
+  assert.equal(exactBoundary.telemetry.rowGroupsScanned, 1);
+  // RG 2 has 5 pages of 200 rows per column; capping to [0, 11) scans only page 0 of 'key' + page 0 of '__row_pos'.
+  assert.equal(exactBoundary.telemetry.pagesScanned, 2);
+  assert.equal(exactBoundary.hasMore, true);
+
+  // Exact offset=0 on first surviving pure RG (RG 1) also caps to [0, 11) instead of scanning all 5 pages.
+  const zeroStart = await queryRemoteParquetShards({
+    shards: [indexShard],
+    columns: ['__row_pos'],
+    filters: [{ column: 'key', op: 'eq', value: 'hot' }],
+    offset: 0,
+    limit: 10,
+    deadline: Date.now() + 10_000,
+  });
+  assert.deepEqual(
+    zeroStart.rows.map((r: any) => Number(r.__row_pos.$number)),
+    Array.from({ length: 10 }, (_, i) => 1_000 + i),
+  );
+  assert.equal(zeroStart.telemetry.rowGroupsScanned, 1);
+  assert.equal(zeroStart.telemetry.pagesScanned, 2);
+
+  // Non-lateMaterialize path at exact RG boundary (offset=1,000) and limit=0.
+  const directBoundary = await queryRemoteParquetShards({
+    shards: [indexShard],
+    columns: ['key'],
+    filters: [{ column: 'key', op: 'eq', value: 'hot' }],
+    offset: 1_000,
+    limit: 10,
+    deadline: Date.now() + 10_000,
+  });
+  assert.equal(directBoundary.rows.length, 10);
+  assert.equal(directBoundary.telemetry.rowGroupsScanned, 1);
+  assert.equal(directBoundary.telemetry.pagesScanned, 1);
+  assert.equal(directBoundary.telemetry.rowGroupsPruned, 2); // RG 0 ('aaa') + RG 1 ('hot').
+
+  for (const columns of [['__row_pos'], ['key']] as const) {
+    const zeroLimit = await queryRemoteParquetShards({
+      shards: [indexShard],
+      columns: [...columns],
+      filters: [{ column: 'key', op: 'eq', value: 'hot' }],
+      offset: 1_000,
+      limit: 0,
+      deadline: Date.now() + 10_000,
+    });
+    assert.deepEqual([zeroLimit.rows, zeroLimit.hasMore, zeroLimit.nextOffset], [[], true, 1_000]);
+    assert.equal(zeroLimit.telemetry.rowGroupsScanned, 1);
+    assert.equal(zeroLimit.telemetry.pagesScanned, 1);
+  }
+});
+
+test('skipPureMatchPages handles multi-column misaligned page boundaries accurately', async (t) => {
+  serve(t);
+  const bytes = files.get('hot-misaligned0')!;
+  const meta = parquetMetadata(new Uint8Array(bytes).buffer);
+  const startsOf = (colIdx: number) => {
+    const col = meta.row_groups[0]!.columns[colIdx]!;
+    return readOffsetIndex(
+      reader(
+        bytes.subarray(
+          Number(col.offset_index_offset),
+          Number(col.offset_index_offset) + col.offset_index_length!,
+        ),
+      ),
+    ).page_locations.map((p) => Number(p.first_row_index));
+  };
+  const aStarts = startsOf(0);
+  const bStarts = startsOf(1);
+  assert.notDeepEqual(
+    aStarts,
+    bStarts,
+    'fixture must have misaligned page boundaries between a and b',
+  );
+
+  const bPure = 'y' + 'b'.repeat(120);
+  const expected = Array.from({ length: 4_000 }, (_, i) => {
+    const a = i < 2_500 ? 'x' : i < 3_000 ? ((i - 2_500) % 2 === 0 ? 'x' : 'z') : 'z';
+    const b = i < 2_200 ? bPure : i < 2_400 ? ((i - 2_200) % 2 === 0 ? bPure : 'w') : 'w';
+    return { a, b, n: i };
+  }).filter((r) => r.a === 'x' && r.b === bPure);
+
+  // Offset inside the intersected pure prefix of both columns (rows 0..~2,100).
+  const inside = await queryRemoteParquetShards({
+    shards: [shardOf('hot-misaligned0', 4_000)],
+    columns: ['n'],
+    filters: [
+      { column: 'a', op: 'eq', value: 'x' },
+      { column: 'b', op: 'eq', value: bPure },
+    ],
+    offset: 1_900,
+    limit: 10,
+    deadline: Date.now() + 10_000,
+  });
+  assert.deepEqual(
+    inside.rows.map((r: any) => Number(r.n.$number)),
+    expected.slice(1_900, 1_910).map((r) => r.n),
+  );
+  assert.ok(
+    inside.telemetry.pagesPruned > 0,
+    `expected pruned pages, got ${inside.telemetry.pagesPruned}`,
+  );
+
+  // Offset past the point where column b turns mixed (while column a is still pure 'x'):
+  // intersection must stop before b's mixed page so row counts stay exact.
+  const pastBMixed = await queryRemoteParquetShards({
+    shards: [shardOf('hot-misaligned0', 4_000)],
+    columns: ['n'],
+    filters: [
+      { column: 'a', op: 'eq', value: 'x' },
+      { column: 'b', op: 'eq', value: bPure },
+    ],
+    offset: 2_250,
+    limit: 10,
+    deadline: Date.now() + 10_000,
+  });
+  assert.deepEqual(
+    pastBMixed.rows.map((r: any) => Number(r.n.$number)),
+    expected.slice(2_250, 2_260).map((r) => r.n),
   );
 });

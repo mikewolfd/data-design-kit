@@ -61,12 +61,16 @@ class TooManyCandidates extends Error {}
 /** The key index opened and verified, but a deep offset exhausted its lookup budget or time. */
 class DeepOffsetExhausted extends Error {}
 
-function isLookupBudgetOrTimeout(found: RemoteReadOutput): boolean {
+function isLookupBudgetOrTimeout(
+  found: RemoteReadOutput,
+  timing: { localTimedOut: boolean; callerAborted: boolean },
+): boolean {
+  if (timing.callerAborted) return false;
   if (found.errorCode === 'remote_budget') return true;
   if (found.errorCode === 'read_interrupted') {
+    if (timing.localTimedOut) return true;
     const reason = found.reason ?? '';
-    if (/aborted due to timeout|timed out|exceeded deadline/i.test(reason)) return true;
-    return !/Range (request|body) interrupted|Range request failed/i.test(reason);
+    return /exceeded deadline|HTTP Range timed out/i.test(reason);
   }
   return false;
 }
@@ -284,6 +288,7 @@ async function locate(
   { index, answered }: Choice,
   options: RemoteReadOptions,
   telemetry = newReadTelemetry(),
+  timing: { localTimeout?: AbortSignal; callerSignal?: AbortSignal } = {},
 ) {
   if (index.byteSize > 65536 && !index.footerSha256) {
     throw new Error(UNSEALED_LARGE_INDEX_ERROR);
@@ -325,7 +330,10 @@ async function locate(
     telemetry.bytesFetched += session.bytesFetched;
   }
   if (found.reason) {
-    if (offset > 0 && isLookupBudgetOrTimeout(found)) {
+    const callerAborted = Boolean(timing.callerSignal?.aborted);
+    const localTimedOut =
+      !callerAborted && Boolean(timing.localTimeout?.aborted || Date.now() >= options.deadline);
+    if (inOrder && offset > 0 && isLookupBudgetOrTimeout(found, { localTimedOut, callerAborted })) {
       throw new DeepOffsetExhausted(
         `Deep offset (${offset}) exceeded the key-index lookup budget or time limit: ${found.reason}`,
       );
@@ -405,8 +413,19 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
     notUsed = UNSEALED_LARGE_INDEX_ERROR;
   } else {
     const readingOptions = until(INDEX_TIME);
+    const findDeadline = started + timeoutMs * FIND_TIME;
+    const findTimeout = AbortSignal.timeout(Math.max(1, Math.ceil(findDeadline - Date.now())));
+    const findOptions: RemoteReadOptions = {
+      ...options,
+      ...(options.pointLookup ? { offset: 0, limit: 2 } : {}),
+      deadline: findDeadline,
+      signal: options.signal ? AbortSignal.any([options.signal, findTimeout]) : findTimeout,
+    };
     const source = positionSource(readingOptions, reading);
-    const located = await locate(choice, until(FIND_TIME), lookup).catch((error) => {
+    const located = await locate(choice, findOptions, lookup, {
+      localTimeout: findTimeout,
+      callerSignal: options.signal,
+    }).catch((error) => {
       source.stop();
       if (error instanceof DeepOffsetExhausted) deepOffsetError = error;
       expected = error instanceof TooManyCandidates || error instanceof DeepOffsetExhausted;
