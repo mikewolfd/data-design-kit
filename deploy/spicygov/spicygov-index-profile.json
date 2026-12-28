@@ -1,0 +1,512 @@
+{
+  "catalogs": {
+    "spicygov": {
+      "id": "urn:spicy-regs:catalog:public",
+      "title": "SpicyGov",
+      "lockSha256": "d1c401844649df8bcc465c33f03448e1429b1b10de5fb66bcd57c13c38c3a81f",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/releases/26154975842f2c9651cf8c46c43b7b0617e27f5ec31f223ff9057b0861a73b9b/catalog/catalog.ddk.json",
+      "current": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/current.json"
+    }
+  },
+  "rowSearch": [
+    {
+      "catalog": "spicygov",
+      "url": "https://row-search.internal/spicygov",
+      "schemaVersion": "ddk-search-graph-v2",
+      "capabilities": [
+        "sparse",
+        "facets",
+        "dates",
+        "cursors"
+      ],
+      "tables": [
+        {
+          "dataset": "congress-bills",
+          "title": "title",
+          "text": [
+            "bill_id",
+            "short_title",
+            "sponsor_full_name",
+            "latest_action_text",
+            "policy_area",
+            "public_law_number"
+          ],
+          "date": "introduced_date",
+          "facets": [
+            "congress",
+            "origin_chamber",
+            "stage",
+            "policy_area"
+          ],
+          "metadataFields": [
+            "bill_id",
+            "congress",
+            "sponsor_bioguide_id",
+            "stage",
+            "policy_area",
+            "public_law_number"
+          ]
+        },
+        {
+          "dataset": "roll-call-votes",
+          "title": "question",
+          "text": [
+            "vote_desc",
+            "vote_title",
+            "vote_question_text",
+            "legis_num",
+            "bill_id",
+            "result"
+          ],
+          "date": "vote_day",
+          "link": "source_url",
+          "facets": [
+            "congress",
+            "chamber",
+            "result"
+          ],
+          "metadataFields": [
+            "vote_id",
+            "congress",
+            "chamber",
+            "roll_number",
+            "bill_id",
+            "result"
+          ]
+        },
+        {
+          "dataset": "members",
+          "title": "name_official_full",
+          "text": [
+            "bioguide_id",
+            "name_first",
+            "name_last",
+            "current_term_state",
+            "current_term_party"
+          ],
+          "facets": [
+            "current_term_type",
+            "current_term_state",
+            "current_term_party"
+          ],
+          "metadataFields": [
+            "bioguide_id",
+            "current_term_type",
+            "current_term_state",
+            "current_term_party",
+            "current_term_district"
+          ]
+        },
+        {
+          "dataset": "dockets",
+          "title": "title",
+          "text": [
+            "docket_id",
+            "agency_code",
+            "abstract",
+            "rin"
+          ],
+          "date": "modify_date",
+          "facets": [
+            "agency_code",
+            "docket_type"
+          ],
+          "metadataFields": [
+            "docket_id",
+            "agency_code",
+            "docket_type",
+            "rin"
+          ]
+        },
+        {
+          "dataset": "federal-register",
+          "title": "title",
+          "text": [
+            "document_number",
+            "abstract",
+            "action",
+            "rin",
+            "regulations_dot_gov_docket_id"
+          ],
+          "date": "publication_date",
+          "link": "html_url",
+          "facets": [
+            "document_type",
+            "subtype",
+            "significant"
+          ],
+          "metadataFields": [
+            "document_number",
+            "document_type",
+            "publication_date",
+            "rin",
+            "regulations_dot_gov_docket_id"
+          ]
+        },
+        {
+          "dataset": "laws",
+          "title": "title",
+          "text": [
+            "law_id",
+            "law_number",
+            "bill_id",
+            "statutes_at_large_cite",
+            "latest_action_text"
+          ],
+          "date": "approved_date",
+          "link": "law_text_url",
+          "facets": [
+            "congress",
+            "law_type",
+            "origin_chamber"
+          ],
+          "metadataFields": [
+            "law_id",
+            "law_number",
+            "congress",
+            "bill_id",
+            "approved_date"
+          ]
+        },
+        {
+          "dataset": "gao-reports",
+          "title": "title",
+          "text": [
+            "report_id",
+            "report_number",
+            "abstract",
+            "product_type"
+          ],
+          "date": "published_date",
+          "link": "url",
+          "facets": [
+            "report_type",
+            "product_type",
+            "source"
+          ],
+          "metadataFields": [
+            "report_id",
+            "report_number",
+            "report_type",
+            "published_date"
+          ]
+        },
+        {
+          "dataset": "crs-reports",
+          "title": "title",
+          "text": [
+            "report_id",
+            "summary",
+            "report_type",
+            "status"
+          ],
+          "date": "published_date",
+          "facets": [
+            "report_type",
+            "status"
+          ],
+          "metadataFields": [
+            "report_id",
+            "report_type",
+            "status",
+            "published_date"
+          ]
+        },
+        {
+          "dataset": "grants-opportunity-observations",
+          "title": "title",
+          "text": [
+            "opportunity_id",
+            "opportunity_number",
+            "agency_code",
+            "agency_name",
+            "description"
+          ],
+          "date": "post_date",
+          "facets": [
+            "agency_code",
+            "opportunity_category",
+            "notice_type"
+          ],
+          "metadataFields": [
+            "opportunity_id",
+            "opportunity_number",
+            "agency_code",
+            "post_date",
+            "close_date"
+          ]
+        },
+        {
+          "dataset": "fec-committees",
+          "title": "name",
+          "text": [
+            "committee_id",
+            "treasurer_name",
+            "committee_type_full",
+            "designation_full",
+            "party_full"
+          ],
+          "facets": [
+            "committee_type",
+            "party",
+            "state"
+          ],
+          "metadataFields": [
+            "committee_id",
+            "committee_type",
+            "designation",
+            "party",
+            "state"
+          ]
+        },
+        {
+          "dataset": "sam-entities",
+          "title": "legal_business_name",
+          "text": [
+            "uei",
+            "dba_name",
+            "cage_code",
+            "primary_naics",
+            "city",
+            "state"
+          ],
+          "link": "entity_url",
+          "facets": [
+            "state",
+            "registration_status",
+            "exclusion_status_flag"
+          ],
+          "metadataFields": [
+            "uei",
+            "cage_code",
+            "state",
+            "primary_naics",
+            "registration_status"
+          ]
+        },
+        {
+          "dataset": "court-courts",
+          "title": "full_name",
+          "text": [
+            "court_id",
+            "short_name",
+            "citation_string",
+            "jurisdiction",
+            "notes"
+          ],
+          "link": "url",
+          "facets": [
+            "jurisdiction",
+            "in_use"
+          ],
+          "metadataFields": [
+            "court_id",
+            "short_name",
+            "fjc_court_id",
+            "jurisdiction",
+            "in_use"
+          ]
+        }
+      ]
+    }
+  ],
+  "exactKeyIndex": [
+    {
+      "catalog": "spicygov",
+      "url": "https://row-search.internal/spicygov",
+      "tables": [
+        {
+          "dataset": "congress-bills",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_bill_id",
+              "fields": [
+                "bill_id"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            },
+            {
+              "name": "by_sponsor_bioguide_id",
+              "fields": [
+                "sponsor_bioguide_id"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "bill_id",
+            "title",
+            "congress",
+            "stage",
+            "policy_area",
+            "sponsor_bioguide_id"
+          ]
+        },
+        {
+          "dataset": "dockets",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_docket_id",
+              "fields": [
+                "docket_id"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            },
+            {
+              "name": "by_agency_code",
+              "fields": [
+                "agency_code"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "docket_id",
+            "agency_code",
+            "title",
+            "docket_type",
+            "rin"
+          ]
+        },
+        {
+          "dataset": "members",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_bioguide_id",
+              "fields": [
+                "bioguide_id"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "bioguide_id",
+            "name_official_full",
+            "current_term_type",
+            "current_term_state",
+            "current_term_party"
+          ]
+        },
+        {
+          "dataset": "federal-register",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_document_number",
+              "fields": [
+                "document_number"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "document_number",
+            "title",
+            "document_type",
+            "publication_date",
+            "rin"
+          ]
+        },
+        {
+          "dataset": "fec-committees",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_committee_id",
+              "fields": [
+                "committee_id"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "committee_id",
+            "name",
+            "committee_type",
+            "party",
+            "state"
+          ]
+        },
+        {
+          "dataset": "sam-entities",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_uei",
+              "fields": [
+                "uei"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "uei",
+            "legal_business_name",
+            "cage_code",
+            "state",
+            "registration_status"
+          ]
+        },
+        {
+          "dataset": "court-courts",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_court_id",
+              "fields": [
+                "court_id"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "court_id",
+            "short_name",
+            "full_name",
+            "jurisdiction"
+          ]
+        },
+        {
+          "dataset": "agency-stats",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_agency_code",
+              "fields": [
+                "agency_code"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "agency_code",
+            "docket_count",
+            "document_count",
+            "comment_count"
+          ]
+        }
+      ]
+    }
+  ]
+}

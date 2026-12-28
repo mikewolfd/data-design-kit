@@ -126,8 +126,9 @@ def test_the_reviewed_file_reads():
     assert [CombinedView(v).name for v in profile["combinedViews"]] == ["fcc-filings"]
 
 
-def test_reviewed_federation_profiles_resolve_six_of_six_row_search_offers():
+def test_live_and_staged_federation_offers_stay_safe_and_complete():
     deploy_dir = Path(__file__).parents[1] / "deploy/spicygov"
+    live_ready_catalogs = ["congressional-tech", "eavs-clc", "refspec"]
     expected_catalogs = [
         "congressional-tech",
         "eavs-clc",
@@ -136,17 +137,8 @@ def test_reviewed_federation_profiles_resolve_six_of_six_row_search_offers():
         "spicygov",
         "spicyregs",
     ]
-    for filename, expect_graph_index in (
-        ("federation.json", False),
-        ("federation.se2.json", True),
-    ):
-        prof = json.loads((deploy_dir / filename).read_text(encoding="utf-8"))
-        assert sorted(prof["catalogs"]) == expected_catalogs
-        rs_entries = prof["rowSearch"]
-        ek_entries = prof["exactKeyIndex"]
-        assert sorted(e["catalog"] for e in rs_entries) == expected_catalogs, filename
-        assert sorted(e["catalog"] for e in ek_entries) == expected_catalogs, filename
 
+    def _collect_tables(rs_entries, ek_entries, gi_entries=()):
         tables: dict[tuple[str, str], tuple[dict[str, str], dict[str, None]]] = {}
         for entry in rs_entries:
             assert entry["schemaVersion"] == "ddk-search-graph-v2"
@@ -175,21 +167,60 @@ def test_reviewed_federation_profiles_resolve_six_of_six_row_search_offers():
                 }
                 prev = tables.setdefault((entry["catalog"], tbl["dataset"]), ({"alias": tbl["dataset"]}, {}))
                 prev[1].update(dict.fromkeys(cols))
-        for entry in prof.get("graphIndex", ()):
+        for entry in gi_entries:
             for node in entry["nodeTables"]:
                 if not node["external"]:
                     prev = tables.setdefault((entry["catalog"], node["dataset"]), ({"alias": node["dataset"]}, {}))
                     prev[1].update(dict.fromkeys(node["key"]))
+        return tables
 
-        kept_rs, missing_rs = resolve_row_search(rs_entries, tables)
-        assert len(kept_rs) == 6 and not missing_rs, f"{filename}: {missing_rs}"
-        kept_ek, missing_ek = resolve_exact_key_index(ek_entries, tables)
-        assert len(kept_ek) == 6 and not missing_ek, f"{filename}: {missing_ek}"
-        if expect_graph_index:
-            kept_gi, missing_gi = resolve_graph_index(prof["graphIndex"], tables)
-            assert len(kept_gi) == 1 and kept_gi[0]["catalog"] == "spicyentities" and not missing_gi
-        else:
-            assert "graphIndex" not in prof
+    # Live federation.json must ONLY declare live-verified R2 catalogs (no unbuilt overrides).
+    live = json.loads((deploy_dir / "federation.json").read_text(encoding="utf-8"))
+    assert sorted(live["catalogs"]) == expected_catalogs
+    assert sorted(e["catalog"] for e in live["rowSearch"]) == live_ready_catalogs
+    assert sorted(e["catalog"] for e in live["exactKeyIndex"]) == live_ready_catalogs
+    assert "graphIndex" not in live
+    live_tables = _collect_tables(live["rowSearch"], live["exactKeyIndex"])
+    kept_live_rs, missing_live_rs = resolve_row_search(live["rowSearch"], live_tables)
+    assert len(kept_live_rs) == 3 and not missing_live_rs
+    kept_live_ek, missing_live_ek = resolve_exact_key_index(live["exactKeyIndex"], live_tables)
+    assert len(kept_live_ek) == 3 and not missing_live_ek
+
+    # Staged federation.se2.json holds full 6/6 rowSearch + 6/6 exactKeyIndex + SE2 graphIndex.
+    se2 = json.loads((deploy_dir / "federation.se2.json").read_text(encoding="utf-8"))
+    assert sorted(se2["catalogs"]) == expected_catalogs
+    assert sorted(e["catalog"] for e in se2["rowSearch"]) == expected_catalogs
+    assert sorted(e["catalog"] for e in se2["exactKeyIndex"]) == expected_catalogs
+    se2_tables = _collect_tables(se2["rowSearch"], se2["exactKeyIndex"], se2["graphIndex"])
+    kept_se2_rs, missing_se2_rs = resolve_row_search(se2["rowSearch"], se2_tables)
+    assert len(kept_se2_rs) == 6 and not missing_se2_rs
+    kept_se2_ek, missing_se2_ek = resolve_exact_key_index(se2["exactKeyIndex"], se2_tables)
+    assert len(kept_se2_ek) == 6 and not missing_se2_ek
+    kept_se2_gi, missing_se2_gi = resolve_graph_index(se2["graphIndex"], se2_tables)
+    assert len(kept_se2_gi) == 1 and kept_se2_gi[0]["catalog"] == "spicyentities" and not missing_se2_gi
+    assert all("datasetId" not in node for node in kept_se2_gi[0]["nodeTables"])
+
+    # Standalone index profiles cover all 6/6 catalogs and resolve cleanly.
+    standalone_rs, standalone_ek = [], []
+    for catalog_name in expected_catalogs:
+        prof = json.loads((deploy_dir / f"{catalog_name}-index-profile.json").read_text(encoding="utf-8"))
+        assert list(prof["catalogs"]) == [catalog_name]
+        assert prof["catalogs"][catalog_name] == live["catalogs"][catalog_name]
+        standalone_rs.extend(prof["rowSearch"])
+        standalone_ek.extend(prof["exactKeyIndex"])
+    standalone_tables = _collect_tables(standalone_rs, standalone_ek)
+    kept_s_rs, missing_s_rs = resolve_row_search(standalone_rs, standalone_tables)
+    assert len(kept_s_rs) == 6 and not missing_s_rs
+    kept_s_ek, missing_s_ek = resolve_exact_key_index(standalone_ek, standalone_tables)
+    assert len(kept_s_ek) == 6 and not missing_s_ek
+    se2_rs_by_cat = {e["catalog"]: e for e in se2["rowSearch"]}
+    se2_ek_by_cat = {e["catalog"]: e for e in se2["exactKeyIndex"]}
+    for entry in standalone_rs:
+        if entry["catalog"] != "spicyentities":
+            assert se2_rs_by_cat[entry["catalog"]] == entry
+    for entry in standalone_ek:
+        if entry["catalog"] != "spicyentities":
+            assert se2_ek_by_cat[entry["catalog"]] == entry
 
 
 def test_catalog_index_offers_reuse_validators_and_fail_closed():
@@ -307,6 +338,9 @@ def test_spicygov_index_profiles_declare_facets_and_no_dead_workers_dev_urls():
         ("eavs-clc-index-profile.json", "eavs-clc"),
         ("congressional-tech-index-profile.json", "congressional-tech"),
         ("refspec-index-profile.json", "refspec"),
+        ("spicyentities-index-profile.json", "spicyentities"),
+        ("spicygov-index-profile.json", "spicygov"),
+        ("spicyregs-index-profile.json", "spicyregs"),
     ):
         raw = (deploy_dir / filename).read_text(encoding="utf-8")
         assert "civictechdc.workers.dev" not in raw, f"Dead workers.dev URL left in {filename}"

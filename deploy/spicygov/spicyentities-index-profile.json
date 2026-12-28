@@ -1,0 +1,192 @@
+{
+  "catalogs": {
+    "spicyentities": {
+      "id": "urn:spicyentities:catalog:public",
+      "title": "SpicyEntities",
+      "lockSha256": "4be534ad021113944606c2ab1e4e282a77d5652004cda13d21a8fa2b387953bc",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/releases/bd3af292600e53a9b4b4f6c83c0793840fdf2f879e9a0bd4f02bdde98c2bbb99/catalog/catalog.ddk.json",
+      "current": "https://data.spicygov.ai/ddk-catalogs/spicyentities/current.json"
+    }
+  },
+  "rowSearch": [
+    {
+      "catalog": "spicyentities",
+      "url": "https://row-search.internal/spicyentities",
+      "schemaVersion": "ddk-search-graph-v2",
+      "capabilities": [
+        "sparse",
+        "facets",
+        "cursors"
+      ],
+      "tables": [
+        {
+          "dataset": "organizations",
+          "title": "canonical_name",
+          "text": [
+            "org_id",
+            "org_kind",
+            "state",
+            "country"
+          ],
+          "facets": [
+            "org_kind",
+            "state",
+            "status"
+          ],
+          "metadataFields": [
+            "org_id",
+            "org_kind",
+            "parent_org_id",
+            "state",
+            "country",
+            "status"
+          ]
+        },
+        {
+          "dataset": "people",
+          "title": "canonical_name",
+          "text": [
+            "person_id",
+            "normalized_name",
+            "primary_role"
+          ],
+          "facets": [
+            "primary_role",
+            "status"
+          ],
+          "metadataFields": [
+            "person_id",
+            "birth_year",
+            "primary_role",
+            "status"
+          ]
+        },
+        {
+          "dataset": "organization-crosswalk",
+          "title": "canonical_name",
+          "text": [
+            "org_id",
+            "agency_id",
+            "agency_code",
+            "uei",
+            "ein",
+            "sec_cik",
+            "fec_committee_id",
+            "lda_registrant_id",
+            "lda_client_id"
+          ],
+          "facets": [
+            "org_kind",
+            "state",
+            "status"
+          ],
+          "metadataFields": [
+            "org_id",
+            "agency_code",
+            "uei",
+            "ein",
+            "sec_cik",
+            "state",
+            "status"
+          ]
+        },
+        {
+          "dataset": "entity-labels",
+          "title": "label",
+          "text": [
+            "entity_id",
+            "label_kind",
+            "tenure"
+          ],
+          "facets": [
+            "label_kind",
+            "entity_kind"
+          ],
+          "metadataFields": [
+            "entity_id",
+            "label_kind",
+            "entity_kind",
+            "valid_from",
+            "valid_through"
+          ]
+        }
+      ]
+    }
+  ],
+  "exactKeyIndex": [
+    {
+      "catalog": "spicyentities",
+      "url": "https://row-search.internal/spicyentities",
+      "tables": [
+        {
+          "dataset": "organizations",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_org_id",
+              "fields": [
+                "org_id"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "org_id",
+            "canonical_name",
+            "org_kind",
+            "parent_org_id",
+            "state",
+            "status"
+          ]
+        },
+        {
+          "dataset": "people",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_person_id",
+              "fields": [
+                "person_id"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "person_id",
+            "canonical_name",
+            "primary_role",
+            "status"
+          ]
+        },
+        {
+          "dataset": "entity-identifiers",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_entity_kind_system_id",
+              "fields": [
+                "entity_kind",
+                "source_system",
+                "source_identifier"
+              ],
+              "keyEncoding": "at",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "entity_kind",
+            "source_system",
+            "source_identifier",
+            "person_id",
+            "org_id"
+          ]
+        }
+      ]
+    }
+  ]
+}

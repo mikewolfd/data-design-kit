@@ -3997,7 +3997,6 @@
           "nodeIndex": 0,
           "external": false,
           "dataset": "entities",
-          "datasetId": "urn:spicyentities:public-v0:dataset:entities",
           "key": [
             "entity_id"
           ]
@@ -4006,7 +4005,6 @@
           "nodeIndex": 1,
           "external": false,
           "dataset": "entity-resolution-state",
-          "datasetId": "urn:spicyentities:public-v0:dataset:entity-resolution-state",
           "key": [
             "entity_id"
           ]
@@ -4015,7 +4013,6 @@
           "nodeIndex": 2,
           "external": false,
           "dataset": "edges",
-          "datasetId": "urn:spicyentities:public-v0:dataset:edges",
           "key": [
             "edge_id"
           ]
@@ -4024,7 +4021,6 @@
           "nodeIndex": 3,
           "external": false,
           "dataset": "entity-identifiers",
-          "datasetId": "urn:spicyentities:public-v0:dataset:entity-identifiers",
           "key": [
             "scheme",
             "identifier_value",

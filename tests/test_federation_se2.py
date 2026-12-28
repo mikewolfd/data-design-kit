@@ -500,12 +500,20 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
         if key in ("catalogs", "relationships", "federatedImports", "example", "picks", "rowSearch", "exactKeyIndex", "graphIndex"):
             continue
         assert se2[key] == live[key], f"Unexpected drift on {key}"
-    for offer_key in ("rowSearch", "exactKeyIndex"):
-        assert [e for e in se2[offer_key] if e["catalog"] != "spicyentities"] == [
-            e for e in live[offer_key] if e["catalog"] != "spicyentities"
-        ], f"Unexpected drift on non-spicyentities {offer_key}"
+    live_by_rs = {e["catalog"]: e for e in live["rowSearch"]}
+    live_by_ek = {e["catalog"]: e for e in live["exactKeyIndex"]}
+    se2_by_rs = {e["catalog"]: e for e in se2["rowSearch"]}
+    se2_by_ek = {e["catalog"]: e for e in se2["exactKeyIndex"]}
+    assert sorted(live_by_rs) == ["congressional-tech", "eavs-clc", "refspec"]
+    assert sorted(live_by_ek) == ["congressional-tech", "eavs-clc", "refspec"]
+    assert sorted(se2_by_rs) == sorted(se2["catalogs"])
+    assert sorted(se2_by_ek) == sorted(se2["catalogs"])
+    for catalog_name in live_by_rs:
+        assert se2_by_rs[catalog_name] == live_by_rs[catalog_name]
+        assert se2_by_ek[catalog_name] == live_by_ek[catalog_name]
     assert "graphIndex" not in live
     assert [e["catalog"] for e in se2["graphIndex"]] == ["spicyentities"]
+    assert all("datasetId" not in node for node in se2["graphIndex"][0]["nodeTables"])
     assert {k: v for k, v in se2["catalogs"].items() if k != "spicyentities"} == {
         k: v for k, v in live["catalogs"].items() if k != "spicyentities"
     }
