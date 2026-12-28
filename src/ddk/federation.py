@@ -67,13 +67,50 @@ def _partial_pins(entry, value):
     return {k: v for k, v in pins.items() if v}
 
 
+def _positive_byte_size(value: Any, label: str) -> int:
+    _require(type(value) is int and value > 0, f"{label} must be a positive integer")
+    return value
+
+
+def validate_record_graph_byte_sizes(graph: Mapping[str, Any], *, require_present: bool = False) -> None:
+    """Validate pinned ``byteSize`` and live ``observedByteSize`` values in a record graph.
+
+    Pinned nodes use ``byteSize`` and ``live_external`` nodes use ``observedByteSize`` (never ``byteSize``).
+    Present values must always be positive integers; when ``require_present=True``, every node and member
+    must report a positive integer size under its mode's field.
+    """
+    nodes = graph.get("nodes")
+    _require(isinstance(nodes, list), "Record graph nodes must be a list")
+    for idx, node in enumerate(nodes):
+        _require(isinstance(node, Mapping), f"Record graph node {idx} must be an object")
+        live = node.get("sourceMode") == "live_external"
+        size_key = "observedByteSize" if live else "byteSize"
+        other_key = "byteSize" if live else "observedByteSize"
+        label = f"Record graph node {node.get('catalogId', '?')}/{node.get('alias', idx)}"
+        _require(other_key not in node, f"{label} must not set {other_key} when sourceMode is {'live_external' if live else 'pinned'}")
+        if size_key in node:
+            _positive_byte_size(node[size_key], f"{label}.{size_key}")
+        elif require_present:
+            _require(False, f"{label} is missing positive {size_key}")
+        members = node.get("members")
+        if members is not None:
+            _require(isinstance(members, list), f"{label}.members must be a list")
+            for m_idx, member in enumerate(members):
+                _require(isinstance(member, Mapping), f"{label}.members[{m_idx}] must be an object")
+                _require(other_key not in member, f"{label}.members[{m_idx}] must not set {other_key}")
+                if size_key in member:
+                    _positive_byte_size(member[size_key], f"{label}.members[{m_idx}].{size_key}")
+                elif require_present:
+                    _require(False, f"{label}.members[{m_idx}] is missing positive {size_key}")
+
+
 def _files(rep, value, grants):
     """A partition inventory digest is not a file hash. Preserve the ordered public members."""
     live = value.get("sourceMode") == "live_external"
     size = "observedByteSize" if live else "byteSize"
     result = {"sourceMode": "live_external"} if live else {}
     if "byteSize" in rep:
-        result[size] = rep["byteSize"]
+        result[size] = _positive_byte_size(rep["byteSize"], f"representation {rep.get('id', '?')}.byteSize")
     if not rep.get("members"):
         result["location"] = _https(rep["location"])
         _require(urlsplit(result["location"]).path not in ("", "/"), "Missing Parquet file path")
@@ -82,7 +119,7 @@ def _files(rep, value, grants):
             result.update(_partial_pins(rep, value))
         return result
 
-    files, seen, hive = [], set(), {}
+    files, seen, hive, member_sizes = [], set(), {}, []
     for member in rep["members"]:
         path = _https(member["path"])
         parts = urlsplit(path).path.split("/")
@@ -90,7 +127,9 @@ def _files(rep, value, grants):
         seen.add(path)
         item = {"path": path}
         if "byteSize" in member:
-            item[size] = member["byteSize"]
+            m_size = _positive_byte_size(member["byteSize"], f"member {path}.byteSize")
+            item[size] = m_size
+            member_sizes.append(m_size)
         if not live:
             item["sha256"] = member["sha256"]
             item.update(_partial_pins(member, {"etag": value.get("memberEtags", {}).get(path)}))
@@ -99,6 +138,8 @@ def _files(rep, value, grants):
         for field, label in member.get("partitionValues", {}).items():
             if field in grants and any(unquote(part) == f"{field}={label}" for part in parts[:-1]):
                 hive[field] = "BIGINT" if grants[field] == "integer" else "VARCHAR"
+    if size not in result and member_sizes and len(member_sizes) == len(files):
+        result[size] = sum(member_sizes)
     result["members"] = files
     if hive:
         result["hiveTypes"] = hive
@@ -281,7 +322,7 @@ def _graph(catalogs, members, index, links, federated_imports=None, profile=None
 
     return {"schema_version": "ddk-record-graph-v1", "nodes": nodes, "edges": edges,
             "usage": "Each endpoint.node is a zero-based index into nodes. Read location or the ordered members[].path list as Parquet. "
-                     "Use hiveTypes for virtual partition keys. observedByteSize is historical for live files. "
+                     "Use hiveTypes for virtual partition keys. byteSize is pinned; observedByteSize is historical for live_external files (which omit byteSize). "
                      "Join corresponding fields in order. Apply the when equality or every when.all equality on its own endpoint. "
                      "Reverse by swapping entire endpoints. Skip nulls for skip, reject null keys for reject, "
                      "use IS NOT DISTINCT FROM for match. A path describes possible joins, not guaranteed rows."}
@@ -549,6 +590,7 @@ def build_federation(
     derivation_candidate_sha256: str | None = None,
     extra_exclude_derived: list[dict[str, Any]] | None = None,
     drop_missing_offers: bool = False,
+    strict_byte_sizes: bool = False,
 ) -> dict[str, Any]:
     """Return the exact relative keys and bytes to stage. No data reads or network access.
 
@@ -561,6 +603,7 @@ def build_federation(
             derivation_candidate_sha256=derivation_candidate_sha256,
             extra_exclude_derived=extra_exclude_derived,
             drop_missing_offers=drop_missing_offers,
+            strict_byte_sizes=strict_byte_sizes,
         )
     except (KeyError, TypeError, AttributeError) as exc:
         raise CodedError("CATALOG-FEDERATION", f"Invalid federation profile or catalog: {exc}") from exc
@@ -590,7 +633,15 @@ def _catalog_index(specs, peers):
     return catalogs, members, index
 
 
-def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_derived=None, drop_missing_offers=False):
+def _build(
+    profile,
+    peers,
+    *,
+    derivation_candidate_sha256=None,
+    extra_exclude_derived=None,
+    drop_missing_offers=False,
+    strict_byte_sizes=False,
+):
     base = _https(profile["id"])
     _require(base.endswith("/") and isinstance(profile["title"], str) and profile["title"], "Need title and base URL ending in /")
     specs = profile["catalogs"]
@@ -607,6 +658,7 @@ def _build(profile, peers, *, derivation_candidate_sha256=None, extra_exclude_de
     graph = _graph(
         catalogs, members, index, profile.get("relationships", ()), profile.get("federatedImports"), profile=graph_profile
     )
+    validate_record_graph_byte_sizes(graph, require_present=strict_byte_sizes)
     files = {}
 
     def asset(name, data, directory="objects"):

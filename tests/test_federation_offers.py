@@ -277,6 +277,8 @@ def test_spicygov_index_profiles_declare_facets_and_no_dead_workers_dev_urls():
     "https://rows.example/../secret",
     "https://rows.example/./x",
     "https://rows.example:99999/a",
+    "https://rows.example:0/a",
+    "https://rows.example:00/a",
     "https://intranet/a",
 ])
 def test_index_offer_endpoints_reject_unsafe_urls_and_allow_internal_service_host(bad_url):

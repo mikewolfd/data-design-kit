@@ -1225,6 +1225,224 @@
           "agency_code"
         ]
       }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-cd119-house-district-members",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-cd-119",
+        "fields": [
+          "cd_geoid_119"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "house-district-members",
+        "fields": [
+          "district_geoid"
+        ],
+        "when": {
+          "field": "congress",
+          "equals": 119
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-cd118-house-district-members",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-cd-118",
+        "fields": [
+          "cd_geoid_118"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "house-district-members",
+        "fields": [
+          "district_geoid"
+        ],
+        "when": {
+          "field": "congress",
+          "equals": 118
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-cfr-part-authorities-usc-oracle-sections",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "cfr-part-authorities",
+        "fields": [
+          "usc_title",
+          "usc_section"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "usc-oracle-sections",
+        "fields": [
+          "title",
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-law-code-sections-usc-oracle-sections",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "law-code-sections",
+        "fields": [
+          "title",
+          "section"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "usc-oracle-sections",
+        "fields": [
+          "title",
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-usc-section-moves-usc-oracle-sections",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "usc-section-moves",
+        "fields": [
+          "title",
+          "section"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "usc-oracle-sections",
+        "fields": [
+          "title",
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-laws-spicygov-laws",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "laws",
+        "fields": [
+          "law"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "laws",
+        "fields": [
+          "law_number"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-fec-legal-matters-fec-committees",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "fec-legal-matters",
+        "fields": [
+          "committee_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "fec-committees",
+        "fields": [
+          "committee_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-sec-filings-dera-form345-issuer",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "sec-filings",
+        "fields": [
+          "cik"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "sec-dera-form345-owners",
+        "fields": [
+          "issuer_cik"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-sec-insider-trades-dera-form345-issuer",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "sec-insider-trades",
+        "fields": [
+          "issuer_cik"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "sec-dera-form345-owners",
+        "fields": [
+          "issuer_cik"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-openstates-organizations-state",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "openstates-organizations",
+        "fields": [
+          "state_code"
+        ]
+      },
+      "target": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-epa-tri-facilities-state",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "epa-tri-facilities",
+        "fields": [
+          "state"
+        ]
+      },
+      "target": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-gao-recommendations-agency-registry-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "gao-recommendations",
+        "fields": [
+          "agency"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-registry-organizations",
+        "fields": [
+          "name"
+        ]
+      }
     }
   ],
   "example": {

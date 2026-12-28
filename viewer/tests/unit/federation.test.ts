@@ -660,6 +660,18 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
       isPublicCorsRequest('/api/search', { runtime: { env: { DDK_VIEWER_AUDIENCE: 'private' } } }),
       false,
     );
+    // Workers/edge runtimes without globalThis.process must fail closed without throwing.
+    const processDesc = Object.getOwnPropertyDescriptor(globalThis, 'process');
+    try {
+      Object.defineProperty(globalThis, 'process', { value: undefined, configurable: true, writable: true });
+      assert.equal(isPublicCorsRequest('/api/search', {}), false);
+      assert.equal(
+        isPublicCorsRequest('/api/search', { runtime: { env: { DDK_VIEWER_AUDIENCE: 'public' } } }),
+        true,
+      );
+    } finally {
+      if (processDesc) Object.defineProperty(globalThis, 'process', processDesc);
+    }
     const preflight = publicCorsPreflightResponse();
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), '*');

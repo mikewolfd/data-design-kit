@@ -21,7 +21,9 @@ export function isPublicAudience(locals?: unknown): boolean {
     locals as { runtime?: { env?: { DDK_VIEWER_AUDIENCE?: unknown } } } | undefined
   )?.runtime?.env?.DDK_VIEWER_AUDIENCE;
   const effective =
-    runtimeAudience !== undefined ? runtimeAudience : process.env.DDK_VIEWER_AUDIENCE;
+    runtimeAudience !== undefined
+      ? runtimeAudience
+      : globalThis.process?.env?.DDK_VIEWER_AUDIENCE;
   return effective === 'public';
 }
 

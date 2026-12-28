@@ -48,9 +48,10 @@ def _require_https_endpoint(url: Any, message: str) -> str:
     _require(isinstance(url, str) and bool(_HTTPS_ENDPOINT_RE.fullmatch(url)), message)
     try:
         parsed = urlsplit(url)
-        _ = parsed.port
+        port = parsed.port
     except ValueError as exc:
         raise CodedError("CATALOG-FEDERATION", message) from exc
+    _require(port is None or port >= 1, message)
     segments = parsed.path.split("/")[1:]
     _require(bool(segments) and all(seg not in ("", ".", "..") for seg in segments), message)
     host = (parsed.hostname or "").lower()

@@ -11,6 +11,7 @@ from rdflib import Graph, URIRef
 
 from ddk.catalog_access import CatalogError
 from ddk.cli import main
+from ddk.documents import CodedError
 from ddk.federation import _graph, _release, build_federation, is_federation_asset_key
 import ddk.federation_refresh as federation_refresh
 from ddk import catalog_review
@@ -225,6 +226,43 @@ def test_file_list_preserves_hashes_and_virtual_keys(tmp_path):
         _files({"members": members * 2}, {}, grants)
     with pytest.raises(ValueError, match="file path"):
         _files({"location": BASE}, {}, grants)
+
+    # Top-level size falls back to the sum of positive member sizes when omitted.
+    no_top = {"location": BASE, "members": members}
+    assert _files(no_top, {"sha256": "0" * 64}, grants)["byteSize"] == sum(m["byteSize"] for m in members)
+    live_no_top = _files(no_top, {"sourceMode": "live_external"}, grants)
+    assert live_no_top["observedByteSize"] == sum(m["byteSize"] for m in members) and "byteSize" not in live_no_top
+
+    # Non-positive, boolean, or non-integer sizes fail closed.
+    for bad in (0, -1, True, "9"):
+        with pytest.raises(CodedError, match="positive integer"):
+            _files({"location": BASE + "one.parquet", "byteSize": bad}, {"sha256": "0" * 64}, grants)
+        with pytest.raises(CodedError, match="positive integer"):
+            _files({"location": BASE, "members": [{**members[0], "byteSize": bad}]}, {"sha256": "0" * 64}, grants)
+
+    # Record-graph validator distinguishes pinned byteSize from live_external observedByteSize.
+    from ddk.federation import validate_record_graph_byte_sizes
+
+    validate_record_graph_byte_sizes({"nodes": [
+        {"catalogId": "a", "alias": "pinned", **pinned},
+        {"catalogId": "b", "alias": "live", **live},
+    ]}, require_present=True)
+    with pytest.raises(CodedError, match="missing positive observedByteSize"):
+        validate_record_graph_byte_sizes({"nodes": [
+            {"catalogId": "b", "alias": "live", "sourceMode": "live_external", "location": BASE + "x.parquet"},
+        ]}, require_present=True)
+    with pytest.raises(CodedError, match="must not set byteSize"):
+        validate_record_graph_byte_sizes({"nodes": [
+            {"catalogId": "b", "alias": "live", "sourceMode": "live_external", "byteSize": 5, "observedByteSize": 5},
+        ]})
+    with pytest.raises(CodedError, match="positive integer"):
+        validate_record_graph_byte_sizes({"nodes": [
+            {"catalogId": "a", "alias": "pinned", "byteSize": 0},
+        ]})
+    with pytest.raises(CodedError, match="positive integer"):
+        validate_record_graph_byte_sizes({"nodes": [
+            {"catalogId": "b", "alias": "live", "sourceMode": "live_external", "observedByteSize": 0},
+        ]})
 
     duckdb = pytest.importorskip("duckdb")
     query = _parquet(pinned).replace(BASE, tmp_path.as_posix() + "/")

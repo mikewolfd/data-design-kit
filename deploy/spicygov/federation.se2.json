@@ -1,0 +1,1698 @@
+{
+  "id": "https://data.spicygov.ai/ddk-catalogs/federation/",
+  "title": "SpicyGov public catalog federation",
+  "catalogs": {
+    "congressional-tech": {
+      "id": "urn:congressional-tech:catalog:archive",
+      "title": "Congressional Tech",
+      "lockSha256": "7793a2acf8689d469402489ce16ab4aa6fd2376ce97f2ef11cd17b517d051b43",
+      "url": "https://congressional-data.spicygov.ai/ddk-catalogs/congressional-tech/releases/837c0e56296ff5cc48209cb771156704159060c3af38f51353ccb07b7d992f00/catalog/catalog.ddk.json",
+      "current": "https://congressional-data.spicygov.ai/ddk-catalogs/congressional-tech/current.json"
+    },
+    "spicygov": {
+      "id": "urn:spicy-regs:catalog:public",
+      "title": "SpicyGov",
+      "lockSha256": "d1c401844649df8bcc465c33f03448e1429b1b10de5fb66bcd57c13c38c3a81f",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/releases/26154975842f2c9651cf8c46c43b7b0617e27f5ec31f223ff9057b0861a73b9b/catalog/catalog.ddk.json",
+      "current": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/current.json"
+    },
+    "spicyregs": {
+      "id": "urn:ddk:catalog:civictechdc-spicy-regs",
+      "title": "SpicyRegs",
+      "lockSha256": "aff7b92d6e236cb480c441e1036cafe652896b7c1c7587e2d526cd9f677f572f",
+      "url": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/releases/f90f98ababf4e6753999baaf17c7c6f2d2351df11ba0746a57a1dbab61ea7584/catalog/catalog.ddk.json",
+      "current": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/current.json"
+    },
+    "spicyentities": {
+      "id": "urn:spicyentities:public-v0:catalog",
+      "title": "SpicyEntities",
+      "lockSha256": "00ff8b016f78c88f29dd4a063ada237320245626ede9ca75b4692a3f928b1180",
+      "url": "https://data.spicygov.ai/spicyentities-v2/releases/2026-12-28-preview-63x/public_v0/catalog/catalog.ddk.json",
+      "current": "https://data.spicygov.ai/spicyentities-v2/current.json"
+    },
+    "refspec": {
+      "id": "urn:refspec:catalog:public",
+      "title": "RefSpec",
+      "lockSha256": "d68afae1f8679b52375248a917531526b2643dd7e238f33a7b15184db9adc73f",
+      "url": "https://data.spicygov.ai/ddk-catalogs/refspec/releases/da4d9c382855dbbe91c96e410d76f42b18882233da53f4ec2890cb73e41dc57c/catalog/catalog.ddk.json",
+      "current": "https://data.spicygov.ai/ddk-catalogs/refspec/current.json"
+    },
+    "eavs-clc": {
+      "id": "urn:eavs-clc:catalog",
+      "title": "Data & Democracy",
+      "lockSha256": "f3c16df0cf116583f99e96d14115876293d7b3271a3fb4faa5cf95bfc6aff097",
+      "url": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/releases/b71df95067ca6d202ae6b040c91fd9a13fa78367717fb24f21aa736bc63a68af/catalog/catalog.ddk.json",
+      "current": "https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json"
+    }
+  },
+  "deriveJoins": true,
+  "derivedConcepts": [
+    "urn:ddk:entity:concept:ein",
+    "urn:ddk:entity:concept:uei",
+    "urn:ddk:fec:concept:committee-id",
+    "urn:ddk:geography:concept:cd-118",
+    "urn:ddk:geography:concept:cd-119",
+    "urn:ddk:geography:concept:county-fips-2020",
+    "urn:ddk:geography:concept:county-fips-2022",
+    "urn:ddk:geography:concept:state-abbr",
+    "urn:ddk:geography:concept:state-fips",
+    "urn:ddk:judicial:concept:courtlistener-cluster-id",
+    "urn:ddk:judicial:concept:courtlistener-court-id",
+    "urn:ddk:legislative:concept:bill-id",
+    "urn:ddk:legislative:concept:bioguide-id",
+    "urn:ddk:regulatory:concept:agency-code",
+    "urn:ddk:regulatory:concept:docket-id"
+  ],
+  "derivedAnchors": [
+    {
+      "catalog": "congressional-tech",
+      "dataset": "bills",
+      "field": "bill_id"
+    },
+    {
+      "catalog": "congressional-tech",
+      "dataset": "members",
+      "field": "bioguide_id"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-cd-118",
+      "field": "cd_geoid_118"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-cd-119",
+      "field": "cd_geoid_119"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-county-2020",
+      "field": "county_fips_2020"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-county-2022",
+      "field": "county_fips_2022"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-state",
+      "field": "State_Abbr"
+    },
+    {
+      "catalog": "eavs-clc",
+      "dataset": "dim-state",
+      "field": "state_fips"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "agency-stats",
+      "field": "agency_code"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "congress-bills",
+      "field": "bill_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "court-courts",
+      "field": "court_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "court-opinion-clusters",
+      "field": "cluster_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "dockets",
+      "field": "docket_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "fec-committees",
+      "field": "committee_id"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "irs-eo-bmf",
+      "field": "ein"
+    },
+    {
+      "catalog": "spicygov",
+      "dataset": "members",
+      "field": "bioguide_id"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "agency-stats",
+      "field": "agency_code"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "congress-bills",
+      "field": "bill_id"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "dockets",
+      "field": "docket_id"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "fec-committees",
+      "field": "committee_id"
+    },
+    {
+      "catalog": "spicyregs",
+      "dataset": "sam-entities",
+      "field": "uei"
+    }
+  ],
+  "excludeDerived": [
+    {
+      "catalog": "refspec",
+      "dataset": "agency-projection-unresolved"
+    }
+  ],
+  "relationships": [
+    {
+      "id": "urn:ddk:viewer:spicygov:agency-id",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "regulations_gov_agency"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:committee-id",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "fec-committees",
+        "fields": [
+          "committee_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "fec_committee"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:registrant-id",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "sam-entities",
+        "fields": [
+          "uei"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "sam"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:member-id",
+      "source": {
+        "catalog": "congressional-tech",
+        "dataset": "members",
+        "fields": [
+          "bioguide_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "bioguide"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:bill-sponsor",
+      "source": {
+        "catalog": "congressional-tech",
+        "dataset": "bills",
+        "fields": [
+          "sponsor_bioguide_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "bioguide"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:fcc-submission",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "fcc-filings",
+        "fields": [
+          "id_submission"
+        ],
+        "select": [
+          "date_received",
+          "submission_type",
+          "filing_status"
+        ]
+      },
+      "target": {
+        "catalog": "spicyregs",
+        "dataset": "fcc-filings",
+        "fields": [
+          "id_submission"
+        ],
+        "select": [
+          "date_received",
+          "submission_type",
+          "filing_status",
+          "filing_url"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:senate-summary-page-values",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "senate-financial-summary-pages",
+        "fields": [
+          "source_file_id",
+          "source_page"
+        ],
+        "select": [
+          "source_url",
+          "printed_page",
+          "report_year",
+          "report_start_month"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "senate-financial-summary-values",
+        "fields": [
+          "source_file_id",
+          "source_page"
+        ],
+        "select": [
+          "organization",
+          "label",
+          "value_name",
+          "raw_value",
+          "value_unit",
+          "value_status"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-court-entities",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "court_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "courtlistener_court"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-recipient-entities",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-election-grants-2021-2025",
+        "fields": [
+          "recipient_ein"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "ein"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-state-member-terms",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "member-terms",
+        "fields": [
+          "term_state"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-state-program-approvals",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "state-program-approvals",
+        "fields": [
+          "jurisdiction"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-cd119-acs",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-cd-119",
+        "fields": [
+          "cd_geoid_119"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "census-acs-congressional-district-observations",
+        "fields": [
+          "district_geoid"
+        ],
+        "when": {
+          "field": "congress_session_code",
+          "equals": "19"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-funder-filings",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-funder-filings-summary",
+        "fields": [
+          "funder_ein"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "irs990-filings",
+        "fields": [
+          "ein"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-funder-grants",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-election-grants-2021-2025",
+        "fields": [
+          "funder_ein"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "irs990-grants",
+        "fields": [
+          "ein"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-recipient-grants",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-election-grants-2021-2025",
+        "fields": [
+          "recipient_ein"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "irs990-grants",
+        "fields": [
+          "recipient_ein"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-990-filing",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "irs-990-funder-filings-summary",
+        "fields": [
+          "object_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "irs990-filings",
+        "fields": [
+          "filing_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-cited-opinion",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "cited_opinion_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "court-opinions",
+        "fields": [
+          "opinion_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-citing-opinion",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "citing_opinion_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "court-opinions",
+        "fields": [
+          "opinion_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-purcell-parenthetical",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "courtlistener-purcell-citations",
+        "fields": [
+          "citing_opinion_id",
+          "cited_opinion_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "court-parentheticals",
+        "fields": [
+          "describing_opinion_id",
+          "described_opinion_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-person-identity-decisions-hearing-witness",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "person-identity-decisions",
+        "fields": [
+          "witness_key"
+        ]
+      },
+      "target": {
+        "catalog": "congressional-tech",
+        "dataset": "witnesses",
+        "fields": [
+          "witness_key"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-federal-register-agencies-agency-record",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "federal-register-agencies",
+        "fields": [
+          "slug"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-registry-organizations",
+        "fields": [
+          "slug"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyentities-organization-crosswalk-agency-name",
+      "source": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "regulations_gov_agency"
+        }
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-agency-lifecycle-stats-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "agency-lifecycle-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-agency-monthly-volume-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "agency-monthly-volume",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-agency-stats-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-comments-index-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "comments-index",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-discovery-signals-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "discovery-signals",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-rulemaking-lifecycles-agency-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "rulemaking-lifecycles",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-agency-monthly-volume-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "agency-monthly-volume",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-agency-stats-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-comments-index-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "comments-index",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-discovery-signals-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "discovery-signals",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-docket-daily-comment-volume-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "docket-daily-comment-volume",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-dockets-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "dockets",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-documents-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "documents",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-feed-summary-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "feed-summary",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-rulemaking-lifecycles-agency-name",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "rulemaking-lifecycles",
+        "fields": [
+          "agency_code"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-projection",
+        "fields": [
+          "source_value"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:congressional-tech-nominations-spicygov-nominations",
+      "source": {
+        "catalog": "congressional-tech",
+        "dataset": "nominations",
+        "fields": [
+          "nomination_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "nominations",
+        "fields": [
+          "nomination_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-fcc-proceedings-spicyregs-fcc-proceedings",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "fcc-proceedings",
+        "fields": [
+          "name"
+        ]
+      },
+      "target": {
+        "catalog": "spicyregs",
+        "dataset": "fcc-proceedings",
+        "fields": [
+          "name"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-crs-reports-spicygov-crs-reports",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "crs-reports",
+        "fields": [
+          "report_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "crs-reports",
+        "fields": [
+          "report_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyregs-gao-reports-spicygov-gao-reports",
+      "source": {
+        "catalog": "spicyregs",
+        "dataset": "gao-reports",
+        "fields": [
+          "report_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "gao-reports",
+        "fields": [
+          "report_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-gleif-lei-entities-organization",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "gleif-lei-entities",
+        "fields": [
+          "lei"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "lei"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-sec-dera-form345-owners-issuer",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "sec-dera-form345-owners",
+        "fields": [
+          "issuer_cik"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "sec"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-sec-dera-ncen-funds-registrant",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "sec-dera-ncen-funds",
+        "fields": [
+          "registrant_cik"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "sec"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-pudl-ex21-subsidiaries-parent-company",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "pudl-ex21-subsidiaries",
+        "fields": [
+          "parent_company_cik"
+        ]
+      },
+      "target": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "sec"
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-cisa-dotgov-domains-state",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "cisa-dotgov-domains",
+        "fields": [
+          "state"
+        ]
+      },
+      "target": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-usac-erate-billed-entities-state",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "usac-erate-billed-entities",
+        "fields": [
+          "state"
+        ]
+      },
+      "target": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-usac-erate-service-providers-state",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "usac-erate-service-providers",
+        "fields": [
+          "state"
+        ]
+      },
+      "target": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-house-allowance-summary-rows-state",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "house-allowance-summary-rows",
+        "fields": [
+          "state_literal"
+        ]
+      },
+      "target": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicyentities-government-unit-codes-county",
+      "source": {
+        "catalog": "spicyentities",
+        "dataset": "entity-identifiers",
+        "fields": [
+          "identifier_value"
+        ],
+        "when": {
+          "field": "scheme",
+          "equals": "county_fips_2022"
+        }
+      },
+      "target": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-county-2022",
+        "fields": [
+          "county_fips_2022"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-agency-projection-unresolved-spicygov-agency-stats",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "agency-projection-unresolved",
+        "fields": [
+          "source_value"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-agency-projection-unresolved-spicyregs-agency-stats",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "agency-projection-unresolved",
+        "fields": [
+          "source_value"
+        ]
+      },
+      "target": {
+        "catalog": "spicyregs",
+        "dataset": "agency-stats",
+        "fields": [
+          "agency_code"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-cd119-house-district-members",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-cd-119",
+        "fields": [
+          "cd_geoid_119"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "house-district-members",
+        "fields": [
+          "district_geoid"
+        ],
+        "when": {
+          "field": "congress",
+          "equals": 119
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:dad-cd118-house-district-members",
+      "source": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-cd-118",
+        "fields": [
+          "cd_geoid_118"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "house-district-members",
+        "fields": [
+          "district_geoid"
+        ],
+        "when": {
+          "field": "congress",
+          "equals": 118
+        }
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-cfr-part-authorities-usc-oracle-sections",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "cfr-part-authorities",
+        "fields": [
+          "usc_title",
+          "usc_section"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "usc-oracle-sections",
+        "fields": [
+          "title",
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-law-code-sections-usc-oracle-sections",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "law-code-sections",
+        "fields": [
+          "title",
+          "section"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "usc-oracle-sections",
+        "fields": [
+          "title",
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-usc-section-moves-usc-oracle-sections",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "usc-section-moves",
+        "fields": [
+          "title",
+          "section"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "usc-oracle-sections",
+        "fields": [
+          "title",
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:refspec-laws-spicygov-laws",
+      "source": {
+        "catalog": "refspec",
+        "dataset": "laws",
+        "fields": [
+          "law"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "laws",
+        "fields": [
+          "law_number"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-fec-legal-matters-fec-committees",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "fec-legal-matters",
+        "fields": [
+          "committee_id"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "fec-committees",
+        "fields": [
+          "committee_id"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-sec-filings-dera-form345-issuer",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "sec-filings",
+        "fields": [
+          "cik"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "sec-dera-form345-owners",
+        "fields": [
+          "issuer_cik"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-sec-insider-trades-dera-form345-issuer",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "sec-insider-trades",
+        "fields": [
+          "issuer_cik"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "sec-dera-form345-owners",
+        "fields": [
+          "issuer_cik"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-openstates-organizations-state",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "openstates-organizations",
+        "fields": [
+          "state_code"
+        ]
+      },
+      "target": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-epa-tri-facilities-state",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "epa-tri-facilities",
+        "fields": [
+          "state"
+        ]
+      },
+      "target": {
+        "catalog": "eavs-clc",
+        "dataset": "dim-state",
+        "fields": [
+          "State_Abbr"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-gao-recommendations-agency-registry-name",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "gao-recommendations",
+        "fields": [
+          "agency"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "agency-registry-organizations",
+        "fields": [
+          "name"
+        ]
+      }
+    }
+  ],
+  "example": {
+    "description": "Trace the Environmental Protection Agency from its entities and entity identifiers to congressional witness organizations, then query back from the Federal Register anchor.",
+    "start": "EPA",
+    "end": "fr_agency:145",
+    "path": [
+      {
+        "id": "urn:ddk:federation:derived:4f213e0f1c6487bf",
+        "direction": "forward"
+      },
+      {
+        "id": "urn:ddk:federation:derived:bbef71a2ec85ec69",
+        "direction": "reverse"
+      },
+      {
+        "id": "urn:refspec:rel:agency-projection:source_value:spicygov:agency-stats",
+        "direction": "reverse"
+      },
+      {
+        "id": "urn:refspec:rel:agency-projection:org:local:agency-registry-organizations",
+        "direction": "forward"
+      },
+      {
+        "id": "urn:refspec:rel:agency-registry-organizations:resource_iri:local:agency-anchors",
+        "direction": "forward"
+      },
+      {
+        "id": "urn:refspec:rel:agency-anchors:anchor:congressional-tech:organizations",
+        "direction": "forward"
+      }
+    ]
+  },
+  "federatedImports": {
+    "refspec": {
+      "spicyentities": [
+        "urn:refspec:rel:agency-registry-organizations:slug:spicyentities:entity-identifiers"
+      ],
+      "spicygov": [
+        "urn:refspec:rel:agency-projection:source_value:spicygov:agency-stats"
+      ],
+      "spicyregs": [
+        "urn:refspec:rel:agency-projection:source_value:spicyregs:agency-stats"
+      ],
+      "congressional-tech": [
+        "urn:refspec:rel:agency-anchors:anchor:congressional-tech:organizations"
+      ]
+    },
+    "spicygov": {
+      "spicyentities": [
+        "urn:spicy-regs:rel:amendments:sponsor_bioguide_id:to:spicyentities:entity-identifiers:identifier_value",
+        "urn:spicy-regs:rel:congress_bills:sponsor_bioguide_id:to:spicyentities:entity-identifiers:identifier_value",
+        "urn:spicy-regs:rel:court_courts:court_id:to:spicyentities:entity-identifiers:identifier_value",
+        "urn:spicy-regs:rel:dockets:agency_code:to:spicyentities:entity-identifiers:identifier_value",
+        "urn:spicy-regs:rel:fec_committees:committee_id:to:spicyentities:entity-identifiers:identifier_value",
+        "urn:spicy-regs:rel:members:bioguide_id:to:spicyentities:entity-identifiers:identifier_value",
+        "urn:spicy-regs:rel:sam_entities:uei:to:spicyentities:entity-identifiers:identifier_value",
+        "urn:spicy-regs:rel:sam_exclusion_observations:uei:to:spicyentities:entity-identifiers:identifier_value",
+        "urn:spicy-regs:rel:usaspending_recipients:uei:to:spicyentities:entity-identifiers:identifier_value"
+      ],
+      "congressional-tech": [
+        "urn:spicy-regs:rel:committees:system_code:to:congressional-tech:committees:system_code",
+        "urn:spicy-regs:rel:congress_bills:bill_id:to:congressional-tech:bills:bill_id",
+        "urn:spicy-regs:rel:members:bioguide_id:to:congressional-tech:members:bioguide_id"
+      ]
+    }
+  },
+  "requiredDiscovery": [
+    "spicygov"
+  ],
+  "parquetOrigins": [
+    "https://data.spicy-regs.dev"
+  ],
+  "picks": {
+    "openingCharts": [
+      {
+        "catalog": "spicygov",
+        "dataset": "roll-call-votes",
+        "columns": [
+          "question",
+          "vote_day",
+          "yea",
+          "nay",
+          "result",
+          "vote_desc",
+          "legis_num"
+        ],
+        "newest": "vote_day",
+        "only": {
+          "column": "chamber",
+          "value": "house"
+        },
+        "told": {
+          "rows": "recorded votes in the U.S. House",
+          "title": [
+            "vote_desc",
+            "question"
+          ],
+          "also": [
+            {
+              "column": "question"
+            },
+            {
+              "column": "legis_num",
+              "label": "Measure",
+              "numbered": true
+            },
+            {
+              "column": "result",
+              "label": "Result"
+            }
+          ],
+          "explain": [
+            {
+              "column": "question",
+              "has": "suspend the rules",
+              "says": "This kind of vote needs two thirds to pass"
+            },
+            {
+              "column": "question",
+              "has": "objections of the president",
+              "says": "Overriding a veto needs two thirds"
+            }
+          ]
+        },
+        "labels": {
+          "vote_day": "Date"
+        }
+      },
+      {
+        "catalog": "spicygov",
+        "dataset": "congress-party-control",
+        "columns": [
+          "majority_party",
+          "effective_from",
+          "majority_seats",
+          "minority_seats",
+          "congress"
+        ],
+        "newest": "effective_from",
+        "only": {
+          "column": "chamber",
+          "value": "house"
+        },
+        "told": {
+          "rows": "terms of the U.S. House",
+          "title": [
+            "majority_party"
+          ],
+          "also": [
+            {
+              "column": "congress",
+              "label": "Congress"
+            }
+          ]
+        },
+        "labels": {
+          "effective_from": "Start date",
+          "majority_party": "Party in control"
+        }
+      }
+    ],
+    "tablesToOpen": [
+      {
+        "catalog": "spicygov",
+        "dataset": "cms-part-d-drug-spending",
+        "holds": "What Medicare’s drug plans spent on each drug, by maker"
+      },
+      {
+        "catalog": "spicyregs",
+        "dataset": "lobbying-filings",
+        "holds": "Who paid lobbyists, how much, and which parts of government they lobbied"
+      },
+      {
+        "catalog": "eavs-clc",
+        "dataset": "verified-voting-2024",
+        "holds": "The voting equipment each place used in 2024"
+      },
+      {
+        "catalog": "congressional-tech",
+        "dataset": "witnesses",
+        "holds": "Hearing witnesses, with their job and organization"
+      },
+      {
+        "catalog": "spicyentities",
+        "dataset": "entities",
+        "holds": "Every organization, person, and agency resolved across SAM.gov, the SEC, the IRS, and public filings"
+      },
+      {
+        "catalog": "refspec",
+        "dataset": "usc-popular-names",
+        "holds": "Where the U.S. Code keeps a law known by a popular name"
+      }
+    ],
+    "everySubject": [
+      {
+        "catalog": "spicygov",
+        "dataset": "congress-bills",
+        "column": "title",
+        "holds": "Bills in Congress"
+      },
+      {
+        "catalog": "spicygov",
+        "dataset": "federal-register",
+        "column": "title",
+        "holds": "Federal rules and notices"
+      },
+      {
+        "catalog": "spicygov",
+        "dataset": "gao-reports",
+        "column": "title",
+        "holds": "Government audits"
+      },
+      {
+        "catalog": "spicygov",
+        "dataset": "crs-reports",
+        "column": "title",
+        "holds": "Research reports for Congress"
+      },
+      {
+        "catalog": "spicygov",
+        "dataset": "grants-opportunity-observations",
+        "column": "title",
+        "holds": "Federal grants on offer"
+      }
+    ]
+  },
+  "combinedViews": [
+    {
+      "id": "fcc-filings",
+      "recipe": "fcc-filings-v2",
+      "words": {
+        "group": "proceeding",
+        "groups": "proceedings",
+        "record": "filing",
+        "records": "filings",
+        "at": "at the FCC"
+      },
+      "columns": {
+        "id": "id_submission",
+        "date": "date_received",
+        "kind": "submission_type"
+      },
+      "link": "https://www.fcc.gov/ecfs/filing/{id}",
+      "sources": [
+        {
+          "catalog": "spicygov",
+          "dataset": "fcc-filings",
+          "directory": {
+            "dataset": "fcc-proceedings",
+            "name": "name",
+            "id": "id_proceeding"
+          },
+          "groupsIn": {
+            "list": "proceedings",
+            "name": "name",
+            "id": "id_proceeding"
+          }
+        },
+        {
+          "catalog": "spicyregs",
+          "dataset": "fcc-filings",
+          "directory": {
+            "dataset": "fcc-proceedings",
+            "name": "name",
+            "id": "id_proceeding"
+          },
+          "groupsIn": {
+            "json": "proceeding_names_json"
+          }
+        }
+      ]
+    }
+  ],
+  "feeds": [
+    {
+      "catalog": "spicyregs",
+      "origin": "https://spicygov.ai",
+      "tables": [
+        {
+          "dataset": "agency-monthly-volume",
+          "location": "https://data.spicy-regs.dev/agency_monthly_volume.parquet"
+        },
+        {
+          "dataset": "agency-stats",
+          "location": "https://data.spicy-regs.dev/agency_stats.parquet"
+        },
+        {
+          "dataset": "discovery-signals",
+          "location": "https://data.spicy-regs.dev/discovery_signals.parquet"
+        }
+      ]
+    }
+  ],
+  "websites": {
+    "congressional-tech": {
+      "url": "https://congress.spicygov.ai/",
+      "title": "SpicyGov Congress",
+      "description": "Follow a bill to the hearings behind it, or a hearing to the bill that came next. Its hearings come from Congressional Tech, a [Civic Tech DC](https://www.civictechdc.org/) initiative in partnership with the [American Governance Institute](https://americalabs.org/).",
+      "logo": "https://congress.spicygov.ai/icon.svg"
+    },
+    "eavs-clc": {
+      "url": "https://vote.civictechdc.org/",
+      "title": "Data and Democracy",
+      "description": "Not who won, but how the election was run: whether ballots were counted, who stayed on the voter list, and whether polls had enough staff.",
+      "logo": "https://vote.civictechdc.org/favicon.svg"
+    },
+    "refspec": {
+      "url": "https://ref.formspec.org/",
+      "title": "RefSpec",
+      "description": "Look up agencies, laws, regulations, subjects and codes across the lists the US government uses, see how they connect, and see who says so.",
+      "logo": "https://ref.formspec.org/icon.svg"
+    },
+    "spicyentities": {
+      "url": "https://spicygov.ai/entities",
+      "title": "SpicyGov Entities",
+      "description": "Who owns a company, who runs it and who lobbies for it, from public records, with the filing behind each one.",
+      "logo": "https://spicygov.ai/favicon.svg"
+    },
+    "spicygov": {
+      "url": "https://spicygov.ai/",
+      "title": "SpicyGov",
+      "description": "Search lawmakers, bills, federal agencies, Supreme Court cases, and companies in plain English, and see what the public records show.",
+      "logo": "https://spicygov.ai/favicon.svg"
+    },
+    "spicyregs": {
+      "url": "https://app.spicy-regs.dev/",
+      "title": "SpicyRegs",
+      "description": "An open-source civic tech project for exploring federal rulemaking with data from regulations.gov.",
+      "logo": "https://app.spicy-regs.dev/icon.png"
+    }
+  }
+}
