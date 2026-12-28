@@ -28,6 +28,8 @@ from ddk.serenedb_policy import (
     parse_search_source_target,
     sanitize_search_record,
     search_field_scopes_match,
+    validate_catalog_metadata,
+    validate_predicates_against_allowed,
     validate_search_source_map,
 )
 
@@ -95,6 +97,123 @@ def make_public_catalog(
     if search_collection:
         cat["searchCollection"] = search_collection
     return cat
+
+
+def test_filter_expansion_null_is_absent_and_does_not_authorize_descendants():
+    plain = {"name": "code", "column": "code", "compact": True, "requiresPrefix": False}
+    expanded = {"name": "area", "column": "area", "expansionColumn": "parents"}
+    wire = wire_metadata({"filterFields": [{**plain, "expansionColumn": None}, expanded], "extra": "kept"})
+    meta = validate_catalog_metadata(200, wire)
+    assert meta == validate_catalog_metadata(200, wire_metadata({"filterFields": [plain, expanded]}))
+    assert wire["filterFields"][0]["expansionColumn"] is None
+    client = SereneDbSearchAdapter("https://search.example", http_transport=lambda *_: (200, {}, json.dumps(wire).encode()))
+    assert client.catalogs() == {**wire, "filterFields": [plain, expanded]}
+
+    allowed = {"code", "area", "parents"}
+    validate_predicates_against_allowed({"sort": "relevance", "include_descendants": ["area"]}, allowed, meta)
+    with pytest.raises(CatalogError) as error:
+        validate_predicates_against_allowed({"sort": "relevance", "include_descendants": ["code"]}, allowed, meta)
+    assert (error.value.code, error.value.status) == ("CATALOG-SEARCH-ARGUMENTS", "failed")
+
+
+@pytest.mark.parametrize("invalid", [123, 0, True, False, "", "  ", [], {}])
+def test_filter_expansion_refuses_invalid_values(invalid):
+    field = {"name": "code", "column": "code", "expansionColumn": invalid}
+    with pytest.raises(CatalogError) as error:
+        validate_catalog_metadata(200, wire_metadata({"filterFields": [field]}))
+    assert (error.value.code, error.value.status) == ("CATALOG-SEARCH-UNAVAILABLE", "failed")
+
+
+@pytest.mark.parametrize("show_key", [True, False])
+def test_record_facets_preserve_disclosed_scalar_and_list_values(show_key):
+    fields = ["code", "grade", "empty", "missing", "tags", "plain", "hidden"]
+    catalog = make_public_catalog(
+        cat_id="urn:test:records",
+        datasets=[{
+            "alias": "rows",
+            "props": [
+                *({"name": name} for name in fields),
+                {"name": "id"},
+                {"name": "restricted_tags", "logicalType": "array", "items": {"logicalType": "string"}},
+            ],
+            "key_fields": ["id"],
+            "disclosed_paths": [
+                *([{"field": name}] for name in fields if name != "hidden"),
+                [{"field": "restricted_tags"}],
+                *([[{"field": "id"}]] if show_key else []),
+            ],
+        }],
+        source_map={"rows": {"dataset": "rows", "keyFields": ["id"]}},
+    )
+    meta = wire_metadata({"filterFields": [
+        {"name": name, "column": name} for name in (*fields, "restricted_tags", "id") if name != "plain"
+    ]})
+    raw = {
+        "configVersion": meta["configVersion"], "source_id": "rows", "id": "rows:1", "member_key": "1",
+        "record": {
+            "id": ["1"], "code": ["001", "002"], "grade": "A", "empty": [], "missing": None,
+            "tags": ["open", {"private": "secret"}], "plain": ["secret"],
+            "hidden": ["secret"], "restricted_tags": ["secret"],
+        },
+        "values": {"grade": ["B"], "hidden": "secret"},
+    }
+
+    def transport(_method, url, *_):
+        data = {"/v1/catalogs": meta, "/v1/record": raw}[urlsplit(url).path]
+        return 200, {}, json.dumps(data).encode()
+
+    result = SereneDbSearchAdapter("https://search.example", http_transport=transport).record("rows:1", catalog=catalog)
+    expected = {
+        "code": ["001", "002"], "grade": "A", "empty": [], "missing": None,
+        "tags": ["open"], "plain": [], "restricted_tags": [],
+    }
+    if show_key:
+        assert result["record"] == {**expected, "id": ["1"]}
+        assert result["values"] == {"grade": ["B"]}
+    else:
+        assert "record" not in result and "id" not in result and "member_key" not in result
+        assert result["values"] == {**expected, "grade": ["B"]}
+
+
+def test_record_facets_require_disclosure_of_the_name_and_backing_columns():
+    fields = {"code", "alias", "title", "derived", "body", "key_part", "key_alias", "collision", "mapped"}
+    target = {
+        "dataset": "rows",
+        "derivedFieldSources": {
+            "derived": ["code", "private"], "prepared": ["code"], "source": ["code"], "key_source": ["key_part"],
+        },
+        "snippetSourceFields": {"body": ["private"]},
+    }
+    meta = wire_metadata({"filterFields": [
+        {"name": "alias", "column": "private"},
+        {"name": "title", "column": "private"},
+        {"name": "prepared", "column": "private"},
+        {"name": "mapped", "column": "source"},
+        {"name": "key_alias", "column": "key_source"},
+        {"name": "unlisted", "column": "code"},
+        *({"name": name, "column": name} for name in ("derived", "body", "key_part", "collision")),
+    ]})
+    raw = {"record": {
+        "alias": "secret", "title": ["secret"], "prepared": ["secret"], "mapped": ["open"], "unlisted": ["secret"],
+        "derived": ["secret"], "body": ["secret"], "key_part": ["secret"], "key_alias": ["secret"], "collision": ["secret"],
+    }}
+    safe = sanitize_search_record(
+        raw, "rows", "1", fields, [[{"field": name}] for name in fields], target,
+        False, ["key_part"], None, meta, withheld={"collision"},
+    )
+    assert safe == {"status": "succeeded", "values": {"mapped": ["open"]}}
+
+
+def test_record_facets_cannot_substitute_a_hidden_title_for_the_disclosed_title():
+    meta = wire_metadata({
+        "preparedFields": {"title": "caption"},
+        "filterFields": [{"name": "title", "column": "title"}],
+    })
+    safe = sanitize_search_record(
+        {"record": {"title": ["secret"], "caption": "open"}},
+        "rows", "1", {"caption"}, [[{"field": "caption"}]], {}, False, [], None, meta,
+    )
+    assert safe == {"status": "succeeded", "title": "open", "values": {"caption": "open"}}
 
 
 # --- Requirement 1: _get_allowed scalar-vs-list bug + planted negative controls ---

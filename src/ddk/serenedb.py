@@ -9,7 +9,7 @@ import re
 import time
 from typing import Any
 import urllib.error
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlencode, urlsplit
 import urllib.request
 
 from .catalog_access import DEFAULT_HTTP_USER_AGENT, CatalogError
@@ -262,7 +262,7 @@ class SereneDbSearchAdapter:
             raise CatalogError("CATALOG-SEARCH-UNKNOWN-COLLECTION", str(msg))
         validated = validate_catalog_metadata(status, data)
         self._set_cached_meta(valid_collection, validated)
-        return data
+        return {**data, "filterFields": validated["filterFields"], "dateFields": validated["dateFields"]}
 
     def search(
         self,

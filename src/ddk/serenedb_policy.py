@@ -296,10 +296,16 @@ def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
         if not isinstance(items, list):
             raise invalid()
         names = set()
+        normalized = []
         for entry in items:
+            if not isinstance(entry, dict):
+                raise invalid()
+            if entry.get("expansionColumn", _MISSING) is None:
+                entry = entry.copy()
+                del entry["expansionColumn"]
             if (
-                not isinstance(entry, dict) or not isinstance(entry.get("name"), str)
-                or not _SOURCE_ID_RE.fullmatch(entry["name"]) or entry["name"] in names
+                not isinstance(entry.get("name"), str) or not _SOURCE_ID_RE.fullmatch(entry["name"])
+                or entry["name"] in names
                 or not nonblank(entry.get("column"))
                 or ("expansionColumn" in entry and not nonblank(entry["expansionColumn"]))
                 or ("requiresPrefix" in entry and not isinstance(entry["requiresPrefix"], bool))
@@ -307,7 +313,8 @@ def validate_catalog_metadata(status: int, data: Any) -> dict[str, Any]:
             ):
                 raise invalid()
             names.add(entry["name"])
-        return items
+            normalized.append(entry)
+        return normalized
 
     filter_fields = fields("filterFields")
     date_fields = fields("dateFields")
@@ -1417,7 +1424,6 @@ def sanitize_search_record(
         out["status"] = "succeeded"
         return out
 
-    eff_allowed = allowed or set()
     safe_out: dict[str, Any] = {"status": "succeeded"}
     keys = ["source_id"]
     if pk_disclosed:
@@ -1426,46 +1432,61 @@ def sanitize_search_record(
     for key in keys:
         if key in raw_data:
             safe_out[key] = deepcopy(raw_data[key])
+
+    filter_columns = {f["name"]: f.get("column") for f in meta.get("filterFields", ())}
+    blocked = set(withheld or ())
+    if not pk_disclosed:
+        blocked.update(withheld_key_fields)
+        blocked.add("member_key")
+    # Derived values must not recover a blocked field through its constituents.
+    eff_allowed = (allowed or set()) - blocked
+
+    def record_key_allowed(field: str, *, by_path: bool = False) -> bool:
+        if field in blocked:
+            return False
+        if field not in filter_columns:
+            return True
+        column = filter_columns[field]
+        # Only the path projector can enforce partial grants on the original column.
+        # Aliases and display fallbacks need disclosure of the entire backing column.
+        return (by_path and column == field) or is_derived_field_disclosed(column, eff_allowed, target, blocked)
+
     _copy_display_fields(raw_data, safe_out, eff_allowed, target, meta)
     prepared = meta.get("preparedFields") or {}
-    url_disclosed = is_url_disclosed(eff_allowed, target, meta, withheld=withheld)
-    default_date_col = _resolve_date_column(prepared.get("date_default"), meta)
-    default_date_allowed = _date_column_allowed(default_date_col, eff_allowed, target)
     raw_rec = raw_data.get("record")
-    if isinstance(raw_rec, dict):
-        title_col = prepared.get("title")
-        if "title" not in safe_out and title_col and indexed_field_disclosed(title_col, eff_allowed, target, meta, withheld=withheld):
-            if "title" in raw_rec:
-                safe_out["title"] = deepcopy(raw_rec["title"])
-            elif title_col in raw_rec:
-                safe_out["title"] = deepcopy(raw_rec[title_col])
-        if url_disclosed:
-            for ukey in ("url", "source_url"):
-                if ukey not in safe_out and ukey in raw_rec:
-                    safe_out[ukey] = deepcopy(raw_rec[ukey])
-            url_col = prepared.get("url")
-            if "source_url" not in safe_out and url_col and url_col in raw_rec:
-                safe_out["source_url"] = deepcopy(raw_rec[url_col])
-        if default_date_allowed and default_date_col:
-            if "publication_date" not in safe_out:
-                if "publication_date" in raw_rec:
-                    safe_out["publication_date"] = deepcopy(raw_rec["publication_date"])
-                elif default_date_col in raw_rec:
-                    safe_out["publication_date"] = deepcopy(raw_rec[default_date_col])
-            if default_date_col == "document_date" and "document_date" not in safe_out:
-                if "document_date" in raw_data:
-                    safe_out["document_date"] = deepcopy(raw_data["document_date"])
-                elif "document_date" in raw_rec:
-                    safe_out["document_date"] = deepcopy(raw_rec["document_date"])
-    elif default_date_allowed and default_date_col == "document_date" and "document_date" not in safe_out and "document_date" in raw_data:
-        safe_out["document_date"] = deepcopy(raw_data["document_date"])
+
+    def copy_from_record(key: str, *sources: str | None) -> None:
+        if key in safe_out or not isinstance(raw_rec, dict):
+            return
+        for source in sources:
+            if source and source in raw_rec and record_key_allowed(source):
+                safe_out[key] = deepcopy(raw_rec[source])
+                return
+
+    title_col = prepared.get("title")
+    if title_col and indexed_field_disclosed(title_col, eff_allowed, target, meta, withheld=withheld):
+        copy_from_record("title", "title", title_col)
+    url_disclosed = is_url_disclosed(eff_allowed, target, meta, withheld=withheld)
+    if url_disclosed:
+        copy_from_record("url", "url")
+        copy_from_record("source_url", "source_url", prepared.get("url"))
+    default_date_col = _resolve_date_column(prepared.get("date_default"), meta)
+    if default_date_col and _date_column_allowed(default_date_col, eff_allowed, target):
+        copy_from_record("publication_date", "publication_date", default_date_col)
+        if default_date_col == "document_date":
+            if "document_date" in raw_data:
+                safe_out["document_date"] = deepcopy(raw_data["document_date"])
+            else:
+                copy_from_record("document_date", "document_date")
 
     derived_map = target.get("derivedFieldSources") or {}
     snippet_map = target.get("snippetSourceFields") or {}
-    record_paths = []
+    grants: dict[str, list[list[Any]]] = {}
     for path in allowed_paths:
-        field = path[0]["field"]
-        if not pk_disclosed and (field == "member_key" or field in withheld_key_fields):
+        grants.setdefault(path[0]["field"], []).append(path)
+    record_paths = []
+    for field, paths in grants.items():
+        if not record_key_allowed(field, by_path=True):
             continue
         if field == prepared.get("url") and not url_disclosed:
             continue
@@ -1473,16 +1494,15 @@ def sanitize_search_record(
             continue
         indexed = (field == prepared.get("title") or field in prepared.get("text", ())
                    or field in snippet_map)
-        if not indexed or indexed_field_disclosed(field, eff_allowed, target, meta, withheld=withheld):
-            record_paths.append(path)
-    allowed_path_top_fields = {path[0]["field"] for path in allowed_paths if path and isinstance(path[0].get("field"), str)}
+        if indexed and not indexed_field_disclosed(field, eff_allowed, target, meta, withheld=withheld):
+            continue
+        record_paths.extend(paths)
+        # A search record can encode a wholly disclosed scalar facet as a list of scalars.
+        if field in filter_columns and field in eff_allowed and column_use(paths, field, "scalar") == "whole":
+            record_paths.append([{"field": field}, {"each": True}])
 
     def can_admit_prepared_key(field: str) -> bool:
-        if field in allowed_path_top_fields:
-            return False
-        if withheld and field in withheld:
-            return False
-        if not pk_disclosed and (field == "member_key" or field in withheld_key_fields):
+        if field in grants or not record_key_allowed(field):
             return False
         if field in snippet_map and indexed_field_disclosed(field, eff_allowed, target, meta, withheld=withheld):
             return True

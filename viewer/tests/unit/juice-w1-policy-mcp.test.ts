@@ -22,6 +22,8 @@ import {
   sanitizeSearchRecord,
   scopedCatalogMetadata,
   searchFieldScopesMatch,
+  validateCatalogMetadata,
+  validatePredicatesAgainstAllowed,
 } from '../../src/server/serenedb-policy';
 import { SereneDbSearchClient } from '../../src/server/serenedb-search';
 
@@ -172,6 +174,133 @@ function makeSnapshot(config: {
     definitions: datasetDefinitions,
   };
 }
+
+test('a null filter expansion is absent and cannot authorize descendants', async () => {
+  const plain = { name: 'code', column: 'code', compact: true, requiresPrefix: false };
+  const expanded = { name: 'area', column: 'area', expansionColumn: 'parents' };
+  const field = { ...plain, expansionColumn: null };
+  const wire = makeMeta('rows', '1'.repeat(64), { filterFields: [field, expanded], extra: 'kept' });
+  const meta = validateCatalogMetadata(200, wire);
+  assert.deepEqual(meta, validateCatalogMetadata(200, { ...wire, filterFields: [plain, expanded] }));
+  assert.equal(field.expansionColumn, null);
+  const client = new SereneDbSearchClient({
+    baseUrl: 'https://search.example',
+    fetchImpl: async () => Response.json(wire),
+  });
+  assert.deepEqual(await client.catalogs(), { ...wire, filterFields: [plain, expanded] });
+
+  const allowed = new Set(['code', 'area', 'parents']);
+  validatePredicatesAgainstAllowed({ include_descendants: ['area'] }, allowed, meta);
+  assert.throws(() => validatePredicatesAgainstAllowed({ include_descendants: ['code'] }, allowed, meta),
+    { code: 'invalid_search_request', status: 400 });
+});
+
+test('filter expansion refuses non-string and blank values', () => {
+  for (const expansionColumn of [123, 0, true, false, '', '  ', [], {}]) {
+    const filterFields = [{ name: 'code', column: 'code', expansionColumn }];
+    assert.throws(() => validateCatalogMetadata(200, makeMeta('rows', '1'.repeat(64), { filterFields })),
+      { code: 'search_unavailable', status: 502 });
+  }
+});
+
+for (const showKey of [true, false]) {
+  test(`record facets preserve scalar and list values with a ${showKey ? 'disclosed' : 'hidden'} key`, async () => {
+    const fields = ['code', 'grade', 'empty', 'missing', 'tags', 'plain', 'hidden'];
+    const snapshot = makeSnapshot({
+      id: 'records',
+      datasets: [{
+        alias: 'rows',
+        props: [
+          ...fields.map((name) => ({ name })),
+          { name: 'id' },
+          { name: 'restricted_tags', logicalType: 'array', items: { logicalType: 'string' } },
+        ],
+        keyFields: ['id'],
+        disclosedPaths: [
+          ...fields.filter((name) => name !== 'hidden').map((field) => [{ field }]),
+          [{ field: 'restricted_tags' }],
+          ...(showKey ? [[{ field: 'id' }]] : []),
+        ],
+      }],
+      searchSourceMap: { rows: { dataset: 'rows', keyFields: ['id'] } },
+    });
+    const meta = makeMeta('rows', '1'.repeat(64), {
+      filterFields: [...fields, 'restricted_tags', 'id']
+        .filter((name) => name !== 'plain')
+        .map((name) => ({ name, column: name })),
+    });
+    const raw = {
+      configVersion: meta.configVersion, source_id: 'rows', id: 'rows:1', member_key: '1',
+      record: {
+        id: ['1'], code: ['001', '002'], grade: 'A', empty: [], missing: null,
+        tags: ['open', { private: 'secret' }], plain: ['secret'],
+        hidden: ['secret'], restricted_tags: ['secret'],
+      },
+      values: { grade: ['B'], hidden: 'secret' },
+    };
+    const client = new SereneDbSearchClient({
+      baseUrl: 'https://search.example',
+      fetchImpl: async (url) => Response.json(new URL(String(url)).pathname === '/v1/catalogs' ? meta : raw),
+    });
+    const result = await client.record('rows:1', { snapshot });
+    const expected = {
+      code: ['001', '002'], grade: 'A', empty: [], missing: null,
+      tags: ['open'], plain: [], restricted_tags: [],
+    };
+    if (showKey) {
+      assert.deepEqual(result.record, { ...expected, id: ['1'] });
+      assert.deepEqual(result.values, { grade: ['B'] });
+    } else {
+      assert.equal(result.record, undefined);
+      assert.equal(result.id, undefined);
+      assert.equal(result.member_key, undefined);
+      assert.deepEqual(result.values, { ...expected, grade: ['B'] });
+    }
+  });
+}
+
+test('record facets require disclosure of the name and backing columns', () => {
+  const fields = new Set(['code', 'alias', 'title', 'derived', 'body', 'key_part', 'key_alias', 'collision', 'mapped']);
+  const target = {
+    dataset: 'rows',
+    derivedFieldSources: {
+      derived: ['code', 'private'], prepared: ['code'], source: ['code'], key_source: ['key_part'],
+    },
+    snippetSourceFields: { body: ['private'] },
+  };
+  const meta = validateCatalogMetadata(200, makeMeta('rows', '1'.repeat(64), {
+    filterFields: [
+      { name: 'alias', column: 'private' },
+      { name: 'title', column: 'private' },
+      { name: 'prepared', column: 'private' },
+      { name: 'mapped', column: 'source' },
+      { name: 'key_alias', column: 'key_source' },
+      { name: 'unlisted', column: 'code' },
+      ...['derived', 'body', 'key_part', 'collision'].map((name) => ({ name, column: name })),
+    ],
+  }));
+  const raw = { record: {
+    alias: 'secret', title: ['secret'], prepared: ['secret'], mapped: ['open'], unlisted: ['secret'],
+    derived: ['secret'], body: ['secret'], key_part: ['secret'], key_alias: ['secret'], collision: ['secret'],
+  } };
+  const safe = sanitizeSearchRecord(
+    raw, 'rows', '1', fields, [...fields].map((field) => [{ field }]), target,
+    false, ['key_part'], undefined, meta, new Set(['collision']),
+  );
+  assert.deepEqual(safe, { status: 'succeeded', values: { mapped: ['open'] } });
+});
+
+test('record facets cannot substitute a hidden title for the disclosed title', () => {
+  const meta = validateCatalogMetadata(200, makeMeta('rows', '1'.repeat(64), {
+    preparedFields: { title: 'caption' },
+    filterFields: [{ name: 'title', column: 'title' }],
+  }));
+  const safe = sanitizeSearchRecord(
+    { record: { title: ['secret'], caption: 'open' } },
+    'rows', '1', new Set(['caption']), [[{ field: 'caption' }]], undefined, false, [], undefined, meta,
+  );
+  assert.deepEqual(safe, { status: 'succeeded', title: 'open', values: { caption: 'open' } });
+});
 
 // --- Requirement 1: getAllowed() scalar-vs-list bug + planted negative controls ---
 

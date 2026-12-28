@@ -329,15 +329,17 @@ export function validateCatalogMetadata(status: number, data: any): SereneDbCata
     const items = data[key];
     if (!Array.isArray(items)) throw invalid();
     const names = new Set<string>();
-    for (const entry of items) {
+    return items.map((entry) => {
       if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !SOURCE_ID_RE.test(typeof entry.name === 'string' ? entry.name : '') ||
           names.has(entry.name) || !nonblank(entry.column) ||
-          ('expansionColumn' in entry && !nonblank(entry.expansionColumn)) ||
+          ('expansionColumn' in entry && entry.expansionColumn !== null && !nonblank(entry.expansionColumn)) ||
           ('requiresPrefix' in entry && typeof entry.requiresPrefix !== 'boolean') ||
           ('label' in entry && typeof entry.label !== 'string')) throw invalid();
       names.add(entry.name);
-    }
-    return items;
+      if (entry.expansionColumn !== null) return entry;
+      const { expansionColumn: _, ...normalized } = entry;
+      return normalized;
+    });
   };
   const filterFields = fields('filterFields');
   const dateFields = fields('dateFields');
@@ -1390,7 +1392,6 @@ export function sanitizeSearchRecord(
     return out;
   }
 
-  const effAllowed = allowed ?? new Set<string>();
   const safeOut: Record<string, unknown> = { status: 'succeeded' };
   if (pkDisclosed) {
     safeOut.id = rawData.id ?? `${sid}:${mk}`;
@@ -1399,59 +1400,72 @@ export function sanitizeSearchRecord(
   for (const key of ['source_id']) {
     if (rawData[key] !== undefined) safeOut[key] = rawData[key];
   }
+
+  const filterColumns = new Map(meta?.filterFields.map(({ name, column }) => [name, column]));
+  const blocked = new Set(withheld);
+  if (!pkDisclosed) {
+    for (const field of withheldKeyFields) blocked.add(field);
+    blocked.add('member_key');
+  }
+  // Derived values must not recover a blocked field through its constituents.
+  const effAllowed = new Set(allowed);
+  for (const field of blocked) effAllowed.delete(field);
+  const recordKeyAllowed = (field: string, mode: 'copy' | 'project' = 'copy'): boolean => {
+    if (blocked.has(field)) return false;
+    if (!filterColumns.has(field)) return true;
+    const column = filterColumns.get(field);
+    // Only the path projector can enforce partial grants on the original column.
+    // Aliases and display fallbacks need disclosure of the entire backing column.
+    return (mode === 'project' && column === field) || isDerivedFieldDisclosed(column, effAllowed, target, blocked);
+  };
+
   copyDisplayFields(rawData, safeOut, effAllowed, target, meta);
   const pf = meta?.preparedFields;
-  const urlDisclosed = isUrlDisclosed(effAllowed, target, meta);
+  const rawRec = rawData.record;
+  const copyFromRecord = (key: string, ...sources: (string | null | undefined)[]) => {
+    if (safeOut[key] !== undefined || !isObject(rawRec) || Array.isArray(rawRec)) return;
+    for (const source of sources) {
+      if (source && rawRec[source] !== undefined && recordKeyAllowed(source)) {
+        safeOut[key] = structuredClone(rawRec[source]);
+        return;
+      }
+    }
+  };
+  if (pf?.title && indexedFieldDisclosed(pf.title, effAllowed, target, meta, withheld)) {
+    copyFromRecord('title', 'title', pf.title);
+  }
+  const urlDisclosed = isUrlDisclosed(effAllowed, target, meta, withheld);
+  if (urlDisclosed) {
+    copyFromRecord('url', 'url');
+    copyFromRecord('source_url', 'source_url', pf?.url);
+  }
   const defaultDateCol = resolveDateColumn(pf?.date_default, meta);
-  const defaultDateAllowed = dateColumnAllowed(defaultDateCol, effAllowed, target);
-  if (rawData.record && typeof rawData.record === 'object' && !Array.isArray(rawData.record)) {
-    const rawRec = rawData.record as Record<string, unknown>;
-    if (safeOut.title === undefined && pf?.title && indexedFieldDisclosed(pf.title, effAllowed, target, meta)) {
-      if (rawRec.title !== undefined) safeOut.title = structuredClone(rawRec.title);
-      else if (rawRec[pf.title] !== undefined) safeOut.title = structuredClone(rawRec[pf.title]);
+  if (defaultDateCol && dateColumnAllowed(defaultDateCol, effAllowed, target)) {
+    copyFromRecord('publication_date', 'publication_date', defaultDateCol);
+    if (defaultDateCol === 'document_date') {
+      if (rawData.document_date !== undefined) safeOut.document_date = structuredClone(rawData.document_date);
+      else copyFromRecord('document_date', 'document_date');
     }
-    if (urlDisclosed) {
-      for (const key of ['url', 'source_url']) {
-        if (safeOut[key] === undefined && rawRec[key] !== undefined) {
-          safeOut[key] = structuredClone(rawRec[key]);
-        }
-      }
-      if (safeOut.source_url === undefined && pf?.url && rawRec[pf.url] !== undefined) {
-        safeOut.source_url = structuredClone(rawRec[pf.url]);
-      }
-    }
-    if (defaultDateAllowed && defaultDateCol) {
-      if (safeOut.publication_date === undefined) {
-        if (rawRec.publication_date !== undefined) safeOut.publication_date = structuredClone(rawRec.publication_date);
-        else if (rawRec[defaultDateCol] !== undefined) safeOut.publication_date = structuredClone(rawRec[defaultDateCol]);
-      }
-      if (defaultDateCol === 'document_date' && safeOut.document_date === undefined) {
-        const docDate = rawData.document_date !== undefined ? rawData.document_date : rawRec.document_date;
-        if (docDate !== undefined) safeOut.document_date = structuredClone(docDate);
-      }
-    }
-  } else if (defaultDateAllowed && defaultDateCol === 'document_date' && safeOut.document_date === undefined && rawData.document_date !== undefined) {
-    safeOut.document_date = structuredClone(rawData.document_date);
   }
 
-  const recordPaths = allowedPaths.filter(([step]) => {
-    if (!step || !('field' in step)) return false;
-    const field = step.field;
-    if (!pkDisclosed && (field === 'member_key' || withheldKeyFields.includes(field))) return false;
-    if (field === pf?.url && !urlDisclosed) return false;
-    if (Object.hasOwn(target?.derivedFieldSources ?? {}, field) && !isDerivedFieldDisclosed(field, effAllowed, target)) {
-      return false;
+  const grants = indexFieldPathsByColumn(allowedPaths);
+  const recordPaths: FieldPath[] = [];
+  for (const [field, paths] of grants) {
+    if (!recordKeyAllowed(field, 'project')) continue;
+    if (field === pf?.url && !urlDisclosed) continue;
+    if (Object.hasOwn(target?.derivedFieldSources ?? {}, field) && !isDerivedFieldDisclosed(field, effAllowed, target, withheld)) {
+      continue;
     }
     const indexed = field === pf?.title || pf?.text.includes(field) || Object.hasOwn(target?.snippetSourceFields ?? {}, field);
-    return !indexed || indexedFieldDisclosed(field, effAllowed, target, meta);
-  });
-  const allowedPathTopFields = new Set(
-    allowedPaths.flatMap(([step]) => (step && 'field' in step ? [step.field] : [])),
-  );
+    if (indexed && !indexedFieldDisclosed(field, effAllowed, target, meta, withheld)) continue;
+    recordPaths.push(...paths);
+    // A search record can encode a wholly disclosed scalar facet as a list of scalars.
+    if (filterColumns.has(field) && effAllowed.has(field) && columnUseFromGrants(paths, 'scalar') === 'whole') {
+      recordPaths.push([{ field }, { each: true }]);
+    }
+  }
   const canAdmitPreparedKey = (field: string): boolean => {
-    if (allowedPathTopFields.has(field)) return false;
-    if (withheld?.has(field)) return false;
-    if (!pkDisclosed && (field === 'member_key' || withheldKeyFields.includes(field))) return false;
+    if (grants.has(field) || !recordKeyAllowed(field)) return false;
     if (Object.hasOwn(target?.snippetSourceFields ?? {}, field) && indexedFieldDisclosed(field, effAllowed, target, meta, withheld)) {
       return true;
     }

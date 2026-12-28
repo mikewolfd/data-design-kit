@@ -2,6 +2,21 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 28, 2026 search metadata and record facets
+
+Both clients read a two-row test archive through local Python and Rust servers. All 226 filters had `expansionColumn: null`. At `f1e955d`, both clients rejected the metadata. Removing just those null keys exposed a second problem. Both clients returned empty lists for the 43 facets stored as scalar table columns.
+
+| Check | Result |
+| --- | --- |
+| Record reads with the original metadata | Both clients returned all 43 scalar facets and 183 list facets on both rows. Withholding one of each left exactly 224 facets and no hidden values. |
+| Filter and open the matching record on the Python server | Both clients matched 43 of 43 filters. Python also verified the facet counts. The viewer refused counts because the server omitted confirmation of the requested field scope. The Rust server rejected scoped searches and counts with HTTP 501. |
+| Python search, policy, diagnostic and catalog-name suites | 121 passed, including both catalog-name checks. A wider test-name search had 147 passes and one managed update failure. The same test failed at `f1e955d` with `invalid_qualification_policy`. |
+| Viewer unit tests | 979 passed, 2 skipped for missing external fixtures. A deadline test timed out during a concurrent run and passed alone and in the full rerun. |
+| Viewer type checks, builds and browser tests | 0 errors, 0 warnings and 8 hints. The Cloudflare and Node builds passed. Both browser tests for multi-collection search passed. |
+| Conformance, upstream provenance and code standards | 88 passed. Verified 8 schemas, 12 upstream digests and 16 local links in this document. The 337 cases cover all 85 requirements. |
+| Ruff | All changed Python files passed. The full repository had 354 findings, down from 355 at `f1e955d`. |
+| Production catalogs and deployments | `not_run` |
+
 ## December 27, 2026 an index that is older than its catalog
 
 Facets, exact keys and graph lookups compare what an index was made from with the catalog shown, table by table and link by link, instead of the checksum of the whole catalog. `ddk index-build` records how each link joins, and accepts links that start from a public list of single values. Python 3.13 and Node 22 on Linux, without a DocSpec program or DuckDB, with a made-up engine and made-up tables.
