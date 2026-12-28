@@ -1,0 +1,96 @@
+name: Index Freshness Check
+
+on:
+  schedule:
+    - cron: '17 13 * * *'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Path to federation profile JSON
+        required: false
+        default: deploy/spicygov/federation.json
+        type: string
+      index_base_url:
+        description: Optional Worker base URL overriding internal Service Binding hosts
+        required: false
+        default: ''
+        type: string
+      fail_on_stale:
+        description: Exit non-zero when any live index offer is older_index or catalog_mismatch
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: index-freshness
+  cancel-in-progress: false
+
+jobs:
+  check-freshness:
+    name: Check live index freshness against current catalog releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          filter: blob:none
+
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+
+      - run: uv sync --frozen
+
+      - name: Run read-only index freshness check
+        env:
+          PROFILE: ${{ inputs.profile || 'deploy/spicygov/federation.json' }}
+          INDEX_BASE_URL: ${{ inputs.index_base_url || vars.DDK_ROW_SEARCH_URL }}
+          FAIL_ON_STALE_INPUT: ${{ inputs.fail_on_stale }}
+        run: |
+          set -euo pipefail
+          CHECKED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          JSON_OUT="$RUNNER_TEMP/freshness-report.json"
+          MD_OUT="$RUNNER_TEMP/freshness-report.md"
+          ARGS=(
+            "$PROFILE"
+            --checked-at "$CHECKED_AT"
+            --json-out "$JSON_OUT"
+            --markdown-out "$MD_OUT"
+            --markdown
+          )
+          if [[ -n "$INDEX_BASE_URL" ]]; then
+            ARGS+=(--index-base-url "$INDEX_BASE_URL")
+            if [[ "$FAIL_ON_STALE_INPUT" != "false" ]]; then
+              ARGS+=(--fail-on-stale)
+            fi
+          fi
+          set +e
+          uv run --no-sync ddk index-freshness "${ARGS[@]}"
+          RC=$?
+          set -e
+          if [[ -f "$MD_OUT" ]]; then
+            cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ -f "$JSON_OUT" ]]; then
+            python3 - "$JSON_OUT" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          for offer in report.get("offers", []):
+              status = offer.get("status")
+              if status != "fresh":
+                  catalog = offer.get("catalog")
+                  plane = offer.get("plane")
+                  reason = offer.get("reason")
+                  issues = "; ".join(offer.get("issues") or [])
+                  detail = f"{reason} ({issues})" if issues else reason
+                  print(f"::warning title=Index {status}: {catalog}/{plane}::{catalog} {plane} is {status}: {detail}")
+          PY
+          fi
+          exit "$RC"

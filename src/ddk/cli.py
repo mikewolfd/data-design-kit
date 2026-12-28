@@ -304,6 +304,32 @@ def _parser():
     idx_publish.add_argument("--r2-bearer-token-env", help="Env var name holding R2 bearer token")
     idx_publish.set_defaults(severity=())
 
+    idx_fresh = commands.add_parser(
+        "index-freshness",
+        help="Check whether live search, exact-key, and graph indexes match each catalog's current release",
+    )
+    idx_fresh.add_argument("profile", help="Path to a federation profile JSON file")
+    idx_fresh.add_argument("--catalog", action="append", default=[], metavar="ALIAS",
+                           help="Restrict check to specified catalog alias (repeatable)")
+    idx_fresh.add_argument("--index-base-url", metavar="URL",
+                           help="Base HTTPS URL replacing internal Service Binding offer hosts")
+    idx_fresh.add_argument("--index-url", action="append", default=[], metavar="ALIAS=URL",
+                           help="Override the index endpoint URL for one catalog (repeatable)")
+    idx_fresh_fmt = idx_fresh.add_mutually_exclusive_group()
+    idx_fresh_fmt.add_argument("--json", action="store_true", help="Print JSON report to stdout")
+    idx_fresh_fmt.add_argument("--markdown", action="store_true", help="Print Markdown summary to stdout")
+    idx_fresh.add_argument("--json-out", metavar="FILE", help="Write JSON report to FILE")
+    idx_fresh.add_argument("--markdown-out", metavar="FILE", help="Write Markdown summary to FILE")
+    idx_fresh.add_argument("--fail-on-stale", action="store_true",
+                           help="Exit non-zero if any offer is older_index or catalog_mismatch")
+    idx_fresh.add_argument("--strict", action="store_true",
+                           help="Exit non-zero if any offer is stale, unknown, or unreachable")
+    idx_fresh.add_argument("--timeout", type=float, default=20.0, help="Per-request HTTP timeout in seconds")
+    idx_fresh.add_argument("--checked-at", metavar="ISO8601", help="Optional observation timestamp for the report")
+    idx_fresh.add_argument("--allow-insecure-http", action="store_true",
+                           help="Allow non-loopback http:// URLs (for local test fixtures only)")
+    idx_fresh.set_defaults(severity=())
+
     qc_cmd = commands.add_parser(
         "quality-counters",
         help="Evaluate compiled ODCS SQL quality counters and relationship join metrics on Parquet inputs",
@@ -991,6 +1017,47 @@ def _index_publish(args):
     )
 
 
+def _index_freshness(args: argparse.Namespace) -> int:
+    import math
+
+    from .index_freshness import (
+        check_index_freshness,
+        exit_code_for_report,
+        format_freshness_json,
+        format_freshness_markdown,
+        parse_index_url_overrides,
+    )
+
+    if not math.isfinite(args.timeout) or not (1.0 <= args.timeout <= 120.0):
+        raise UsageError("--timeout must be a finite number between 1 and 120 seconds.")
+    profile_doc = read_json(args.profile).value
+    if not isinstance(profile_doc, dict):
+        raise UsageError("Profile JSON must be an object.")
+    overrides = parse_index_url_overrides(args.index_url)
+    report = check_index_freshness(
+        profile_doc,
+        catalogs=args.catalog or None,
+        index_base_url=args.index_base_url,
+        index_url_overrides=overrides,
+        timeout=args.timeout,
+        checked_at=args.checked_at,
+        allow_insecure_http=bool(args.allow_insecure_http),
+    )
+    rendered_json = format_freshness_json(report)
+    rendered_md = format_freshness_markdown(report)
+    if args.json_out:
+        write_json_atomic(args.json_out, report.to_dict())
+    if args.markdown_out:
+        md_path = Path(args.markdown_out)
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(rendered_md, encoding="utf-8")
+    if args.json:
+        print(rendered_json)
+    else:
+        print(rendered_md, end="")
+    return exit_code_for_report(report, fail_on_stale=bool(args.fail_on_stale), strict=bool(args.strict))
+
+
 def _run_quality_counters_cli(args: argparse.Namespace) -> int:
     from .odcs_sql_runner import (
         evaluate_catalog_quality,
@@ -1105,6 +1172,8 @@ def main(argv: list[str] | None = None) -> int:
             json_output = True
             print(json_dumps(_index_publish(args)))
             return 0
+        if args.command == "index-freshness":
+            return _index_freshness(args)
         if args.command == "federation":
             from .federation import build_federation, write_federation
             has_fed_url = args.federation_url is not None
