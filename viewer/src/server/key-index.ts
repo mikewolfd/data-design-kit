@@ -58,6 +58,34 @@ function warnOnce({ url, dataset, columns }: KeyIndex, reason: string | undefine
 /** Scanning is the normal choice for such a key, not a fault of the index. */
 class TooManyCandidates extends Error {}
 
+/** The key index opened and verified, but a deep offset exhausted its lookup budget or time. */
+class DeepOffsetExhausted extends Error {}
+
+function isLookupBudgetOrTimeout(found: RemoteReadOutput): boolean {
+  if (found.errorCode === 'remote_budget') return true;
+  if (found.errorCode === 'read_interrupted') {
+    const reason = found.reason ?? '';
+    if (/aborted due to timeout|timed out|exceeded deadline/i.test(reason)) return true;
+    return !/Range (request|body) interrupted|Range request failed/i.test(reason);
+  }
+  return false;
+}
+
+function mergeTelemetry(a: RemoteReadTelemetry, b: RemoteReadTelemetry): RemoteReadTelemetry {
+  return {
+    ...a,
+    rangeRequests: a.rangeRequests + b.rangeRequests,
+    bytesFetched: a.bytesFetched + b.bytesFetched,
+    fileBytes: a.fileBytes + b.fileBytes,
+    rowGroupsTotal: a.rowGroupsTotal + b.rowGroupsTotal,
+    rowGroupsScanned: a.rowGroupsScanned + b.rowGroupsScanned,
+    rowGroupsPruned: a.rowGroupsPruned + b.rowGroupsPruned,
+    pagesScanned: a.pagesScanned + b.pagesScanned,
+    pagesPruned: a.pagesPruned + b.pagesPruned,
+    shardsRead: a.shardsRead + b.shardsRead,
+  };
+}
+
 export interface KeyIndex {
   dataset: string;
   columns: string[];
@@ -72,19 +100,36 @@ export interface KeyIndex {
 const isCount = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
 
 /** Key indexes the catalog release names for a dataset. Malformed entries are ignored. */
-export function datasetKeyIndexes({ datasets, extensions }: Catalog, datasetId: string): KeyIndex[] {
+export function datasetKeyIndexes(
+  { datasets, extensions }: Catalog,
+  datasetId: string,
+): KeyIndex[] {
   const alias = datasets.find(({ id }) => id === datasetId)?.alias;
   const extension = extensions?.[KEY_INDEX_EXT];
-  if (!isObject(extension) || extension.schemaVersion !== 1 || !Array.isArray(extension.indexes)) return [];
-  return extension.indexes.filter((entry): entry is KeyIndex =>
-    isObject(entry) && entry.dataset === alias && typeof entry.url === 'string' &&
-    typeof entry.sha256 === 'string' && SHA256_HEX.test(entry.sha256) &&
-    isCount(entry.byteSize) && isCount(entry.rows) &&
-    (entry.footerSha256 === undefined || (typeof entry.footerSha256 === 'string' && SHA256_HEX.test(entry.footerSha256))) &&
-    (entry.etag === undefined || (typeof entry.etag === 'string' && entry.etag === entry.etag.trim() && entry.etag.length > 0 && !/^[wW]\//.test(entry.etag))) &&
-    Array.isArray(entry.columns) && entry.columns.length > 0 && entry.columns.length <= 8 &&
-    new Set(entry.columns).size === entry.columns.length &&
-    entry.columns.every((column) => typeof column === 'string' && column !== ROW_POSITION));
+  if (!isObject(extension) || extension.schemaVersion !== 1 || !Array.isArray(extension.indexes))
+    return [];
+  return extension.indexes.filter(
+    (entry): entry is KeyIndex =>
+      isObject(entry) &&
+      entry.dataset === alias &&
+      typeof entry.url === 'string' &&
+      typeof entry.sha256 === 'string' &&
+      SHA256_HEX.test(entry.sha256) &&
+      isCount(entry.byteSize) &&
+      isCount(entry.rows) &&
+      (entry.footerSha256 === undefined ||
+        (typeof entry.footerSha256 === 'string' && SHA256_HEX.test(entry.footerSha256))) &&
+      (entry.etag === undefined ||
+        (typeof entry.etag === 'string' &&
+          entry.etag === entry.etag.trim() &&
+          entry.etag.length > 0 &&
+          !/^[wW]\//.test(entry.etag))) &&
+      Array.isArray(entry.columns) &&
+      entry.columns.length > 0 &&
+      entry.columns.length <= 8 &&
+      new Set(entry.columns).size === entry.columns.length &&
+      entry.columns.every((column) => typeof column === 'string' && column !== ROW_POSITION),
+  );
 }
 
 interface Choice {
@@ -95,22 +140,38 @@ interface Choice {
 
 /** The filters on a column that has a lower and an upper bound, so they cover one stretch of a sorted file. */
 function boundedRange(filters: RemoteReadOptions['filters'], column: string): RemoteFilterSpec[] {
-  const range = (filters ?? []).filter((f) => f.column === column && WITHIN_RANGE.has(f.op) && f.value != null);
+  const range = (filters ?? []).filter(
+    (f) => f.column === column && WITHIN_RANGE.has(f.op) && f.value != null,
+  );
   const bounded = (['g', 'l'] as const).every((end) => range.some(({ op }) => op.startsWith(end)));
   return bounded ? range : [];
 }
 
 /** Pick the index whose leading columns match the most equality filters, then the one that also narrows a range. */
-function chooseIndex(indexes: readonly KeyIndex[], options: Pick<RemoteReadOptions, 'filters' | 'sort' | 'shards' | 'liveFile'>) {
+function chooseIndex(
+  indexes: readonly KeyIndex[],
+  options: Pick<RemoteReadOptions, 'filters' | 'sort' | 'shards' | 'liveFile'>,
+) {
   if (options.sort?.length || options.liveFile) return undefined;
-  if (!options.shards.every((shard) => !shard.liveExternal && SHA256_HEX.test(shard.sha256 ?? '') &&
-      isCount(shard.byteSize) && Number.isSafeInteger(shard.rowCount) && shard.rowCount! >= 0)) return undefined;
+  if (
+    !options.shards.every(
+      (shard) =>
+        !shard.liveExternal &&
+        SHA256_HEX.test(shard.sha256 ?? '') &&
+        isCount(shard.byteSize) &&
+        Number.isSafeInteger(shard.rowCount) &&
+        shard.rowCount! >= 0,
+    )
+  )
+    return undefined;
   let best: (Choice & { equal: number }) | undefined;
   for (const index of indexes) {
     const answered: RemoteFilterSpec[] = [];
     let equal = 0;
     for (const column of index.columns) {
-      const filter = options.filters?.find((f) => f.column === column && f.op === 'eq' && f.value != null);
+      const filter = options.filters?.find(
+        (f) => f.column === column && f.op === 'eq' && f.value != null,
+      );
       if (!filter) {
         answered.push(...boundedRange(options.filters, column));
         break;
@@ -119,7 +180,8 @@ function chooseIndex(indexes: readonly KeyIndex[], options: Pick<RemoteReadOptio
       equal += 1;
     }
     const gain = equal - (best?.equal ?? 0) || answered.length - (best?.answered.length ?? 0);
-    if (gain > 0 || (gain === 0 && best && index.columns.length < best.index.columns.length)) best = { index, answered, equal };
+    if (gain > 0 || (gain === 0 && best && index.columns.length < best.index.columns.length))
+      best = { index, answered, equal };
   }
   return best;
 }
@@ -144,13 +206,22 @@ function coversFiles(
   const ddkEntries = (metadata.key_value_metadata ?? []).filter(({ key }) => key === FOOTER_KEY);
   if (ddkEntries.length !== 1 || typeof ddkEntries[0]!.value !== 'string') return false;
   const facts = parseFooterFacts(ddkEntries[0]!.value);
-  return isObject(facts) && facts.version === 1 && Array.isArray(facts.members) &&
+  return (
+    isObject(facts) &&
+    facts.version === 1 &&
+    Array.isArray(facts.members) &&
     JSON.stringify(columns) === JSON.stringify([...index.columns, ROW_POSITION]) &&
     JSON.stringify(facts.columns) === JSON.stringify(index.columns) &&
     [index.rows, facts.rows, metaRows].every((count) => count === shardRows) &&
     facts.members.length === shards.length &&
-    facts.members.every((member, i) => isObject(member) && member.sha256 === shards[i]!.sha256 &&
-      member.rows === shards[i]!.rowCount && member.byteSize === shards[i]!.byteSize);
+    facts.members.every(
+      (member, i) =>
+        isObject(member) &&
+        member.sha256 === shards[i]!.sha256 &&
+        member.rows === shards[i]!.rowCount &&
+        member.byteSize === shards[i]!.byteSize,
+    )
+  );
 }
 
 async function openIndexShard(
@@ -172,9 +243,13 @@ async function openIndexShard(
     ...(index.etag ? { etag: index.etag } : {}),
   };
   const objectKey = options.objectStore?.objectKeyForUrl?.(index.url);
-  const candidates: Array<{ shard: RemoteParquetShardInput; objectStore?: ObjectByteStorePort }> = objectKey
-    ? [{ shard: { ...baseShard, objectKey }, objectStore: options.objectStore }, { shard: baseShard }]
-    : [{ shard: baseShard }];
+  const candidates: Array<{ shard: RemoteParquetShardInput; objectStore?: ObjectByteStorePort }> =
+    objectKey
+      ? [
+          { shard: { ...baseShard, objectKey }, objectStore: options.objectStore },
+          { shard: baseShard },
+        ]
+      : [{ shard: baseShard }];
 
   let lastError: unknown;
   for (let i = 0; i < candidates.length; i++) {
@@ -193,7 +268,8 @@ async function openIndexShard(
       telemetry.rangeRequests += session.rangeRequests;
       telemetry.bytesFetched += session.bytesFetched;
       lastError = error;
-      const missingInStore = candidate.objectStore !== undefined &&
+      const missingInStore =
+        candidate.objectStore !== undefined &&
         isHttpErrorLike(error) &&
         (error.code === 'object_missing' || error.code === 'r2_unconfigured');
       if (missingInStore && i + 1 < candidates.length) continue;
@@ -204,7 +280,11 @@ async function openIndexShard(
 }
 
 /** Find the candidate rows for one page. Throws when the index cannot be trusted or used. */
-async function locate({ index, answered }: Choice, options: RemoteReadOptions, telemetry = newReadTelemetry()) {
+async function locate(
+  { index, answered }: Choice,
+  options: RemoteReadOptions,
+  telemetry = newReadTelemetry(),
+) {
   if (index.byteSize > 65536 && !index.footerSha256) {
     throw new Error(UNSEALED_LARGE_INDEX_ERROR);
   }
@@ -220,7 +300,8 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
   const complete = answered.length === options.filters!.length;
   // Equal full keys are sorted by position, so one page can be read alone. Other candidates
   // are in key order or still need filtering, so take them all.
-  const inOrder = complete && answered.length === index.columns.length && answered.every(({ op }) => op === 'eq');
+  const inOrder =
+    complete && answered.length === index.columns.length && answered.every(({ op }) => op === 'eq');
   const most = complete ? MAX_SORTED : MAX_CANDIDATES;
   // The single preopened index session owns every lookup request. Count even
   // rejected If-Match reads when a change of version forces a scan.
@@ -243,19 +324,30 @@ async function locate({ index, answered }: Choice, options: RemoteReadOptions, t
     telemetry.rangeRequests += session.rangeRequests;
     telemetry.bytesFetched += session.bytesFetched;
   }
-  if (found.reason) throw new Error(found.reason);
+  if (found.reason) {
+    if (offset > 0 && isLookupBudgetOrTimeout(found)) {
+      throw new DeepOffsetExhausted(
+        `Deep offset (${offset}) exceeded the key-index lookup budget or time limit: ${found.reason}`,
+      );
+    }
+    throw new Error(found.reason);
+  }
   if (!inOrder && found.hasMore) throw new TooManyCandidates(`the key matches over ${most} rows`);
 
   let positions = found.rows.map((row) => {
     const pos = row[ROW_POSITION];
-    return typeof pos === 'number'
-      ? pos
-      : isExactNumber(pos)
-        ? Number(pos.$number)
-        : Number.NaN;
+    return typeof pos === 'number' ? pos : isExactNumber(pos) ? Number(pos.$number) : Number.NaN;
   });
   if (!inOrder) positions.sort((a, b) => a - b);
-  if (positions.some((at, i) => !Number.isSafeInteger(at) || at < 0 || at >= index.rows || (i > 0 && at <= positions[i - 1]!)))
+  if (
+    positions.some(
+      (at, i) =>
+        !Number.isSafeInteger(at) ||
+        at < 0 ||
+        at >= index.rows ||
+        (i > 0 && at <= positions[i - 1]!),
+    )
+  )
     throw new Error('the index holds invalid row positions');
   if (complete && !inOrder) positions = positions.slice(offset, offset + options.limit);
   return {
@@ -307,6 +399,7 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
   const reading = newReadTelemetry();
   let notUsed: string | undefined;
   let expected = false;
+  let deepOffsetError: DeepOffsetExhausted | undefined;
   let out: RemoteReadOutput | undefined;
   if (choice.index.byteSize > 65536 && !choice.index.footerSha256) {
     notUsed = UNSEALED_LARGE_INDEX_ERROR;
@@ -315,35 +408,52 @@ export async function queryRemoteRows(options: RemoteRowsOptions): Promise<Remot
     const source = positionSource(readingOptions, reading);
     const located = await locate(choice, until(FIND_TIME), lookup).catch((error) => {
       source.stop();
-      expected = error instanceof TooManyCandidates;
-      notUsed = isHttpErrorLike(error) ? error.code : error instanceof Error ? error.message : String(error);
+      if (error instanceof DeepOffsetExhausted) deepOffsetError = error;
+      expected = error instanceof TooManyCandidates || error instanceof DeepOffsetExhausted;
+      notUsed = isHttpErrorLike(error)
+        ? error.code
+        : error instanceof Error
+          ? error.message
+          : String(error);
     });
     if (located) {
-      out = await readRowsAt({
-        ...readingOptions, ...located, answered: choice.answered, pageUntil: started + timeoutMs * PAGE_TIME,
-      }, reading, source);
+      out = await readRowsAt(
+        {
+          ...readingOptions,
+          ...located,
+          answered: choice.answered,
+          pageUntil: started + timeoutMs * PAGE_TIME,
+        },
+        reading,
+        source,
+      );
       if (!out) notUsed = 'the index does not match the data';
-      else if (!canceled() && (out.outcome === 'incomplete' || out.outcome === 'interrupted')) notUsed = out.reason;
+      else if (!canceled() && (out.outcome === 'incomplete' || out.outcome === 'interrupted'))
+        notUsed = out.reason;
     }
   }
   if (!out || notUsed) {
     if (canceled()) {
-      const abortedTelemetry = {
-        ...lookup,
-        rangeRequests: lookup.rangeRequests + reading.rangeRequests,
-        bytesFetched: lookup.bytesFetched + reading.bytesFetched,
-        fileBytes: lookup.fileBytes + reading.fileBytes,
-        rowGroupsTotal: lookup.rowGroupsTotal + reading.rowGroupsTotal,
-        rowGroupsScanned: lookup.rowGroupsScanned + reading.rowGroupsScanned,
-        rowGroupsPruned: lookup.rowGroupsPruned + reading.rowGroupsPruned,
-        pagesScanned: lookup.pagesScanned + reading.pagesScanned,
-        pagesPruned: lookup.pagesPruned + reading.pagesPruned,
-        shardsRead: lookup.shardsRead + reading.shardsRead,
-      };
       return unfinishedRead(
         new ViewerError('read_interrupted', 'Remote read aborted by caller.', 408),
         [...(options.columns ?? options.disclosedColumns ?? [])],
-        abortedTelemetry,
+        mergeTelemetry(lookup, reading),
+      );
+    }
+    if (deepOffsetError) {
+      return unfinishedRead(
+        new ViewerError('deep_offset_unsupported', deepOffsetError.message, 400),
+        [...(options.columns ?? options.disclosedColumns ?? [])],
+        {
+          ...mergeTelemetry(lookup, reading),
+          accessPath: 'key-index',
+          keyIndex: {
+            columns: choice.index.columns,
+            rangeRequests: lookup.rangeRequests,
+            bytesFetched: lookup.bytesFetched,
+            notUsed: deepOffsetError.message,
+          },
+        },
       );
     }
     if (!expected) warnOnce(choice.index, notUsed);

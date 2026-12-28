@@ -1413,7 +1413,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           ? 'Narrow the requested columns (omitting large text/body columns) or reduce limit/filters to fit within bounded edge read budgets.'
           : errorCode === 'read_interrupted'
             ? 'Retry the request or narrow the requested columns/filters to reduce remote Range I/O latency.'
-            : 'Inspect representation integrity or retry with narrower columns.';
+            : errorCode === 'deep_offset_unsupported'
+              ? 'Use a smaller offset or add a narrower filter; deep offsets on large matching key spans exceed bounded lookup budgets.'
+              : 'Inspect representation integrity or retry with narrower columns.';
       return {
         ...emptyReadResult(binding, 'unknown', reason),
         outcome: out.outcome,

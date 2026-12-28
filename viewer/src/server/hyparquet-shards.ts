@@ -25,6 +25,7 @@ import {
   type SchemaTree,
 } from 'hyparquet';
 import { canSkipRowGroup } from 'hyparquet/src/filter.js';
+import { readColumnIndex, readOffsetIndex } from 'hyparquet/src/indexes.js';
 import { prefetchBloomFilters, prefetchPageIndexes } from 'hyparquet/src/plan.js';
 import { getPhysicalColumns } from 'hyparquet/src/schema.js';
 import type { PageRanges } from 'hyparquet/src/types.js';
@@ -171,7 +172,11 @@ export function validateRemoteParquetUrl(rawUrl: string, allowInsecureHttp = fal
   }
   const loopback = isLoopbackHost(host);
   if (loopback && !allowInsecureHttp) {
-    fail('remote_url', 'Loopback remote Parquet host is forbidden unless explicitly configured.', 403);
+    fail(
+      'remote_url',
+      'Loopback remote Parquet host is forbidden unless explicitly configured.',
+      403,
+    );
   }
   if (parsed.protocol === 'http:' && !allowInsecureHttp) {
     fail('remote_url', 'Plain http:// is forbidden unless explicitly configured.', 403);
@@ -263,8 +268,12 @@ export function parquetListItem(node: SchemaTree | undefined): SchemaTree | unde
   if (node.children.length === 0) return undefined;
   const first = node.children[0]!;
   // Parquet's legacy LIST layouts use these repeated group names for struct items.
-  if (first.children.length === 1 && first.element.repetition_type === 'REPEATED' &&
-      first.element.name !== 'array' && first.element.name !== node.element.name + '_tuple') {
+  if (
+    first.children.length === 1 &&
+    first.element.repetition_type === 'REPEATED' &&
+    first.element.name !== 'array' &&
+    first.element.name !== node.element.name + '_tuple'
+  ) {
     return first.children[0];
   }
   return first;
@@ -272,14 +281,24 @@ export function parquetListItem(node: SchemaTree | undefined): SchemaTree | unde
 
 export function isParquetDocument(node: SchemaTree): boolean {
   const { converted_type: converted, logical_type: logical } = node.element;
-  return converted === 'JSON' || converted === 'BSON' ||
-    logical?.type === 'JSON' || logical?.type === 'BSON';
+  return (
+    converted === 'JSON' ||
+    converted === 'BSON' ||
+    logical?.type === 'JSON' ||
+    logical?.type === 'BSON'
+  );
 }
 
 function parquetLeafKind(node: SchemaTree): ColumnKind {
   const { converted_type: converted, logical_type: logical, type } = node.element;
-  if (node.children.length || isMapTree(node) || isParquetDocument(node) ||
-      logical?.type === 'GEOMETRY' || logical?.type === 'GEOGRAPHY') return 'composite';
+  if (
+    node.children.length ||
+    isMapTree(node) ||
+    isParquetDocument(node) ||
+    logical?.type === 'GEOMETRY' ||
+    logical?.type === 'GEOGRAPHY'
+  )
+    return 'composite';
   if (!type || converted === 'INTERVAL') return 'unknown';
   return 'scalar';
 }
@@ -358,11 +377,18 @@ export function toExactAndComparable(
   }
   if (raw instanceof ExactDateDays) {
     const days = BigInt(raw.days);
-    return { exact: markExactScalar({ type: 'date', days: { $number: days.toString() } }), comp: days };
+    return {
+      exact: markExactScalar({ type: 'date', days: { $number: days.toString() } }),
+      comp: days,
+    };
   }
   if (raw instanceof ExactTimestampValue) {
     return {
-      exact: markExactScalar({ type: 'timestamp', unit: raw.unit, value: { $number: raw.value.toString() } }),
+      exact: markExactScalar({
+        type: 'timestamp',
+        unit: raw.unit,
+        value: { $number: raw.value.toString() },
+      }),
       comp: raw.value,
     };
   }
@@ -389,7 +415,11 @@ export function toExactAndComparable(
   if (raw instanceof Uint8Array) {
     const view = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
     return {
-      exact: markExactScalar({ type: 'binary', encoding: 'base64', value: encodeBase64Bytes(view) }),
+      exact: markExactScalar({
+        type: 'binary',
+        encoding: 'base64',
+        value: encodeBase64Bytes(view),
+      }),
       comp: view,
     };
   }
@@ -417,7 +447,8 @@ export function toExactAndComparable(
 /** A filter value for a text column. A date is compared as it is written, `YYYY-MM-DD`. */
 function filterText(value: unknown): string {
   const text = dateText(value);
-  if (text !== null && typeof text === 'object') fail('invalid_parameters', 'A text column needs a text filter value.', 400);
+  if (text !== null && typeof text === 'object')
+    fail('invalid_parameters', 'A text column needs a text filter value.', 400);
   return String(text);
 }
 
@@ -429,15 +460,35 @@ function filterBoolean(el: SchemaElement, value: unknown): boolean {
 }
 
 /** The unit of a timestamp column. */
-export function timestampUnit({ type, logical_type: logical, converted_type: converted }: SchemaElement) {
+export function timestampUnit({
+  type,
+  logical_type: logical,
+  converted_type: converted,
+}: SchemaElement) {
   if (logical?.type === 'TIMESTAMP')
     return logical.unit === 'MILLIS' ? 'ms' : logical.unit === 'MICROS' ? 'us' : 'ns';
-  return converted === 'TIMESTAMP_MILLIS' ? 'ms' : converted === 'TIMESTAMP_MICROS' ? 'us' : type === 'INT96' ? 'ns' : undefined;
+  return converted === 'TIMESTAMP_MILLIS'
+    ? 'ms'
+    : converted === 'TIMESTAMP_MICROS'
+      ? 'us'
+      : type === 'INT96'
+        ? 'ns'
+        : undefined;
 }
 
 const RFC2822_MONTHS: Record<string, number> = {
-  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
-  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
 };
 
 function parseRfc2822UtcMs(text: string): number | undefined {
@@ -458,12 +509,16 @@ function parseRfc2822UtcMs(text: string): number | undefined {
     offsetMins = (zoneStr.startsWith('-') ? -1 : 1) * (absH * 60 + offM);
   }
   const dt = new Date(Date.UTC(y, mo, d, 0, 0, 0));
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo || dt.getUTCDate() !== d) return undefined;
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo || dt.getUTCDate() !== d)
+    return undefined;
   return dt.getTime() + ((hh * 60 + mm - offsetMins) * 60 + ss) * 1000;
 }
 
 /** Read a filter value as the type its column is compared in. Accepts every form the readers return. */
-export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unknown): ComparableValue {
+export function parseFilterComparable(
+  node: SchemaTree | undefined,
+  rawVal: unknown,
+): ComparableValue {
   if (rawVal === null || rawVal === undefined) return null;
   let val = rawVal;
   if (typeof val === 'object' && val !== null && '$number' in val) {
@@ -487,7 +542,8 @@ export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unkn
     if (integral !== undefined) return integral;
     const text = String(val).trim();
     const days = parseIsoDateDays(text);
-    if (days === undefined) fail('invalid_parameters', `Invalid date filter value for ${el.name}.`, 400);
+    if (days === undefined)
+      fail('invalid_parameters', `Invalid date filter value for ${el.name}.`, 400);
     return BigInt(days);
   }
   const tsUnit = timestampUnit(el);
@@ -534,15 +590,20 @@ export function parseFilterComparable(node: SchemaTree | undefined, rawVal: unkn
       fail('invalid_parameters', `Invalid numeric filter value for ${el.name}.`, 400);
     }
     const n = Number(raw);
-    if (!Number.isFinite(n)) fail('invalid_parameters', `Invalid numeric filter value for ${el.name}.`, 400);
+    if (!Number.isFinite(n))
+      fail('invalid_parameters', `Invalid numeric filter value for ${el.name}.`, 400);
     return n;
   }
   if (el.type === 'BYTE_ARRAY' || el.type === 'FIXED_LEN_BYTE_ARRAY') {
-    const isStr = el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM';
+    const isStr =
+      el.converted_type === 'UTF8' ||
+      el.logical_type?.type === 'STRING' ||
+      el.converted_type === 'ENUM';
     if (isStr) return filterText(val);
     const exact = decodeExactBinary(val);
     if (exact) return exact;
-    if (typeof val !== 'string') fail('invalid_parameters', `Invalid binary filter value for ${el.name}.`, 400);
+    if (typeof val !== 'string')
+      fail('invalid_parameters', `Invalid binary filter value for ${el.name}.`, 400);
     if (el.type === 'FIXED_LEN_BYTE_ARRAY' && val.length === 2 * (el.type_length ?? 0)) {
       const hex = decodeHexBytes(val);
       if (hex) return hex;
@@ -556,12 +617,14 @@ function compareValues(
   a: Exclude<ComparableValue, null>,
   b: Exclude<ComparableValue, null>,
 ): number {
-  if (b instanceof BetweenTicks) return a instanceof BetweenTicks ? 0 : (a as bigint) <= b.after ? -1 : 1;
+  if (b instanceof BetweenTicks)
+    return a instanceof BetweenTicks ? 0 : (a as bigint) <= b.after ? -1 : 1;
   if (a instanceof BetweenTicks) return -compareValues(b, a);
   if (typeof a === 'bigint' && typeof b === 'bigint') return a < b ? -1 : a > b ? 1 : 0;
   if (typeof a === 'number' && typeof b === 'number') {
     // NaN sorts after every number, so an order never depends on where it was found.
-    if (Number.isNaN(a) || Number.isNaN(b)) return Number(Number.isNaN(a)) - Number(Number.isNaN(b));
+    if (Number.isNaN(a) || Number.isNaN(b))
+      return Number(Number.isNaN(a)) - Number(Number.isNaN(b));
     return a < b ? -1 : a > b ? 1 : 0;
   }
   if (typeof a === 'bigint' && typeof b === 'number') {
@@ -580,8 +643,11 @@ function compareValues(
 
 /** Whether a column holds text, by what its file says. A partition label has no node and is always text. */
 export const isTextColumn = ({ children, element: el }: SchemaTree): boolean =>
-  children.length === 0 && el.type === 'BYTE_ARRAY' &&
-  (el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM');
+  children.length === 0 &&
+  el.type === 'BYTE_ARRAY' &&
+  (el.converted_type === 'UTF8' ||
+    el.logical_type?.type === 'STRING' ||
+    el.converted_type === 'ENUM');
 
 export function scalarMatchesFilter(
   node: SchemaTree | undefined,
@@ -650,7 +716,9 @@ function toHyparquetPushdownValue(
   }
   if (
     el.type === 'BYTE_ARRAY' &&
-    (el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM')
+    (el.converted_type === 'UTF8' ||
+      el.logical_type?.type === 'STRING' ||
+      el.converted_type === 'ENUM')
   ) {
     return filterText(val);
   }
@@ -692,6 +760,289 @@ function extractStatsComparable(
   return comp === null ? null : comp;
 }
 
+type StatsMode = 'utf8' | 'binary' | 'date' | 'timestamp' | 'int' | 'float' | 'boolean';
+
+function statsModeForNode(node: SchemaTree | undefined): StatsMode | undefined {
+  if (!node || node.children.length > 0 || node.element.repetition_type === 'REPEATED')
+    return undefined;
+  const el = node.element;
+  if (isDecimalElement(el)) return undefined;
+  if (el.logical_type?.type === 'FLOAT16' || el.logical_type?.type === 'UUID') return undefined;
+  const isUtf8 =
+    el.type === 'BYTE_ARRAY' &&
+    (el.converted_type === 'UTF8' ||
+      el.logical_type?.type === 'STRING' ||
+      el.converted_type === 'ENUM');
+  const isBinary = (el.type === 'FIXED_LEN_BYTE_ARRAY' || el.type === 'BYTE_ARRAY') && !isUtf8;
+  const isDate =
+    el.type === 'INT32' && (el.converted_type === 'DATE' || el.logical_type?.type === 'DATE');
+  const isTimestamp =
+    el.type === 'INT64' &&
+    (el.converted_type === 'TIMESTAMP_MILLIS' ||
+      el.converted_type === 'TIMESTAMP_MICROS' ||
+      el.logical_type?.type === 'TIMESTAMP');
+  const isInt = (el.type === 'INT32' || el.type === 'INT64') && !isDate && !isTimestamp;
+  const isFloat = el.type === 'FLOAT' || el.type === 'DOUBLE';
+  const isBool = el.type === 'BOOLEAN';
+  return isUtf8
+    ? 'utf8'
+    : isBinary
+      ? 'binary'
+      : isDate
+        ? 'date'
+        : isTimestamp
+          ? 'timestamp'
+          : isInt
+            ? 'int'
+            : isFloat
+              ? 'float'
+              : isBool
+                ? 'boolean'
+                : undefined;
+}
+
+function boundsPurelyMatchEq(
+  rawMin: unknown,
+  rawMax: unknown,
+  nullCount: bigint | undefined,
+  node: SchemaTree,
+  filter: RemoteFilterSpec,
+  exactFlags?: { minExact?: boolean; maxExact?: boolean },
+): boolean {
+  if (filter.op !== 'eq' || filter.value === null || filter.value === undefined) return false;
+  const mode = statsModeForNode(node);
+  // Floating-point min/max and null_count exclude NaN (and conflate -0 and +0), so never treat them as pure matches.
+  if (!mode || mode === 'float') return false;
+  if (nullCount !== undefined) {
+    if (BigInt(nullCount) !== 0n) return false;
+  } else if (node.element.repetition_type !== 'REQUIRED') {
+    return false;
+  }
+  if (exactFlags?.minExact === false || exactFlags?.maxExact === false) return false;
+  if (rawMin === undefined || rawMax === undefined) return false;
+  // Guard against lossy UTF-8 replacement decoding in metadata bounds.
+  if (
+    mode === 'utf8' &&
+    ((typeof rawMin === 'string' && rawMin.includes('\uFFFD')) ||
+      (typeof rawMax === 'string' && rawMax.includes('\uFFFD')))
+  ) {
+    return false;
+  }
+  const mn = extractStatsComparable(rawMin, node, mode);
+  const mx = extractStatsComparable(rawMax, node, mode);
+  if (mn === null || mx === null) return false;
+  const parsed = parseFilterComparable(node, filter.value);
+  if (parsed === null || parsed instanceof BetweenTicks) return false;
+  const target =
+    mode === 'utf8' && typeof parsed === 'string' ? utf8Encoder.encode(parsed) : parsed;
+  return compareValues(mn, target) === 0 && compareValues(mx, target) === 0;
+}
+
+/**
+ * True only when every physical `eq` filter in `filters` provably matches 100% of rows in `rg`
+ * (`min_value === max_value === target`, zero nulls, exact non-float bounds). Any missing/mixed/null
+ * metadata returns false so callers decode instead of skipping.
+ */
+export function rowGroupPurelyMatchesEq(
+  rg: FileMetaData['row_groups'][number],
+  colByName: ReadonlyMap<string, SchemaTree>,
+  filters: readonly RemoteFilterSpec[],
+): boolean {
+  if (filters.length === 0) return false;
+  for (const f of filters) {
+    if (f.op !== 'eq' || f.value === null || f.value === undefined) return false;
+    const node = colByName.get(f.column);
+    // Partition-only columns were already verified against every row in the shard before entering the RG loop.
+    if (!node) continue;
+    const chunk = rg.columns.find(
+      (c) =>
+        c.meta_data?.path_in_schema?.length === 1 && c.meta_data.path_in_schema[0] === f.column,
+    );
+    const stats = chunk?.meta_data?.statistics;
+    if (!stats) return false;
+    if (
+      !boundsPurelyMatchEq(stats.min_value, stats.max_value, stats.null_count, node, f, {
+        minExact: stats.is_min_value_exact,
+        maxExact: stats.is_max_value_exact,
+      })
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+interface ColumnPureRanges {
+  spans: Array<[number, number]>;
+  pageLocations: Array<{ first_row_index: bigint }>;
+}
+
+async function columnPureMatchSpans(
+  asyncBuf: AsyncBuffer,
+  rg: FileMetaData['row_groups'][number],
+  rgRows: number,
+  node: SchemaTree,
+  filter: RemoteFilterSpec,
+): Promise<ColumnPureRanges | undefined> {
+  const chunk = rg.columns.find(
+    (c) =>
+      c.meta_data?.path_in_schema?.length === 1 && c.meta_data.path_in_schema[0] === filter.column,
+  );
+  if (
+    !chunk?.column_index_offset ||
+    !chunk.column_index_length ||
+    !chunk.offset_index_offset ||
+    !chunk.offset_index_length
+  ) {
+    return undefined;
+  }
+  const colIdxStart = Number(chunk.column_index_offset);
+  const offIdxStart = Number(chunk.offset_index_offset);
+  const [colIdxBuf, offIdxBuf] = await Promise.all([
+    asyncBuf.slice(colIdxStart, colIdxStart + chunk.column_index_length),
+    asyncBuf.slice(offIdxStart, offIdxStart + chunk.offset_index_length),
+  ]);
+  const colIdx = readColumnIndex(
+    { view: new DataView(colIdxBuf), offset: 0 },
+    node.element,
+    EXACT_PARQUET_PARSERS,
+  );
+  const offIdx = readOffsetIndex({ view: new DataView(offIdxBuf), offset: 0 });
+  const locs = offIdx.page_locations;
+  const pageCount = locs.length;
+  if (
+    pageCount === 0 ||
+    colIdx.null_pages.length !== pageCount ||
+    colIdx.min_values.length !== pageCount ||
+    colIdx.max_values.length !== pageCount ||
+    (colIdx.null_counts !== undefined && colIdx.null_counts.length !== pageCount)
+  ) {
+    return undefined;
+  }
+
+  const spans: Array<[number, number]> = [];
+  let prevEnd = 0;
+  for (let p = 0; p < pageCount; p++) {
+    const pStart = Number(locs[p]!.first_row_index);
+    const pEnd = p + 1 < pageCount ? Number(locs[p + 1]!.first_row_index) : rgRows;
+    if (
+      !Number.isSafeInteger(pStart) ||
+      !Number.isSafeInteger(pEnd) ||
+      pStart !== prevEnd ||
+      pEnd <= pStart ||
+      pEnd > rgRows
+    ) {
+      return undefined;
+    }
+    prevEnd = pEnd;
+    if (colIdx.null_pages[p]) continue;
+    if (
+      !boundsPurelyMatchEq(
+        colIdx.min_values[p],
+        colIdx.max_values[p],
+        colIdx.null_counts?.[p],
+        node,
+        filter,
+      )
+    ) {
+      continue;
+    }
+    const last = spans.at(-1);
+    if (last && last[1] === pStart) last[1] = pEnd;
+    else spans.push([pStart, pEnd]);
+  }
+  return { spans, pageLocations: locs };
+}
+
+/**
+ * Advance past leading pure-match pages inside a single row group using cached column/offset indexes.
+ * Stops at the first non-pure page so mixed pages are always decoded and counted accurately.
+ */
+async function skipPureMatchPages(
+  asyncBuf: AsyncBuffer,
+  cand: { rg: FileMetaData['row_groups'][number]; rgRows: number; pageRanges: PageRanges },
+  colByName: ReadonlyMap<string, SchemaTree>,
+  filters: readonly RemoteFilterSpec[],
+  remainingOffset: number,
+  limit: number,
+): Promise<{ skipped: number; pagesPruned: number; pageRanges: PageRanges }> {
+  const physicalFilters = filters.filter((f) => colByName.has(f.column));
+  if (physicalFilters.length === 0 || remainingOffset <= 0) {
+    return { skipped: 0, pagesPruned: 0, pageRanges: cand.pageRanges };
+  }
+  const colInfos: ColumnPureRanges[] = [];
+  for (const f of physicalFilters) {
+    const info = await columnPureMatchSpans(
+      asyncBuf,
+      cand.rg,
+      cand.rgRows,
+      colByName.get(f.column)!,
+      f,
+    );
+    if (!info) return { skipped: 0, pagesPruned: 0, pageRanges: cand.pageRanges };
+    colInfos.push(info);
+  }
+  const pureEndAt = (at: number, cap: number): number => {
+    let end = cap;
+    for (const { spans } of colInfos) {
+      const span = spans.find(([s, e]) => s <= at && at < e);
+      if (!span) return at;
+      if (span[1] < end) end = span[1];
+    }
+    return end;
+  };
+  const countFullySkippedPages = (from: number, to: number): number => {
+    if (to <= from) return 0;
+    let count = 0;
+    for (const { pageLocations } of colInfos) {
+      for (let p = 0; p < pageLocations.length; p++) {
+        const pStart = Number(pageLocations[p]!.first_row_index);
+        const pEnd =
+          p + 1 < pageLocations.length
+            ? Number(pageLocations[p + 1]!.first_row_index)
+            : cand.rgRows;
+        if (pStart >= from && pEnd <= to) count++;
+      }
+    }
+    return count;
+  };
+
+  let skipped = 0;
+  let pagesPruned = 0;
+  const remaining: PageRanges = [];
+  let doneSkipping = false;
+  for (const [rStart, rEnd] of cand.pageRanges) {
+    if (doneSkipping) {
+      remaining.push([rStart, rEnd]);
+      continue;
+    }
+    let cursor = rStart;
+    while (cursor < rEnd) {
+      const pEnd = pureEndAt(cursor, rEnd);
+      if (pEnd <= cursor) {
+        doneSkipping = true;
+        remaining.push([cursor, rEnd]);
+        break;
+      }
+      const needSkip = remainingOffset - skipped;
+      if (needSkip > 0) {
+        const take = Math.min(pEnd - cursor, needSkip);
+        pagesPruned += countFullySkippedPages(cursor, cursor + take);
+        skipped += take;
+        cursor += take;
+        if (cursor >= rEnd) break;
+        if (skipped < remainingOffset) continue;
+      }
+      doneSkipping = true;
+      const cappedEnd = cursor + limit + 1 <= pEnd ? cursor + limit + 1 : rEnd;
+      remaining.push([cursor, cappedEnd]);
+      if (cappedEnd === rEnd) break;
+      return { skipped, pagesPruned, pageRanges: remaining };
+    }
+  }
+  return { skipped, pagesPruned, pageRanges: remaining };
+}
+
 export function rowGroupMatchesStats(
   rg: FileMetaData['row_groups'][number],
   colByName: ReadonlyMap<string, SchemaTree>,
@@ -707,7 +1058,8 @@ export function rowGroupMatchesStats(
     if (el.converted_type === 'DECIMAL' || el.logical_type?.type === 'DECIMAL') continue;
 
     const chunk = rg.columns.find(
-      (c) => c.meta_data?.path_in_schema?.length === 1 && c.meta_data.path_in_schema[0] === f.column,
+      (c) =>
+        c.meta_data?.path_in_schema?.length === 1 && c.meta_data.path_in_schema[0] === f.column,
     );
     const stats = chunk?.meta_data?.statistics;
     if (!stats) continue;
@@ -725,34 +1077,7 @@ export function rowGroupMatchesStats(
       return false;
     }
 
-    const isUtf8 =
-      el.type === 'BYTE_ARRAY' &&
-      (el.converted_type === 'UTF8' || el.logical_type?.type === 'STRING' || el.converted_type === 'ENUM');
-    const isBinary = (el.type === 'FIXED_LEN_BYTE_ARRAY' || el.type === 'BYTE_ARRAY') && !isUtf8;
-    const isDate = el.type === 'INT32' && (el.converted_type === 'DATE' || el.logical_type?.type === 'DATE');
-    const isTimestamp =
-      el.type === 'INT64' &&
-      (el.converted_type === 'TIMESTAMP_MILLIS' ||
-        el.converted_type === 'TIMESTAMP_MICROS' ||
-        el.logical_type?.type === 'TIMESTAMP');
-    const isInt = (el.type === 'INT32' || el.type === 'INT64') && !isDate && !isTimestamp;
-    const isFloat = el.type === 'FLOAT' || el.type === 'DOUBLE';
-    const isBool = el.type === 'BOOLEAN';
-    const mode = isUtf8
-      ? 'utf8'
-      : isBinary
-        ? 'binary'
-        : isDate
-          ? 'date'
-          : isTimestamp
-            ? 'timestamp'
-            : isInt
-              ? 'int'
-              : isFloat
-                ? 'float'
-                : isBool
-                  ? 'boolean'
-                  : undefined;
+    const mode = statsModeForNode(node);
     if (!mode) continue;
 
     // Strictly use Parquet 2.x min_value / max_value (unsigned byte order for UTF8/BINARY,
@@ -785,10 +1110,12 @@ export function rowGroupMatchesStats(
     }
     const target = toStatTarget(f.value);
     if (target === null) {
-      if (f.op === 'eq' && stats.null_count !== undefined && BigInt(stats.null_count) === 0n) return false;
+      if (f.op === 'eq' && stats.null_count !== undefined && BigInt(stats.null_count) === 0n)
+        return false;
       continue;
     }
-    if (f.op === 'eq' && (compareValues(target, mn) < 0 || compareValues(target, mx) > 0)) return false;
+    if (f.op === 'eq' && (compareValues(target, mn) < 0 || compareValues(target, mx) > 0))
+      return false;
     if (f.op === 'gt' && compareValues(mx, target) <= 0) return false;
     if (f.op === 'gte' && compareValues(mx, target) < 0) return false;
     if (f.op === 'lt' && compareValues(mn, target) >= 0) return false;
@@ -854,7 +1181,10 @@ export interface RangeReaderSession {
 }
 
 export async function readWindowRange(
-  session: RangeReaderSession, tail: Uint8Array | undefined, start: number, length: number,
+  session: RangeReaderSession,
+  tail: Uint8Array | undefined,
+  start: number,
+  length: number,
 ): Promise<Uint8Array> {
   const bytesBeforeTail = session.fileSize - (tail?.length ?? 0) - start;
   if (!tail || bytesBeforeTail <= 0 || bytesBeforeTail >= length) {
@@ -868,7 +1198,11 @@ export async function readWindowRange(
 }
 
 function fileVersionMismatch(): never {
-  fail('file_version_mismatch', 'The live file changed. Reopen the table from the first page.', 409);
+  fail(
+    'file_version_mismatch',
+    'The live file changed. Reopen the table from the first page.',
+    409,
+  );
 }
 
 /** Atomic request and byte counter shared across concurrent range sessions. */
@@ -923,13 +1257,18 @@ abstract class RangeSession implements RangeReaderSession {
 
   protected cachedRange?(start: number, length: number): Uint8Array | undefined;
   protected abstract findSize(): Promise<number>;
-  protected abstract fetchSpan(start: number, endExcl: number, cache?: boolean): Promise<Uint8Array>;
+  protected abstract fetchSpan(
+    start: number,
+    endExcl: number,
+    cache?: boolean,
+  ): Promise<Uint8Array>;
 
   protected async withTimeout<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const ctrl = new AbortController();
     // Covers headers and body so a stalling upstream stops at the read deadline.
     const timer = setTimeout(
-      () => ctrl.abort(new ViewerError('read_interrupted', `${this.kind} HTTP Range timed out.`, 408)),
+      () =>
+        ctrl.abort(new ViewerError('read_interrupted', `${this.kind} HTTP Range timed out.`, 408)),
       Math.max(50, this.deadline - Date.now()),
     );
     const signal = this.signal ? AbortSignal.any([this.signal, ctrl.signal]) : ctrl.signal;
@@ -990,7 +1329,12 @@ abstract class RangeSession implements RangeReaderSession {
     this.requests.push(made);
     this.rangeRequests++;
     this.pendingBytes += asked;
-    const finish = this.trace?.range(this.role, this.kind === 'Remote' ? 'http' : 'object', start, asked);
+    const finish = this.trace?.range(
+      this.role,
+      this.kind === 'Remote' ? 'http' : 'object',
+      start,
+      asked,
+    );
     let ok = false;
     try {
       const answer = await run();
@@ -1034,8 +1378,9 @@ abstract class RangeSession implements RangeReaderSession {
       }
     }
     // A shared hit must also satisfy later subranges of this prefetch.
-    const buf = this.cachedRange?.(start, endExcl - start) ??
-      await this.request(endExcl - start, () => this.fetchSpan(start, endExcl, cache), start);
+    const buf =
+      this.cachedRange?.(start, endExcl - start) ??
+      (await this.request(endExcl - start, () => this.fetchSpan(start, endExcl, cache), start));
     if (cache) this.spans.push({ start, endExcl: start + buf.byteLength, buf });
     return buf;
   }
@@ -1107,7 +1452,8 @@ class HttpRangeSession extends RangeSession {
     const raw = rawEtag?.trim();
     if (raw && !this.rawEtag) this.rawEtag = raw;
     if (this.strongEtag && !this.ifMatchHeader) {
-      const candidate = raw && !/^W\//i.test(raw) ? raw : etag && !/^W\//i.test(etag) ? etag : undefined;
+      const candidate =
+        raw && !/^W\//i.test(raw) ? raw : etag && !/^W\//i.test(etag) ? etag : undefined;
       if (candidate) this.ifMatchHeader = formatIfMatchHeader(candidate);
     }
   }
@@ -1133,18 +1479,10 @@ class HttpRangeSession extends RangeSession {
     if (etagHdr) {
       const observed = normalizeEtag(etagHdr);
       if (this.pinnedEtagNorm && observed !== this.pinnedEtagNorm) {
-        fail(
-          'upstream_mutated',
-          'Remote Parquet ETag disagrees with pinned precondition.',
-          412,
-        );
+        fail('upstream_mutated', 'Remote Parquet ETag disagrees with pinned precondition.', 412);
       }
       if (this.etag && observed !== this.etag) {
-        fail(
-          'upstream_mutated',
-          'Remote Parquet ETag mutated across range requests.',
-          412,
-        );
+        fail('upstream_mutated', 'Remote Parquet ETag mutated across range requests.', 412);
       }
       this.rawEtag = etagHdr;
       this.etag = observed;
@@ -1152,7 +1490,13 @@ class HttpRangeSession extends RangeSession {
   }
 
   protected override cachedRange(start: number, length: number): Uint8Array | undefined {
-    if (!this.indexCacheKey || length > MAX_INDEX_RANGE_BYTES || this.signal?.aborted || Date.now() >= this.deadline) return;
+    if (
+      !this.indexCacheKey ||
+      length > MAX_INDEX_RANGE_BYTES ||
+      this.signal?.aborted ||
+      Date.now() >= this.deadline
+    )
+      return;
     const key = this.indexCacheKey + start + ':' + length;
     const hit = indexRanges.get(key);
     if (!hit) return;
@@ -1171,8 +1515,14 @@ class HttpRangeSession extends RangeSession {
   protected async fetchSpan(start: number, endExcl: number, cache = true): Promise<Uint8Array> {
     const bytes = await this.withTimeout((signal) => this.fetchRange(start, endExcl - 1, signal));
     if (this.indexDigest && this.strongEtag && !this.liveFile && this.ifMatchHeader) {
-      const cacheKey = this.indexCacheKey ??=
-        JSON.stringify([this.url, this.fileSize, this.indexDigest, this.indexFooterSha256 ?? null, this.ifMatchHeader]) + ':';
+      const cacheKey = (this.indexCacheKey ??=
+        JSON.stringify([
+          this.url,
+          this.fileSize,
+          this.indexDigest,
+          this.indexFooterSha256 ?? null,
+          this.ifMatchHeader,
+        ]) + ':');
       if (cache && bytes.length <= MAX_INDEX_RANGE_BYTES) {
         const entryKey = cacheKey + start + ':' + bytes.length;
         if (this.indexTrusted) {
@@ -1190,7 +1540,11 @@ class HttpRangeSession extends RangeSession {
     return bytes;
   }
 
-  private async fetchRange(start: number, endIncl: number, signal: AbortSignal): Promise<Uint8Array> {
+  private async fetchRange(
+    start: number,
+    endIncl: number,
+    signal: AbortSignal,
+  ): Promise<Uint8Array> {
     let resp: Response;
     const headers: Record<string, string> = {
       Range: `bytes=${start}-${endIncl}`,
@@ -1231,8 +1585,17 @@ class HttpRangeSession extends RangeSession {
       if (m && this.expectedByteSize !== undefined && Number(m[3]) !== this.expectedByteSize) {
         fail('integrity_mismatch', 'Remote Parquet byte size disagrees with catalog pin.', 409);
       }
-      if (!m || Number(m[1]) !== start || Number(m[2]) !== start + body.length - 1 || body.length !== endIncl - start + 1) {
-        fail('remote_incomplete', 'Remote server returned an invalid or truncated byte range.', 409);
+      if (
+        !m ||
+        Number(m[1]) !== start ||
+        Number(m[2]) !== start + body.length - 1 ||
+        body.length !== endIncl - start + 1
+      ) {
+        fail(
+          'remote_incomplete',
+          'Remote server returned an invalid or truncated byte range.',
+          409,
+        );
       }
       totalSize = Number(m[3]);
     } else if (resp.status === 200 && start === 0) {
@@ -1261,15 +1624,17 @@ class HttpRangeSession extends RangeSession {
       };
       if (this.ifMatchHeader) headHeaders['If-Match'] = this.ifMatchHeader;
       total = await this.request(0, async () => {
-        const resp = await this.withTimeout((signal) => fetch(this.url, {
-          method: 'HEAD',
-          headers: headHeaders,
-          redirect: 'manual',
-          signal,
-        }).catch((err: any) => {
-          if (err instanceof ViewerError) throw err;
-          fail('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
-        }));
+        const resp = await this.withTimeout((signal) =>
+          fetch(this.url, {
+            method: 'HEAD',
+            headers: headHeaders,
+            redirect: 'manual',
+            signal,
+          }).catch((err: any) => {
+            if (err instanceof ViewerError) throw err;
+            fail('read_interrupted', `Remote HEAD interrupted: ${err?.message ?? err}`, 502);
+          }),
+        );
         if (resp.status >= 300 && resp.status < 400) {
           fail('remote_incomplete', 'Remote Parquet redirects are refused.', 409);
         }
@@ -1289,7 +1654,10 @@ class HttpRangeSession extends RangeSession {
         this.fileVersion = await sha256HexWeb(
           utf8Encoder.encode(JSON.stringify([this.url, this.ifMatchHeader, total])),
         );
-        if (this.liveFile.expectedVersion !== undefined && this.fileVersion !== this.liveFile.expectedVersion)
+        if (
+          this.liveFile.expectedVersion !== undefined &&
+          this.fileVersion !== this.liveFile.expectedVersion
+        )
           fileVersionMismatch();
       }
     }
@@ -1334,7 +1702,9 @@ class ObjectStoreRangeSession extends RangeSession {
   protected async findSize(): Promise<number> {
     let total = this.expectedByteSize;
     if (total === undefined || !this.ifMatchRaw) {
-      const meta = await this.request(0, () => this.withTimeout((signal) => this.store.head(this.key, signal)));
+      const meta = await this.request(0, () =>
+        this.withTimeout((signal) => this.store.head(this.key, signal)),
+      );
       if (meta.etag) {
         const observed = normalizeEtag(meta.etag);
         if (this.etag && observed !== this.etag) {
@@ -1347,7 +1717,11 @@ class ObjectStoreRangeSession extends RangeSession {
       if (total === undefined) {
         total = meta.size ?? 0;
       } else if (meta.size !== undefined && meta.size !== total) {
-        fail('integrity_mismatch', 'Object-store Parquet byte size disagrees with catalog pin.', 409);
+        fail(
+          'integrity_mismatch',
+          'Object-store Parquet byte size disagrees with catalog pin.',
+          409,
+        );
       }
     }
     if (total < 12) {
@@ -1357,12 +1731,14 @@ class ObjectStoreRangeSession extends RangeSession {
   }
 
   protected async fetchSpan(start: number, endExcl: number): Promise<Uint8Array> {
-    return this.withTimeout((signal) => this.store.getBytes(this.key, {
-      offset: start,
-      length: endExcl - start,
-      ifMatch: this.ifMatchRaw,
-      signal,
-    }));
+    return this.withTimeout((signal) =>
+      this.store.getBytes(this.key, {
+        offset: start,
+        length: endExcl - start,
+        ifMatch: this.ifMatchRaw,
+        signal,
+      }),
+    );
   }
 }
 
@@ -1428,7 +1804,11 @@ export function setCachedParquetFooter(
   let bytes = entry.footerLen;
   for (const cached of parquetFooterCache.values()) bytes += cached.footerLen;
   for (const [oldest, cached] of parquetFooterCache) {
-    if (parquetFooterCache.size < MAX_PARQUET_FOOTER_CACHE_ENTRIES && bytes <= MAX_PARQUET_FOOTER_CACHE_BYTES) break;
+    if (
+      parquetFooterCache.size < MAX_PARQUET_FOOTER_CACHE_ENTRIES &&
+      bytes <= MAX_PARQUET_FOOTER_CACHE_BYTES
+    )
+      break;
     parquetFooterCache.delete(oldest);
     bytes -= cached.footerLen;
     const evictedUrl = oldest.slice(0, oldest.indexOf('\0'));
@@ -1461,11 +1841,7 @@ function verifyFooterPin(
   footerTrailerSha: string,
 ): void {
   if (!footerPinMatches(expectedFooterSha256, footerOnlySha, footerTrailerSha)) {
-    fail(
-      'integrity_mismatch',
-      'Remote Parquet footerSha256 disagrees with catalog pin.',
-      409,
-    );
+    fail('integrity_mismatch', 'Remote Parquet footerSha256 disagrees with catalog pin.', 409);
   }
 }
 
@@ -1503,7 +1879,10 @@ const PREFETCH_GAP_BYTES = 65_536;
 const PREFETCH_MAX_SPAN_BYTES = 8 * 1024 * 1024;
 const PREFETCH_MAX_TOTAL_BYTES = 12 * 1024 * 1024;
 
-export function mergeByteSpans(spans: ByteSpan[], maxSpanBytes = PREFETCH_MAX_SPAN_BYTES): ByteSpan[] {
+export function mergeByteSpans(
+  spans: ByteSpan[],
+  maxSpanBytes = PREFETCH_MAX_SPAN_BYTES,
+): ByteSpan[] {
   if (spans.length === 0) return [];
   const sorted = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
   const merged: ByteSpan[] = [{ ...sorted[0]! }];
@@ -1547,7 +1926,11 @@ export async function prefetchRowGroupSpans(
     const offLen = Number(col.offset_index_length ?? 0);
     const offEnd = Math.min(fileSize, offStart + offLen);
     const hasOffsetIndex =
-      Number.isFinite(offStart) && Number.isFinite(offEnd) && offStart > 0 && offLen > 0 && offEnd > offStart;
+      Number.isFinite(offStart) &&
+      Number.isFinite(offEnd) &&
+      offStart > 0 &&
+      offLen > 0 &&
+      offEnd > offStart;
     if (hasOffsetIndex && !singlePageRange(col)) {
       indexSpans.push({ start: offStart, end: offEnd });
     }
@@ -1555,16 +1938,18 @@ export async function prefetchRowGroupSpans(
     if (meta) {
       const dictOff = Number(meta.dictionary_page_offset ?? 0);
       const dataOff = Number(meta.data_page_offset ?? 0);
-      const colStart = dictOff > 0 && dataOff > 0 ? Math.min(dictOff, dataOff) : dictOff > 0 ? dictOff : dataOff;
+      const colStart =
+        dictOff > 0 && dataOff > 0 ? Math.min(dictOff, dataOff) : dictOff > 0 ? dictOff : dataOff;
       const colSize = Number(meta.total_compressed_size ?? 0);
       const colEnd = Math.min(fileSize, colStart + colSize);
       const colLen = colEnd - colStart;
       // Preserve offset-index page skipping for indexed large columns, while allowing
       // coalesced chunk prefetch of un-indexed large columns (such as one holding whole documents)
       // on a single matched row group to avoid sequential per-page-header Range RTTs.
-      const colCap = !hasOffsetIndex && maxUnindexedDataColBytes !== undefined
-        ? Math.max(maxDataColBytes ?? 0, maxUnindexedDataColBytes)
-        : maxDataColBytes;
+      const colCap =
+        !hasOffsetIndex && maxUnindexedDataColBytes !== undefined
+          ? Math.max(maxDataColBytes ?? 0, maxUnindexedDataColBytes)
+          : maxDataColBytes;
       if (
         Number.isFinite(colStart) &&
         Number.isFinite(colEnd) &&
@@ -1589,7 +1974,9 @@ export async function prefetchRowGroupSpans(
   const PREFETCH_CONCURRENCY = 6;
   for (let i = 0; i < planned.length; i += PREFETCH_CONCURRENCY) {
     await Promise.all(
-      planned.slice(i, i + PREFETCH_CONCURRENCY).map((span) => session.readRange(span.start, span.end - span.start)),
+      planned
+        .slice(i, i + PREFETCH_CONCURRENCY)
+        .map((span) => session.readRange(span.start, span.end - span.start)),
     );
   }
 }
@@ -1609,10 +1996,17 @@ export function newReadTelemetry(): RemoteReadTelemetry {
 }
 
 const isUnfinished = (err: unknown): err is ViewerError =>
-  err instanceof ViewerError && ['read_interrupted', 'remote_incomplete', 'remote_budget'].includes(err.code);
+  err instanceof ViewerError &&
+  ['read_interrupted', 'remote_incomplete', 'remote_budget', 'deep_offset_unsupported'].includes(
+    err.code,
+  );
 
 /** Report a bounded or interrupted read. Anything else is a real error and is rethrown. */
-export function unfinishedRead(err: unknown, columns: string[], telemetry: RemoteReadTelemetry): RemoteReadOutput {
+export function unfinishedRead(
+  err: unknown,
+  columns: string[],
+  telemetry: RemoteReadTelemetry,
+): RemoteReadOutput {
   if (!isUnfinished(err)) throw err;
   return {
     outcome: err.code === 'read_interrupted' ? 'interrupted' : 'incomplete',
@@ -1626,7 +2020,11 @@ export function unfinishedRead(err: unknown, columns: string[], telemetry: Remot
   };
 }
 
-export function ambiguousRead(columns: string[], totalMatched: number, telemetry: RemoteReadTelemetry): RemoteReadOutput {
+export function ambiguousRead(
+  columns: string[],
+  totalMatched: number,
+  telemetry: RemoteReadTelemetry,
+): RemoteReadOutput {
   return {
     outcome: 'ambiguous',
     rows: [],
@@ -1649,8 +2047,11 @@ export function readBudget(options: RemoteReadOptions): { maxReq: number; maxByt
   return {
     // Cloudflare allows a paid Worker 10,000 requests for each one it answers.
     // The part of a column in each row group takes a request of its own, and large files have many hundreds of them.
-    maxReq: options.maxRequests ?? (inside ? 3072 : plainSlice || options.sort?.length || options.pointLookup ? 512 : 256),
-    maxBytes: options.maxBytesFetched ??
+    maxReq:
+      options.maxRequests ??
+      (inside ? 3072 : plainSlice || options.sort?.length || options.pointLookup ? 512 : 256),
+    maxBytes:
+      options.maxBytesFetched ??
       (options.pointLookup ? 48 : wholeSort || inside ? 96 : 32) * 1024 * 1024,
   };
 }
@@ -1678,7 +2079,10 @@ export function checkRequestedColumns(options: RemoteReadOptions): void {
 /** Start one file's session with what is left of the whole read's budget. */
 export function shardSession(
   shard: RemoteParquetShardInput,
-  options: Pick<RemoteReadOptions, 'objectStore' | 'deadline' | 'signal' | 'allowInsecureHttp' | 'liveFile' | 'budget' | 'trace'>,
+  options: Pick<
+    RemoteReadOptions,
+    'objectStore' | 'deadline' | 'signal' | 'allowInsecureHttp' | 'liveFile' | 'budget' | 'trace'
+  >,
   requestsLeft: number,
   bytesLeft: number,
   role: 'index' | 'source' = 'source',
@@ -1687,30 +2091,53 @@ export function shardSession(
   const etag = shard.liveExternal ? undefined : shard.etag;
   const maxRequests = Math.max(0, requestsLeft);
   const maxBytes = Math.max(0, bytesLeft);
-  const session = shard.objectKey && options.objectStore
-    ? new ObjectStoreRangeSession(
-        options.objectStore, shard.objectKey, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
-        options.budget,
-      )
-    : new HttpRangeSession(
-        shard.url, byteSize, etag, maxRequests, maxBytes, options.deadline, options.signal,
-        options.allowInsecureHttp ?? false, options.liveFile, shard.strongEtag, options.budget,
-        role === 'index' ? shard.sha256 : undefined,
-        role === 'index' ? shard.footerSha256 : undefined,
-      );
+  const session =
+    shard.objectKey && options.objectStore
+      ? new ObjectStoreRangeSession(
+          options.objectStore,
+          shard.objectKey,
+          byteSize,
+          etag,
+          maxRequests,
+          maxBytes,
+          options.deadline,
+          options.signal,
+          options.budget,
+        )
+      : new HttpRangeSession(
+          shard.url,
+          byteSize,
+          etag,
+          maxRequests,
+          maxBytes,
+          options.deadline,
+          options.signal,
+          options.allowInsecureHttp ?? false,
+          options.liveFile,
+          shard.strongEtag,
+          options.budget,
+          role === 'index' ? shard.sha256 : undefined,
+          role === 'index' ? shard.footerSha256 : undefined,
+        );
   session.trace = options.trace;
   session.role = role;
   return session;
 }
 
-const footerCacheUrl = (shard: RemoteParquetShardInput) => shard.objectKey ? `r2:${shard.objectKey}` : shard.url;
+const footerCacheUrl = (shard: RemoteParquetShardInput) =>
+  shard.objectKey ? `r2:${shard.objectKey}` : shard.url;
 
 function cachedShardFooter(shard: RemoteParquetShardInput): CachedParquetFooter | undefined {
   const url = footerCacheUrl(shard);
   const latest = latestEtagByUrl.get(url);
   const byteSize = shard.byteSize ?? latest?.byteSize;
-  return byteSize === undefined ? undefined
-    : getCachedParquetFooter(url, shard.etag ? normalizeEtag(shard.etag) : latest?.etag ?? '', byteSize);
+  return byteSize === undefined
+    ? undefined
+    : getCachedParquetFooter(
+        url,
+        shard.etag ? normalizeEtag(shard.etag) : (latest?.etag ?? ''),
+        byteSize,
+      );
 }
 
 // A sorted read of up to this many files finds its page from the sort columns alone, then reads the
@@ -1745,7 +2172,11 @@ const FOUND_COLUMN_BYTES = 512 * 1024;
 const GROUPS_AHEAD_BYTES = 4 * 1024 * 1024;
 
 /** About how much is read of these columns to get a few rows of one row group. */
-function groupReadBytes(rg: FileMetaData['row_groups'][number], columns: ReadonlySet<string>, whole = false): number {
+function groupReadBytes(
+  rg: FileMetaData['row_groups'][number],
+  columns: ReadonlySet<string>,
+  whole = false,
+): number {
   return rg.columns.reduce((sum, { meta_data: meta, offset_index_length: indexed }) => {
     if (!meta || !columns.has(meta.path_in_schema[0]!)) return sum;
     const size = Number(meta.total_compressed_size);
@@ -1757,7 +2188,8 @@ function groupReadBytes(rg: FileMetaData['row_groups'][number], columns: Readonl
 function groupsTogether(sizes: readonly number[], most = GROUPS_AHEAD): number {
   let bytes = 0;
   let count = 0;
-  while (count < Math.min(sizes.length, most) && (bytes += sizes[count]!) <= GROUPS_AHEAD_BYTES) count++;
+  while (count < Math.min(sizes.length, most) && (bytes += sizes[count]!) <= GROUPS_AHEAD_BYTES)
+    count++;
   return Math.max(1, count);
 }
 /** Rows of one row group whose values are held at a time. */
@@ -1773,7 +2205,10 @@ const AHEAD_FOOTER_BYTES = 512 * 1024;
  * a parsed footer takes several times its size, so each is parsed in its turn.
  */
 class FilesAhead {
-  private readonly files = new Map<number, { session: RangeReaderSession; ready: Promise<boolean> }>();
+  private readonly files = new Map<
+    number,
+    { session: RangeReaderSession; ready: Promise<boolean> }
+  >();
   private readonly stopped = new AbortController();
 
   constructor(private readonly options: RemoteReadOptions) {}
@@ -1789,11 +2224,22 @@ class FilesAhead {
       const opening = this.files.size + 1;
       if (3 * opening >= requestsLeft || 2 * AHEAD_FOOTER_BYTES * opening >= bytesLeft) return;
       try {
-        const session = shardSession(shard, {
-          ...this.options,
-          signal: signal ? AbortSignal.any([signal, this.stopped.signal]) : this.stopped.signal,
-        }, requestsLeft, bytesLeft);
-        this.files.set(i, { session, ready: this.fetchFooter(session).then(() => true, () => false) });
+        const session = shardSession(
+          shard,
+          {
+            ...this.options,
+            signal: signal ? AbortSignal.any([signal, this.stopped.signal]) : this.stopped.signal,
+          },
+          requestsLeft,
+          bytesLeft,
+        );
+        this.files.set(i, {
+          session,
+          ready: this.fetchFooter(session).then(
+            () => true,
+            () => false,
+          ),
+        });
       } catch {
         return; // Its turn reports what is wrong with it.
       }
@@ -1803,7 +2249,10 @@ class FilesAhead {
   private async fetchFooter(session: RangeReaderSession): Promise<void> {
     const { tailBuf } = await session.initTail();
     const footerBytes = readUint32LE(tailBuf, tailBuf.length - 8) + 8;
-    if (footerBytes > tailBuf.length && footerBytes <= Math.min(AHEAD_FOOTER_BYTES, session.fileSize))
+    if (
+      footerBytes > tailBuf.length &&
+      footerBytes <= Math.min(AHEAD_FOOTER_BYTES, session.fileSize)
+    )
       await session.readRange(session.fileSize - footerBytes, footerBytes - tailBuf.length);
   }
 
@@ -1842,7 +2291,9 @@ export async function openShard(
   if (shard.liveExternal) {
     // Run live HEAD (+ tail range) first so upstream edits invalidate stale cached footers.
     ({ tailBuf } = await session.initTail());
-    footer = session.etag ? getCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize) : undefined;
+    footer = session.etag
+      ? getCachedParquetFooter(cacheLookupKey, session.etag, session.fileSize)
+      : undefined;
   } else {
     footer = cachedShardFooter(shard);
   }
@@ -1857,7 +2308,10 @@ export async function openShard(
       }
     }
   }
-  if (footer && !footerPinMatches(expectedFooterSha256, footer.footerSha256, footer.footerTrailerSha256)) {
+  if (
+    footer &&
+    !footerPinMatches(expectedFooterSha256, footer.footerSha256, footer.footerTrailerSha256)
+  ) {
     if (!shard.liveExternal && !shard.etag) {
       footer = undefined;
     } else {
@@ -1942,7 +2396,10 @@ export async function openShard(
 export function shardColumns(
   { schemaTree }: CachedParquetFooter,
   shard: RemoteParquetShardInput,
-  options: Pick<RemoteReadOptions, 'columns' | 'disclosedColumns' | 'allowedPaths' | 'filters' | 'sort'>,
+  options: Pick<
+    RemoteReadOptions,
+    'columns' | 'disclosedColumns' | 'allowedPaths' | 'filters' | 'sort'
+  >,
 ): { colByName: Map<string, SchemaTree>; partitionMap: Map<string, string>; projCols: string[] } {
   const { filters = [], sort = [] } = options;
   const topChildren = schemaTree.children;
@@ -1975,7 +2432,11 @@ export function shardColumns(
   for (const { column, op } of filters) {
     const node = colByName.get(column);
     if (op === 'contains' && node && !isTextColumn(node))
-      fail('invalid_filter', `${column} does not hold text, so no part of a value can be looked up in it.`, 400);
+      fail(
+        'invalid_filter',
+        `${column} does not hold text, so no part of a value can be looked up in it.`,
+        400,
+      );
   }
   for (const { column } of [...filters, ...sort]) {
     const node = colByName.get(column);
@@ -1991,7 +2452,11 @@ export function shardColumns(
 // The footer gives an average, and the rows of one page can be smaller. Only a page this many times over is refused unread.
 const FAR_TOO_LARGE = 8;
 
-function refuseLargePage({ row_groups, num_rows }: FileMetaData, columns: readonly string[], limit: number): void {
+function refuseLargePage(
+  { row_groups, num_rows }: FileMetaData,
+  columns: readonly string[],
+  limit: number,
+): void {
   const total = Number(num_rows);
   if (!total) return;
   const bytes = new Map<string, number>(columns.map((name) => [name, 0]));
@@ -2001,9 +2466,12 @@ function refuseLargePage({ row_groups, num_rows }: FileMetaData, columns: readon
       if (name !== undefined && bytes.has(name))
         bytes.set(name, bytes.get(name)! + Number(meta!.total_uncompressed_size));
     }
-  const page = ([...bytes.values()].reduce((sum, size) => sum + size, 0) / total) * Math.min(limit, total);
+  const page =
+    ([...bytes.values()].reduce((sum, size) => sum + size, 0) / total) * Math.min(limit, total);
   if (page > LIMITS.resultBytes * FAR_TOO_LARGE)
-    failWithSizes(Object.fromEntries([...bytes].map(([name, size]) => [name, Math.ceil(size / total)])));
+    failWithSizes(
+      Object.fromEntries([...bytes].map(([name, size]) => [name, Math.ceil(size / total)])),
+    );
 }
 
 // Shares of a find-first read's time once rows are in hand: when it must answer, and how long it looks through
@@ -2023,13 +2491,21 @@ const FILL_GROUPS = 4;
 const FILL_UNPACKED_BYTES = 12 * 1024 * 1024;
 
 /** About how much is read and unpacked to get a few rows, by the average size of a page in each column. */
-function fewRowsBytes(rg: FileMetaData['row_groups'][number], columns: ReadonlySet<string>, rows: number) {
+function fewRowsBytes(
+  rg: FileMetaData['row_groups'][number],
+  columns: ReadonlySet<string>,
+  rows: number,
+) {
   let packed = 0;
   let unpacked = 0;
   for (const { meta_data: meta, offset_index_length: indexed } of rg.columns) {
     if (!meta || !columns.has(meta.path_in_schema[0]!)) continue;
-    const pages = meta.encoding_stats?.reduce((sum, { page_type: type, count }) =>
-      sum + (type === 'DATA_PAGE' || type === 'DATA_PAGE_V2' ? count : 0), 0) || 1;
+    const pages =
+      meta.encoding_stats?.reduce(
+        (sum, { page_type: type, count }) =>
+          sum + (type === 'DATA_PAGE' || type === 'DATA_PAGE_V2' ? count : 0),
+        0,
+      ) || 1;
     // The dictionary, where there is one, is read as well.
     const share = indexed ? Math.min(1, (rows + 1) / pages) : 1;
     packed += Number(meta.total_compressed_size) * share;
@@ -2043,26 +2519,40 @@ function fewRowsBytes(rg: FileMetaData['row_groups'][number], columns: ReadonlyS
  * Whether a file's partition labels suggest that it holds matches. This only decides which file is
  * read first. A label can disagree with the column inside the file, so it never rules a file out.
  */
-function likelyFile({ partitionValues }: RemoteParquetShardInput, filters: readonly RemoteFilterSpec[]): boolean {
-  const labels = Object.entries(partitionValues ?? {}).filter(([, label]) => typeof label === 'string' && label);
+function likelyFile(
+  { partitionValues }: RemoteParquetShardInput,
+  filters: readonly RemoteFilterSpec[],
+): boolean {
+  const labels = Object.entries(partitionValues ?? {}).filter(
+    ([, label]) => typeof label === 'string' && label,
+  );
   const labelled = new Map(labels);
   const onLabels = filters.filter(({ column }) => labelled.has(column));
   if (onLabels.length) {
     try {
-      return onLabels.every((filter) => scalarMatchesFilter(undefined, labelled.get(filter.column)!, filter));
+      return onLabels.every((filter) =>
+        scalarMatchesFilter(undefined, labelled.get(filter.column)!, filter),
+      );
     } catch {
       return false;
     }
   }
   // An identifier often carries its partition, as in ACF-2007-0125-0012.
-  const parts = new Set(filters.flatMap(({ op, value }) =>
-    op === 'eq' && typeof value === 'string' ? value.split(/[^\p{L}\p{N}]+/u) : []));
+  const parts = new Set(
+    filters.flatMap(({ op, value }) =>
+      op === 'eq' && typeof value === 'string' ? value.split(/[^\p{L}\p{N}]+/u) : [],
+    ),
+  );
   return labels.some(([, label]) => parts.has(label));
 }
 
-export async function queryRemoteParquetShards(options: RemoteReadOptions): Promise<RemoteReadOutput> {
-  if (options.liveFile &&
-      (options.shards.length !== 1 || !options.shards[0]?.liveExternal || options.shards[0].objectKey))
+export async function queryRemoteParquetShards(
+  options: RemoteReadOptions,
+): Promise<RemoteReadOutput> {
+  if (
+    options.liveFile &&
+    (options.shards.length !== 1 || !options.shards[0]?.liveExternal || options.shards[0].objectKey)
+  )
     fail('invalid_request', 'A file version requires one live HTTP file.');
   let fileVersion: string | undefined;
   const telemetry = newReadTelemetry();
@@ -2072,7 +2562,9 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
   checkRequestedColumns(options);
 
-  const findFirst = Boolean(options.findFirst && filters.length && !sort.length && !options.pointLookup);
+  const findFirst = Boolean(
+    options.findFirst && filters.length && !sort.length && !options.pointLookup,
+  );
   let likelyFiles = 0;
   let reordered = false;
   let lookUntil = Infinity;
@@ -2080,7 +2572,9 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const lookTime = options.deadline - Date.now();
   if (findFirst) {
     const likely = options.shards.map((shard) => likelyFile(shard, filters));
-    const shards = [true, false].flatMap((first) => options.shards.filter((_, i) => likely[i] === first));
+    const shards = [true, false].flatMap((first) =>
+      options.shards.filter((_, i) => likely[i] === first),
+    );
     options = { ...options, shards };
     likelyFiles = likely.filter(Boolean).length;
     reordered = likely.lastIndexOf(true) >= likelyFiles;
@@ -2100,7 +2594,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   const sortTopK = offset + options.limit + 1;
   /** Part of a text can be in nearly every row group, so its rows are found first and only those shown are filled in. */
   const foundFirst = findFirst && looksInside(filters) && options.shards.length <= KEYS_FIRST_FILES;
-  const keysFirst = foundFirst || (sortedMode && !options.pointLookup && options.shards.length <= KEYS_FIRST_FILES);
+  const keysFirst =
+    foundFirst || (sortedMode && !options.pointLookup && options.shards.length <= KEYS_FIRST_FILES);
   const insideStarted = Date.now();
   const insideLookUntil = insideStarted + lookTime * INSIDE_LOOK_TIME;
   const insideAnswerBy = insideStarted + lookTime * INSIDE_ANSWER_TIME;
@@ -2111,8 +2606,15 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
   let filledIn = 0;
   /** The same few texts often repeat over many rows, so each is read once. */
   const textsRead = new Map<string, string | number | bigint | null>();
-  const sortComparable = (raw: unknown, node: SchemaTree | undefined, key: RemoteSortSpec): ComparableValue => {
-    const comp = typeof raw === 'string' && !isDecimalElement(node?.element) ? raw : toExactAndComparable(raw, node).comp;
+  const sortComparable = (
+    raw: unknown,
+    node: SchemaTree | undefined,
+    key: RemoteSortSpec,
+  ): ComparableValue => {
+    const comp =
+      typeof raw === 'string' && !isDecimalElement(node?.element)
+        ? raw
+        : toExactAndComparable(raw, node).comp;
     if (!key.as || typeof comp !== 'string') return comp;
     /* Another column can hold the same text and read it another way: a year as a number, or as a date. */
     const kept = `${key.as}:${comp}`;
@@ -2123,8 +2625,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     }
     return read;
   };
-  type OpenFile = Pick<CachedParquetFooter, 'metadata' | 'rawSchemaTree'> & ReturnType<typeof shardColumns> &
-    { session: RangeReaderSession; tailBuf: Uint8Array | undefined; footerStart: number };
+  type OpenFile = Pick<CachedParquetFooter, 'metadata' | 'rawSchemaTree'> &
+    ReturnType<typeof shardColumns> & {
+      session: RangeReaderSession;
+      tailBuf: Uint8Array | undefined;
+      footerStart: number;
+    };
   const openFiles = new Map<number, OpenFile>();
 
   const trimSortedCandidates = () => {
@@ -2148,21 +2654,42 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         const size = Number(meta.total_compressed_size);
         insideBytes += size;
         if (++insideParts > maxReq)
-          fail('remote_budget', `${meta.path_in_schema[0]} is in too many pieces to look for part of a value in all of it.`, 413);
-        if (insideBytes > SORT_COLUMN_BYTES || size > SORT_GROUP_BYTES || Number(meta.total_uncompressed_size) > INSIDE_GROUP_TEXT)
-          fail('remote_budget', `${meta.path_in_schema[0]} holds too much text to look for part of a value in all of it.`, 413);
+          fail(
+            'remote_budget',
+            `${meta.path_in_schema[0]} is in too many pieces to look for part of a value in all of it.`,
+            413,
+          );
+        if (
+          insideBytes > SORT_COLUMN_BYTES ||
+          size > SORT_GROUP_BYTES ||
+          Number(meta.total_uncompressed_size) > INSIDE_GROUP_TEXT
+        )
+          fail(
+            'remote_budget',
+            `${meta.path_in_schema[0]} holds too much text to look for part of a value in all of it.`,
+            413,
+          );
       }
   };
   let ownSort: typeof largeSort;
   const admitSort = (metadata: FileMetaData, column: string) => {
     for (const group of metadata.row_groups) {
-      const size = Number(group.columns.find(({ meta_data }) => meta_data?.path_in_schema[0] === column)
-        ?.meta_data?.total_compressed_size ?? 0);
+      const size = Number(
+        group.columns.find(({ meta_data }) => meta_data?.path_in_schema[0] === column)?.meta_data
+          ?.total_compressed_size ?? 0,
+      );
       sortBytes += size;
       sortRowsSeen += Number(group.num_rows);
-      sortFileBytes += group.columns.reduce((sum, { meta_data }) => sum + Number(meta_data?.total_compressed_size ?? 0), 0);
+      sortFileBytes += group.columns.reduce(
+        (sum, { meta_data }) => sum + Number(meta_data?.total_compressed_size ?? 0),
+        0,
+      );
       if (sortBytes > SORT_COLUMN_BYTES || size > SORT_GROUP_BYTES)
-        fail('remote_budget', `The values of ${column} are too large to sort the whole table by.`, 413);
+        fail(
+          'remote_budget',
+          `The values of ${column} are too large to sort the whole table by.`,
+          413,
+        );
     }
     if (ownSort || (sortRowsSeen <= LARGE_SORT_ROWS && sortFileBytes <= LARGE_SORT_BYTES)) return;
     if (largeSort && Date.now() < largeSort.until)
@@ -2175,7 +2702,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
   /** Sort some rows of one row group by their one key, a page of values at a time. A row that can't reach the answer is only counted. */
   const sortRows = async (
-    file: AsyncBuffer, metadata: FileMetaData, node: SchemaTree, shardIdx: number, rowStart: number, rowEnd: number,
+    file: AsyncBuffer,
+    metadata: FileMetaData,
+    node: SchemaTree,
+    shardIdx: number,
+    rowStart: number,
+    rowEnd: number,
   ) => {
     const key = sort[0]!;
     const up = key.direction === 'desc' ? -1 : 1;
@@ -2202,8 +2734,12 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           if (at === from || raw !== last) comp = sortComparable(raw, node, key);
           last = raw;
           // Rows come in file order, so one that only equals the last row kept comes after it.
-          if (matched.length >= sortTopK && lastKept !== undefined &&
-              (comp === null || (lastKept !== null && compareValues(comp, lastKept) * up >= 0))) continue;
+          if (
+            matched.length >= sortTopK &&
+            lastKept !== undefined &&
+            (comp === null || (lastKept !== null && compareValues(comp, lastKept) * up >= 0))
+          )
+            continue;
           matched.push({ shardIdx, rowIdx: first + at, projected: {}, sortComps: [comp] });
           if (matched.length >= Math.max(sortTopK * 2, 256)) {
             trimSortedCandidates();
@@ -2227,11 +2763,19 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
    * first, as can be filled in without reading too much. The next page starts where this one stops.
    */
   const affordable = (page: MatchedShardRow[]): MatchedShardRow[] => {
-    const places = new Map([...openFiles].map(([shardIdx, { metadata, colByName, projCols }]) => {
-      let end = 0;
-      const needed = new Set(projCols.filter((col) => colByName.has(col)));
-      return [shardIdx, metadata.row_groups.map((rg) => ({ end: (end += Number(rg.num_rows)), bytes: groupReadBytes(rg, needed) }))];
-    }));
+    const places = new Map(
+      [...openFiles].map(([shardIdx, { metadata, colByName, projCols }]) => {
+        let end = 0;
+        const needed = new Set(projCols.filter((col) => colByName.has(col)));
+        return [
+          shardIdx,
+          metadata.row_groups.map((rg) => ({
+            end: (end += Number(rg.num_rows)),
+            bytes: groupReadBytes(rg, needed),
+          })),
+        ];
+      }),
+    );
     const seen = new Set<object>();
     let bytes = 0;
     const stop = page.findIndex(({ shardIdx, rowIdx }) => {
@@ -2250,8 +2794,13 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
    * are read at once, and the page ends where the time or the budget does.
    */
   const fillPage = async (page: MatchedShardRow[]): Promise<void> => {
-    for (const [shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart }] of openFiles) {
-      const wanted = page.filter((item) => item.shardIdx === shardIdx).sort((a, b) => a.rowIdx - b.rowIdx);
+    for (const [
+      shardIdx,
+      { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart },
+    ] of openFiles) {
+      const wanted = page
+        .filter((item) => item.shardIdx === shardIdx)
+        .sort((a, b) => a.rowIdx - b.rowIdx);
       if (!wanted.length) continue;
       // The first step already counted this file. Its turn starts again with what is left of the whole budget.
       telemetry.rangeRequests -= session.rangeRequests;
@@ -2275,12 +2824,19 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         stillSorting();
         let together = 1;
         if (foundFirst) {
-          const sizes = groups.slice(0, FILL_GROUPS).map(({ rg, items }) => fewRowsBytes(rg, needed, items.length));
+          const sizes = groups
+            .slice(0, FILL_GROUPS)
+            .map(({ rg, items }) => fewRowsBytes(rg, needed, items.length));
           let { packed, unpacked } = sizes[0]!;
-          while (together < sizes.length && (unpacked += sizes[together]!.unpacked) <= FILL_UNPACKED_BYTES)
+          while (
+            together < sizes.length &&
+            (unpacked += sizes[together]!.unpacked) <= FILL_UNPACKED_BYTES
+          )
             packed += sizes[together++]!.packed;
           const requestsLeft = maxReq - telemetry.rangeRequests - session.rangeRequests;
-          const spent = batchStarted + took >= insideAnswerBy || packed > bytesLeft() ||
+          const spent =
+            batchStarted + took >= insideAnswerBy ||
+            packed > bytesLeft() ||
             requestsLeft < together * physicalCols.length * 3;
           if (filledIn && spent) break;
         } else {
@@ -2288,22 +2844,45 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         }
         const batch = groups.splice(0, together);
         if (physicalCols.length)
-          await Promise.all(batch.map(({ rg }) =>
-            prefetchRowGroupSpans(session, rg, physicalCols, bytesLeft(), session.fileSize, 256 * 1024, 8 * 1024 * 1024)));
+          await Promise.all(
+            batch.map(({ rg }) =>
+              prefetchRowGroupSpans(
+                session,
+                rg,
+                physicalCols,
+                bytesLeft(),
+                session.fileSize,
+                256 * 1024,
+                8 * 1024 * 1024,
+              ),
+            ),
+          );
         const fillGroup = async ({ rg, first, items }: (typeof batch)[number]) => {
           const start = items[0]!.rowIdx - first;
           const end = items.at(-1)!.rowIdx - first + 1;
           const found = physicalCols.length
             ? await readParquetWindow(
                 (from, length) => readWindowRange(session, tailBuf, from, length),
-                rg, rawSchemaTree, physicalCols, start, end, EXACT_PARQUET_PARSERS, windowBudget, bytesLeft,
-                end - start === items.length ? undefined : new Set(items.map(({ rowIdx }) => rowIdx - first)),
+                rg,
+                rawSchemaTree,
+                physicalCols,
+                start,
+                end,
+                EXACT_PARQUET_PARSERS,
+                windowBudget,
+                bytesLeft,
+                end - start === items.length
+                  ? undefined
+                  : new Set(items.map(({ rowIdx }) => rowIdx - first)),
               )
             : [];
           items.forEach((item, at) => {
             for (const col of projCols) {
               const node = colByName.get(col);
-              item.projected[col] = toExactAndComparable(node ? found[at]![col] : partitionMap.get(col), node).exact;
+              item.projected[col] = toExactAndComparable(
+                node ? found[at]![col] : partitionMap.get(col),
+                node,
+              ).exact;
             }
           });
         };
@@ -2332,42 +2911,66 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       if (findFirst && shardIdx === likelyFiles) lookingOnSince = Date.now();
       if (findFirst && matched.length) {
         if (foundFirst && Date.now() >= insideLookUntil) {
-          lookedShort = new ViewerError('read_interrupted', `Looked in ${shardIdx} of ${options.shards.length} files.`, 408);
+          lookedShort = new ViewerError(
+            'read_interrupted',
+            `Looked in ${shardIdx} of ${options.shards.length} files.`,
+            408,
+          );
           break;
         }
         const now = Date.now();
         const lookedOn = now - lookingOnSince;
         // At the pace so far, the files left would not be done in time.
-        const tooMany = lookedOn >= lookTime * LOOK_ON_TIME &&
-          now + (lookedOn / (shardIdx - likelyFiles)) * (options.shards.length - shardIdx) > lookUntil;
+        const tooMany =
+          lookedOn >= lookTime * LOOK_ON_TIME &&
+          now + (lookedOn / (shardIdx - likelyFiles)) * (options.shards.length - shardIdx) >
+            lookUntil;
         if (now >= lookUntil || tooMany)
           fail('read_interrupted', `Looked in ${shardIdx} of ${options.shards.length} files.`, 408);
       }
       const shard = options.shards[shardIdx]!;
-      const [requestsLeft, bytesLeft] = [maxReq - telemetry.rangeRequests, maxBytes - telemetry.bytesFetched];
+      const [requestsLeft, bytesLeft] = [
+        maxReq - telemetry.rangeRequests,
+        maxBytes - telemetry.bytesFetched,
+      ];
       const preopened = shardIdx === 0 ? options.preopened : undefined;
       // A sorted read or a point lookup needs every file. Other filters may fill the page from the
       // first file, and a plain page knows from each footer whether it needs the next.
       if (!preopened && (sortedMode || options.pointLookup || (filters.length > 0 && shardIdx > 0)))
         ahead.start(shardIdx, requestsLeft, bytesLeft);
       const early = preopened ? undefined : await ahead.take(shardIdx);
-      const session = preopened?.session ?? early ?? shardSession(shard, options, requestsLeft, bytesLeft);
+      const session =
+        preopened?.session ?? early ?? shardSession(shard, options, requestsLeft, bytesLeft);
       activeSession = session;
       early?.begin(requestsLeft, bytesLeft);
-      const opened = preopened?.opened ?? await openShard(session, shard, telemetry);
+      const opened = preopened?.opened ?? (await openShard(session, shard, telemetry));
       if (shard.liveExternal) fileVersion = session.fileVersion;
       const { footer: cachedFooter, tailBuf } = opened;
       const { metadata, rawMetadata, rawSchemaTree } = cachedFooter;
       const { colByName, partitionMap, projCols } = shardColumns(cachedFooter, shard, options);
       if (keysFirst)
-        openFiles.set(shardIdx, { session, tailBuf, metadata, rawSchemaTree, colByName, partitionMap, projCols, footerStart: cachedFooter.footerStart });
+        openFiles.set(shardIdx, {
+          session,
+          tailBuf,
+          metadata,
+          rawSchemaTree,
+          colByName,
+          partitionMap,
+          projCols,
+          footerStart: cachedFooter.footerStart,
+        });
       if (!outputColumns) outputColumns = projCols;
       if (options.refuseLarge && (unfilteredSliceMode || (keysFirst && !filters.length)))
         refuseLargePage(metadata, projCols, options.limit);
 
       // Partition labels are usable only when the footer confirms there is no physical column.
-      if (filters.some((filter) => !colByName.has(filter.column) &&
-          !scalarMatchesFilter(undefined, partitionMap.get(filter.column)!, filter))) {
+      if (
+        filters.some(
+          (filter) =>
+            !colByName.has(filter.column) &&
+            !scalarMatchesFilter(undefined, partitionMap.get(filter.column)!, filter),
+        )
+      ) {
         telemetry.rangeRequests += session.rangeRequests;
         telemetry.bytesFetched += session.bytesFetched;
         activeSession = undefined;
@@ -2376,22 +2979,49 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       }
 
       const neededCols = [
-        ...new Set([...(keysFirst ? [] : projCols), ...filters.map((f) => f.column), ...sort.map((s) => s.column)]),
+        ...new Set([
+          ...(keysFirst ? [] : projCols),
+          ...filters.map((f) => f.column),
+          ...sort.map((s) => s.column),
+        ]),
       ];
       const physicalNeededCols = neededCols.filter((c) => colByName.has(c));
-      const physicalFilterCols = [...new Set(filters.map((f) => f.column))].filter((c) => colByName.has(c));
+      const physicalFilterCols = [...new Set(filters.map((f) => f.column))].filter((c) =>
+        colByName.has(c),
+      );
       const filterColSet = new Set(physicalFilterCols);
       const physicalExtraCols = physicalNeededCols.filter((c) => !filterColSet.has(c));
       const lateMaterialize =
-        filters.length > 0 && physicalFilterCols.length > 0 &&
+        filters.length > 0 &&
+        physicalFilterCols.length > 0 &&
         (keysFirst || (!sortedMode && physicalExtraCols.length > 0));
       const pushdownFilter = buildHyparquetFilter(filters, colByName);
+      const canSkipPureMatches =
+        !sortedMode &&
+        !options.pointLookup &&
+        filters.length > 0 &&
+        filters.every((f) => {
+          if (f.op !== 'eq' || f.value === null || f.value === undefined) return false;
+          const node = colByName.get(f.column);
+          if (!node) return true;
+          const mode = statsModeForNode(node);
+          return Boolean(mode && mode !== 'float');
+        });
       const asyncBuf = session.asAsyncBuffer();
 
-      const insideCols = new Set(filters.filter(({ op }) => op === 'contains').map(({ column }) => column));
+      const insideCols = new Set(
+        filters.filter(({ op }) => op === 'contains').map(({ column }) => column),
+      );
       if (insideCols.size) admitInside(metadata, insideCols);
-      const insideText = ({ columns }: FileMetaData['row_groups'][number]) => columns.reduce((sum, { meta_data: meta }) =>
-        sum + (meta && insideCols.has(meta.path_in_schema[0]!) ? Number(meta.total_uncompressed_size) : 0), 0);
+      const insideText = ({ columns }: FileMetaData['row_groups'][number]) =>
+        columns.reduce(
+          (sum, { meta_data: meta }) =>
+            sum +
+            (meta && insideCols.has(meta.path_in_schema[0]!)
+              ? Number(meta.total_uncompressed_size)
+              : 0),
+          0,
+        );
 
       if (lateMaterialize) {
         type CandidateRg = {
@@ -2423,14 +3053,22 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         // Where the columns of a sorted search are small, reading them whole takes far fewer requests than finding
         // the right pages of each. Where they are not, only the lists of pages are fetched together.
         const foundCols = new Set(physicalNeededCols);
-        const foundBytes = keysFirst ? candidates.map(({ rg }) => groupReadBytes(rg, foundCols, true)) : [];
+        const foundBytes = keysFirst
+          ? candidates.map(({ rg }) => groupReadBytes(rg, foundCols, true))
+          : [];
         const readWhole = foundBytes.reduce((sum, size) => sum + size, 0) <= maxBytes / 2;
         let foundReady = 0;
         // One plain filter column is checked a page of values at a time, without making an object of every row.
-        const filterNode = (keysFirst || insideCols.size > 0) && physicalFilterCols.length === 1 && filters.every((f) => colByName.has(f.column))
-          ? colByName.get(physicalFilterCols[0]!) : undefined;
+        const filterNode =
+          (keysFirst || insideCols.size > 0) &&
+          physicalFilterCols.length === 1 &&
+          filters.every((f) => colByName.has(f.column))
+            ? colByName.get(physicalFilterCols[0]!)
+            : undefined;
         const oneFilterNode =
-          filterNode?.children.length === 0 && filterNode.element.repetition_type !== 'REPEATED' ? filterNode : undefined;
+          filterNode?.children.length === 0 && filterNode.element.repetition_type !== 'REPEATED'
+            ? filterNode
+            : undefined;
         /** The same few texts often repeat over many rows, so each is checked once. */
         const textsChecked = new Map<string, boolean>();
         const oneFilterMatches = (raw: unknown): boolean => {
@@ -2438,19 +3076,42 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           if (ok === undefined) {
             const { comp } = toExactAndComparable(raw, oneFilterNode);
             ok = filters.every((f) => scalarMatchesFilter(oneFilterNode, comp, f));
-            if (typeof raw === 'string' && raw.length <= 200 && textsChecked.size < 20_000) textsChecked.set(raw, ok);
+            if (typeof raw === 'string' && raw.length <= 200 && textsChecked.size < 20_000)
+              textsChecked.set(raw, ok);
           }
           return ok;
         };
         while (candIdx < candidates.length && !stopAfterPage) {
+          // O(1) pure-match skip: bypass entire row groups before `offset` when every `eq` filter
+          // provably matches every row (`min_value === max_value === target`, zero nulls).
+          while (
+            canSkipPureMatches &&
+            matched.length === 0 &&
+            candIdx < candidates.length &&
+            totalMatchedSoFar + candidates[candIdx]!.rgRows <= offset
+          ) {
+            const cand = candidates[candIdx]!;
+            if (!rowGroupPurelyMatchesEq(cand.rg, colByName, filters)) break;
+            totalMatchedSoFar += cand.rgRows;
+            telemetry.rowGroupsPruned++;
+            candIdx++;
+          }
+          if (candIdx >= candidates.length) break;
           if (foundFirst && Date.now() >= (matched.length ? insideLookUntil : insideNothingBy)) {
             lookedShort = new ViewerError(
-              'read_interrupted', `Looked in ${candIdx} of ${candidates.length} parts of the file.`, 408);
+              'read_interrupted',
+              `Looked in ${candIdx} of ${candidates.length} parts of the file.`,
+              408,
+            );
             stopAfterPage = true;
             break;
           }
           const batchSize =
-            options.pointLookup || sortedMode || batchIdx > 0 ? FILTER_RG_CONCURRENCY : 1;
+            options.pointLookup ||
+            sortedMode ||
+            (batchIdx > 0 && !(canSkipPureMatches && totalMatchedSoFar < offset))
+              ? FILTER_RG_CONCURRENCY
+              : 1;
           if (keysFirst && candIdx >= foundReady) {
             session.clearDataSpans(cachedFooter.footerStart);
             const next = groupsTogether(
@@ -2469,29 +3130,62 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               filterColSet,
             );
           }
-          let batch = candidates.slice(candIdx, Math.min(candIdx + batchSize, keysFirst ? foundReady : Infinity));
+          let batch = candidates.slice(
+            candIdx,
+            Math.min(candIdx + batchSize, keysFirst ? foundReady : Infinity),
+          );
           if (insideCols.size) {
             // Text unpacks to many times its size, so groups full of it are not all unpacked at once.
             let text = 0;
-            const most = batch.findIndex(({ rg }, at) => (text += insideText(rg)) > INSIDE_GROUP_TEXT && at > 0);
+            const most = batch.findIndex(
+              ({ rg }, at) => (text += insideText(rg)) > INSIDE_GROUP_TEXT && at > 0,
+            );
             if (most > 0) batch = batch.slice(0, most);
           }
           candIdx += batch.length;
           batchIdx++;
 
+          // If a single boundary candidate row group is a pure match, jump straight to the remaining
+          // offset inside it without fetching bloom/page indexes for skipped rows.
+          const pureBoundary =
+            canSkipPureMatches &&
+            batch.length === 1 &&
+            matched.length === 0 &&
+            totalMatchedSoFar < offset &&
+            rowGroupPurelyMatchesEq(batch[0]!.rg, colByName, filters);
+          if (pureBoundary) {
+            const cand = batch[0]!;
+            const skipLocal = offset - totalMatchedSoFar;
+            totalMatchedSoFar += skipLocal;
+            cand.pageRanges = [[skipLocal, Math.min(cand.rgRows, skipLocal + options.limit + 1)]];
+          }
+
           // Indexes describe one row group at a time. Fetch only this batch, keeping
           // absolute file offsets for the reads and batch-local indexes for pruning.
-          if (pushdownFilter) {
+          if (pushdownFilter && !pureBoundary) {
             const groups = batch.map(({ rg }) => rg);
-            const columns = groups.flatMap((group) => group.columns).filter((c) =>
-              c.meta_data?.path_in_schema.length === 1 && filterColSet.has(c.meta_data.path_in_schema[0]!));
-            const hasBloom = columns.some((c) => c.meta_data?.bloom_filter_offset && c.meta_data.bloom_filter_length);
+            const columns = groups
+              .flatMap((group) => group.columns)
+              .filter(
+                (c) =>
+                  c.meta_data?.path_in_schema.length === 1 &&
+                  filterColSet.has(c.meta_data.path_in_schema[0]!),
+              );
+            const hasBloom = columns.some(
+              (c) => c.meta_data?.bloom_filter_offset && c.meta_data.bloom_filter_length,
+            );
             // An index cannot narrow a surviving single-page chunk any further.
             const hasIndex = columns.some((c) => {
-              const pages = c.meta_data?.encoding_stats?.filter((entry) =>
-                entry.page_type === 'DATA_PAGE' || entry.page_type === 'DATA_PAGE_V2');
-              return c.column_index_offset && c.column_index_length && c.offset_index_offset && c.offset_index_length &&
-                !(pages?.length === 1 && pages[0]!.count === 1);
+              const pages = c.meta_data?.encoding_stats?.filter(
+                (entry) => entry.page_type === 'DATA_PAGE' || entry.page_type === 'DATA_PAGE_V2',
+              );
+              return (
+                c.column_index_offset &&
+                c.column_index_length &&
+                c.offset_index_offset &&
+                c.offset_index_length &&
+                !(pages?.length === 1 && pages[0]!.count === 1)
+              );
             });
             const indexOptions = {
               file: asyncBuf,
@@ -2499,18 +3193,26 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               filter: pushdownFilter,
             };
             const blooms = hasBloom ? await prefetchBloomFilters(indexOptions) : undefined;
-            const pages = hasIndex ? await prefetchPageIndexes({
-              ...indexOptions,
-              columns: physicalFilterCols,
-              bloomFiltersByGroup: blooms,
-              parsers: EXACT_PARQUET_PARSERS,
-            }) : undefined;
+            const pages = hasIndex
+              ? await prefetchPageIndexes({
+                  ...indexOptions,
+                  columns: physicalFilterCols,
+                  bloomFiltersByGroup: blooms,
+                  parsers: EXACT_PARQUET_PARSERS,
+                })
+              : undefined;
             if (blooms || pages) {
               const physicalColumns = getPhysicalColumns(rawSchemaTree);
               batch = batch.filter((cand, i) => {
-                if (blooms && canSkipRowGroup({
-                  rowGroup: cand.rg, physicalColumns, filter: pushdownFilter, bloomFilters: blooms[i],
-                })) {
+                if (
+                  blooms &&
+                  canSkipRowGroup({
+                    rowGroup: cand.rg,
+                    physicalColumns,
+                    filter: pushdownFilter,
+                    bloomFilters: blooms[i],
+                  })
+                ) {
                   telemetry.rowGroupsPruned++;
                   return false;
                 }
@@ -2526,11 +3228,39 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
                 // Estimate pruned pages from the proportion of rows covered.
                 const coveredRows = ranges.reduce((n, [a, b]) => n + Math.max(0, b - a), 0);
                 if (pageCount && coveredRows < cand.rgRows) {
-                  telemetry.pagesPruned += Math.max(1, Math.floor(pageCount * (1 - coveredRows / cand.rgRows)));
+                  telemetry.pagesPruned += Math.max(
+                    1,
+                    Math.floor(pageCount * (1 - coveredRows / cand.rgRows)),
+                  );
                 }
                 cand.pageRanges = ranges;
                 return true;
               });
+            }
+            if (
+              canSkipPureMatches &&
+              batch.length === 1 &&
+              matched.length === 0 &&
+              totalMatchedSoFar < offset &&
+              batch[0]!.pageRanges
+            ) {
+              const cand = batch[0]!;
+              const advanced = await skipPureMatchPages(
+                asyncBuf,
+                { rg: cand.rg, rgRows: cand.rgRows, pageRanges: cand.pageRanges! },
+                colByName,
+                filters,
+                offset - totalMatchedSoFar,
+                options.limit,
+              );
+              totalMatchedSoFar += advanced.skipped;
+              telemetry.pagesPruned += advanced.pagesPruned;
+              if (advanced.pageRanges.length === 0) {
+                telemetry.rowGroupsPruned++;
+                batch = [];
+              } else {
+                cand.pageRanges = advanced.pageRanges;
+              }
             }
           }
 
@@ -2549,7 +3279,11 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
                 );
               }
               let rgPagesScanned = 0;
-              const hits: Array<{ localIdx: number; physicalRowIdx: number; filterRow: Record<string, unknown> }> = [];
+              const hits: Array<{
+                localIdx: number;
+                physicalRowIdx: number;
+                filterRow: Record<string, unknown>;
+              }> = [];
               for (const [rangeStart, rangeEnd] of ranges) {
                 if (oneFilterNode) {
                   const column = physicalFilterCols[0]!;
@@ -2572,7 +3306,11 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
                         const raw: unknown = columnData[at];
                         if (!oneFilterMatches(raw)) continue;
                         const physicalRowIdx = first + at;
-                        hits.push({ localIdx: physicalRowIdx - cand.rgRowStart, physicalRowIdx, filterRow: { [column]: raw } });
+                        hits.push({
+                          localIdx: physicalRowIdx - cand.rgRowStart,
+                          physicalRowIdx,
+                          filterRow: { [column]: raw },
+                        });
                       }
                     },
                   });
@@ -2619,7 +3357,11 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
             telemetry.rowGroupsScanned++;
             telemetry.pagesScanned += rgPagesScanned;
 
-            const kept: Array<{ localIdx: number; physicalRowIdx: number; filterRow: Record<string, unknown> }> = [];
+            const kept: Array<{
+              localIdx: number;
+              physicalRowIdx: number;
+              filterRow: Record<string, unknown>;
+            }> = [];
             for (const hit of hits) {
               totalMatchedSoFar++;
               if (sortedMode) {
@@ -2629,7 +3371,10 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
                 if (matched.length + kept.length < options.limit) {
                   kept.push(hit);
                 }
-                if (matched.length + kept.length >= options.limit && totalMatchedSoFar > offset + options.limit) {
+                if (
+                  matched.length + kept.length >= options.limit &&
+                  totalMatchedSoFar > offset + options.limit
+                ) {
                   earlyExit = true;
                   stopAfterPage = true;
                   break;
@@ -2659,23 +3404,36 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
               const extraRows = physicalExtraCols.length
                 ? await readParquetWindow(
                     (start, length) => readWindowRange(session, tailBuf, start, length),
-                    cand.rg, rawSchemaTree, physicalExtraCols, localStart, localEnd,
-                    EXACT_PARQUET_PARSERS, windowBudget,
+                    cand.rg,
+                    rawSchemaTree,
+                    physicalExtraCols,
+                    localStart,
+                    localEnd,
+                    EXACT_PARQUET_PARSERS,
+                    windowBudget,
                     () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
-                    localEnd - localStart === kept.length ? undefined : new Set(kept.map((hit) => hit.localIdx)),
+                    localEnd - localStart === kept.length
+                      ? undefined
+                      : new Set(kept.map((hit) => hit.localIdx)),
                   )
                 : [];
               for (let k = 0; k < kept.length; k++) {
                 const entry = kept[k]!;
-                const merged: Record<string, unknown> = { ...entry.filterRow, ...(extraRows[k] ?? {}) };
+                const merged: Record<string, unknown> = {
+                  ...entry.filterRow,
+                  ...(extraRows[k] ?? {}),
+                };
                 const projected: ExactObject = {};
-                const raw = (col: string) => (colByName.has(col) ? merged[col] : partitionMap.get(col));
+                const raw = (col: string) =>
+                  colByName.has(col) ? merged[col] : partitionMap.get(col);
                 if (!keysFirst) {
                   for (const pCol of projCols) {
                     projected[pCol] = toExactAndComparable(raw(pCol), colByName.get(pCol)).exact;
                   }
                 }
-                const sortComps = sort.map((s) => sortComparable(raw(s.column), colByName.get(s.column), s));
+                const sortComps = sort.map((s) =>
+                  sortComparable(raw(s.column), colByName.get(s.column), s),
+                );
                 matched.push({ shardIdx, rowIdx: entry.physicalRowIdx, projected, sortComps });
               }
               if (matched.length >= Math.max(sortTopK * 2, 256)) trimSortedCandidates();
@@ -2693,9 +3451,14 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         continue;
       }
 
-      const sortColumn = keysFirst && filters.length === 0 && sort.length === 1 ? colByName.get(sort[0]!.column) : undefined;
+      const sortColumn =
+        keysFirst && filters.length === 0 && sort.length === 1
+          ? colByName.get(sort[0]!.column)
+          : undefined;
       const sortNode =
-        sortColumn?.children.length === 0 && sortColumn.element.repetition_type !== 'REPEATED' ? sortColumn : undefined;
+        sortColumn?.children.length === 0 && sortColumn.element.repetition_type !== 'REPEATED'
+          ? sortColumn
+          : undefined;
       if (sortNode) admitSort(metadata, sort[0]!.column);
       const sortNeeds = new Set(physicalNeededCols);
       let groupsReady = 0;
@@ -2709,7 +3472,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           continue;
         }
 
-        // O(1) metadata skip: skip whole row groups strictly before `offset` when unfiltered & unsorted
+        // O(1) metadata skip: skip whole row groups strictly before `offset` when unfiltered & unsorted,
+        // or when every `eq` filter provably matches 100% of rows in the row group.
         if (unfilteredSliceMode && skippedBeforeWindow + rgRows <= offset) {
           skippedBeforeWindow += rgRows;
           totalMatchedSoFar += rgRows;
@@ -2724,24 +3488,63 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           continue;
         }
 
-        const startLocalIdx = unfilteredSliceMode ? Math.max(0, offset - skippedBeforeWindow) : 0;
-        const remainingNeeded = unfilteredSliceMode ? Math.max(0, options.limit - matched.length) : rgRows;
-        const effectiveRowStart = unfilteredSliceMode ? rgRowStart + startLocalIdx : rgRowStart;
-        const effectiveRowEnd = unfilteredSliceMode
-          ? Math.min(rgRowEnd, effectiveRowStart + remainingNeeded)
-          : rgRowEnd;
+        if (
+          canSkipPureMatches &&
+          matched.length === 0 &&
+          totalMatchedSoFar + rgRows <= offset &&
+          rowGroupPurelyMatchesEq(rg, colByName, filters)
+        ) {
+          totalMatchedSoFar += rgRows;
+          telemetry.rowGroupsPruned++;
+          rgRowStart = rgRowEnd;
+          continue;
+        }
+
+        const pureBoundarySkip =
+          canSkipPureMatches &&
+          matched.length === 0 &&
+          totalMatchedSoFar < offset &&
+          totalMatchedSoFar + rgRows > offset &&
+          rowGroupPurelyMatchesEq(rg, colByName, filters)
+            ? offset - totalMatchedSoFar
+            : 0;
+        if (pureBoundarySkip > 0) {
+          totalMatchedSoFar += pureBoundarySkip;
+        }
+        const startLocalIdx = unfilteredSliceMode
+          ? Math.max(0, offset - skippedBeforeWindow)
+          : pureBoundarySkip;
+        const remainingNeeded = unfilteredSliceMode
+          ? Math.max(0, options.limit - matched.length)
+          : pureBoundarySkip > 0
+            ? options.limit + 1
+            : rgRows;
+        const effectiveRowStart =
+          unfilteredSliceMode || pureBoundarySkip > 0 ? rgRowStart + startLocalIdx : rgRowStart;
+        const effectiveRowEnd =
+          unfilteredSliceMode || pureBoundarySkip > 0
+            ? Math.min(rgRowEnd, effectiveRowStart + remainingNeeded)
+            : rgRowEnd;
 
         if (sortNode && rgIdx >= groupsReady) {
           session.clearDataSpans(cachedFooter.footerStart);
           const next = metadata.row_groups.slice(rgIdx, rgIdx + GROUPS_AHEAD);
-          const batch = next.slice(0, groupsTogether(next.map((group) => groupReadBytes(group, sortNeeds, true))));
+          const batch = next.slice(
+            0,
+            groupsTogether(next.map((group) => groupReadBytes(group, sortNeeds, true))),
+          );
           groupsReady = rgIdx + batch.length;
           const left = maxBytes - telemetry.bytesFetched - session.bytesFetched;
           stillSorting();
           await prefetchRowGroupSpans(session, batch, physicalNeededCols, left, session.fileSize);
           stillSorting();
         }
-        if (!sortNode && !unfilteredSliceMode && filters.length === 0 && physicalNeededCols.length > 0) {
+        if (
+          !sortNode &&
+          !unfilteredSliceMode &&
+          filters.length === 0 &&
+          physicalNeededCols.length > 0
+        ) {
           await prefetchRowGroupSpans(
             session,
             rg,
@@ -2753,7 +3556,14 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
 
         if (sortNode) {
           for (let from = rgRowStart; from < rgRowEnd; from += SORT_ROWS_HELD) {
-            await sortRows(asyncBuf, rawMetadata, sortNode, shardIdx, from, Math.min(from + SORT_ROWS_HELD, rgRowEnd));
+            await sortRows(
+              asyncBuf,
+              rawMetadata,
+              sortNode,
+              shardIdx,
+              from,
+              Math.min(from + SORT_ROWS_HELD, rgRowEnd),
+            );
           }
           telemetry.rowGroupsScanned++;
           rgRowStart = rgRowEnd;
@@ -2772,9 +3582,13 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         } else if (unfilteredSliceMode) {
           rawRows = await readParquetWindow(
             (start, length) => readWindowRange(session, tailBuf, start, length),
-            rg, rawSchemaTree,
-            physicalNeededCols, startLocalIdx, effectiveRowEnd - rgRowStart,
-            EXACT_PARQUET_PARSERS, windowBudget,
+            rg,
+            rawSchemaTree,
+            physicalNeededCols,
+            startLocalIdx,
+            effectiveRowEnd - rgRowStart,
+            EXACT_PARQUET_PARSERS,
+            windowBudget,
             () => maxBytes - telemetry.bytesFetched - session.bytesFetched,
           );
           telemetry.rowGroupsScanned++;
@@ -2883,7 +3697,9 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
           }
           const sortComps = sort.map((s) => {
             const node = colByName.get(s.column);
-            return s.as ? sortComparable(node ? rawRow[s.column] : partitionMap.get(s.column), node, s) : decodeCol(s.column).comp;
+            return s.as
+              ? sortComparable(node ? rawRow[s.column] : partitionMap.get(s.column), node, s)
+              : decodeCol(s.column).comp;
           });
           matched.push({ shardIdx, rowIdx: physicalRowIdx, projected, sortComps });
           if (sortedMode && matched.length >= Math.max(sortTopK * 2, 256)) {
@@ -2909,7 +3725,8 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
       await look();
     } catch (err) {
       // Rows found before a search for part of a text failed are still filled in and shown, and then the failure is told.
-      if (!foundFirst || !matched.length || options.signal?.aborted || !isUnfinished(err)) throw err;
+      if (!foundFirst || !matched.length || options.signal?.aborted || !isUnfinished(err))
+        throw err;
       if (activeSession) {
         telemetry.rangeRequests += activeSession.rangeRequests;
         telemetry.bytesFetched += activeSession.bytesFetched;
@@ -2932,15 +3749,18 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
         await fillPage(sortedPage);
       }
     }
-    if (options.signal?.aborted)
-      fail('read_interrupted', 'Remote read aborted by caller.', 408);
+    if (options.signal?.aborted) fail('read_interrupted', 'Remote read aborted by caller.', 408);
   } catch (err: any) {
     if (activeSession) {
       telemetry.rangeRequests += activeSession.rangeRequests;
       telemetry.bytesFetched += activeSession.bytesFetched;
       activeSession = undefined;
     }
-    const unfinished = unfinishedRead(err, outputColumns ?? [...(options.columns ?? [])], telemetry);
+    const unfinished = unfinishedRead(
+      err,
+      outputColumns ?? [...(options.columns ?? [])],
+      telemetry,
+    );
     if (foundFirst) matched.length = filledIn;
     if (!findFirst || !matched.length) return unfinished;
     return {
@@ -2978,7 +3798,9 @@ export async function queryRemoteParquetShards(options: RemoteReadOptions): Prom
     columns: outputColumns ?? [],
     totalMatched: totalMatchedSoFar,
     // A sorted read, or one that reached the end, has seen every match. Any other stopped at its page.
-    ...(sortedMode || !hasMore || (!stopAfterPage && !lookedShort) ? { total: totalMatchedSoFar } : {}),
+    ...(sortedMode || !hasMore || (!stopAfterPage && !lookedShort)
+      ? { total: totalMatchedSoFar }
+      : {}),
     hasMore,
     ...(reordered ? { reordered } : {}),
     ...(hasMore ? { nextOffset: offset + rows.length } : {}),
