@@ -266,6 +266,32 @@ def _build_synthetic_six_catalog_peers(
         schemas[pick["catalog"]].setdefault(pick["dataset"], {"id": "string"})
     for pick in profile["picks"]["everySubject"]:
         ensure_col(pick["catalog"], pick["dataset"], pick["column"])
+    for search in profile.get("rowSearch", ()):
+        for tbl in search["tables"]:
+            for col in (
+                tbl["title"],
+                *tbl.get("text", ()),
+                *([tbl["date"]] if "date" in tbl else []),
+                *([tbl["link"]] if "link" in tbl else []),
+                *tbl.get("facets", ()),
+                *tbl.get("metadataFields", ()),
+                *(tbl.get("suggestFilters") or {}).keys(),
+            ):
+                schemas[search["catalog"]].setdefault(tbl["dataset"], {}).setdefault(col, "string")
+    for ek in profile.get("exactKeyIndex", ()):
+        for tbl in ek["tables"]:
+            for col in (
+                *tbl.get("payloadFields", ()),
+                *(f for lk in tbl["lookupIndexes"] for f in lk["fields"]),
+                *([tbl["statusField"]] if tbl.get("statusField") else []),
+                *([tbl["successorField"]] if tbl.get("successorField") else []),
+            ):
+                schemas[ek["catalog"]].setdefault(tbl["dataset"], {}).setdefault(col, "string")
+    for gi in profile.get("graphIndex", ()):
+        for node in gi["nodeTables"]:
+            if not node["external"]:
+                for col in node["key"]:
+                    schemas[gi["catalog"]].setdefault(node["dataset"], {}).setdefault(col, "string")
     for view_def in profile["combinedViews"]:
         view = CombinedView(view_def)
         for cat, inputs in view.inputs.items():
@@ -433,9 +459,15 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     stripped = deepcopy(se2)
     for rel in stripped["relationships"]:
         rel["id"] = "urn:stripped"
+    # Entities v2 legitimately exposes entity_kind on the `entities` table; v1-only tokens are
+    # banned across all relationship/import/pick/example/catalog surfaces and non-entities offers.
+    for offer_key in ("rowSearch", "exactKeyIndex", "graphIndex"):
+        stripped.pop(offer_key, None)
     raw_stripped = json.dumps(stripped)
     for token in V1_FORBIDDEN_TOKENS:
         assert token not in raw_stripped, f"Stale v1 token {token!r} left in federation.se2.json"
+    for token in ("source_identifier", "source_system", "organization-crosswalk", "government-unit-codes"):
+        assert token not in json.dumps({k: se2[k] for k in ("rowSearch", "exactKeyIndex", "graphIndex")})
 
     se2_rels = {
         r["id"]: r for r in se2["relationships"]
@@ -465,9 +497,15 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     assert REMOVED_GAO_NAME_JOIN_ID not in {r["id"] for r in se2["relationships"]}
 
     for key in live:
-        if key in ("catalogs", "relationships", "federatedImports", "example", "picks"):
+        if key in ("catalogs", "relationships", "federatedImports", "example", "picks", "rowSearch", "exactKeyIndex", "graphIndex"):
             continue
         assert se2[key] == live[key], f"Unexpected drift on {key}"
+    for offer_key in ("rowSearch", "exactKeyIndex"):
+        assert [e for e in se2[offer_key] if e["catalog"] != "spicyentities"] == [
+            e for e in live[offer_key] if e["catalog"] != "spicyentities"
+        ], f"Unexpected drift on non-spicyentities {offer_key}"
+    assert "graphIndex" not in live
+    assert [e["catalog"] for e in se2["graphIndex"]] == ["spicyentities"]
     assert {k: v for k, v in se2["catalogs"].items() if k != "spicyentities"} == {
         k: v for k, v in live["catalogs"].items() if k != "spicyentities"
     }

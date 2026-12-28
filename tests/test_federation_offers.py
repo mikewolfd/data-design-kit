@@ -126,6 +126,72 @@ def test_the_reviewed_file_reads():
     assert [CombinedView(v).name for v in profile["combinedViews"]] == ["fcc-filings"]
 
 
+def test_reviewed_federation_profiles_resolve_six_of_six_row_search_offers():
+    deploy_dir = Path(__file__).parents[1] / "deploy/spicygov"
+    expected_catalogs = [
+        "congressional-tech",
+        "eavs-clc",
+        "refspec",
+        "spicyentities",
+        "spicygov",
+        "spicyregs",
+    ]
+    for filename, expect_graph_index in (
+        ("federation.json", False),
+        ("federation.se2.json", True),
+    ):
+        prof = json.loads((deploy_dir / filename).read_text(encoding="utf-8"))
+        assert sorted(prof["catalogs"]) == expected_catalogs
+        rs_entries = prof["rowSearch"]
+        ek_entries = prof["exactKeyIndex"]
+        assert sorted(e["catalog"] for e in rs_entries) == expected_catalogs, filename
+        assert sorted(e["catalog"] for e in ek_entries) == expected_catalogs, filename
+
+        tables: dict[tuple[str, str], tuple[dict[str, str], dict[str, None]]] = {}
+        for entry in rs_entries:
+            assert entry["schemaVersion"] == "ddk-search-graph-v2"
+            assert entry["url"] == f"https://row-search.internal/{entry['catalog']}"
+            assert "facets" in entry["capabilities"]
+            for tbl in entry["tables"]:
+                cols = {
+                    tbl["title"],
+                    *tbl.get("text", ()),
+                    *([tbl["date"]] if "date" in tbl else []),
+                    *([tbl["link"]] if "link" in tbl else []),
+                    *tbl.get("facets", ()),
+                    *tbl.get("metadataFields", ()),
+                    *(tbl.get("suggestFilters") or {}).keys(),
+                }
+                prev = tables.setdefault((entry["catalog"], tbl["dataset"]), ({"alias": tbl["dataset"]}, {}))
+                prev[1].update(dict.fromkeys(cols))
+        for entry in ek_entries:
+            assert entry["url"] == f"https://row-search.internal/{entry['catalog']}"
+            for tbl in entry["tables"]:
+                cols = {
+                    *tbl.get("payloadFields", ()),
+                    *(f for lk in tbl["lookupIndexes"] for f in lk["fields"]),
+                    *([tbl["statusField"]] if tbl.get("statusField") else []),
+                    *([tbl["successorField"]] if tbl.get("successorField") else []),
+                }
+                prev = tables.setdefault((entry["catalog"], tbl["dataset"]), ({"alias": tbl["dataset"]}, {}))
+                prev[1].update(dict.fromkeys(cols))
+        for entry in prof.get("graphIndex", ()):
+            for node in entry["nodeTables"]:
+                if not node["external"]:
+                    prev = tables.setdefault((entry["catalog"], node["dataset"]), ({"alias": node["dataset"]}, {}))
+                    prev[1].update(dict.fromkeys(node["key"]))
+
+        kept_rs, missing_rs = resolve_row_search(rs_entries, tables)
+        assert len(kept_rs) == 6 and not missing_rs, f"{filename}: {missing_rs}"
+        kept_ek, missing_ek = resolve_exact_key_index(ek_entries, tables)
+        assert len(kept_ek) == 6 and not missing_ek, f"{filename}: {missing_ek}"
+        if expect_graph_index:
+            kept_gi, missing_gi = resolve_graph_index(prof["graphIndex"], tables)
+            assert len(kept_gi) == 1 and kept_gi[0]["catalog"] == "spicyentities" and not missing_gi
+        else:
+            assert "graphIndex" not in prof
+
+
 def test_catalog_index_offers_reuse_validators_and_fail_closed():
     tables = {
         ("north", "stations"): ({"alias": "stations"}, dict.fromkeys(["code", "name", "region"])),
