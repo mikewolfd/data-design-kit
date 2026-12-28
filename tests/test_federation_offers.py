@@ -86,12 +86,26 @@ def test_a_view_or_feed_that_lost_its_table_is_named():
 
 @pytest.mark.parametrize("path, value", [
     (["origin"], "*"), (["origin"], "http://reader.example"), (["origin"], "https://reader.example/page"),
-    (["origin"], "https://*.example"), (["tables"], []), (["tables", 0, "location"], "files.example/a"),
+    (["origin"], "https://*.example"), (["origin"], "https://reader.example:0"),
+    (["origin"], "https://reader.example:99999"), (["tables"], []),
+    (["tables", 0, "location"], "files.example/a"),
     (["tables"], FEED["tables"] * 2), (["any"], 1),
 ])
 def test_a_misshapen_feed_is_refused(path, value):
     with pytest.raises(ValueError):
         resolve_feeds([_changed(FEED, path, value)], TABLES)
+
+
+@pytest.mark.parametrize("bad_url", [
+    "https://files.example:0/a.parquet",
+    "https://files.example:99999/a.parquet",
+])
+def test_external_http_url_rejects_invalid_ports(bad_url):
+    from ddk.catalog_access import CatalogError
+    from ddk.publication import _validate_external_http_url
+
+    with pytest.raises(CatalogError, match="port|malformed"):
+        _validate_external_http_url(bad_url, allow_insecure_http=False, allow_query=False)
 
 
 @pytest.mark.parametrize("federation", [("works",)], indirect=True)

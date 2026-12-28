@@ -21,9 +21,7 @@ export function isPublicAudience(locals?: unknown): boolean {
     locals as { runtime?: { env?: { DDK_VIEWER_AUDIENCE?: unknown } } } | undefined
   )?.runtime?.env?.DDK_VIEWER_AUDIENCE;
   const effective =
-    runtimeAudience !== undefined
-      ? runtimeAudience
-      : globalThis.process?.env?.DDK_VIEWER_AUDIENCE;
+    runtimeAudience !== undefined ? runtimeAudience : globalThis.process?.env?.DDK_VIEWER_AUDIENCE;
   return effective === 'public';
 }
 
@@ -74,7 +72,13 @@ export async function withApi(action: () => Promise<Response>): Promise<Response
   } catch (error) {
     if (isHttpErrorLike(error)) {
       const response = json(
-        { error: { code: error.code, message: error.message, ...(error.data ? { data: error.data } : {}) } },
+        {
+          error: {
+            code: error.code,
+            message: error.message,
+            ...(error.data ? { data: error.data } : {}),
+          },
+        },
         error.status,
       );
       if (error.status === 429 && 'retryAfter' in error && typeof error.retryAfter === 'string') {

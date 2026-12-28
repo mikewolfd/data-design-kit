@@ -514,3 +514,22 @@ def test_undeclared_kv_directory_never_overwrites_physical_column_when_hive_type
         "maxSourceRowsPerKey": 2,
         "maxTargetRowsPerKey": 1,
     }
+
+
+def test_zero_byte_size_fails_closed_in_sources_and_pin_descriptor(case):
+    from ddk.federation_probe import _file_pin_descriptor
+
+    pair(case)
+    case.nodes[0]["byteSize"] = 0
+    with pytest.raises(ValueError, match="Missing file digest or size"):
+        case.run()
+    assert _file_pin_descriptor(
+        {"location": BASE + "/a.parquet", "sha256": "a" * 64, "byteSize": 0},
+        "location",
+        set(),
+    ) is None
+    assert _file_pin_descriptor(
+        {"location": BASE + "/a.parquet", "sha256": "a" * 64, "byteSize": -5},
+        "location",
+        set(),
+    ) is None

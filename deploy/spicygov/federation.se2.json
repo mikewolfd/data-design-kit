@@ -1346,23 +1346,6 @@
           "State_Abbr"
         ]
       }
-    },
-    {
-      "id": "urn:ddk:viewer:spicygov:spicygov-gao-recommendations-agency-registry-name",
-      "source": {
-        "catalog": "spicygov",
-        "dataset": "gao-recommendations",
-        "fields": [
-          "agency"
-        ]
-      },
-      "target": {
-        "catalog": "refspec",
-        "dataset": "agency-registry-organizations",
-        "fields": [
-          "name"
-        ]
-      }
     }
   ],
   "example": {
@@ -1371,8 +1354,8 @@
     "end": "fr_agency:145",
     "path": [
       {
-        "id": "urn:ddk:federation:derived:4f213e0f1c6487bf",
-        "direction": "forward"
+        "id": "urn:ddk:viewer:spicygov:agency-id",
+        "direction": "reverse"
       },
       {
         "id": "urn:ddk:federation:derived:bbef71a2ec85ec69",

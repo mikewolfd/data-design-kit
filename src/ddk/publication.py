@@ -160,9 +160,10 @@ def _validate_external_http_url(
     try:
         parsed = urlsplit(url)
         hostname = parsed.hostname
-        _ = parsed.port
+        port = parsed.port
     except ValueError as exc:
         raise CatalogError("CATALOG-REMOTE-URL", f"External URL is malformed: {url!r}") from exc
+    _need(port is None or port >= 1, f"External URL port must be between 1 and 65535: {url!r}")
     _need(parsed.scheme in {"http", "https"} and bool(hostname),
           f"External URL must use http:// or https:// with a valid host: {url!r}")
     _need("@" not in parsed.netloc and not parsed.username and not parsed.password,

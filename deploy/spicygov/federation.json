@@ -1426,23 +1426,6 @@
           "State_Abbr"
         ]
       }
-    },
-    {
-      "id": "urn:ddk:viewer:spicygov:spicygov-gao-recommendations-agency-registry-name",
-      "source": {
-        "catalog": "spicygov",
-        "dataset": "gao-recommendations",
-        "fields": [
-          "agency"
-        ]
-      },
-      "target": {
-        "catalog": "refspec",
-        "dataset": "agency-registry-organizations",
-        "fields": [
-          "name"
-        ]
-      }
     }
   ],
   "example": {

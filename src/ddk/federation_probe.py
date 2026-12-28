@@ -64,7 +64,7 @@ def _sources(graph, sides, profile):
             url = obj.get("path") or obj["location"]
             _require(_origin(url) in allowed, f"Unregistered Parquet origin for {url}")
             live = node.get("sourceMode") == "live_external"
-            _require(live or ("sha256" in obj and type(obj.get("byteSize")) is int),
+            _require(live or ("sha256" in obj and type(obj.get("byteSize")) is int and obj["byteSize"] > 0),
                      f"Missing file digest or size for {url}")
             pins = sources.setdefault(url, {"location": url, "live": False})
             pins["live"] |= live  # One catalog can pin a file that another declares live.
@@ -303,7 +303,7 @@ def _file_pin_descriptor(entry, url_key, live_urls):
         or url in live_urls
         or not _is_hex64(entry.get("sha256"))
         or not _is_strict_int(entry.get("byteSize"))
-        or entry["byteSize"] < 0
+        or entry["byteSize"] <= 0
     ):
         return None
     item = {url_key: url, "sha256": entry["sha256"], "byteSize": entry["byteSize"]}

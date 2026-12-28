@@ -663,7 +663,11 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
     // Workers/edge runtimes without globalThis.process must fail closed without throwing.
     const processDesc = Object.getOwnPropertyDescriptor(globalThis, 'process');
     try {
-      Object.defineProperty(globalThis, 'process', { value: undefined, configurable: true, writable: true });
+      Object.defineProperty(globalThis, 'process', {
+        value: undefined,
+        configurable: true,
+        writable: true,
+      });
       assert.equal(isPublicCorsRequest('/api/search', {}), false);
       assert.equal(
         isPublicCorsRequest('/api/search', { runtime: { env: { DDK_VIEWER_AUDIENCE: 'public' } } }),

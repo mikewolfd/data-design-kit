@@ -88,6 +88,12 @@ def resolve_feeds(feeds: Any, tables: Tables) -> tuple[list[Any], list[str]]:
                  and isinstance(feed["catalog"], str) and isinstance(feed["origin"], str)
                  and re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?", feed["origin"]),
                  "A feed needs a catalog, the HTTPS origin that may read it, and tables")
+        try:
+            origin_port = urlsplit(feed["origin"]).port
+        except ValueError as exc:
+            raise CodedError("CATALOG-FEDERATION", "A feed needs a catalog, the HTTPS origin that may read it, and tables") from exc
+        _require(origin_port is None or origin_port >= 1,
+                 "A feed needs a catalog, the HTTPS origin that may read it, and tables")
         _require(feed["catalog"] not in seen, f"Repeated feed for {feed['catalog']}")
         seen.add(feed["catalog"])
         _require(isinstance(feed["tables"], list) and 0 < len(feed["tables"]) <= _MOST,

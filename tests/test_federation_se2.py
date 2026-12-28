@@ -45,8 +45,11 @@ EXPECTED_DD5KT6_RELATIONSHIP_IDS = frozenset({
     "urn:ddk:viewer:spicygov:spicygov-sec-insider-trades-dera-form345-issuer",
     "urn:ddk:viewer:spicygov:spicygov-openstates-organizations-state",
     "urn:ddk:viewer:spicygov:spicygov-epa-tri-facilities-state",
-    "urn:ddk:viewer:spicygov:spicygov-gao-recommendations-agency-registry-name",
 })
+
+REMOVED_GAO_NAME_JOIN_ID = "urn:ddk:viewer:spicygov:spicygov-gao-recommendations-agency-registry-name"
+RETIRED_SE2_CROSSWALK_DERIVED_ID = "urn:ddk:federation:derived:4f213e0f1c6487bf"
+EXPECTED_AGENCY_STATS_DERIVED_ID = "urn:ddk:federation:derived:bbef71a2ec85ec69"
 
 EXPECTED_SE2_REL_SCHEMES = {
     "urn:ddk:viewer:spicygov:agency-id": "regulations_gov_agency",
@@ -122,6 +125,7 @@ def _build_real_catalog(
     catalog_id: str,
     datasets: dict[str, dict[str, str]],
     relationships: list[dict],
+    identities: list[dict] = (),
     imports: dict[str, dict] | None,
     peer_catalogs: dict[str, Path],
 ) -> tuple[str, str, Path]:
@@ -138,6 +142,20 @@ def _build_real_catalog(
         data = buf.getvalue().to_pybytes()
         key = f"{name}/{alias}.parquet"
         store.put_bytes(key, data)
+        props = []
+        for c, k in sorted_cols.items():
+            prop: dict = {
+                "name": c,
+                "logicalType": k,
+                "physicalType": "int64" if k == "integer" else k,
+                "required": True,
+            }
+            if name in ("spicygov", "spicyregs") and alias == "agency-stats" and c == "agency_code":
+                prop["customProperties"] = [
+                    {"vendor": "ddk", "property": "concept", "value": "urn:ddk:regulatory:concept:agency-code"},
+                    {"vendor": "ddk", "property": "conceptKind", "value": "identifier"},
+                ]
+            props.append(prop)
         contract = {
             "apiVersion": "v3.2.0",
             "kind": "DataContract",
@@ -149,15 +167,7 @@ def _build_real_catalog(
                 "name": alias,
                 "physicalName": alias,
                 "physicalType": "table",
-                "properties": [
-                    {
-                        "name": c,
-                        "logicalType": k,
-                        "physicalType": "int64" if k == "integer" else k,
-                        "required": True,
-                    }
-                    for c, k in sorted_cols.items()
-                ],
+                "properties": props,
             }],
         }
         tables.append(ExternalTableSpec(
@@ -184,6 +194,7 @@ def _build_real_catalog(
         output_dir=out_dir,
         storage=store,
         relationships=relationships,
+        identities=identities,
         imports=imports,
         peer_catalogs=peer_catalogs or None,
         synthesize_iceberg=False,
@@ -339,22 +350,13 @@ def _build_synthetic_six_catalog_peers(
             "target": {"dataset": dst_ds, "paths": [[{"field": dst_col}]]},
         })
 
-    # Acyclic build order matching federatedImports DAG.
+    # Acyclic build order matching federatedImports DAG; keep deriveJoins=True and full 6-hop example.path.
     build_order = ("congressional-tech", "eavs-clc", "spicyentities", "spicyregs", "spicygov", "refspec")
     store = LocalFilesystemStorageAdapter(tmp_path / "store")
     test_profile = deepcopy(profile)
     test_profile.pop("feeds", None)
-    test_profile["deriveJoins"] = False
-    test_profile.pop("derivedConcepts", None)
-    test_profile.pop("derivedAnchors", None)
-    test_profile.pop("excludeDerived", None)
-    test_profile["example"] = {
-        **test_profile["example"],
-        "path": [
-            h for h in test_profile["example"]["path"]
-            if not h["id"].startswith("urn:ddk:federation:derived:")
-        ],
-    }
+    assert test_profile["deriveJoins"] is True
+    assert len(test_profile["example"]["path"]) == 6
 
     peers: dict[str, Path] = {}
     peer_locks: dict[str, str] = {}
@@ -372,6 +374,17 @@ def _build_synthetic_six_catalog_peers(
             if extra_peers_by_owner[name]
             else None
         )
+        cat_identities = (
+            [{
+                "dataset": "agency-stats",
+                "kind": "key",
+                "scope": "dataset_version",
+                "fields": [{"path": [{"field": "agency_code"}], "virtual": False, "physicalType": "string"}],
+                "meaning": "agency code key",
+            }]
+            if name in ("spicygov", "spicyregs")
+            else ()
+        )
         lock_sha, cat_url, out_dir = _build_real_catalog(
             tmp_path,
             store,
@@ -379,6 +392,7 @@ def _build_synthetic_six_catalog_peers(
             catalog_id=test_profile["catalogs"][name]["id"],
             datasets=schemas[name],
             relationships=extra_rels_by_owner[name],
+            identities=cat_identities,
             imports=peer_imports,
             peer_catalogs=peer_refs,
         )
@@ -394,6 +408,7 @@ def test_live_profile_preserves_v1_spicyentities_and_adds_verified_dd5kt6_edges(
     rel_ids = [r["id"] for r in live["relationships"]]
     assert len(rel_ids) == len(set(rel_ids)), "Duplicate relationship IDs in federation.json"
     assert EXPECTED_DD5KT6_RELATIONSHIP_IDS <= set(rel_ids)
+    assert REMOVED_GAO_NAME_JOIN_ID not in rel_ids
     assert live["catalogs"]["spicyentities"]["id"] == "urn:spicyentities:catalog:public"
     assert live["picks"]["tablesToOpen"][4]["dataset"] == "organization-crosswalk"
     v1_se_rels = [
@@ -445,6 +460,9 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     assert se2["picks"]["tablesToOpen"][4]["dataset"] == "entities"
     assert "organization crosswalk" not in se2["example"]["description"]
     assert "entities and entity identifiers" in se2["example"]["description"]
+    assert se2["example"]["path"][0] == {"id": "urn:ddk:viewer:spicygov:agency-id", "direction": "reverse"}
+    assert RETIRED_SE2_CROSSWALK_DERIVED_ID not in json.dumps(se2)
+    assert REMOVED_GAO_NAME_JOIN_ID not in {r["id"] for r in se2["relationships"]}
 
     for key in live:
         if key in ("catalogs", "relationships", "federatedImports", "example", "picks"):
@@ -469,7 +487,12 @@ def test_se2_profile_compiles_offline_and_rejects_identifiers_alias_mismatch(tmp
     fed_doc = json.loads(next(v for k, v in files.items() if k.endswith("/federation.json")))
     graph_doc = json.loads(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
     assert fed_doc["catalogs"]["spicyentities"]["id"] == "urn:spicyentities:public-v0:catalog"
-    assert len(graph_doc["edges"]) >= len(se2["relationships"]) + 10
+    assert fed_doc["example"]["path"] == se2["example"]["path"]
+    assert len(fed_doc["example"]["path"]) == 6
+    edge_ids = {e["id"] for e in graph_doc["edges"]}
+    assert EXPECTED_AGENCY_STATS_DERIVED_ID in edge_ids
+    assert RETIRED_SE2_CROSSWALK_DERIVED_ID not in edge_ids
+    assert len(graph_doc["edges"]) >= len(se2["relationships"]) + 11
 
     bad_profile, bad_peers = _build_synthetic_six_catalog_peers(tmp_path / "bad", se2, se2_identifier_alias="identifiers")
     with pytest.raises(CodedError, match="Missing or unusable federated imports|Unresolved or undisclosed"):
