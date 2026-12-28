@@ -1026,6 +1026,7 @@ def _index_freshness(args: argparse.Namespace) -> int:
         format_freshness_json,
         format_freshness_markdown,
         parse_index_url_overrides,
+        write_text_atomic,
     )
 
     if not math.isfinite(args.timeout) or not (1.0 <= args.timeout <= 120.0):
@@ -1033,7 +1034,10 @@ def _index_freshness(args: argparse.Namespace) -> int:
     profile_doc = read_json(args.profile).value
     if not isinstance(profile_doc, dict):
         raise UsageError("Profile JSON must be an object.")
-    overrides = parse_index_url_overrides(args.index_url)
+    try:
+        overrides = parse_index_url_overrides(args.index_url)
+    except CodedError as exc:
+        raise UsageError(str(exc)) from exc
     report = check_index_freshness(
         profile_doc,
         catalogs=args.catalog or None,
@@ -1048,9 +1052,7 @@ def _index_freshness(args: argparse.Namespace) -> int:
     if args.json_out:
         write_json_atomic(args.json_out, report.to_dict())
     if args.markdown_out:
-        md_path = Path(args.markdown_out)
-        md_path.parent.mkdir(parents=True, exist_ok=True)
-        md_path.write_text(rendered_md, encoding="utf-8")
+        write_text_atomic(args.markdown_out, rendered_md)
     if args.json:
         print(rendered_json)
     else:
@@ -1131,7 +1133,11 @@ def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     code = None
     severities = ()
-    json_output = any(argv[i:i+2] == ["--format", "json"] for i in range(len(argv))) or "--format=json" in argv
+    json_output = (
+        any(argv[i:i+2] == ["--format", "json"] for i in range(len(argv)))
+        or "--format=json" in argv
+        or (bool(argv and argv[0] == "index-freshness") and "--json" in argv)
+    )
     is_quality_counters = bool(argv and argv[0] == "quality-counters")
     if is_quality_counters:
         from .quality import QualityOperationalError

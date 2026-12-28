@@ -612,6 +612,7 @@ def test_cli_end_to_end_over_loopback_http(tmp_path: Path, capsys: pytest.Captur
             "--markdown-out",
             str(md_out),
             "--fail-on-stale",
+            "--allow-insecure-http",
             "--checked-at",
             "2026-12-28T16:30:00Z",
         ])
@@ -633,3 +634,158 @@ def test_empty_offers_strict_mode_exits_nonzero():
     assert report.overall_status == "unknown"
     assert exit_code_for_report(report, fail_on_stale=True, strict=False) == 0
     assert exit_code_for_report(report, fail_on_stale=True, strict=True) == 1
+
+
+@pytest.mark.parametrize("audience", ["public", None])
+def test_missing_disclosed_definition_paths_fails_closed(audience):
+    old_sha = sha256(_bytes(_catalog_doc())).hexdigest()
+    new_cat = _catalog_doc(vessel_desc="Changed.")
+    if audience is None:
+        new_cat.pop("audience", None)
+    else:
+        new_cat["audience"] = audience
+    del new_cat["extensions"][ASSEMBLY]["disclosedDefinitionPaths"]
+    routes, _ = _wire_routes(new_cat, _capabilities_doc(old_sha))
+
+    report = check_index_freshness(_profile(), fetch=_mock_fetch(routes))
+    by_plane = {o.plane: o for o in report.offers}
+    assert by_plane["rowSearch"].status == "older_index"
+    assert by_plane["rowSearch"].reason == "search_tables_behind"
+    assert by_plane["rowSearch"].facets_status == "catalog_mismatch"
+    assert any("column_withheld" in issue for issue in by_plane["rowSearch"].issues)
+    assert by_plane["graphIndex"].status == "catalog_mismatch"
+    assert any("edge_column_withheld" in issue for issue in by_plane["graphIndex"].issues)
+
+
+def test_local_catalog_enforces_withheld_dataset_and_columns():
+    old_sha = sha256(_bytes(_catalog_doc())).hexdigest()
+    # Whole dataset withheld on local catalog fails closed.
+    cat_withheld = _catalog_doc()
+    cat_withheld["audience"] = "local"
+    cat_withheld["datasets"][0]["disclosure"] = "withheld"
+    routes, _ = _wire_routes(cat_withheld, _capabilities_doc(old_sha))
+    by_plane = {o.plane: o for o in check_index_freshness(_profile(), fetch=_mock_fetch(routes)).offers}
+    assert by_plane["rowSearch"].status == "older_index"
+    assert by_plane["rowSearch"].reason == "column_withheld"
+    assert by_plane["graphIndex"].reason == "edge_column_withheld"
+
+    # withheldColumns enforced on local catalog even when datasetDefinitions is absent.
+    cat_cols = _catalog_doc()
+    cat_cols["audience"] = "local"
+    cat_cols["datasets"][0]["withheldColumns"] = ["notes"]
+    del cat_cols["extensions"][ASSEMBLY]["datasetDefinitions"]
+    routes_cols, _ = _wire_routes(cat_cols, _capabilities_doc(old_sha))
+    rs = next(o for o in check_index_freshness(_profile(), fetch=_mock_fetch(routes_cols)).offers if o.plane == "rowSearch")
+    assert rs.status == "older_index"
+    assert rs.reason == "column_withheld"
+
+
+def test_zero_representations_returns_stale_binding_mismatch():
+    old_sha = sha256(_bytes(_catalog_doc())).hexdigest()
+    no_reps = _catalog_doc(vessel_desc="No reps.")
+    no_reps["representations"] = []
+    routes, _ = _wire_routes(no_reps, _capabilities_doc(old_sha))
+
+    report = check_index_freshness(_profile(), fetch=_mock_fetch(routes))
+    by_plane = {o.plane: o for o in report.offers}
+    assert by_plane["rowSearch"].status == "older_index"
+    assert by_plane["rowSearch"].facets_status == "catalog_mismatch"
+    assert by_plane["exactKeyIndex"].status == "catalog_mismatch"
+    assert by_plane["graphIndex"].status == "catalog_mismatch"
+    assert exit_code_for_report(report, fail_on_stale=True, strict=False) == 1
+
+
+def test_resource_limit_and_missing_rm_sha_and_unsafe_remote_key_degrade_to_unknown():
+    from ddk.index_freshness import _safe_remote_url
+
+    cat = _catalog_doc()
+    routes, _ = _wire_routes(cat, _capabilities_doc("0" * 64))
+
+    # Deeply nested JSON triggers ResourceLimit inside parse_json; must degrade cleanly to unknown.
+    deep_json = b"[" * 120 + b"]" * 120
+    deep_routes = {**routes, f"{WORKER}/harbor/capabilities?tables=1": deep_json}
+    deep_report = check_index_freshness(_profile(), fetch=_mock_fetch(deep_routes))
+    assert all(o.status == "unknown" for o in deep_report.offers)
+
+    # Missing/malformed release_manifest.sha256 fails closed.
+    bad_ptr = _bytes({
+        "schema_version": "ddk-remote-pointer-v1",
+        "release_id": "r1",
+        "release_manifest": {"remote_key": "harbor/releases/r1/catalog/release.manifest.json"},
+    })
+    missing_sha_routes = {**routes, f"{BASE}/harbor/current.json": bad_ptr}
+    missing_sha_report = check_index_freshness(_profile(), fetch=_mock_fetch(missing_sha_routes))
+    assert all(o.status == "unknown" and "release_manifest.sha256" in o.reason for o in missing_sha_report.offers)
+
+    # Unsafe remote_key rejected.
+    assert _safe_remote_url(f"{BASE}/harbor/current.json", "harbor/x?a=1") is None
+    assert _safe_remote_url(f"{BASE}/harbor/current.json", "harbor/../secret") is None
+    assert _safe_remote_url(f"{BASE}/harbor/current.json", "harbor\\x") is None
+    assert _safe_remote_url(f"{BASE}/harbor/current.json", "harbor/x#frag") is None
+
+
+def test_default_http_fetch_blocks_ssrf_and_redirects():
+    from ddk.index_freshness import make_http_fetch
+
+    strict_fetch = make_http_fetch(allow_insecure_http=False)
+    assert strict_fetch("http://127.0.0.1:80/x", 1024, 5.0).status == 0
+    assert strict_fetch("https://169.254.169.254/latest/meta-data", 1024, 5.0).status == 0
+    assert strict_fetch("https://user:pass@catalog.example/x", 1024, 5.0).status == 0
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.path == "/redir":
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.1:1/never")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, _format: str, *_args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+    port = server.server_address[1]
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        local_fetch = make_http_fetch(allow_insecure_http=True)
+        res = local_fetch(f"http://127.0.0.1:{port}/redir", 1024, 5.0)
+        assert res.status == 0 and res.error is not None and "redirect" in res.error.lower()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_pinned_url_fetched_once_and_non_network_catalog_error_is_unknown():
+    cat = _catalog_doc()
+    pinned_url = f"{BASE}/harbor/catalog.ddk.json"
+    profile = {
+        "catalogs": {"harbor": {"title": "Harbor", "url": pinned_url}},
+        "rowSearch": [{"catalog": "harbor", "url": f"{WORKER}/harbor", "tables": [{"dataset": "vessels"}]}],
+    }
+    calls: list[str] = []
+    routes = {
+        pinned_url: _bytes(cat),
+        f"{WORKER}/harbor/capabilities?tables=1": _bytes(_capabilities_doc("f" * 64)),
+    }
+    report = check_index_freshness(profile, fetch=_mock_fetch(routes, calls))
+    assert report.overall_status == "fresh"
+    assert calls.count(pinned_url) == 1
+
+    bad_json_routes = {**routes, pinned_url: b"{not-json"}
+    bad_report = check_index_freshness(profile, fetch=_mock_fetch(bad_json_routes))
+    assert bad_report.offers[0].status == "unknown"
+
+
+def test_cli_json_flag_formats_usage_errors_as_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]):
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(json_dumps({"catalogs": {}}), encoding="utf-8")
+    rc = cli_main(["index-freshness", str(profile_path), "--json", "--timeout", "999"])
+    assert rc == 64
+    err_doc = parse_json(capsys.readouterr().out.encode("utf-8"))
+    assert err_doc["decision"] == "error"
+    assert err_doc["operationalErrors"][0]["code"] == "CLI-USAGE"

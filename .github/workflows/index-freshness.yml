@@ -64,9 +64,9 @@ jobs:
           )
           if [[ -n "$INDEX_BASE_URL" ]]; then
             ARGS+=(--index-base-url "$INDEX_BASE_URL")
-            if [[ "$FAIL_ON_STALE_INPUT" != "false" ]]; then
-              ARGS+=(--fail-on-stale)
-            fi
+          fi
+          if [[ "$FAIL_ON_STALE_INPUT" != "false" ]]; then
+            ARGS+=(--fail-on-stale)
           fi
           set +e
           uv run --no-sync ddk index-freshness "${ARGS[@]}"
@@ -81,16 +81,24 @@ jobs:
           import sys
           from pathlib import Path
 
+          def esc_data(text: str) -> str:
+              return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          def esc_prop(text: str) -> str:
+              return esc_data(text).replace(":", "%3A").replace(",", "%2C")
+
           report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
           for offer in report.get("offers", []):
-              status = offer.get("status")
+              status = str(offer.get("status") or "")
               if status != "fresh":
-                  catalog = offer.get("catalog")
-                  plane = offer.get("plane")
-                  reason = offer.get("reason")
-                  issues = "; ".join(offer.get("issues") or [])
+                  catalog = str(offer.get("catalog") or "")
+                  plane = str(offer.get("plane") or "")
+                  reason = str(offer.get("reason") or "")
+                  issues = "; ".join(str(item) for item in (offer.get("issues") or []))
                   detail = f"{reason} ({issues})" if issues else reason
-                  print(f"::warning title=Index {status}: {catalog}/{plane}::{catalog} {plane} is {status}: {detail}")
+                  title = esc_prop(f"Index {status}: {catalog}/{plane}")
+                  body = esc_data(f"{catalog} {plane} is {status}: {detail}")
+                  print(f"::warning title={title}::{body}")
           PY
           fi
           exit "$RC"
