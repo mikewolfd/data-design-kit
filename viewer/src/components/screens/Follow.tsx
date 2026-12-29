@@ -8,6 +8,7 @@ import {
   listsFrom,
   sayRows,
   stopKey,
+  theOne,
   trailHref,
   trailIn,
   whereOf,
@@ -155,6 +156,12 @@ function Group({
     }
   };
   const nextKey = next && stopKey(next);
+  const from =
+    before?.place.dataset === found.source.place.dataset &&
+    before.place.catalog === found.source.place.catalog &&
+    !more
+      ? theOne(records, before.where)
+      : undefined;
   return (
     <section>
       <h3>
@@ -175,8 +182,7 @@ function Group({
             },
             where,
           };
-          const same =
-            before?.place.dataset === found.source.place.dataset && holds(row, before.where);
+          const same = from === row;
           return (
             <li key={at}>
               <button
