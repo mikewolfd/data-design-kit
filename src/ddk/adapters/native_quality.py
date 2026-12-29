@@ -464,7 +464,10 @@ def _bind(connection, target, name, folder, resources):
             failure = None
             try:
                 try:
-                    materialized = connection.execute(f"CREATE TEMP TABLE {_quoted(name)} AS SELECT * FROM {_quoted(ingress)}").fetchone()[0]
+                    # Both statements return one count. Drain each result before
+                    # reusing the session for the temporary table or its schema.
+                    create = f"CREATE TEMP TABLE {_quoted(name)} AS SELECT * FROM {_quoted(ingress)}"
+                    (materialized,), = connection.execute(create).fetchall()
                 except Exception:
                     if ingress_failure is not None:
                         raise ingress_failure
@@ -479,7 +482,7 @@ def _bind(connection, target, name, folder, resources):
                 except Exception:
                     if failure is None:
                         raise
-        rows = connection.execute(f"SELECT count(*) FROM {_quoted(name)}").fetchone()[0]
+        (rows,), = connection.execute(f"SELECT count(*) FROM {_quoted(name)}").fetchall()
         if rows != materialized or rows != result["result"]["rows"]:
             raise QualityOperationalError("QUALITY-ROW-CONSERVATION", "Temporary quality relation disagrees with exact native read rows")
         actual = connection.sql(f"SELECT * FROM {_quoted(name)} LIMIT 0").to_arrow_table().schema

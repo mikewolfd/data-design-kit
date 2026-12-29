@@ -97,7 +97,34 @@ jobs:
       - name: Run Python test suite
         env:
           DDK_REQUIRE_DUCKDB_QUALITY: '1'
-        run: uv run --no-sync pytest tests/ -p no:cacheprovider -q
+        run: uv run --no-sync pytest tests/ --ignore=tests/test_streaming_quality.py -p no:cacheprovider -q
+
+  streaming-quality:
+    name: Streaming quality with DuckDB and Data Contract CLI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          filter: blob:none
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+      - run: uv sync --frozen --extra dev --extra conformance --extra quality-cli
+      - name: Require streaming quality checks without skips
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/streaming-quality.xml"
+          uv run --no-sync pytest tests/test_streaming_quality.py -p no:cacheprovider -q -rs --junitxml="$report"
+          uv run --no-sync python - "$report" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse(sys.argv[1])
+          if report.find(".//testcase") is None or report.find(".//skipped") is not None:
+              sys.exit("Streaming quality requires every test to run. Check the quality-cli extra.")
+          PY
 
   viewer:
     name: Viewer Unit Tests, Cloudflare Worker Build & Node Build

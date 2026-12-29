@@ -2,6 +2,20 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 29, 2026 streaming quality checks with DuckDB 2.0.1
+
+DuckDB kept the result of `SELECT count(*)` open after `fetchone()`. The next schema query failed. DDK now finishes both one-row count results before reusing the session. The local runs used Python 3.12.13, Data Contract CLI 1.2.11 and Ibis 12.0.0.
+
+| Check | Result |
+| --- | --- |
+| Streaming tests | At `f3330448`, 26 passed, 30 failed and none skipped with `quality-cli` installed. The new regression also failed. After the counts were drained, 56 passed and one failed because Ibis lacked `pyarrow-hotfix`. Enabling Ibis's DuckDB extra added that package at 0.7 and kept all existing versions. All 57 then passed with zero skips. |
+| Bounded read and session reuse | 128 synthetic batches supplied 131,072 rows under a 16 KiB decoded batch limit. The binder fetched two counts of 131,072 and inspected a zero-row schema. The same session returned a sum of 67,043,328, a minimum of 0 and a maximum of 1,023. |
+| Continuous integration | The dedicated streaming job's test step ran locally. Its report check rejected an empty report and a real run where one test passed and the module skipped because Data Contract CLI was absent. |
+| Other Python tests | With the original `quality-cli` lock, 2,506 passed, 29 skipped and 7 failed. All 7 passed together on rerun with the updated environment and a DocSpec build that supports functions. Five exercised functions, one checked a process timeout and one measured lookup latency. The lookup exceeded the cold or warm limit in some local runs. |
+| Native worker | Five additional checks passed with the updated environment, including measured failures, unsupported rules and exact fixture comparisons. |
+| Ruff | 327 findings across the repository, down from 353 at `f3330448`. No new findings or findings on changed lines. |
+| Hosted workflow, production data and publication | `not_run` |
+
 ## December 29, 2026 exact Arrow types and inline concept links
 
 The offline checker and catalog assembly each warned once for an unlinked inline concept. The saved catalog had no concepts. Registering and linking the definition produced one concept with the expected field and no warnings.

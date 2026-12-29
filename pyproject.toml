@@ -33,7 +33,7 @@ quality-cli = [
     "open-data-contract-standard>=3.2.0",
     "duckdb>=2.0",
     "sqlglot>=25.0",
-    "ibis-framework>=9.0",
+    "ibis-framework[duckdb]>=9.0",
     "pandas>=2.2",
 ]
 dev = [
