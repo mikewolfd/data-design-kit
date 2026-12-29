@@ -9,6 +9,7 @@ import { validWorkflows } from './workflows';
 import {
   PUBLISHER_DISCOVERY,
   validatePublisherExtension,
+  type PublisherDefaults,
   type PublisherEvidence,
   type PublisherGuide,
   type PublisherRecord,
@@ -18,6 +19,7 @@ import {
 
 export type {
   DateKind,
+  PublisherDefaults,
   PublisherEvidence,
   PublisherGuide,
   PublisherLink,
@@ -27,7 +29,11 @@ export type {
   PublisherWorkflow,
   PublisherRowAction,
 } from './schema';
-export type { ContextualRelation, DeclaredPublisher, PublisherDatasetMetadata } from './legacy-extensions';
+export type {
+  ContextualRelation,
+  DeclaredPublisher,
+  PublisherDatasetMetadata,
+} from './legacy-extensions';
 export { PUBLISHER_DISCOVERY } from './schema';
 
 const ASSEMBLY = 'urn:ddk:catalog:assembly';
@@ -38,9 +44,12 @@ type ExtensionRefusal = {
   reason: string;
 };
 type PublisherMetadata = {
+  defaults?: PublisherDefaults;
   datasets: ReadonlyMap<string, PublisherDatasetMetadata>;
   versions: ReadonlyMap<string, PublisherRecord>;
   representations: ReadonlyMap<string, PublisherRecord>;
+  /** Dataset IDs for which listing blanket terms without selecting a copy would be misleading. */
+  datasetsWithScopedTerms: ReadonlySet<string>;
   recipes: ReadonlyMap<string, PublisherRecord>;
   guides: readonly PublisherGuide[];
   workflows: readonly PublisherWorkflow[];
@@ -48,6 +57,32 @@ type PublisherMetadata = {
   refusals: readonly ExtensionRefusal[];
 };
 const cache = new WeakMap<CatalogSnapshot, PublisherMetadata>();
+
+function mentions(row: PublisherDatasetMetadata, key: keyof PublisherDefaults) {
+  return row[key] !== undefined || row.unknowns?.some(({ fact }) => fact === key);
+}
+
+export function mentionsTerms(row: PublisherDatasetMetadata | undefined): boolean {
+  return row !== undefined && Boolean(mentions(row, 'terms'));
+}
+
+/** Pass only the selected records, in order from dataset to version to representation. */
+export function publisherAttribution(
+  defaults: PublisherDefaults | undefined,
+  records: readonly PublisherDatasetMetadata[],
+): PublisherDefaults {
+  const last = (key: keyof PublisherDefaults) => records.findLast((row) => mentions(row, key));
+  // An empty list or explicit unknown also blocks wider permissions. Never combine terms.
+  const terms = last('terms');
+  return {
+    terms: terms ? terms.terms : defaults?.terms,
+    // Keep the existing credits and contacts when the publisher supplied any at these scopes.
+    publishers: last('publishers')
+      ? records.flatMap((row) => row.publishers ?? [])
+      : defaults?.publishers,
+    support: last('support') ? records.flatMap((row) => row.support ?? []) : defaults?.support,
+  };
+}
 
 function extensionValues(snapshot: CatalogSnapshot, key: string): unknown[] {
   const assembly = snapshot.catalog.extensions?.[ASSEMBLY];
@@ -96,6 +131,7 @@ function validateBindings(
   guides: PublisherGuide[],
   snapshot: CatalogSnapshot,
 ) {
+  if (!records.length && !guides.length) return true;
   const datasetById = new Map(snapshot.catalog.datasets.map((row) => [row.id, row]));
   const versionById = new Map(snapshot.catalog.versions.map((row) => [row.id, row]));
   const resourceById = new Map(snapshot.catalog.representations.map((row) => [row.id, row]));
@@ -268,11 +304,27 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
   const datasets = new Map<string, PublisherDatasetMetadata>();
   const versions = new Map<string, PublisherRecord>();
   const representations = new Map<string, PublisherRecord>();
+  const datasetsWithScopedTerms = new Set<string>();
   const recipes = new Map<string, PublisherRecord>();
   const refusals: ExtensionRefusal[] = [];
+  let defaults: PublisherDefaults | undefined;
   let guides: PublisherGuide[] = [];
   let workflows: PublisherWorkflow[] = [];
   let contextualRelations: ContextualRelation[] = [];
+  function keepRecord(record: PublisherRecord) {
+    const { target } = record;
+    const id = targetKey(target);
+    if (target.kind === 'dataset') {
+      datasets.set(id, { ...datasets.get(id), ...record });
+    } else if (target.kind === 'recipe') {
+      recipes.set(id, record);
+    } else {
+      const records = target.kind === 'version' ? versions : representations;
+      records.set(id, record);
+      if (mentions(record, 'terms')) datasetsWithScopedTerms.add(target.datasetId);
+    }
+  }
+
   function consume(key: string, versioned: boolean, read: (value: unknown) => void) {
     const values = extensionValues(snapshot, key);
     if (!values.length) return;
@@ -318,14 +370,16 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
     ) {
       throw new Error('Publisher metadata has an invalid field, date, link, or size.');
     }
-    const allowedTopKeys = new Set(['schemaVersion', 'records', 'guides', 'workflows']);
+    const allowedTopKeys = new Set(['schemaVersion', 'defaults', 'records', 'guides', 'workflows']);
     if (Object.keys(value).some((k) => !allowedTopKeys.has(k))) {
       throw new Error('Publisher metadata has an unsupported top-level property.');
     }
     if (
-      (value.records !== undefined && (!Array.isArray(value.records) || value.records.length > 1024)) ||
+      (value.records !== undefined &&
+        (!Array.isArray(value.records) || value.records.length > 1024)) ||
       (value.guides !== undefined && (!Array.isArray(value.guides) || value.guides.length > 32)) ||
-      (value.workflows !== undefined && (!Array.isArray(value.workflows) || value.workflows.length > 16))
+      (value.workflows !== undefined &&
+        (!Array.isArray(value.workflows) || value.workflows.length > 16))
     ) {
       throw new Error('Publisher metadata has an invalid collection or exceeds size limits.');
     }
@@ -341,26 +395,18 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
       validateBindings(value.records ?? [], value.guides ?? [], snapshot) &&
       validWorkflows(value.workflows ?? [], value.records ?? [], snapshot)
     ) {
-      for (const record of value.records ?? []) {
-        const id = targetKey(record.target);
-        switch (record.target.kind) {
-          case 'dataset':
-            datasets.set(id, { ...datasets.get(id), ...record });
-            break;
-          case 'version':
-            versions.set(id, record);
-            break;
-          case 'representation':
-            representations.set(id, record);
-            break;
-          case 'recipe':
-            recipes.set(id, record);
-            break;
-        }
-      }
+      defaults = value.defaults;
+      for (const record of value.records ?? []) keepRecord(record);
       guides = value.guides ?? [];
       workflows = value.workflows ?? [];
       return;
+    }
+
+    // Dropping a stale or malformed exception could silently grant the catalog's wider terms.
+    if (Object.hasOwn(value, 'defaults')) {
+      throw new Error(
+        'Check the catalog defaults and all publisher records, guides and workflows.',
+      );
     }
 
     // Per-item tolerant isolation:
@@ -394,7 +440,9 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
     // 2. Isolate plain dataset/version/representation/recipe records individually.
     const targetKeysInPlain = new Map<string, number>();
     const actionTargetKeys = new Set(
-      workflowsBoundValid ? typedActionRecords.map((r) => JSON.stringify([r.target.kind, targetKey(r.target)])) : [],
+      workflowsBoundValid
+        ? typedActionRecords.map((r) => JSON.stringify([r.target.kind, targetKey(r.target)]))
+        : [],
     );
     const validPlainCandidates: { key: string; record: PublisherRecord }[] = [];
     for (let i = 0; i < plainRecords.length; i++) {
@@ -424,23 +472,7 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
       acceptedRecords.push(record);
     }
 
-    for (const record of acceptedRecords) {
-      const id = targetKey(record.target);
-      switch (record.target.kind) {
-        case 'dataset':
-          datasets.set(id, { ...datasets.get(id), ...record });
-          break;
-        case 'version':
-          versions.set(id, record);
-          break;
-        case 'representation':
-          representations.set(id, record);
-          break;
-        case 'recipe':
-          recipes.set(id, record);
-          break;
-      }
-    }
+    for (const record of acceptedRecords) keepRecord(record);
 
     // 3. Isolate guides individually.
     const seenGuideIds = new Set<string>();
@@ -472,9 +504,11 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
     }
   });
   const result = {
+    defaults,
     datasets,
     versions,
     representations,
+    datasetsWithScopedTerms,
     recipes,
     guides,
     workflows,

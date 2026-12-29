@@ -18,7 +18,11 @@ import {
   extractLookupKeys,
   extractReadPresets,
 } from '../../domain/read-presets';
-import { publisherMetadata } from '../../features/publisher-metadata';
+import {
+  mentionsTerms,
+  publisherAttribution,
+  publisherMetadata,
+} from '../../features/publisher-metadata';
 import { publishedList } from '../../lib/catalog-pin';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
@@ -1678,6 +1682,13 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }),
               )
             : catalog.recipes;
+          const publisher =
+            catalog.project && catalog.extensions ? publisherMetadata(snapshot) : undefined;
+          const datasetByRef = new Map<string, (typeof catalog.datasets)[number]>();
+          for (const ds of catalog.datasets) {
+            datasetByRef.set(ds.id, ds);
+            datasetByRef.set(ds.alias, ds);
+          }
           const describeDataset = (d: (typeof catalog.datasets)[number]) => {
             const intro = datasetBriefSummary(snapshot, d);
             const rawDesc = intro.purpose ?? d.description;
@@ -1692,12 +1703,37 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 ? { meaning: singleDataset ? k.meaning : excerptText(k.meaning, 140) }
                 : {}),
             }));
-            const pubMeta =
-              snapshot.catalog.project && snapshot.catalog.extensions
-                ? publisherMetadata(snapshot).datasets.get(d.id)
-                : undefined;
-            const publishers = pubMeta?.publishers?.length ? pubMeta.publishers : undefined;
-            const terms = pubMeta?.terms?.length ? pubMeta.terms : undefined;
+            const pubMeta = publisher?.datasets.get(d.id);
+            const view = singleDataset
+              ? datasetView(
+                  snapshot,
+                  d,
+                  { catalog: snapshot.id, dataset: d.alias },
+                  'https://ddk.invalid',
+                )
+              : undefined;
+            const { publishers, terms } =
+              view?.facts.attribution ??
+              publisherAttribution(publisher?.defaults, pubMeta ? [pubMeta] : []);
+            const datasetVersions = filteredVersions.filter(
+              (v) => v.dataset === d.id || v.dataset === d.alias,
+            );
+            const datasetVersionIds = new Set(datasetVersions.map((v) => v.id));
+            const datasetReps = filteredRepresentations.filter((r) =>
+              datasetVersionIds.has(r.version),
+            );
+            const hasScopedSiblingTerms = Boolean(
+              publisher?.datasetsWithScopedTerms.has(d.id) &&
+              (datasetVersions.length > 1 ||
+                datasetReps.length > 1 ||
+                datasetVersions.some(
+                  (v) => v.id !== view?.version && mentionsTerms(publisher.versions.get(v.id)),
+                ) ||
+                datasetReps.some(
+                  (r) =>
+                    r.id !== view?.resource && mentionsTerms(publisher.representations.get(r.id)),
+                )),
+            );
             const cautions = pubMeta?.cautions?.length
               ? pubMeta.cautions.map((c) => ({
                   summary: c.summary,
@@ -1719,17 +1755,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               whoMadeTheValues: made.also ? `${made.says}. ${made.also}` : made.says,
               ...(isLinking(d)
                 ? {
-                    linkingTable: singleDataset
-                      ? {
-                          use: linkingUse,
-                          joins: datasetView(
-                            snapshot,
-                            d,
-                            { catalog: snapshot.id, dataset: d.alias },
-                            'https://ddk.invalid',
-                          ).joins,
-                        }
-                      : true,
+                    linkingTable: view ? { use: linkingUse, joins: view.joins } : true,
                   }
                 : {}),
               /* The table was found by its column for the state, not because it is about that state. */
@@ -1749,18 +1775,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(series ? { series } : {}),
               ...(description ? { description } : {}),
               /* The same facts, in the same words, as the pages and /api/ai. A blank one says so. */
-              ...(singleDataset
-                ? {
-                    tableFacts: factsText(
-                      datasetView(
-                        snapshot,
-                        d,
-                        { catalog: snapshot.id, dataset: d.alias },
-                        'https://ddk.invalid',
-                      ).facts,
-                    ),
-                  }
-                : {}),
+              ...(view ? { tableFacts: factsText(view.facts) } : {}),
               ...(singleDataset && origin
                 ? {
                     pageForPeople: `${origin}${screenHref('dataset', { catalog: snapshot.id, dataset: d.alias })}`,
@@ -1769,8 +1784,11 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(singleDataset && intro.usage ? { usage: intro.usage } : {}),
               ...(limitations ? { limitations } : {}),
               ...(singleDataset && intro.rowMeaning ? { rowMeaning: intro.rowMeaning } : {}),
-              ...(publishers ? { publishers } : {}),
-              ...(terms ? { terms } : {}),
+              ...(publishers?.length ? { publishers } : {}),
+              ...(terms?.length &&
+              (view ? !hasScopedSiblingTerms : !publisher?.datasetsWithScopedTerms.has(d.id))
+                ? { terms }
+                : {}),
               ...(cautions ? { cautions } : {}),
               ...(citation ? { citation } : {}),
               ...(lookupKeys.length > 0 ? { lookupKeys } : {}),
@@ -1837,18 +1855,41 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }
               : {}),
             ...(singleReadPresets.length > 0 ? { readPresets: singleReadPresets } : {}),
-            versions: filteredVersions.map((v) => ({
-              id: v.id,
-              dataset: v.dataset,
-              retention: v.retention,
-              withheld: v.referenceDisclosure === 'withheld' || !v.reference,
-            })),
+            versions: filteredVersions.map((v) => {
+              const verMeta = publisher?.versions.get(v.id);
+              const ds = datasetByRef.get(v.dataset);
+              const dsMeta = ds ? publisher?.datasets.get(ds.id) : undefined;
+              const verTerms = mentionsTerms(verMeta)
+                ? (publisherAttribution(publisher?.defaults, [
+                    ...(dsMeta ? [dsMeta] : []),
+                    verMeta!,
+                  ]).terms ?? [])
+                : undefined;
+              return {
+                id: v.id,
+                dataset: v.dataset,
+                retention: v.retention,
+                withheld: v.referenceDisclosure === 'withheld' || !v.reference,
+                ...(verTerms !== undefined ? { terms: verTerms } : {}),
+              };
+            }),
             representations: filteredRepresentations.map((r) => {
               const ver = catalog.versions.find((v) => v.id === r.version);
               const withheld = !ver || ver.referenceDisclosure === 'withheld';
               const isRemote =
                 typeof r.location === 'string' &&
                 (r.location.startsWith('http://') || r.location.startsWith('https://'));
+              const repMeta = publisher?.representations.get(r.id);
+              const ds = ver ? datasetByRef.get(ver.dataset) : undefined;
+              const dsMeta = ds ? publisher?.datasets.get(ds.id) : undefined;
+              const verMeta = ver ? publisher?.versions.get(ver.id) : undefined;
+              const repTerms = mentionsTerms(repMeta)
+                ? (publisherAttribution(publisher?.defaults, [
+                    ...(dsMeta ? [dsMeta] : []),
+                    ...(verMeta ? [verMeta] : []),
+                    repMeta!,
+                  ]).terms ?? [])
+                : undefined;
               return {
                 id: r.id,
                 version: r.version,
@@ -1858,6 +1899,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 ...(!withheld && (!isPublic || isRemote) && r.location
                   ? { location: r.location }
                   : {}),
+                ...(repTerms !== undefined ? { terms: repTerms } : {}),
               };
             }),
             recipes: filteredRecipes.map((rec) => ({
