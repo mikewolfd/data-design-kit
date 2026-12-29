@@ -73,9 +73,9 @@ export function trailHref(trail: Stop[]): string {
   return rest.length ? `${base}&${then}` : base;
 }
 
-/** The page that opens one row of a table and shows every value in it. */
-export const rowHref = (place: Place, where: Row): string =>
-  screenHref('table', place, { row: exactStringify(where, 0) });
+/** The page that opens one row of a table and shows every value in it. `mark` is the value to open at. */
+export const rowHref = (place: Place, where: Row, mark = ''): string =>
+  screenHref('table', place, { row: exactStringify(where, 0), mark });
 
 const parsed = (text: string): unknown => {
   try {

@@ -9,6 +9,8 @@ import {
 } from '../lib/screens/compact';
 import { readFront, type Table } from '../lib/screens/read';
 import { noPicks, type Picks } from '../lib/screens/picks';
+import { trailHref } from '../lib/screens/follow';
+import { placeOf } from '../lib/screens/links';
 import type { Front } from '../lib/screens/rows';
 import { resolveRequestContainer } from './container';
 import type { CatalogServicePort, ViewerPlatformContainer } from './ports';
@@ -102,6 +104,23 @@ export async function leadOf(locals: unknown, budgetMs = 1000): Promise<string |
     .then(({ picks }) => picks.lead)
     .catch(() => undefined);
   return Promise.race([lead, wait(budgetMs).then(() => undefined)]);
+}
+
+/** An invitation to follow one row from table to table, or nothing when the list has none or doesn't open soon. */
+export async function followOf(
+  locals: unknown,
+  budgetMs = 1000,
+): Promise<{ href: string; says: string } | undefined> {
+  const first = resolveRequestContainer(locals)
+    .then(listing)
+    .then(({ picks, catalogs }) =>
+      picks.follows.find((item) => catalogs.some(({ id }) => id === placeOf(item.id).catalog)),
+    )
+    .catch(() => undefined);
+  const pick = await Promise.race([first, wait(budgetMs).then(() => undefined)]);
+  return (
+    pick && { href: trailHref([{ place: placeOf(pick.id), where: pick.row }]), says: pick.says }
+  );
 }
 
 /** Opens catalogs one after another, within one shared time limit, and says which stayed silent. */
