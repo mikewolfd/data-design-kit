@@ -537,6 +537,7 @@ const textual = (value: unknown): value is string =>
 
 const surname = /(^|_)(last_?name|name_last|surname|family_?name)$/i;
 const givenName = /(^|_)(first_?name|name_first|given_?name)$/i;
+const codedName = /(^|_)(id|key|code|hash|sha256|url|uri|uuid)$/i;
 
 /** The rest of a person's name, which stands beside the last name. */
 const givenOf = (name: RowColumn | undefined, columns: RowColumn[]): RowColumn | undefined =>
@@ -566,7 +567,7 @@ export function nameColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
     const given = givenName.test(column.name) && columns.some(({ name }) => surname.test(name));
     /* Of two names, one that most rows share, such as a maker that is "Overall", tells them apart less. */
     const shared = said && rows.length ? tally(rows, column.name)[0]!.count / rows.length / 2 : 0;
-    const coded = /(^|_)(id|key|code|hash|sha256|url|uri|uuid)$/i.test(column.name) ? -1 : 0;
+    const coded = codedName.test(column.name) ? -1 : 0;
     const score =
       varied +
       spaced +
@@ -579,6 +580,27 @@ export function nameColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
     return [{ column, score }];
   });
   return scored.sort((a, b) => b.score - a.score)[0]?.column;
+}
+
+/** Prefer a ranking's visible lead column only when it passes the same safeguards as `nameColumn` and names the top row. */
+export function rankingNameColumn(
+  rows: Row[],
+  columns: RowColumn[],
+  endColumn: string,
+  lead: RowColumn | undefined = columns[0],
+): RowColumn | undefined {
+  const first = rows[0];
+  const leadValue = lead && first ? cell(first, lead.name) : undefined;
+  const usableLead =
+    lead &&
+    lead.name !== endColumn &&
+    !codedName.test(lead.name) &&
+    !(givenName.test(lead.name) && columns.some(({ name }) => surname.test(name))) &&
+    textual(leadValue) &&
+    !isHash(leadValue) &&
+    (rows.length <= 2 || (tally(rows, lead.name)[0]?.count ?? 0) / rows.length <= 0.5) &&
+    nameColumn(rows, [lead]) !== undefined;
+  return usableLead ? lead : nameColumn(rows, columns);
 }
 
 export type Tally = { value: string; count: number };
