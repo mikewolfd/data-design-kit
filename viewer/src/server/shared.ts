@@ -223,7 +223,7 @@ export function checkedReadBinding(
   return { release };
 }
 
-const VALID_FILTER_OPS = new Set<StructuredFilterOp>([
+export const FILTER_OPS = [
   'eq',
   'ne',
   'lt',
@@ -233,7 +233,8 @@ const VALID_FILTER_OPS = new Set<StructuredFilterOp>([
   'in',
   'contains',
   'zip5',
-]);
+] as const satisfies readonly StructuredFilterOp[];
+const VALID_FILTER_OPS = new Set<StructuredFilterOp>(FILTER_OPS);
 
 export function checkedColumns(value: unknown): string[] | undefined {
   if (value === undefined) return undefined;
@@ -267,7 +268,10 @@ export function checkedFilters(value: unknown): StructuredFilterSpec[] | undefin
     )
       fail('invalid_filter', 'Each filter requires a bounded column string.');
     if (typeof item.op !== 'string' || !VALID_FILTER_OPS.has(item.op as StructuredFilterOp))
-      fail('invalid_filter', `Unsupported filter operator: ${String(item.op)}`);
+      fail(
+        'invalid_filter',
+        `${item.op === undefined ? 'A filter has no op' : `Unsupported filter operator: ${String(item.op)}`}. Write each filter as {"column": "state", "op": "eq", "value": "TX"}, with one of these as op: ${FILTER_OPS.join(', ')}.`,
+      );
     if (!Object.hasOwn(item, 'value'))
       fail('invalid_filter', 'Each filter requires a comparison value.');
     if (
@@ -299,7 +303,10 @@ export function checkedSort(value: unknown): StructuredSortSpec[] | undefined {
       !item.column ||
       item.column.length > 128
     )
-      fail('invalid_sort', 'Each sort key requires a valid column name.');
+      fail(
+        'invalid_sort',
+        'Each sort key requires a valid column name. Write it as {"column": "year", "direction": "desc"}.',
+      );
     const dir = item.direction === undefined ? 'asc' : item.direction;
     if (dir !== 'asc' && dir !== 'desc')
       fail('invalid_sort', 'Sort direction must be "asc" or "desc".');

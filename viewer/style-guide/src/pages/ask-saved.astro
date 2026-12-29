@@ -19,7 +19,7 @@ const shelves = groups.map(([name, test]) => { const items = [...left].filter((i
 <Page title="Questions for Congressional Tech" says="Question page of a public data catalog for a publisher whose rows this site cannot read. Lists the questions the publisher wrote, what each needs and the SQL to run elsewhere.">
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 class="long">{recipes.length} questions, written by the publisher</h1>
-    <p class="lead" style="margin-top:12px;max-width:54ch">Congressional Tech wrote these to go with its data. This site can’t read its rows, so copy a question and run it on your own copy.</p>
+    <p class="lead" style="margin-top:12px;max-width:54ch">Congressional Tech wrote these to go with its data. This site can’t read its rows, so copy a question and run it on files you download.</p>
   </section>
   {shelves.map((shelf, at) => (
     <section class={at === shelves.length - 1 ? 'wrap section last' : 'wrap section'}>

@@ -79,6 +79,10 @@ export const eachRow = (meaning: string): string =>
     ? `Each row is ${meaning.charAt(0).toLowerCase()}${meaning.slice(1)}`
     : `Each row: ${meaning}`;
 
+/** A description on a card. “One filing.” says too little by itself, and anything longer already says what it is. */
+export const rowSays = (text: string): string =>
+  /^One\s(?!row\b)/.test(text) ? eachRow(text) : text;
+
 /** A column that helps a computer follow a row back to its file and tells a reader nothing. */
 export const traceColumn = (name: string): boolean =>
   traceName.test(name.replace(/([a-z\d])([A-Z])/g, '$1_$2'));
