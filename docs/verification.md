@@ -8,7 +8,7 @@ The viewer read the same six pinned public catalogs as `42e9c94`. Both readers a
 
 | Check | Result |
 | --- | --- |
-| Candidate publisher metadata | All 18 variants passed validation. With compact metadata, the dataset page code returned the same terms as the explicit records for all 623 datasets. Of these, 247 inherited terms and 376 supplied exceptions. These checks used local copies of metadata only. |
+| Candidate publisher metadata | All 18 variants passed validation in each of two local snapshots. The dataset page code matched the explicit terms for all 623 datasets in both. In the first snapshot (aggregate SHA-256 prefix `1eb740d7`), 247 inherited terms and 376 had exceptions. In the revised snapshot (`a03013c4`), 243 inherited terms and 380 had exceptions. |
 | Viewer tests | 44 focused tests passed, including 17 invalid defaults and checks for stale and duplicate exceptions. The full run with the pinned DocSpec executable passed 1,031 and skipped 2 that need external Commerce fixtures. An initial run with a different executable on the search path failed 9 tests. |
 | Viewer builds and Chrome | Type checking found 0 errors, 0 warnings and 8 hints. Cloudflare and Node builds passed. Five browser tests and six synthetic page checks passed. Chrome showed the inherited link, kept the other three missing facts visible, and withheld default terms for a restricted file, an unsafe link and a stale exception. |
 | Python and documents | 159 tests passed, including both catalog-name checks. Verified 8 schemas, 12 upstream digests and 23 local links. The 337 registered cases reference all 85 requirements. |
