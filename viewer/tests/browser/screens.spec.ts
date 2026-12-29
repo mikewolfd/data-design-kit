@@ -1310,8 +1310,15 @@ test('a typed value is looked up in the whole table, and the address keeps it', 
   await page.goto(`/table?${observations}`);
   await page.getByRole('button', { name: 'Look up a value' }).click();
   const find = page.getByRole('form', { name: 'Look up one value' });
-  await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
-  await expect(find.getByRole('textbox')).not.toHaveValue('');
+  /* It opens on the column that names a row, with an example beside an empty box, not in it. */
+  const column = find.getByRole('combobox', { name: 'Find rows where' });
+  await expect(column.locator('option:checked')).toHaveText('Title');
+  await expect(find.getByRole('textbox')).toHaveValue('');
+  await expect(find.getByRole('textbox')).toHaveAttribute('placeholder', /^For example, ./);
+  /* Another column keeps what was typed. */
+  await find.getByRole('textbox').fill('Closed');
+  await column.selectOption({ label: 'State' });
+  await expect(find.getByRole('textbox')).toHaveValue('Closed');
   const how = find.getByRole('combobox', { name: 'How to match' });
   await expect(how).toHaveValue('contains');
   await how.selectOption('is exactly');

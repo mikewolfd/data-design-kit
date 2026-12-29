@@ -423,7 +423,8 @@ h1.name {
   font: inherit;
   letter-spacing: inherit;
 }
-.blank-pick input::placeholder {
+.blank-pick input::placeholder,
+.find-value input::placeholder {
   color: var(--quiet);
   opacity: 1;
 }
