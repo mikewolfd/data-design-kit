@@ -462,7 +462,7 @@ export function searchText(
       : []),
     ...(elsewhere.length
       ? [
-          `${elsewhere[0]!.person ? 'These tables may hold it. Each address looks for the last name, or for the words in their titles' : 'These tables cover every subject. Each address looks for the words in their titles'}:\n${elsewhere
+          `${elsewhere[0]!.person || elsewhere[0]!.thing ? 'These tables may hold it. Each address looks for the name, or for the words in their titles' : 'These tables cover every subject. Each address looks for the words in their titles'}:\n${elsewhere
             .map(
               (item) =>
                 `- ${item.holds}: ${textHref(origin, { catalog: placeOf(item.entry.id).catalog }, { sql: lookoutSql(item) })}`,

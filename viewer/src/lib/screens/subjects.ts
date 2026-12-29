@@ -2,9 +2,11 @@
 import { withoutAccents, withoutAccentsSql } from '../../domain/order';
 import { mentions } from './mentions';
 import { personIn, type Named } from './person';
-import { search, topicOf } from '../../../style-guide/src/data/search';
+import { search, topicOf, triedAlone } from '../../../style-guide/src/data/search';
+import { statesIn } from '../../../style-guide/src/data/places';
 import type { Entry as Table } from '../../../style-guide/src/data/types';
 import { placeOf, screenHref } from './links';
+import { columnWords } from './names';
 import type { SubjectPick } from './picks';
 
 type Entry = Table & { rows?: boolean; kept?: unknown };
@@ -18,13 +20,21 @@ export type Lookout = {
   text: string;
   /** Each row is a person, and `text` is a last name. */
   person?: boolean;
+  /** `column` holds names of things, such as drugs, and a row was found with `text` in it. */
+  thing?: boolean;
 };
+
+/** A title can mention any subject. A name is of one thing, so its rows are checked before the table is offered. */
+const isNames = (column: string) => /(^|_)name$/i.test(column);
 
 const singular = (text: string) => (/[^aeious]s$/i.test(text) ? text.slice(0, -1) : text);
 
 const lastName = /^(name_last|last_name|surname)$/;
 /** "One member of Congress." and "One judge in one saved copy", but not "One member's seat". */
 const isPerson = /^one (person|member|judge|senator|representative|official|candidate)(?![\w'’])/i;
+
+/** Words that ask for an amount, whichever word the table itself uses for it. */
+const asksAmount = /^(costs?|prices?|spend|spent|spending|total)$/i;
 
 export type PeopleTable = { entry: Entry; column: string };
 
@@ -45,10 +55,32 @@ export function peopleTables(
   return tables.length > 0 ? { named, tables } : undefined;
 }
 
+/** What a check that found the thing is called, because a table can have several columns to look in. */
+export const thingKey = ({ entry, column }: Lookout): string => `${entry.id}|${column}`;
+
+/**
+ * The tables that may name what was searched for, such as a drug, where no table is about it. Words that say what the
+ * table is about are left out, so "Medicare insulin" looks for insulin in Medicare's spending.
+ */
+export function namesTables(query: string, entries: Entry[], subjects: SubjectPick[]): Lookout[] {
+  const picks = subjects.filter(({ column }) => isNames(column));
+  if (!picks.length || search(entries, query).some((match) => !match.passing)) return [];
+  const states = statesIn(query).map(({ name }) => name);
+  const words = triedAlone(query).filter(
+    (word) => !states.includes(word) && !asksAmount.test(word),
+  );
+  return picks.flatMap(({ id, column, holds }) => {
+    const entry = entries.find((item) => item.id === id);
+    if (!entry?.rows || !entry.columns.includes(column)) return [];
+    const text = words.filter((word) => search([entry], word).length === 0).join(' ');
+    return text ? [{ entry, holds, column, text: singular(text), thing: true }] : [];
+  });
+}
+
 /**
  * The tables of people that have the person who was searched for, then the tables of every subject that are here and
  * still have the column to look in. None of the second when a table is about the subject. `having` lists the tables
- * whose rows were checked and have that person.
+ * whose rows were checked and have that person or name.
  */
 export function lookouts(
   query: string,
@@ -67,20 +99,27 @@ export function lookouts(
       person: true,
     }))
     .sort((a, b) => b.entry.joins - a.entry.joins);
+  /* One table can hold both the generic and the brand name, and one way into it is enough. */
+  const things = namesTables(query, entries, subjects)
+    .filter((thing) => having.includes(thingKey(thing)))
+    .filter(({ entry }, at, all) => all.findIndex((other) => other.entry.id === entry.id) === at);
   const topic = topicOf(query);
-  if (!topic || search(entries, topic).some((match) => !match.passing)) return named;
+  if (!topic || search(entries, topic).some((match) => !match.passing))
+    return [...named, ...things];
   const here = new Map(entries.map((entry) => [entry.id, entry]));
-  const inTitles = subjects.flatMap(({ id, column, holds }) => {
-    const entry = here.get(id);
-    return entry?.rows && entry.columns.includes(column)
-      ? [{ entry, holds, column, text: singular(topic) }]
-      : [];
-  });
-  return [...named, ...inTitles];
+  const inTitles = subjects
+    .filter(({ column }) => !isNames(column))
+    .flatMap(({ id, column, holds }) => {
+      const entry = here.get(id);
+      return entry?.rows && entry.columns.includes(column)
+        ? [{ entry, holds, column, text: singular(topic) }]
+        : [];
+    });
+  return [...named, ...things, ...inTitles];
 }
 
-export const lookoutHref = ({ entry, column, text, person }: Lookout): string =>
-  person
+export const lookoutHref = ({ entry, column, text, person, thing }: Lookout): string =>
+  person || thing
     ? screenHref('table', placeOf(entry.id), { find: column, has: text })
     : screenHref('ask', placeOf(entry.id), {
         q: 'mention',
@@ -89,8 +128,10 @@ export const lookoutHref = ({ entry, column, text, person }: Lookout): string =>
       });
 
 /** What the link leads to, in words. */
-export const lookoutSays = ({ holds, text, person }: Lookout): string =>
-  person ? `${holds} with the last name “${text}”` : `${holds} with “${text}” in the title`;
+export const lookoutSays = ({ holds, text, person, thing, column }: Lookout): string =>
+  person
+    ? `${holds} with the last name “${text}”`
+    : `${holds} with “${text}” in the ${thing ? columnWords(column).toLowerCase() : 'title'}`;
 
 /** The same question as SQL, for an assistant. */
 export const lookoutSql = ({ entry, column, text, person }: Lookout): string =>

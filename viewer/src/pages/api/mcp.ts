@@ -444,17 +444,21 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
             .map(({ match }) => match),
         ].filter(({ entry }) => !seen.has(entry.id) && seen.add(entry.id));
   /* What no table is about can still be the subject of a bill, a rule or a report. */
-  const having = await tablesWithPerson(query, entries, {
-    snapshot: (id) => snapshotWhenFree(deps.store, id, deps.signal),
-    read: (request) => deps.access.read(request as Parameters<McpDeps['access']['read']>[0]),
-  });
+  const subjects = deps.store.picks?.()?.subjects ?? [];
+  const having = await tablesWithPerson(
+    query,
+    entries,
+    {
+      snapshot: (id) => snapshotWhenFree(deps.store, id, deps.signal),
+      read: (request) => deps.access.read(request as Parameters<McpDeps['access']['read']>[0]),
+    },
+    subjects,
+  );
   const missing =
     single.length > 0 && !having.length
       ? words.filter((word) => !matchedWords.includes(word)).join(' ')
       : query;
-  const lookIn = (
-    missing ? lookouts(missing, entries, deps.store.picks?.()?.subjects ?? [], having) : []
-  ).map((item) => ({
+  const lookIn = (missing ? lookouts(missing, entries, subjects, having) : []).map((item) => ({
     holds: item.holds,
     catalogId: item.entry.id.slice(0, item.entry.id.indexOf('/')),
     sql: lookoutSql(item),

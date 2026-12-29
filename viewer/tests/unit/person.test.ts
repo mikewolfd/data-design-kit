@@ -44,6 +44,7 @@ const rows: Record<string, [string, string][]> = {
     ['Clarence', 'Thomas'],
     ['Raul', 'Barragan'],
   ],
+  drugs: [],
 };
 const reads: string[] = [];
 const reader = {
@@ -183,4 +184,62 @@ test('part of a text is found with or without its accents', () => {
   assert.ok(textContains('Garcia', 'García'));
   assert.ok(textContains('O’Rourke', "o'rourke"));
   assert.ok(!textContains('Garcia', 'Garza'));
+});
+
+test('a drug that no table is about leads to the spending rows that name it', async () => {
+  const drugs = {
+    ...table('drugs', 'Medicare spending on prescription drugs', 'One drug in one year.'),
+    columns: ['generic_name', 'brand_name'],
+  };
+  const all = [...entries, drugs] as typeof entries;
+  const picks = [
+    ...subjects,
+    { id: 'c/drugs', column: 'generic_name', holds: 'Medicare drug spending' },
+    { id: 'c/drugs', column: 'brand_name', holds: 'Medicare drug spending' },
+    { id: 'c/drugs', column: 'gone_name', holds: 'Nothing' },
+  ];
+  const names = [
+    { generic_name: 'Insulin Glargine,Hum.Rec.Anlog', brand_name: 'Lantus' },
+    { generic_name: 'Spironolactone', brand_name: 'Aldactone' },
+    { generic_name: 'Insulin NPH', brand_name: 'Novolin Insulin' },
+  ];
+  const look = async (query: string) => {
+    const found = await tablesWithPerson(
+      query,
+      all,
+      {
+        ...reader,
+        read: async ({ filters, columns }: ReadRequest) => ({
+          status: 'ok',
+          rows: names.filter((row) =>
+            textContains(row[columns![0] as keyof typeof row], filters![0]!.value as string),
+          ),
+        }),
+      },
+      picks,
+    );
+    return lookouts(query, all, picks, found);
+  };
+  for (const query of [
+    'insulin',
+    'Insulin',
+    'medicare insulin',
+    'spending on insulin',
+    'insulin in Texas',
+  ]) {
+    const [first, ...rest] = await look(query);
+    assert.equal(
+      lookoutSays(first!).toLowerCase(),
+      'medicare drug spending with “insulin” in the generic name',
+      query,
+    );
+    /* A search with its words apart has no one phrase to look for in titles. */
+    assert.equal(rest.length, /spending on|cost/.test(query) ? 0 : 1, query);
+  }
+  const [lantus] = await look('lantus');
+  assert.equal(lookoutHref(lantus!), '/table?catalog=c&dataset=drugs&find=brand_name&has=lantus');
+  assert.match(lookoutSql(lantus!), /FROM "drugs" WHERE .*"brand_name".*lantus/i);
+  /* Part of a longer word is another drug, and other subjects are never offered here. */
+  for (const query of ['lactone', 'gun laws', 'prescription drugs', 'medicare'])
+    assert.ok(!(await look(query)).some(({ thing }) => thing), query);
 });
