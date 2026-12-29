@@ -12,6 +12,7 @@ import {
 } from '../../lib/screens/rows';
 import { decodeExactBinary } from '../../domain/exact';
 import { findMark, markedText } from '../../lib/screens/mark';
+import { hasAmounts, numberText, withCommas } from '../../lib/screens/easy';
 import { isHash } from '../../lib/screens/hashes';
 import { traceColumn } from '../../lib/screens/plainly';
 import { count } from '../../lib/screens/names';
@@ -128,10 +129,14 @@ function Value({ value, name, mark }: { value: unknown; name: string; mark?: str
   const exact = valueText(value);
   /* A date reads the way the table writes it, with the publisher's own text beneath. */
   const said = exact.length < 40 ? shownText(value) : exact;
+  const number = numberText(value);
+  const easy = number !== undefined && hasAmounts(name, [number]) ? withCommas(said) : said;
+  /* Commas leave nothing out, so they need no second line. */
+  if (said === exact && easy !== said) return <>{easy}</>;
   if (said !== exact)
     return (
       <>
-        {said}
+        {easy}
         <br />
         <span className="quiet small">{exact}</span>
       </>
