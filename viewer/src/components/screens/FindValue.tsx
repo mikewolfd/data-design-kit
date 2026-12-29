@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import type { ExactValue } from '../../domain/types';
-import { kindOf, sampleOf, typedPart, typedValue, type Look } from '../../lib/screens/find';
+import { exampleOf, kindOf, typedPart, typedValue, type Look } from '../../lib/screens/find';
 import type { Label } from '../../lib/screens/read';
 import type { Row } from '../../lib/screens/rows';
 
-/** One line that asks the whole table for one value. It opens on a value that is really there. */
+/** One line that asks the whole table for one value. Its box is empty, with a value that is really there as an example. */
 export function FindValue({
   columns,
   rows,
@@ -30,6 +30,9 @@ export function FindValue({
   const kind = kindOf(column, rows, known) ?? 'string';
   const { can, first, why } = part(column);
   const inside = can && (look.part ?? first);
+  /* A yes or no always shows one of the two, so that is what is asked for before either is chosen. */
+  const text = kind === 'boolean' ? (look.text === 'false' ? 'false' : 'true') : look.text;
+  const example = exampleOf(column.name, rows);
   const change = (next: Look) => {
     setWrong('');
     onLook(next);
@@ -41,9 +44,9 @@ export function FindValue({
       onSubmit={(event) => {
         event.preventDefault();
         if (busy) return;
-        const typed = inside ? typedPart(look.text) : typedValue(kind, look.text);
+        const typed = inside ? typedPart(text) : typedValue(kind, text);
         if ('wrong' in typed) setWrong(typed.wrong);
-        else onFind({ column: column.name, text: look.text, kind, part: inside }, typed.value);
+        else onFind({ column: column.name, text, kind, part: inside }, typed.value);
       }}
     >
       <label>
@@ -51,9 +54,8 @@ export function FindValue({
         <select
           className="pick"
           value={column.name}
-          onChange={(event) =>
-            change({ column: event.target.value, text: sampleOf(event.target.value, rows) })
-          }
+          /* What was typed stays, so the same words can be tried in another column. */
+          onChange={(event) => change({ column: event.target.value, text: look.text })}
         >
           {columns.map((item) => (
             <option key={item.name} value={item.name}>
@@ -80,7 +82,7 @@ export function FindValue({
         {kind === 'boolean' ? (
           <select
             className="pick"
-            value={look.text === 'false' ? 'false' : 'true'}
+            value={text}
             onChange={(event) => change({ ...look, text: event.target.value })}
           >
             <option value="true">Yes</option>
@@ -89,7 +91,8 @@ export function FindValue({
         ) : (
           <input
             className="pick"
-            value={look.text}
+            value={text}
+            placeholder={example}
             inputMode={kind === 'integer' || kind === 'number' ? 'decimal' : undefined}
             autoComplete="off"
             autoCapitalize="off"
