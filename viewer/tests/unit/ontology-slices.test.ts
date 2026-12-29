@@ -735,7 +735,7 @@ test('/api/ontology sliced queries, RFC 3986 comma URIs, strict bounds, stale-lo
       },
       { access: {} as any, store: reqService },
     )) as any;
-    assert.equal(mcpEmptyConcepts.error.data.status, 400);
+    assert.equal(mcpEmptyConcepts.result.structuredContent.error.status, 400);
   } finally {
     setTestPlatformContainer(undefined);
   }
@@ -931,9 +931,9 @@ test('ddk-wpvl: federated Cloudflare deployments refuse full-catalog ontology fa
           },
           { access: {} as any, store },
         )) as any;
-        assert.equal(mcpRes.result, undefined);
-        assert.equal(mcpRes.error.data.viewerCode, 'ontology_unavailable');
-        assert.equal(mcpRes.error.data.status, 503);
+        assert.equal(mcpRes.result.isError, true);
+        assert.equal(mcpRes.result.structuredContent.error.code, 'ontology_unavailable');
+        assert.equal(mcpRes.result.structuredContent.error.status, 503);
       }
       assert.deepEqual(missingSlices.fetchedUrls, []);
     } finally {

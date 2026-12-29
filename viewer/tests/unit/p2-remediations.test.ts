@@ -806,14 +806,12 @@ test('ddk-1yg9 Sol 9 / Astra W1: canonical discovery advances past failing unhin
   assert.ok(callToolHandler);
 
   // Attempt 1 probes the 32 broken entries and reports 503 catalog_lookup_incomplete.
-  await assert.rejects(
-    () =>
-      callToolHandler({
-        method: 'tools/call',
-        params: { name: 'catalog_browse', arguments: { catalogId: targetCanonicalId } },
-      }),
-    (err: unknown) => Boolean(err && typeof err === 'object' && 'message' in err && String((err as Error).message).includes('probe budget')),
-  );
+  const first = (await callToolHandler({
+    method: 'tools/call',
+    params: { name: 'catalog_browse', arguments: { catalogId: targetCanonicalId } },
+  })) as { isError?: boolean; structuredContent: { error: { message: string } } };
+  assert.equal(first.isError, true);
+  assert.match(first.structuredContent.error.message, /probe budget/);
 
   // Attempt 2 deprioritizes previously failed entries and discovers healthy-33 immediately.
   const second = (await callToolHandler({

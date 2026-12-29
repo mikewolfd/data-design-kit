@@ -1105,8 +1105,8 @@ test('/api/search (GET & POST) and Edge MCP catalog_search support catalogIds="a
       },
       { access: mockCatalogService as any, store: mockCatalogService, searchEngine },
     )) as any;
-    assert.equal(mcpBoth.error.data.viewerCode, 'invalid_search_request');
-    assert.equal(mcpBoth.error.data.status, 400);
+    assert.equal(mcpBoth.result.structuredContent.error.code, 'invalid_search_request');
+    assert.equal(mcpBoth.result.structuredContent.error.status, 400);
   } finally {
     setTestPlatformContainer(undefined);
   }
