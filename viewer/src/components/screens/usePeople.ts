@@ -3,10 +3,10 @@ import { personIn } from '../../lib/screens/person';
 
 const patience = 10_000;
 
-/** The tables that have the person a search names, once their rows were checked. Undefined until then. */
-export function usePeople(query: string): string[] | undefined {
+/** The tables that have the person a search names, or the thing where `things` says some may, once their rows were checked. Undefined until then. */
+export function usePeople(query: string, things: boolean): string[] | undefined {
   const [known, setKnown] = useState<{ query: string; tables: string[] }>();
-  const maybe = personIn(query) !== undefined;
+  const maybe = things || personIn(query) !== undefined;
   useEffect(() => {
     if (!maybe) return;
     const abort = new AbortController();

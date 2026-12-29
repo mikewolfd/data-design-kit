@@ -2176,3 +2176,34 @@ test('search engines get a list of every page, and connections add up', async ({
   const rest = await page.getByText('have no listed links').innerText();
   expect(rest).toContain(`${Number(said[2]) - Number(said[1])} of the ${said[2]} datasets`);
 });
+
+test('a search for something named in a table’s rows leads to those rows', async ({ page }) => {
+  const from = /(&quot;subjects&quot;:).*?(,&quot;start&quot;)/;
+  const subject =
+    '[1,[[0,{&quot;id&quot;:[0,&quot;watershed/stations&quot;],&quot;column&quot;:[0,&quot;station_name&quot;],&quot;holds&quot;:[0,&quot;Station visits&quot;]}]]]';
+  await page.route('**/find?*', async (route) => {
+    const response = await route.fetch();
+    const text = await response.text();
+    expect(text).toMatch(from);
+    await route.fulfill({ response, body: text.replace(from, `$1${subject}$2`) });
+  });
+  await page.route('**/api/catalogs/watershed/entries', async (route) => {
+    const answer = await (await route.fetch()).json();
+    answer.entries
+      .find(({ id }: { id: string }) => id === 'watershed/stations')
+      .columns.push('station_name');
+    await route.fulfill({ json: answer });
+  });
+  let tables = ['watershed/stations|station_name'];
+  await page.route('**/api/people?*', (route) => route.fulfill({ json: { tables } }));
+  /* "of" is in nobody's name, so this asks because of the table alone. */
+  await page.goto('/find?q=price+of+zanzibar');
+  await expect(page.getByRole('heading', { name: 'Tables with rows for it' })).toBeVisible();
+  await expect(
+    page.getByRole('link', { name: 'Station visits with “zanzibar” in the station name' }),
+  ).toHaveAttribute('href', /dataset=stations&find=station_name&has=zanzibar$/);
+  tables = [];
+  await page.goto('/find?q=zanzibar');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('No dataset');
+  await expect(page.getByText('Station visits')).toHaveCount(0);
+});
