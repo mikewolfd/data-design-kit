@@ -2165,14 +2165,56 @@ test('deep offset exhausting LOOKUP_BUDGET or FIND_TIME fails fast instead of fa
     filters: [{ column: 'key', op: 'eq', value: 'hot' }],
     offset: 500,
     limit: 20,
-    /* A third of this is for finding the key. With 60 ms, a slow machine ran out before the index opened. */
-    timeoutMs: 1_500,
+    timeoutMs: 180,
   });
   assert.equal(genericTimedOut.outcome, 'incomplete');
   assert.equal(genericTimedOut.errorCode, 'deep_offset_unsupported');
   assert.equal(genericTimedOut.telemetry.accessPath, 'key-index');
   assert.equal(
     genericOpened.some((n) => n !== 'hot-budget-index'),
+    false,
+  );
+
+  // 3b2) The same when the read's own timer fires just before the FIND_TIME timer and the clock's deadline.
+  t.mock.restoreAll();
+  clearParquetFooterCache();
+  let earlyReqs = 0;
+  let stoppedAt: number | undefined;
+  t.mock.method(Date, 'now', () => stoppedAt ?? realNow());
+  const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => realTimeout(ms + 2_000));
+  const earlyOpened: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL, init: RequestInit = {}) => {
+    const name = new URL(String(input)).pathname.slice(1);
+    earlyOpened.push(name);
+    if (name === 'hot-budget-index' && ++earlyReqs >= 3) {
+      stoppedAt = realNow();
+      await new Promise<never>((_, reject) => {
+        init.signal?.addEventListener('abort', () =>
+          reject(new DOMException('This operation was aborted', 'AbortError')),
+        );
+      });
+    }
+    const bytes = files.get(name)!;
+    const [, start, end] = /^bytes=(\d+)-(\d+)$/
+      .exec(new Headers(init.headers).get('range')!)!
+      .map(Number);
+    return new Response(bytes.subarray(start, end! + 1) as unknown as BodyInit, {
+      status: 206,
+      headers: { etag: '"v1"', 'content-range': `bytes ${start}-${end}/${bytes.length}` },
+    });
+  });
+  const earlyTimedOut = await queryRemoteRows({
+    shards,
+    keyIndexes: [budgetIndex],
+    filters: [{ column: 'key', op: 'eq', value: 'hot' }],
+    offset: 500,
+    limit: 20,
+    timeoutMs: 600,
+  });
+  assert.equal(earlyTimedOut.errorCode, 'deep_offset_unsupported');
+  assert.equal(
+    earlyOpened.some((n) => n !== 'hot-budget-index'),
     false,
   );
 
