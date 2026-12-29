@@ -81,6 +81,13 @@ export function openingQuestion(
 }
 const listFor = (plain: Plain, id: PlainId) =>
   id === 'count' ? plain.counts : id === 'most' ? plain.amounts : plain.texts;
+/** What a question that fits any table opens with. */
+const plainStart = (plain: Plain | undefined, id: string): Choices => {
+  const mine = plainIds(plain).find((item) => item === id);
+  return plain && mine
+    ? { column: listFor(plain, mine)[0]!.name, ...(mine === 'most' ? { way: 'highest' } : {}) }
+    : {};
+};
 const limit = 100;
 /** Longer than the query server may take, waking included. */
 const serverPatience = 45_000;
@@ -137,7 +144,8 @@ export function Ask({
     questions.some((item) => item.id === id) || own.some((item) => item === id);
   const opening = openingQuestion(questions, plain, null)!.id;
   const [at, setAt] = useState(opening);
-  const [pick, setPick] = useState<Choices>({});
+  /* The server draws the page before the address is read, and a question about a column has no SQL without one. */
+  const [pick, setPick] = useState<Choices>(() => plainStart(plain, opening));
   const [typed, setTyped] = useState<Choices>({});
   const [text, setText] = useState<string>();
   const [draft, setDraft] = useState(linked);
@@ -172,11 +180,9 @@ export function Ask({
   useTitle(askTitle(dataset, words));
   const defaults = (id: string): Choices => {
     const found = questions.find((item) => item.id === id);
-    if (found) return Object.fromEntries(found.blanks.map((blank) => [blank.name, blank.start]));
-    const mine = own.find((item) => item === id);
-    return plain && mine
-      ? { column: listFor(plain, mine)[0]!.name, ...(mine === 'most' ? { way: 'highest' } : {}) }
-      : {};
+    return found
+      ? Object.fromEntries(found.blanks.map((blank) => [blank.name, blank.start]))
+      : plainStart(plain, id);
   };
 
   const wrong = (blanks: Blank[], choice: Choices) =>

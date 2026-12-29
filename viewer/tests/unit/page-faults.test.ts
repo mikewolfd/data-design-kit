@@ -2,9 +2,9 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import test from 'node:test';
-import { renderToStaticMarkup } from 'react-dom/server';
+import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { createElement } from 'react';
-import { openingQuestion } from '../../src/components/screens/Ask';
+import { Ask, openingQuestion } from '../../src/components/screens/Ask';
 import { openingPlain, questionsOf, type Plain, type Question } from '../../src/lib/screens/ask';
 import { bestFirst, measuredLine, measuredNote, type Entry } from '../../src/lib/screens/compact';
 import type { Column } from '../../src/lib/screens/names';
@@ -188,4 +188,34 @@ test('a column that leads to another catalog’s table shows the title that tabl
   } as unknown as DatasetPage;
   assert.deepEqual(await titledLeads(localOnly), localOnly.view.leads);
   assert.deepEqual(requested, []);
+});
+
+test('Ask opens on the server for a table that starts with a ranking', () => {
+  const plain = {
+    ...table(['total_spending_usd'], ['brand_name']),
+    table: 'spending',
+    title: 'Drug spending',
+    binding: { datasetId: 'a', versionId: 'b', representationId: 'c' },
+    here: true,
+    shown: ['brand_name'],
+  } as Plain;
+  const page = renderToString(
+    createElement(Ask, {
+      catalog: 'c',
+      sha256: 'd',
+      questions: [],
+      plain,
+      sql: false,
+      inBrowser: true,
+      assistant: false,
+      labels: {},
+      counted: {},
+      guides: [],
+      near: [],
+      about: 'c/spending',
+      dataset: 'Drug spending',
+    }),
+  );
+  assert.match(page, /Which rows have the/);
+  assert.match(page, /ORDER BY &quot;total_spending_usd&quot; DESC/);
 });
