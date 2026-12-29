@@ -28,14 +28,14 @@ import { lookouts, lookoutSql } from '../../lib/screens/subjects';
 import { tablesWithPerson } from '../../server/people';
 import { partly, search, triedAlone, type Match } from '../../../style-guide/src/data/search';
 import { stateColumnsOf } from '../../lib/screens/compact';
-import { markWords, rowPages } from '../../lib/screens/assistant';
+import { columnNotes, markWords, rowPages } from '../../lib/screens/assistant';
 import { countedIn, countedText, countNotes, countWords } from '../../lib/screens/counts';
 import { datasetView } from '../../lib/screens/dataset-view';
 import { rowHref, whereOf } from '../../lib/screens/follow';
 import { screenHref } from '../../lib/screens/links';
 import { plainTitle } from '../../lib/screens/names';
 import { factsText } from '../../lib/screens/facts';
-import type { Row } from '../../lib/screens/rows';
+import { plainValue, type Row } from '../../lib/screens/rows';
 import { answerPages, tablesOf } from '../../server/answer-page';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
@@ -53,7 +53,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { CatalogRecipe, CatalogSnapshot, ExactBinding } from '../../domain/types';
 import type { CatalogAccess } from '../../server/access';
-import { disclosedDatasetColumns } from '../../server/read-disclosure';
+import { disclosedDatasetColumns, withheldDatasetColumns } from '../../server/read-disclosure';
 import type { CatalogStore } from '../../server/catalog-store';
 import {
   resolveExactResolveConfigured,
@@ -76,6 +76,7 @@ import { MAX_FEDERATED_COLLECTIONS } from '../../server/serenedb-policy';
 import {
   fail,
   isHttpErrorLike,
+  FILTER_OPS,
   ViewerError,
   loadCrossStackOntologyData,
   LIMITS,
@@ -136,7 +137,7 @@ export const MCP_TOOLS = [
     name: 'catalog_browse',
     annotations: readsOnly,
     description:
-      'Find tables: pass query with one or two words and no catalogId to look in every catalog, then dataset with its catalogId for one table’s columns, warnings and links. rowsOpen false marks a table that is only described: its rows can’t be read here. With no arguments, list registered catalogs. With a catalogId, inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links. Follow federation.url when present for pinned catalogs, a downloadable record graph and DuckDB examples.',
+      'Find tables: pass query with one or two words and no catalogId to look in every catalog, then dataset with its catalogId for one table’s warnings, links and columnNotes, which say what each column holds: read them before you write SQL. rowsOpen false marks a table that is only described: its rows can’t be read here. With no arguments, list registered catalogs. With a catalogId, inspect disclosed datasets (with scope descriptions, limitations, lookup keys, and columns), versions, representations, and recipes. Pass optional dataset (alias/ID) or query to narrow large catalogs and include full usage guidance and starter readPresets. For one dataset, recordLinks lists forward and reverse equality links. Follow federation.url when present for pinned catalogs, a downloadable record graph and DuckDB examples.',
     inputSchema: {
       type: 'object' as const,
       properties: {
@@ -167,8 +168,41 @@ export const MCP_TOOLS = [
         offset: { type: 'integer', minimum: 0 },
         cursor: { type: 'string' },
         columns: { type: 'array', items: { type: 'string' } },
-        filters: { type: 'array', items: { type: 'object' } },
-        sort: { type: 'array', items: { type: ['object', 'string'] } },
+        filters: {
+          type: 'array',
+          description:
+            'Every filter has to match, such as [{"column":"state","op":"eq","value":"TX"}].',
+          items: {
+            type: 'object',
+            required: ['column', 'op', 'value'],
+            properties: {
+              column: { type: 'string' },
+              op: {
+                type: 'string',
+                enum: [...FILTER_OPS],
+                description:
+                  'eq is the whole value, contains is text anywhere in it, in takes a list of values.',
+              },
+              value: {},
+            },
+          },
+        },
+        sort: {
+          type: 'array',
+          items: {
+            type: 'object',
+            required: ['column'],
+            properties: {
+              column: { type: 'string' },
+              direction: { type: 'string', enum: ['asc', 'desc'] },
+              as: {
+                type: 'string',
+                enum: ['date', 'number', 'words'],
+                description: 'For a column that keeps dates or numbers as text.',
+              },
+            },
+          },
+        },
         pointLookup: { oneOf: [{ type: 'boolean' }, { type: 'object' }] },
       },
       additionalProperties: false,
@@ -506,6 +540,32 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
 }
 
 const mostColumns = 40;
+/** Room for the notes on the columns of one table. Past it, each keeps its first sentence. */
+const mostNotes = 16_000;
+/** The columns of the one table asked about, as the page for assistants tells them. A name alone doesn't say what may be added up. */
+function columnsTold(
+  snapshot: CatalogSnapshot,
+  dataset: CatalogSnapshot['catalog']['datasets'][number],
+  origin?: string,
+) {
+  const place = { catalog: snapshot.id, dataset: dataset.alias };
+  const view = datasetView(snapshot, dataset, place, origin ?? 'https://ddk.invalid');
+  const shown = disclosedDatasetColumns(snapshot, dataset.id);
+  const withheld = shown ? undefined : withheldDatasetColumns(snapshot, dataset.id);
+  const { lines, whole } = columnNotes(
+    view.columns.filter(({ name }) => (shown ? shown.has(name) : !withheld!.has(name))),
+    mostNotes,
+  );
+  if (!lines.length) return {};
+  return {
+    columnNotes: lines,
+    ...(whole
+      ? {}
+      : {
+          columnNotesCut: `Only the first sentence of each note is here.${origin ? ` The full notes are at ${view.page}` : ''}`,
+        }),
+  };
+}
 /** Every column of the one table asked about, and the first ones of a table in a list. */
 const columnsShown = (columns: string[], all: boolean) =>
   all || columns.length <= mostColumns
@@ -1342,6 +1402,15 @@ const plainJson = (value: unknown) =>
     ? (value as { toJSON: () => unknown }).toJSON()
     : value) as Record<string, unknown>;
 
+/** Writes the values as SQL answers do, once nothing needs them in their exact form. */
+function withPlainRows(result: unknown): unknown {
+  const read = plainJson(result);
+  if (Array.isArray(read?.rows)) return { ...read, rows: read.rows.map(plainValue) };
+  /* A row action gives the rows it found as records. */
+  if (Array.isArray(read?.records)) return { ...read, records: read.records.map(plainValue) };
+  return result;
+}
+
 /** Adds the page that shows each row to a person, so an assistant links to it and not to the table's first page. */
 function withRowPages(
   result: unknown,
@@ -1721,6 +1790,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(lookupKeys.length > 0 ? { lookupKeys } : {}),
               ...(onlyDescribed(snapshot, d) ? { rowsOpen: false } : {}),
               ...columnsShown([...(disclosedDatasetColumns(snapshot, d.id) ?? [])], singleDataset),
+              ...(singleDataset ? columnsTold(snapshot, d, origin) : {}),
             };
           };
           const filteredProducts = productIndex.disclosedProducts
@@ -1835,7 +1905,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const readReq = await resolveReadArguments(args, deps);
         const read = await readWhatFits(deps, readReq);
         const { snapshot } = origin ? await resolveCatalogSnapshot(deps, readReq.catalogId) : {};
-        toolOutput = withRowPages(read, snapshot, readReq, args, origin);
+        toolOutput = withPlainRows(withRowPages(read, snapshot, readReq, args, origin));
       } else if (toolName === 'catalog_query') {
         const resolved = await resolveQueryArguments(args, deps);
         if (resolved.mode === 'sql') {
@@ -1869,10 +1939,11 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         const actionReq = await resolveRowActionArguments(args, deps);
         const outcome = await deps.access.rowAction(actionReq);
-        toolOutput =
+        toolOutput = withPlainRows(
           outcome.status === 'missing' && actionReq.action?.kind === 'follow_relationship'
             ? { ...outcome.toJSON(), note: noMatchWords }
-            : outcome;
+            : outcome,
+        );
       } else if (toolName === 'catalog_ontology') {
         if (
           args.concept !== undefined &&
