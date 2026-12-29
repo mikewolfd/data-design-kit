@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { easyValues, rawText, roundedNumber, roundsNumbers } from '../../src/lib/screens/easy';
+import {
+  easyValues,
+  rawText,
+  roundedNumber,
+  roundsNumbers,
+  withCommas,
+} from '../../src/lib/screens/easy';
+import { endWords } from '../../src/lib/screens/ask';
 import { isHash, shortHash } from '../../src/lib/screens/hashes';
 import {
   csvOf,
@@ -53,6 +60,48 @@ test('rounding keeps apart the values a reader would compare', () => {
   assert.deepEqual(said('amount', [n('0.30000000000000004'), n('0.3')]), ['0.3', '0.3']);
   const say = easyValues(rowsOf('cost', [n('2.3456')]), 'cost');
   assert.deepEqual(say(n('2.3456')), { text: '2.35', exact: '2.3456' });
+});
+
+test('large amounts have commas, and numbers that name something never do', () => {
+  assert.equal(withCommas('12970296347.00'), '12,970,296,347.00');
+  assert.equal(withCommas('-104546'), '-104,546');
+  assert.equal(withCommas('10000'), '10,000');
+  for (const kept of ['9999', '2024', '1.23e19', '0.000012345', 'ACF-20070125'])
+    assert.equal(withCommas(kept), kept);
+  assert.deepEqual(said('total_spending_usd', [n('20774929225'), n('10454.6')]), [
+    '20,774,929,225',
+    '10,454.6',
+  ]);
+  /* The name doesn't say what these are, so their lengths do. */
+  assert.deepEqual(said('reach', ['12', '345', '67890', '1234567', '8'].map(n)), [
+    '12',
+    '345',
+    '67,890',
+    '1,234,567',
+    '8',
+  ]);
+  const providers = ['1003000126', '1003000134', '1003000142', '1003000423', '1003000480'];
+  assert.deepEqual(said('npi', providers.map(n)), providers);
+  for (const name of ['zip', 'cik', 'docket_number', 'district_id', 'year'])
+    assert.deepEqual(said(name, [n('78704'), n('1234567')]), ['78704', '1234567'], name);
+  /* Commas leave no digit out, so nothing is called rounded. */
+  const paid = rowsOf('paid', [n('1234567')]);
+  assert.deepEqual(easyValues(paid, 'paid')(n('1234567')), { text: '1,234,567' });
+  assert.equal(roundsNumbers(paid, paid, ['paid']), false);
+});
+
+test('the highest value names its row, unless rows that tie have different names', () => {
+  const end = { column: 'spending', way: 'highest' };
+  const row = (drug: string | null, spending: string) => ({ drug, spending: n(spending) });
+  const says = (...rows: object[]) => endWords(rows as unknown as Row[], end, { name: 'drug' });
+  assert.equal(
+    says(row('Eliquis', '20774929225'), row('Ozempic', '9')),
+    'Eliquis has the highest, 20,774,929,225',
+  );
+  assert.equal(says(row('Eliquis', '12'), row('Eliquis', '12')), 'Eliquis has the highest, 12');
+  assert.equal(says(row('Eliquis', '12'), row('Ozempic', '12')), 'The highest is 12');
+  assert.equal(says(row(null, '12')), 'The highest is 12');
+  assert.equal(says(row(sha(12), '12')), 'The highest is 12');
 });
 
 test('long made codes are told from the numbers people quote', () => {
