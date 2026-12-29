@@ -266,6 +266,9 @@ def _build_synthetic_six_catalog_peers(
         schemas[pick["catalog"]].setdefault(pick["dataset"], {"id": "string"})
     for pick in profile["picks"]["everySubject"]:
         ensure_col(pick["catalog"], pick["dataset"], pick["column"])
+    for question in profile["picks"]["questions"]:
+        for step in question["steps"]:
+            ensure_col(step["catalog"], step["dataset"], step["column"])
     for search in profile.get("rowSearch", ()):
         for tbl in search["tables"]:
             for col in (
@@ -529,7 +532,9 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     assert [r for r in se2["relationships"] if r["id"] not in EXPECTED_SE2_REL_SCHEMES] == [
         r for r in live["relationships"] if r["id"] not in EXPECTED_SE2_REL_SCHEMES
     ]
+    assert se2["picks"]["lead"] == live["picks"]["lead"]
     assert se2["picks"]["openingCharts"] == live["picks"]["openingCharts"]
+    assert se2["picks"]["questions"] == live["picks"]["questions"]
     assert se2["picks"]["everySubject"] == live["picks"]["everySubject"]
     assert se2["picks"]["tablesToOpen"][:4] == live["picks"]["tablesToOpen"][:4]
     assert se2["picks"]["tablesToOpen"][5:] == live["picks"]["tablesToOpen"][5:]

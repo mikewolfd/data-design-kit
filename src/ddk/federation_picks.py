@@ -33,6 +33,28 @@ def _list(value, where):
     return value
 
 
+def _place(pick, where):
+    return _text(pick["catalog"], where), _text(pick["dataset"], where)
+
+
+def _question(pick, where):
+    """A question answered from several tables. It stands or falls as a whole, because part of an answer misleads."""
+    _shape(pick, {"asks", "own", "read", "steps"}, {"tryLabel"}, where)
+    for name in ("asks", "own", "read"):
+        _text(pick[name], f"{where}.{name}")
+    if "tryLabel" in pick:
+        _text(pick["tryLabel"], f"{where}.tryLabel")
+    uses = []
+    for at, step in enumerate(_list(pick["steps"], f"{where}.steps")):
+        here = f"{where}.steps[{at}]"
+        _shape(step, _PLACE | {"column", "value", "link", "finds", "source"}, set(), here)
+        for name in ("value", "link", "finds", "source"):
+            _text(step[name], f"{here}.{name}")
+        uses.append((_place(step, here), {_text(step["column"], f"{here}.column")}))
+    _require(len({place for place, _ in uses}) > 1, f"{where} needs steps in at least two tables")
+    return uses
+
+
 def _table(pick, where):
     _shape(pick, _PLACE | {"holds"}, set(), where)
     _text(pick["holds"], f"{where}.holds")
@@ -81,27 +103,46 @@ def _chart(pick, where):
 _KINDS = {"openingCharts": _chart, "tablesToOpen": _table, "everySubject": _subject}
 
 
+def pick_name(pick: Mapping[str, Any]) -> str:
+    """What to call a pick in a message: its question, or its table."""
+    return pick["asks"] if "asks" in pick else f"{pick['catalog']}/{pick['dataset']}"
+
+
+def _absent(place, columns, tables):
+    node, public = tables.get(place, (None, ()))
+    if node is None or node["alias"] != place[1]:
+        return f"no public table {'/'.join(place)}"
+    if not columns <= set(public):
+        return f"{'/'.join(place)} has no public column {', '.join(sorted(columns - set(public)))}"
+    return None
+
+
 def resolve_picks(
     picks: Any, tables: Mapping[tuple[str, str], tuple[Any, Any]],
-) -> tuple[dict[str, list[Any]], list[str]]:
+) -> tuple[dict[str, Any], list[str]]:
     """Return the picks whose table and columns are public, and a sentence about each of the others."""
-    _shape(picks, set(), set(_KINDS), "picks")
-    kept: dict[str, list[Any]] = {}
+    _shape(picks, set(), {*_KINDS, "questions", "lead"}, "picks")
+    kept: dict[str, Any] = {}
     missing = []
     for kind, chosen in picks.items():
+        if kind == "lead":
+            kept["lead"] = _text(chosen, "picks.lead")
+            continue
         kept[kind] = []
         seen = set()
         for at, pick in enumerate(_list(chosen, kind)):
             where = f"{kind}[{at}]"
-            columns = _KINDS[kind](pick, where)
-            place = (_text(pick["catalog"], where), _text(pick["dataset"], where))
-            _require(place not in seen, f"{where} repeats {'/'.join(place)}")
-            seen.add(place)
-            node, public = tables.get(place, (None, ()))
-            if node is None or node["alias"] != place[1]:
-                missing.append(f"{where}: no public table {'/'.join(place)}")
-            elif not columns <= set(public):
-                missing.append(f"{where}: {'/'.join(place)} has no public column {', '.join(sorted(columns - set(public)))}")
+            if kind == "questions":
+                uses = _question(pick, where)
+            else:
+                columns = _KINDS[kind](pick, where)
+                uses = [(_place(pick, where), columns)]
+            name = pick_name(pick)
+            _require(name not in seen, f"{where} repeats {name}")
+            seen.add(name)
+            absent = [problem for use in uses if (problem := _absent(*use, tables))]
+            if absent:
+                missing.append(f"{where}: {'; '.join(absent)}")
             else:
                 kept[kind].append(pick)
     return kept, missing

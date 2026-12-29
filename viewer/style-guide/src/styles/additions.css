@@ -1183,6 +1183,15 @@
   }
 }
 
+/* One question followed through several tables */
+.trail {
+  margin-bottom: 40px;
+}
+.trail .lead {
+  margin: 2px 0 4px;
+  max-width: 48ch;
+}
+
 /* What connects the tables, and what an AI assistant can do with it, side by side where there is room. */
 .connects-says {
   display: grid;

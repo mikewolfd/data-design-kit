@@ -1,0 +1,17 @@
+---
+/* One question answered from several tables, with a link to the rows behind each part of the answer. */
+import type { Worked } from '../../../src/lib/screens/picks';
+interface Props { question: Worked; href: (step: Worked['steps'][number]) => string }
+const { question, href } = Astro.props;
+const tableCount = new Set(question.steps.map((step) => step.id)).size;
+const number = ['', 'One', 'Two', 'Three', 'Four', 'Five'][tableCount] ?? tableCount;
+---
+<div class="start-talk trail">
+  <div class="plane start-asks"><p class="quiet">{number} {tableCount === 1 ? 'table' : 'tables'}, read in {question.read}</p><p class="start-question">{question.asks}</p></div>
+  <div>
+    <ol class="rules begin">
+      {question.steps.map((step, at) => <li><h3>{at + 1}. {step.link}</h3><p class="lead">{step.finds}</p><p class="quiet small">{step.source.trimEnd().endsWith('.') ? step.source : `${step.source}.`} <a href={href(step)} aria-label={`See the rows: ${step.link}`}>See the rows</a></p></li>)}
+    </ol>
+    <button type="button" class="link strong" data-explore-ai data-question={question.own}>{question.tryLabel ?? 'Ask your AI about your own'}</button>
+  </div>
+</div>

@@ -95,6 +95,15 @@ export async function shelvesOf(locals: unknown, budgetMs = 1500): Promise<Liste
   return Promise.race([listed, wait(budgetMs).then(() => undefined)]);
 }
 
+/** The federation's own front-page lead, or nothing when the list doesn't open soon. */
+export async function leadOf(locals: unknown, budgetMs = 1000): Promise<string | undefined> {
+  const lead = resolveRequestContainer(locals)
+    .then(listing)
+    .then(({ picks }) => picks.lead)
+    .catch(() => undefined);
+  return Promise.race([lead, wait(budgetMs).then(() => undefined)]);
+}
+
 /** Opens catalogs one after another, within one shared time limit, and says which stayed silent. */
 export async function loadAtlas(locals: unknown, budgetMs = 9000): Promise<Atlas> {
   let container: ViewerPlatformContainer;

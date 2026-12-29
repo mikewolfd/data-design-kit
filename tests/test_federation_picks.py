@@ -21,10 +21,16 @@ CHART = {
     "labels": {"code": "Work"},
 }
 PICKS = {
+    "lead": "Works and who wrote them, in one place.",
     "openingCharts": [CHART],
     "tablesToOpen": [{"catalog": "authors", "dataset": "authors", "holds": "Who wrote what"}],
     "everySubject": [{"catalog": "works", "dataset": "works", "column": "kind", "holds": "Works"}],
+    "questions": [{"asks": "Who wrote A?", "own": "Who wrote this? Its code:", "read": "May 2026",
+                   "tryLabel": "Ask your AI about your own work", "steps": [
+        {"catalog": n, "dataset": n, "column": "code", "value": "A", "link": "The code", "finds": "A", "source": "A list"}
+        for n in ("works", "authors")]}],
 }
+QUESTION = PICKS["questions"][0]
 TABLES = {(n, n): ({"alias": n}, {"code": "string", "kind": "string"}) for n in ("authors", "works")}
 
 
@@ -64,6 +70,17 @@ def test_a_pick_that_is_not_published_stops_a_reviewed_build(federation, kind, c
     {"tablesToOpen": [{**PICKS["tablesToOpen"][0], "note": "x"}]},
     {"tablesToOpen": [{"catalog": "works", "dataset": f"t{i}", "holds": "x"} for i in range(25)]},
     {"everySubject": [{**PICKS["everySubject"][0], "column": 1}]},
+    {"questions": [{**QUESTION, "steps": QUESTION["steps"][:1]}]},
+    {"questions": [{**QUESTION, "steps": [QUESTION["steps"][0], QUESTION["steps"][0]]}]},
+    {"questions": [{**QUESTION, "steps": [QUESTION["steps"][0], {**QUESTION["steps"][1], "finds": ""}]}]},
+    {"questions": [{**QUESTION, "tryLabel": ""}]},
+    {"questions": [{**QUESTION, "tryLabel": 1}]},
+    {"questions": [{**QUESTION, "tryLabel": "x" * 201}]},
+    {"questions": [QUESTION, QUESTION]},
+    {"lead": ""},
+    {"lead": "   "},
+    {"lead": 1},
+    {"lead": "x" * 201},
     {"openingCharts": [{**CHART, "newest": "day"}]},
     {"openingCharts": [{**CHART, "labels": {"day": "Day"}}]},
     {"openingCharts": [{**CHART, "columns": []}]},
@@ -75,12 +92,23 @@ def test_a_misshapen_pick_is_always_refused(picks):
         resolve_picks(picks, TABLES)
 
 
+@pytest.mark.parametrize("change, says", [
+    ({"dataset": "gone"}, "no public table authors/gone"),
+    ({"column": "gone"}, "authors/authors has no public column gone"),
+])
+def test_a_question_goes_whole_when_one_of_its_steps_does(change, says):
+    asked = {**QUESTION, "steps": [QUESTION["steps"][0], {**QUESTION["steps"][1], **change}]}
+    kept, missing = resolve_picks({"questions": [asked]}, TABLES)
+    assert kept == {"questions": []} and missing == [f"questions[0]: {says}"]
+
+
 def test_a_table_its_publisher_removes_leaves_the_front_page_and_nothing_else(federation, tmp_path):
     profile, peers, store = federation
     fetch = lambda url: store.get_bytes(url.removeprefix(BASE))
     notes = _publish_catalog_to_store(store, tmp_path / "notes-1", "notes", rows={"code": ["A"], "text": ["x"]},
                                       parquet_filename="1.parquet")
-    chosen = {"tablesToOpen": [*PICKS["tablesToOpen"], {"catalog": "notes", "dataset": "notes", "holds": "Notes"}],
+    chosen = {"lead": "Notes and authors, together.",
+              "tablesToOpen": [*PICKS["tablesToOpen"], {"catalog": "notes", "dataset": "notes", "holds": "Notes"}],
               "everySubject": [{"catalog": "notes", "dataset": "notes", "column": "text", "holds": "Notes"}]}
     profile = {**profile, "catalogs": {**profile["catalogs"], "notes": notes}, "picks": chosen}
     publish_federation(profile, {**peers, "notes": tmp_path / "notes-1"}, storage=store,

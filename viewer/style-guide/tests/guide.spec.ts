@@ -429,3 +429,12 @@ test('a source is only said to build a dataset when a record names it', async ({
   await page.goto('/dataset-generators.html');
   await expect(page.locator('.map path.loose').first()).toBeAttached();
 });
+
+test('the worked trail renders its distinct table count, source periods, and button label', async ({ page }) => {
+  await page.goto('/home.html');
+  const trail = page.locator('.trail');
+  await expect(trail).toContainText('Three tables, read in December 2026');
+  await expect(trail).toContainText('in the 119th Congress.');
+  await expect(trail).not.toContainText('..');
+  await expect(trail.getByRole('button', { name: 'Ask your AI about your own ZIP Code' })).toBeVisible();
+});

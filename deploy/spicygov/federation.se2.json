@@ -1420,6 +1420,7 @@
     "https://data.spicy-regs.dev"
   ],
   "picks": {
+    "lead": "Medicare drug spending, lobbying, votes in Congress, household income and more. Search it yourself, or ask your own AI assistant.",
     "openingCharts": [
       {
         "catalog": "spicygov",
@@ -1570,6 +1571,43 @@
         "dataset": "grants-opportunity-observations",
         "column": "title",
         "holds": "Federal grants on offer"
+      }
+    ],
+    "questions": [
+      {
+        "asks": "Who represented ZIP Code 78704 in Congress in 2026, and what is the typical household income in that district?",
+        "own": "Who represents my ZIP Code in Congress, and what is the typical household income in that district? My ZIP Code:",
+        "read": "December 2026",
+        "tryLabel": "Ask your AI about your own ZIP Code",
+        "steps": [
+          {
+            "catalog": "spicygov",
+            "dataset": "geo-zip-congressional-districts",
+            "column": "zip5",
+            "value": "78704",
+            "link": "The ZIP Code leads to a district",
+            "finds": "78704 is in Austin, in the 37th District of Texas in the 119th Congress.",
+            "source": "From federal housing and Census Bureau records"
+          },
+          {
+            "catalog": "spicygov",
+            "dataset": "house-district-members",
+            "column": "district_geoid",
+            "value": "4837",
+            "link": "The district leads to its member",
+            "finds": "Lloyd Doggett, whose term runs from January 2025 to January 2027.",
+            "source": "From a public list of members of Congress"
+          },
+          {
+            "catalog": "spicygov",
+            "dataset": "census-acs-congressional-district-observations",
+            "column": "district_geoid",
+            "value": "4837",
+            "link": "The same district leads to household income",
+            "finds": "The median is about $96,000 a year. Half of households there have more, and half have less.",
+            "source": "From Census Bureau surveys, 2020 to 2024"
+          }
+        ]
       }
     ]
   },

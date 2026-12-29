@@ -6,10 +6,12 @@ import HomeBody from '../components/screens/HomeBody.astro';
 import { aiNote, opening } from '../../style-guide/src/data/brand';
 import { startPage } from '../../style-guide/src/data/start';
 import { oldLinkTarget } from '../lib/screens/links';
+import { leadOf } from '../server/screens';
 /* Links shared before these screens existed all began here. */
 const moved = oldLinkTarget(Astro.url.searchParams);
 if (moved) return Astro.redirect(moved, 302);
-const { title, says, headline, lead, example } = opening;
+const { title, says, headline, example } = opening;
+const lead = (await leadOf(Astro.locals)) ?? opening.lead;
 ---
 <Screen title={title} says={says}>
   <div class="wrap front">

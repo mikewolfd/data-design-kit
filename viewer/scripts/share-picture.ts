@@ -23,7 +23,7 @@ const picture = `<style>
   h1{font:500 84px/1.02 Newsreader;letter-spacing:-.02em;margin:28px 0 36px}
   span,h1 + p{font-weight:400;color:${quiet}}
   svg{width:340px;flex:none}
-</style><div><p>${product.name} <span>by ${product.maker.name}</span></p><h1>${opening.headline}</h1><p>Public data to filter, question and follow, by yourself or with your own AI</p></div>${logo}`;
+</style><div><p>${product.name} <span>by ${product.maker.name}</span></p><h1>${opening.headline}</h1><p>${opening.lead}</p></div>${logo}`;
 /* Phones round the corners themselves and show a clear background as black, so the icon is a filled square. */
 const icon = `<style>body{margin:0;width:180px;height:180px;display:grid;place-items:center;background:${ground}}svg{width:140px}</style>${logo}`;
 
