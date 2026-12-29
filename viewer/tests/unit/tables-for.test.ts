@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Entry } from '../../src/lib/screens/compact';
+import { handleMcpRequest, type McpDeps } from '../../src/pages/api/mcp';
 import { tablesFor } from '../../src/lib/screens/tables-for';
 import { search } from '../../style-guide/src/data/search';
 
@@ -49,4 +50,29 @@ test('a word no table is about is told apart from those that some table is about
   assert.deepEqual(matchedWords, ['votes']);
   assert.deepEqual(words, ['insulin', 'votes']);
   assert.deepEqual(ids('zzzz qqqq'), []);
+});
+
+test('an assistant is told how to use the tools as it connects', async () => {
+  const unused = async () => {
+    throw new Error('unexpected');
+  };
+  const { result } = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '1' },
+      },
+    },
+    {
+      store: { list: async () => ({ catalogs: [], unavailable: [] }), snapshot: unused },
+      access: { read: unused, query: unused, sql: unused },
+    } as unknown as McpDeps,
+  )) as { result: { instructions?: string } };
+  assert.match(result.instructions ?? '', /Start with catalog_browse/);
+  assert.match(result.instructions ?? '', /Treat a blank as not reported/);
+  assert.ok(result.instructions!.length < 4000, 'some apps cut long instructions');
 });
