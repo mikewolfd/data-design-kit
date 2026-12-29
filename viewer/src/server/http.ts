@@ -18,13 +18,32 @@ export const PUBLIC_CORS_HEADERS: Readonly<Record<string, string>> = Object.free
   'Access-Control-Max-Age': '600',
 });
 
+function isCloudflareWorkersRuntime(): boolean {
+  return (
+    (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent ===
+    'Cloudflare-Workers'
+  );
+}
+
 export async function isPublicAudience(locals?: unknown): Promise<boolean> {
-  const workerEnv = readLegacyLocalsEnv(locals) ?? (await getCloudflareWorkerEnv());
-  const effective =
-    workerEnv?.DDK_VIEWER_AUDIENCE !== undefined
-      ? workerEnv.DDK_VIEWER_AUDIENCE
-      : globalThis.process?.env?.DDK_VIEWER_AUDIENCE;
-  return effective === 'public';
+  let workerEnv: unknown = readLegacyLocalsEnv(locals);
+  if (workerEnv === undefined) {
+    try {
+      workerEnv = await getCloudflareWorkerEnv();
+    } catch {
+      return false;
+    }
+  }
+  if (workerEnv !== undefined) {
+    if (workerEnv === null || typeof workerEnv !== 'object') return false;
+    try {
+      return (workerEnv as { DDK_VIEWER_AUDIENCE?: unknown }).DDK_VIEWER_AUDIENCE === 'public';
+    } catch {
+      return false;
+    }
+  }
+  if (isCloudflareWorkersRuntime()) return false;
+  return globalThis.process?.env?.DDK_VIEWER_AUDIENCE === 'public';
 }
 
 export async function isPublicCorsRequest(pathname: string, locals?: unknown): Promise<boolean> {
