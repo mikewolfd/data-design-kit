@@ -424,7 +424,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | These rows are too large to show here | Keep |
 | The rows didn’t open | Keep |
 | It can’t search this table that way, so no rows were checked. Rows where … may still be there. | Keep |
-| … holds too much text to look through in one go, so not every row was checked. Rows where … may still be there. Try the whole value. | Keep |
+| … holds too much text to look through in one go, so not every row was checked. Rows where … may still be there. Try the whole value, or ask your AI to search this column. | Keep |
 | Rows where … may still be there. This site could not get a clear answer. | Keep |
 | Even a few of these rows are more than this page can open. | Keep |
 | The data may still be fine. This site could not read it just now. | Keep |

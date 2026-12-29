@@ -21,6 +21,8 @@ import {
   writeOrder,
   type Order,
 } from '../../src/lib/screens/sorting';
+import { CloudflareEdgeCatalogService } from '../../src/server/cloudflare-platform';
+import { resolveRequestContainer } from '../../src/server/container';
 import { fittingSorted, rowsBudget } from '../../src/server/shared';
 import {
   exampleOf,
@@ -559,11 +561,64 @@ test('a column with too much text to look through is turned down before it is re
 import sys, os, pyarrow as pa, pyarrow.parquet as pq
 pq.write_table(pa.table({"id": list(range(60)), "note": [os.urandom(500000).hex() for _ in range(60)]}), sys.argv[1], row_group_size=10, compression="NONE", use_dictionary=False)
 `,
-    async (read) => {
+    async (read, shard) => {
       const filters = [{ column: 'note', op: 'contains' as const, value: 'abc' }];
       const refused = await read({ limit: 5, findFirst: true, filters });
       assert.equal(refused.errorCode, 'remote_budget');
       assert.ok(refused.telemetry.bytesFetched < 200_000);
+
+      /* The page then asks the query server. When that can't say either, the page hears the first refusal. */
+      const snapshot = structuredClone(
+        await (await resolveRequestContainer()).catalogService.snapshot('watershed'),
+      );
+      const { catalog, identity } = snapshot;
+      const dataset = catalog.datasets.find(({ alias }) => alias === 'observations')!;
+      const file = catalog.representations.find(
+        (item) =>
+          item.availability === 'available' &&
+          catalog.versions.some(
+            ({ id, dataset: of }) =>
+              id === item.version && [dataset.id, dataset.alias].includes(of),
+          ),
+      )!;
+      file.location = shard.url;
+      delete file.members;
+      const asked: { limit: number; offset: number }[] = [];
+      const columns = ['id', 'note'];
+      const lookFor = async (found: object | undefined, options: object, cursor?: string) => {
+        const edge = Object.assign(Object.create(CloudflareEdgeCatalogService.prototype), {
+          registrations: new Map([['watershed', { allowInsecureRemoteHttp: true }]]),
+          loadBundle: async () => ({ snapshot, resolvedPrefix: '', outputFiles: new Map() }),
+          storeFor: () => undefined,
+          queryServer: {},
+          lookInside: async (_: unknown, __: unknown, wanted: (typeof asked)[number]) => {
+            asked.push(wanted);
+            return found;
+          },
+        });
+        const { catalogSha256 } = identity;
+        const binding = {
+          datasetId: dataset.id,
+          versionId: file.version,
+          representationId: file.id,
+        };
+        const request = { catalogId: 'watershed', catalogSha256, ...binding, filters, limit: 5 };
+        return edge.read({ ...request, columns, ...(cursor ? { cursor } : {}) }, options);
+      };
+      const askServer = { askServer: true };
+      const rows = [{ id: n(1), note: 'abc' }];
+      const first = await lookFor({ rows, columns, more: true }, askServer);
+      assert.deepEqual([first.status, first.rows, first.hasMore], ['ok', rows, true]);
+      assert.equal(first.total, undefined);
+      const last = await lookFor({ rows, columns, more: false }, askServer, first.nextCursor);
+      assert.deepEqual([last.outcome, last.total, last.nextCursor], ['complete', 2, undefined]);
+      assert.deepEqual(
+        asked.map(({ offset }) => offset),
+        [0, 1],
+      );
+      assert.equal((await lookFor(undefined, askServer)).error.code, 'remote_budget');
+      assert.equal((await lookFor({ rows, columns }, {})).error.code, 'remote_budget');
+      assert.equal(asked.length, 3);
     },
   );
 });

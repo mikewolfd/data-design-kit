@@ -521,7 +521,7 @@ export function TableExplorer({
             ? failed === 'refused'
               ? `It can’t search this table that way, so no rows were checked. Rows where ${whole.says} may still be there.`
               : whole.part && failed === 'large'
-                ? `${labelOf(whole.column!).label} holds too much text to look through in one go, so not every row was checked. Rows where ${whole.says} may still be there. Try the whole value.`
+                ? `${labelOf(whole.column!).label} holds too much text to look through in one go, so not every row was checked. Rows where ${whole.says} may still be there. Try the whole value, or ask your AI to search this column.`
                 : `Rows where ${whole.says} may still be there. This site could not get a clear answer.`
             : failed === 'large'
               ? 'Even a few of these rows are more than this page can open.'

@@ -45,6 +45,8 @@ export type Loaded = {
   /** The order the reader says these rows are in. */
   order?: ReadResult['rowOrder'];
 };
+/** Looking for part of a text can go on to the query server, which may first have to wake. */
+const insideMs = 45_000;
 /** `refused` means the reader turned the question down, so it looked at nothing. */
 type Failure = 'large' | 'refused' | 'other';
 export type RowsState = {
@@ -84,7 +86,14 @@ export function useRows(
     turn.current?.abort();
     const abort = new AbortController();
     turn.current = abort;
-    const ask = (body: ReadRequest) => request<ReadResult>('/api/read', abort.signal, body);
+    const ask = (body: ReadRequest) =>
+      request<ReadResult>(
+        '/api/read',
+        abort.signal,
+        body,
+        undefined,
+        body.filters?.some(({ op }) => op === 'contains') ? insideMs : undefined,
+      );
     return { signal: abort.signal, ask };
   };
 

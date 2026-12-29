@@ -10,7 +10,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
     if (trace) trace.containerMs = trace.elapsed();
     /* Someone who leaves, or presses another heading, ends the read. */
     const { signal } = request;
-    return json(await catalogService.read(await body(request), { trace, signal }));
+    return json(await catalogService.read(await body(request), { trace, signal, askServer: true }));
   });
   trace?.write(response.headers);
   return response;

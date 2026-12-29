@@ -171,6 +171,46 @@ test('an assistant that can only open links gets an answer over the whole datase
   assert.equal((await open(`?sql=${sql}`)).status, 400);
 });
 
+test('part of a text is looked for by the query server, a few rows at a time where they are large', async () => {
+  const look = async (said: (limit: number) => object, more: object = {}) => {
+    const heard: Question[] = [];
+    const queryServer: CloudflareServiceFetcherLike = {
+      fetch: async (_, init) => {
+        heard.push(JSON.parse(String(init?.body)) as Question);
+        return Response.json(said(heard.at(-1)!.limit));
+      },
+    };
+    const edge = Object.assign(Object.create(CloudflareEdgeCatalogService.prototype), {
+      queryServer,
+      snapshot: service.snapshot,
+    });
+    const filters = [{ column: 'note', op: 'contains', value: "O'Hare" }];
+    const wanted = { filters, limit: 100, offset: 0, ...more };
+    return { found: await edge.lookInside(snapshot, binding, wanted), heard };
+  };
+  const rows = [{ id: 1, note: 'near O’Hare' }];
+  const columns = ['id', 'note'];
+  const large = await look(
+    (limit) => (limit > 10 ? { problem: 'size' } : { rows, columns, more: true }),
+    { columns, offset: 20 },
+  );
+  assert.deepEqual(large.found, { rows, columns, more: true });
+  assert.deepEqual(
+    large.heard.map(({ limit }) => limit),
+    [100, 10],
+  );
+  assert.match(
+    large.heard[0]!.sql,
+    /^SELECT "id", "note" FROM \(SELECT \* FROM "searched" WHERE contains\(.*'O''Hare'.*\)\) OFFSET 20$/,
+  );
+  /* Nothing is made up when the server can't say, and other questions never reach it. */
+  assert.equal((await look(() => ({ problem: 'time' }))).found, undefined);
+  for (const filters of [[], [{ column: 'note', op: 'eq', value: 'a' }]]) {
+    const { found, heard } = await look(() => ({ rows, columns, more: false }), { filters });
+    assert.deepEqual([found, heard.length], [undefined, 0]);
+  }
+});
+
 test('a link to a table too large to read here is followed by the query server', async () => {
   const unfinished = { status: 'unknown', outcome: 'incomplete', rows: [], columns: [], binding };
   const follow = async (said: object, value: unknown = "O'Hare", cursor?: string) => {
