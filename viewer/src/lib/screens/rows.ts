@@ -1,5 +1,6 @@
 /** Reads a page of rows the way a person would: which column to draw, which to filter by, and how to say a value. */
 import {
+  canonicalNumber,
   decodeExactBinary,
   exactObjectEntries,
   exactObjectField,
@@ -94,6 +95,29 @@ function ownText(value: unknown): string | undefined {
   if (isNonFinite(value)) return notFinite[value.value];
   if (bytesIn(value) !== undefined) return (value as { value: string }).value;
   return momentText(value);
+}
+
+/**
+ * A value as an assistant reads it: 2025-01-03, not a count of days since 1970, and 119, not an object around it.
+ * A number that JSON can't hold exactly keeps its digits in `$number`, as it does in an SQL answer.
+ */
+export function plainValue(value: unknown): unknown {
+  if (isExactNumber(value)) {
+    const number = Number(value.$number);
+    return Number.isFinite(number) &&
+      canonicalNumber(String(number)) === canonicalNumber(value.$number)
+      ? number
+      : value;
+  }
+  if (Array.isArray(value)) return value.map(plainValue);
+  if (!isObject(value) || isNonFinite(value) || bytesIn(value) !== undefined) return value;
+  const moment = momentText(value);
+  if (moment !== undefined) return moment;
+  const parts = exactObjectEntries(value);
+  /* A map can hold one key twice, and an object can't. */
+  return new Set(parts.map(([key]) => key)).size === parts.length
+    ? Object.fromEntries(parts.map(([key, item]) => [key, plainValue(item)]))
+    : value;
 }
 
 /** Whether a value holds others inside it. */
