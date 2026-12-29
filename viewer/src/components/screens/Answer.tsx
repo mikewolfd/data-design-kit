@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
-import { mostWords } from '../../lib/screens/ask';
+import { endWords, mostWords } from '../../lib/screens/ask';
 import type { Counted } from '../../lib/screens/counts';
-import { easyTexts, roundsNumbers } from '../../lib/screens/easy';
+import { roundsNumbers, withCommas } from '../../lib/screens/easy';
 import { apart, count } from '../../lib/screens/names';
 import {
   cell,
@@ -110,7 +110,7 @@ export function Answer({
         {bars && leading
           ? mostWords(rows, leading.name, bars, more)
           : end
-            ? `The ${end.way} is ${easyTexts(rows, end.column)(cell(rows[0]!, end.column))}`
+            ? endWords(rows, end, names)
             : total !== undefined && total > rows.length
               ? count(total, 'row')
               : more
@@ -169,7 +169,7 @@ export function Answer({
                           aria-hidden="true"
                           style={{ width: `${((drawnNumber(cell(row, bars)) ?? 0) / top) * 80}%` }}
                         />
-                        {shownText(cell(row, bars))}
+                        {withCommas(shownText(cell(row, bars)))}
                       </span>
                     </td>
                   </tr>
