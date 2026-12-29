@@ -2006,17 +2006,31 @@ test('without rows, nothing on the page asks for a bar or leads to the rows firs
 
 test('a read that stopped early without rows still offers to try them', async ({ page }) => {
   let continuation = 'unknown';
+  let counted = true;
   await answers(page, () => ({ rows: [], returned: 0, continuation }));
   await page.route('**/dataset?**', async (route) => {
     const response = await route.fetch();
-    const body = (await response.text()).replace(/&quot;front&quot;:\[0,/, '&quot;gone&quot;:[0,');
+    const whole = (await response.text()).replace(/&quot;front&quot;:\[0,/, '&quot;gone&quot;:[0,');
+    const body = counted ? whole : whole.replace(/,&quot;rows&quot;:\[0,&quot;14&quot;\]/, '');
     await route.fulfill({ response, body });
   });
   const again = page.locator('.front-side .actions').getByRole('link', { name: 'Try the rows' });
+  counted = false;
   await page.goto(`/dataset?${observations}`);
   await expect(page.getByText('the source did not say whether there are any')).toBeVisible();
   await expect(again).toBeVisible();
+  /* The catalog says this table has 14 rows, so an empty answer is not the end of it. */
   continuation = 'complete';
+  counted = true;
+  await page.goto(`/dataset?${observations}`);
+  const lost = page.getByText('No rows came back, but the catalog lists 14 rows');
+  await expect(lost).toBeVisible();
+  await expect(again).toBeVisible();
+  continuation = 'unknown';
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(lost).toBeVisible();
+  continuation = 'complete';
+  counted = false;
   await page.goto(`/dataset?${observations}`);
   await expect(page.getByText('This table opened and has no rows in it')).toBeVisible();
   await expect(again).toHaveCount(0);

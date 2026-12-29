@@ -18,6 +18,7 @@ import {
   trailIn,
   whereOf,
   type Stop,
+  theOne,
 } from '../../src/lib/screens/follow';
 import { firstSentence } from '../../src/lib/screens/names';
 import { csvOf, type Row } from '../../src/lib/screens/rows';
@@ -331,4 +332,16 @@ test('a question belongs to the table its answer comes from, not the first by na
     questionsOf(snapshot)[0]!.inputs.map(({ key }) => key),
     ['cat/people', 'cat/aliases'],
   );
+});
+
+test('the row someone came from is named only when one row can be it', () => {
+  const rows = [
+    { code: 'A', year: 2023 },
+    { code: 'A', year: 2024 },
+    { code: 'B', year: 2024 },
+  ];
+  assert.equal(theOne(rows, { code: 'B' }), rows[2]);
+  assert.equal(theOne(rows, { code: 'A' }), undefined);
+  assert.equal(theOne(rows, { code: 'A', year: 2024 }), rows[1]);
+  assert.equal(theOne(rows, { code: 'C' }), undefined);
 });

@@ -75,12 +75,19 @@ export function RowsFront({
     return () => abort.abort();
   }, [turn]);
 
+  /* An empty answer for a table that has rows by its own catalog is a read that went wrong, not an empty table. */
+  const expected = rows !== undefined && rows !== '0';
+  const again = () => {
+    setFront(undefined);
+    setTurn(turn + 1);
+  };
+
   /* The page's main button leads to the rows only while there may be some to see. */
   const none = failed
     ? 'failed'
     : !front || front.rows.length
       ? undefined
-      : front.end === 'whole'
+      : front.end === 'whole' && !expected
         ? 'empty'
         : 'unknown';
   useEffect(() => {
@@ -127,7 +134,7 @@ export function RowsFront({
               just now.
             </p>
             <p style={{ marginTop: 12 }}>
-              <button type="button" className="link strong" onClick={() => setTurn(turn + 1)}>
+              <button type="button" className="link strong" onClick={again}>
                 Try again
               </button>
             </p>
@@ -140,12 +147,21 @@ export function RowsFront({
   const { picture } = front;
   if (!front.rows.length)
     return (
-      <div className={front.end === 'whole' ? 'blank ended' : 'blank'}>
+      <div className={front.end === 'whole' && !expected ? 'blank ended' : 'blank'}>
         <p>
-          {front.end === 'whole'
-            ? 'This table opened and has no rows in it'
-            : 'No rows came back, and the source did not say whether there are any'}
+          {expected
+            ? `No rows came back, but the catalog lists ${rows} ${rows === '1' ? 'row' : 'rows'}`
+            : front.end === 'whole'
+              ? 'This table opened and has no rows in it'
+              : 'No rows came back, and the source did not say whether there are any'}
         </p>
+        {expected && (
+          <p style={{ marginTop: 12 }}>
+            <button type="button" className="link strong" onClick={again}>
+              Try again
+            </button>
+          </p>
+        )}
       </div>
     );
 
