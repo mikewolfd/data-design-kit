@@ -5,16 +5,16 @@ from pathlib import Path
 import sys
 
 import pytest
-
-pytest.importorskip('duckdb')
-pytest.importorskip('datacontract')
-
-from test_docspec_stream import producer
+import test_docspec_stream
 from ddk.adapters import native_quality as quality
 from ddk.adapters.native import NativeTools
 from ddk.adapters.docspec_stream import NativeStreamError
 from ddk.documents import read_json
 from ddk.quality import QualityOperationalError, QualityResources
+
+pytest.importorskip('duckdb')
+pytest.importorskip('datacontract')
+producer = test_docspec_stream.producer
 
 
 def document(query='SELECT count(*) FROM records', expected=6):
@@ -71,6 +71,21 @@ def test_exact_stream_completed_before_maintained_scalar_metrics(producer, tmp_p
     assert {'ddk/quality.py', 'ddk/documents.py', 'ddk/fixtures.py'} <= {item['path'] for item in manifest['files']}
     assert 'sqlglot' in manifest['dependencies'] and 'datacontract-cli' in manifest['distributions']
     assert not any(item['path'].startswith(('datacontract/', 'sqlglot/')) for item in manifest['files'])
+
+
+def test_one_stream_supports_sequential_metrics_and_bounded_readback(producer, tmp_path):
+    doc = document()
+    doc['schema'][0]['quality'].append({
+        'id': 'sum', 'type': 'sql', 'query': 'SELECT sum(value) FROM records', 'mustBe': 14})
+    req, _, _ = request(producer, doc=doc)
+    req['expectedRows'] = [{'value': value} for value in (11, None, -4, 11, None, -4)]
+    req['maxRows'] = 6
+    result, _ = evaluate(tmp_path, req)
+    assert result['status'] == result['fixtureComparison']['status'] == 'passed'
+    assert not result['operational']['engineErrors']
+    raw = read_json(result['nativeReport']['path']).value
+    assert {c['qualityId']: c['diagnostics']['value'] for c in raw['checks'] if c.get('qualityId')} == {
+        'scalar': 6, 'sum': 14}
 
 
 @pytest.mark.parametrize('mode', ['bad-hash', 'bad-rows', 'bad-field-id', 'missing-receipt', 'truncated', 'late-trailing', 'exit-fail'])
@@ -225,15 +240,9 @@ def test_materialized_row_count_mismatch_blocks_all_rules(producer, tmp_path, mo
         def __getattr__(self, name):
             return getattr(self.connection, name)
         def execute(self, sql, *a, **kw):
-            result = self.connection.execute(sql, *a, **kw)
-            if sql.startswith('CREATE TEMP TABLE'):
-                count = result.fetchone()
-                self.connection.execute('DELETE FROM records WHERE value < 0')
-                class Count:
-                    def fetchone(self):
-                        return count
-                return Count()
-            return result
+            if sql.startswith('SELECT count(*)'):
+                self.connection.execute('DELETE FROM records WHERE value < 0').complete()
+            return self.connection.execute(sql, *a, **kw)
     req, _, _ = request(producer)
     folder = tmp_path / 'bind'
     folder.mkdir()
@@ -253,8 +262,9 @@ def test_finished_receipt_precedes_first_rule_and_ingress_registration_is_gone(p
     def inspect_completed(run, backend, *args, **kwargs):
         paths = list((tmp_path / 'quality' / 'docspec-read').rglob('native-read.json'))
         assert len(paths) == 1 and read_json(paths[0]).value['rows'] == 6
-        assert backend.con.execute('SELECT count(*) FROM records').fetchone() == (6,)
-        assert backend.con.execute("SELECT count(*) FROM duckdb_views() WHERE view_name='__ddk_quality_ingress'").fetchone() == (0,)
+        assert backend.con.execute('SELECT count(*) FROM records').fetchall() == [(6,)]
+        views = "SELECT count(*) FROM duckdb_views() WHERE view_name='__ddk_quality_ingress'"
+        assert backend.con.execute(views).fetchall() == [(0,)]
         calls.append(1)
         return original(run, backend, *args, **kwargs)
     monkeypatch.setattr(ibis_check_execute, '_run_model', inspect_completed)
