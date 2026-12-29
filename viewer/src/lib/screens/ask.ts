@@ -8,7 +8,7 @@ import type {
 } from '../../domain/types';
 import { exactEqual } from '../../domain/exact';
 import { publisherMetadata } from '../../features/publisher-metadata';
-import { isRecordResource } from '../content';
+import { datasetRecordAccess, isRecordResource } from '../content';
 import { jsonInput, objectOf, releaseFor, selectedVersion, versionsOf } from '../display';
 import { findDataset, type DatasetView } from './dataset-view';
 import { keyOf } from './links';
@@ -101,7 +101,10 @@ function listing(
     const columns = columnsOf(dataset && snapshot.definitions?.[dataset.alias]?.properties).map(
       (column) => column.name,
     );
-    return dataset && columns.includes(name) && columns.some((column) => naming.test(column))
+    return dataset &&
+      datasetRecordAccess(snapshot, dataset).state === 'available' &&
+      columns.includes(name) &&
+      columns.some((column) => naming.test(column))
       ? [dataset]
       : [];
   });

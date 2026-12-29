@@ -48,19 +48,41 @@ export async function datasetPage(locals: unknown, url: URL): Promise<DatasetPag
 
 /** A catalog knows only the stored names of tables elsewhere, so their catalogs give the titles. */
 async function titledEnds({ container, snapshot }: Opened, ends: JoinEnd[], budgetMs = 1200) {
-  const late = new Promise<undefined>((resolve) => setTimeout(resolve, budgetMs));
-  return Promise.all(
-    ends.map(async (end) => {
+  const externals = [
+    ...new Set(
+      ends.flatMap((end) => {
+        const catalog = end.key && placeOf(end.key).catalog;
+        return catalog && catalog !== snapshot.id ? [catalog] : [];
+      }),
+    ),
+  ];
+  if (!externals.length) return ends;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), budgetMs);
+  });
+  try {
+    const loaded = new Map(
+      await Promise.all(
+        externals.map(
+          async (catalog) =>
+            [
+              catalog,
+              await Promise.race([compactById(container, catalog).catch(() => undefined), late]),
+            ] as const,
+        ),
+      ),
+    );
+    return ends.map((end) => {
       const catalog = end.key && placeOf(end.key).catalog;
-      if (!catalog || catalog === snapshot.id) return end;
-      const other = await Promise.race([
-        compactById(container, catalog).catch(() => undefined),
-        late,
-      ]);
-      const title = other?.entries.find(({ id }) => id === end.key)?.title;
+      const title = catalog
+        ? loaded.get(catalog)?.entries.find(({ id }) => id === end.key)?.title
+        : undefined;
       return title ? { ...end, title } : end;
-    }),
-  );
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The tables a column leads to, by the titles their own pages have. */

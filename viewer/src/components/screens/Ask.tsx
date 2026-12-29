@@ -572,44 +572,46 @@ export function Ask({
                   blank.options ?? (blank.type === 'boolean' ? ['true', 'false'] : undefined);
                 const says = `says-${blank.name}`;
                 return (
-                  <label key={blank.name}>
-                    <span>
-                      {blank.label}
-                      {!blank.required && <span className="quiet"> (can be left empty)</span>}
-                    </span>
-                    {choices ? (
-                      <select
-                        className="pick"
-                        value={typed[blank.name] ?? ''}
-                        onChange={(event) =>
-                          free
-                            ? setTyped({ ...typed, [blank.name]: event.target.value })
-                            : set({ [blank.name]: event.target.value })
-                        }
-                      >
-                        {!blank.required && <option value="">Any</option>}
-                        {choices.map((item) => (
-                          <option key={item} value={item}>
-                            {blank.type === 'boolean' ? (item === 'true' ? 'Yes' : 'No') : item}
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <input
-                        className="pick"
-                        value={typed[blank.name] ?? ''}
-                        inputMode={blank.type === 'string' ? undefined : 'decimal'}
-                        aria-describedby={blank.says ? says : undefined}
-                        aria-invalid={
-                          Boolean(typed[blank.name]) && missing.includes(blank) ? true : undefined
-                        }
-                        autoComplete="off"
-                        spellCheck={false}
-                        onChange={(event) =>
-                          setTyped({ ...typed, [blank.name]: event.target.value })
-                        }
-                      />
-                    )}
+                  <div key={blank.name} className="ask-blank">
+                    <label>
+                      <span>
+                        {blank.label}
+                        {!blank.required && <span className="quiet"> (can be left empty)</span>}
+                      </span>
+                      {choices ? (
+                        <select
+                          className="pick"
+                          value={typed[blank.name] ?? ''}
+                          onChange={(event) =>
+                            free
+                              ? setTyped({ ...typed, [blank.name]: event.target.value })
+                              : set({ [blank.name]: event.target.value })
+                          }
+                        >
+                          {!blank.required && <option value="">Any</option>}
+                          {choices.map((item) => (
+                            <option key={item} value={item}>
+                              {blank.type === 'boolean' ? (item === 'true' ? 'Yes' : 'No') : item}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          className="pick"
+                          value={typed[blank.name] ?? ''}
+                          inputMode={blank.type === 'string' ? undefined : 'decimal'}
+                          aria-describedby={blank.says ? says : undefined}
+                          aria-invalid={
+                            Boolean(typed[blank.name]) && missing.includes(blank) ? true : undefined
+                          }
+                          autoComplete="off"
+                          spellCheck={false}
+                          onChange={(event) =>
+                            setTyped({ ...typed, [blank.name]: event.target.value })
+                          }
+                        />
+                      )}
+                    </label>
                     {blank.says && (
                       <small id={says} className="quiet">
                         {blank.says}
@@ -623,7 +625,7 @@ export function Ask({
                         </a>
                       </small>
                     )}
-                  </label>
+                  </div>
                 );
               })}
               {question.run && free && (

@@ -6,7 +6,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
 import { openingQuestion } from '../../src/components/screens/Ask';
 import { openingPlain, questionsOf, type Plain, type Question } from '../../src/lib/screens/ask';
-import { bestFirst, measuredNote, type Entry } from '../../src/lib/screens/compact';
+import { bestFirst, measuredLine, measuredNote, type Entry } from '../../src/lib/screens/compact';
 import type { Column } from '../../src/lib/screens/names';
 import { CatalogStore } from '../../src/server/catalog-store';
 import { fixturePins } from '../../src/server/fixture-pins';
@@ -34,6 +34,25 @@ test('a share that only the link’s note states is passed on in the publisher�
   );
   assert.equal(measuredNote('212 of 799 keys might match.'), undefined);
   assert.equal(measuredNote(undefined), undefined);
+
+  const dateOnly = measuredNote('Measured 2026-04-01 on a snapshot.');
+  assert.equal(
+    measuredLine([dateOnly, undefined]),
+    'The publisher noted measuring at least one of these links, without saying how many rows matched.',
+  );
+  assert.equal(
+    measuredLine([measuredNote('5 of 10 rows matched. Measured 2026-04-01.'), undefined]),
+    'How many rows match has been measured for some of these links.',
+  );
+  assert.equal(measuredLine([undefined]), 'How many rows match has not been measured.');
+  assert.equal(
+    measuredLine([dateOnly]),
+    'The publisher measured this on April 1, 2026, but its note doesn’t say how many rows matched.',
+  );
+  /* Whitespace-heavy notes without "Measured" return undefined quickly (no quadratic backtracking). */
+  const start = performance.now();
+  assert.equal(measuredNote(`${' '.repeat(20_000)}no date here`), undefined);
+  assert.ok(performance.now() - start < 50);
 });
 
 test('Ask opens on a ranking only where a name and an amount make one', () => {
@@ -81,6 +100,11 @@ test('an empty box for an ID names the table that lists it by name', async () =>
   fields.push({ ...fields[0]!, name: 'org_id' }, { ...fields[0]!, name: 'display_name' });
   assert.equal(found().find?.key, `grants/${dataset.alias}`);
   recipe.parameters.properties = { org_id: { type: 'string', examples: ['org-1'] } };
+  assert.equal(found().find, undefined);
+  /* A metadata-only/unreadable dataset must never be linked as a row lookup table. */
+  recipe.parameters.properties = { org_id: { type: 'string' } };
+  snapshot.capabilities.read = false;
+  for (const rep of snapshot.catalog.representations) rep.availability = 'unavailable';
   assert.equal(found().find, undefined);
 });
 
@@ -133,4 +157,35 @@ test('a column that leads to another catalog’s table shows the title that tabl
     program: { title: 'Synthetic grant programs', key: 'grants/programs' },
     gone: { title: 'Gone away', key: 'missing/table' },
   });
+
+  /* Deduplicates external catalog loads and skips fetches when every lead stays in the same catalog. */
+  const requested: string[] = [];
+  const counted = {
+    container: {
+      provider: 'cloudflare',
+      catalogService: {
+        snapshot: async (id: string) => {
+          requested.push(id);
+          return store.snapshot(id);
+        },
+      },
+    },
+    snapshot: { id: 'elsewhere' },
+    view: {
+      leads: {
+        program: { title: 'Programs', key: 'grants/programs' },
+        other: { title: 'Other', key: 'grants/awards' },
+      },
+    },
+  } as unknown as DatasetPage;
+  await titledLeads(counted);
+  assert.deepEqual(requested, ['grants']);
+
+  requested.length = 0;
+  const localOnly = {
+    ...counted,
+    snapshot: { id: 'grants' },
+  } as unknown as DatasetPage;
+  assert.deepEqual(await titledLeads(localOnly), localOnly.view.leads);
+  assert.deepEqual(requested, []);
 });

@@ -127,17 +127,29 @@ function measuredShare(
 }
 
 const noted = 'The publisher measured this on ';
+const uncountedMeasure = 'doesn’t say how many rows matched';
 const longestNote = 400;
 /** What the publisher counted when it measured a link, in its own words, where only the link's note says so. */
 export function measuredNote(note: string | undefined): string | undefined {
   const [, before = '', day] =
-    /^([\s\S]*?)\s*\bMeasured (?:on )?(\d{4}-\d{2}-\d{2})\b/.exec(note ?? '') ?? [];
+    /^([\s\S]*?)\bMeasured (?:on )?(\d{4}-\d{2}-\d{2})\b/.exec(note ?? '') ?? [];
   if (!day) return undefined;
   const says = before.trim().replace(/[.;\s]+$/, '');
   /* A year or a form number is not a count of matches. */
   return /\d\s?%|\d of (?:the )?\d|\d[^.;]* matched/.test(says)
     ? `${noted}${dayWords(day)}: “${says.length > longestNote ? `${says.slice(0, longestNote).trimEnd()}…` : says}”`
-    : `${noted}${dayWords(day)}, but its note doesn’t say how many rows matched`;
+    : `${noted}${dayWords(day)}, but its note ${uncountedMeasure}`;
+}
+
+/** Summary sentence for whether a group of links has measured match counts. */
+export function measuredLine(rates: readonly (string | undefined)[]): string {
+  const known = rates.filter((rate): rate is string => Boolean(rate));
+  if (rates.length === 1 && known.length === 1) return `${known[0]}.`;
+  if (known.some((rate) => !rate.includes(uncountedMeasure)))
+    return 'How many rows match has been measured for some of these links.';
+  if (known.length > 0)
+    return 'The publisher noted measuring at least one of these links, without saying how many rows matched.';
+  return 'How many rows match has not been measured.';
 }
 
 /** Room for a description in a list, where the next result has to stay in sight. */
