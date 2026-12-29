@@ -2,4 +2,7 @@
 import profile from '../../../../deploy/spicygov/federation.json';
 import { readPicks } from '../../../src/lib/screens/picks';
 
-export const worked = readPicks(profile.picks).questions[0]!;
+const picks = readPicks(profile.picks);
+export const worked = picks.questions[0]!;
+/** The row that the drawn pages offer to follow. */
+export const follow = picks.follows[0]!;

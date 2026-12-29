@@ -54,6 +54,7 @@ test('Trail.astro renders distinct table counts, single trailing periods, and cu
         own: 'Check my own code:',
         read: 'July 2026',
         tryLabel: 'Ask your AI about your own code',
+        note: 'Some codes match two records.',
         steps: [
           {
             catalog: 'alpha',
@@ -62,6 +63,7 @@ test('Trail.astro renders distinct table counts, single trailing periods, and cu
             value: 'B',
             link: 'Lookup B',
             finds: 'Found B.',
+            row: { code: 'B', year: 2026 },
             source: 'From source one',
           },
           {
@@ -100,6 +102,11 @@ test('Trail.astro renders distinct table counts, single trailing periods, and cu
     // Custom tryLabel when provided.
     assert.match(custom, /Two tables, read in July 2026/);
     assert.match(custom, />Ask your AI about your own code<\/button>/);
+    /* One row is named only when the step says which, and a note shows only where there is one. */
+    assert.match(custom, />See the row<\/a>/);
+    assert.match(custom, />See the rows<\/a>/);
+    assert.match(custom, /Some codes match two records\./);
+    assert.doesNotMatch(fallback, />See the row<\/a>|class="quiet small"><\/p>/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
