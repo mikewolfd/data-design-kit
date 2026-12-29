@@ -20,6 +20,48 @@ export function activeCatalogReleaseId(snapshot: CatalogSnapshot): string | unde
   return undefined;
 }
 
+const normalizeDatasetName = (name: string) => name.toLowerCase().replaceAll('-', '_');
+
+function addSuffixes(
+  map: Map<string, CatalogDataset | null>,
+  text: string,
+  sep: string,
+  ds: CatalogDataset,
+): void {
+  for (let at = text.indexOf(sep); at !== -1; at = text.indexOf(sep, at + 1)) {
+    const suffix = text.slice(at + 1);
+    if (!suffix) continue;
+    const prev = map.get(suffix);
+    if (prev === undefined) map.set(suffix, ds);
+    else if (prev !== ds) map.set(suffix, null);
+  }
+}
+
+/** Pre-index a catalog's datasets once so resolving many SQL table names stays O(1) per name. */
+function buildDatasetLookup(snapshot: CatalogSnapshot): (ref: string) => CatalogDataset | undefined {
+  const exact = new Map<string, CatalogDataset>();
+  const suffix = new Map<string, CatalogDataset | null>();
+  const normalized = new Map<string, CatalogDataset | null>();
+  for (const ds of snapshot.catalog.datasets) {
+    if (!exact.has(ds.id)) exact.set(ds.id, ds);
+    if (!exact.has(ds.alias)) exact.set(ds.alias, ds);
+    addSuffixes(suffix, ds.id, ':', ds);
+    addSuffixes(suffix, ds.id, '/', ds);
+    addSuffixes(suffix, ds.alias, '/', ds);
+    const key = normalizeDatasetName(ds.alias);
+    const prev = normalized.get(key);
+    if (prev === undefined) normalized.set(key, ds);
+    else if (prev !== ds) normalized.set(key, null);
+  }
+  return (ref: string) => {
+    const hit = exact.get(ref);
+    if (hit) return hit;
+    const suf = suffix.get(ref);
+    if (suf !== undefined) return suf ?? undefined;
+    return normalized.get(normalizeDatasetName(ref)) ?? undefined;
+  };
+}
+
 export function findDatasetByAliasOrId(
   snapshot: CatalogSnapshot,
   ref: string,
@@ -29,7 +71,11 @@ export function findDatasetByAliasOrId(
   const suffixMatches = snapshot.catalog.datasets.filter(
     (d) => d.id.endsWith(`:${ref}`) || d.id.endsWith(`/${ref}`) || d.alias.endsWith(`/${ref}`),
   );
-  return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
+  if (suffixMatches.length > 0) return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
+  /* SQL can't take a hyphen without quotes, so people and assistants write "water_samples" for "water-samples". */
+  const target = normalizeDatasetName(ref);
+  const sameWords = snapshot.catalog.datasets.filter((d) => normalizeDatasetName(d.alias) === target);
+  return sameWords.length === 1 ? sameWords[0] : undefined;
 }
 
 function activeReleaseForDataset(
@@ -216,36 +262,122 @@ export function resolveCatalogDatasetBinding(
   };
 }
 
-/** The datasets of one catalog that SQL names after FROM or JOIN, each at the version it is read at. */
+/** Bounded above the 32-table binding ceiling so crafted comma-lists cannot stall the server. */
+export const MAX_SQL_TABLE_NAMES = 64;
+
+const FROM_CLAUSE_FUNCTIONS = new Set(['extract', 'trim', 'substring', 'substr', 'overlay']);
+
+/** Strip SQL single-quoted literals and comments in one linear pass while keeping double-quoted identifiers. */
+export function stripSqlLiteralsAndComments(sql: string): string {
+  return sql.replace(
+    /"(?:""|[^"])*"|'(?:''|[^'])*'|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)/g,
+    (token) => (token.startsWith('"') ? token : token.startsWith("'") ? "''" : ' '),
+  );
+}
+
+/** Blank `FROM` keywords directly inside `EXTRACT(... FROM ...)`, `TRIM(... FROM ...)`, etc. in one pass. */
+export function maskFunctionFromKeywords(stripped: string): string {
+  const out: string[] = [];
+  const stack: boolean[] = [];
+  let lastWord = '';
+  let i = 0;
+  while (i < stripped.length) {
+    const ch = stripped[i]!;
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < stripped.length) {
+        if (stripped[j] === '"') {
+          if (stripped[j + 1] === '"') {
+            j += 2;
+            continue;
+          }
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      out.push(stripped.slice(i, j));
+      lastWord = '';
+      i = j;
+      continue;
+    }
+    if (ch === '(') {
+      stack.push(FROM_CLAUSE_FUNCTIONS.has(lastWord));
+      out.push(ch);
+      lastWord = '';
+      i += 1;
+      continue;
+    }
+    if (ch === ')') {
+      stack.pop();
+      out.push(ch);
+      lastWord = '';
+      i += 1;
+      continue;
+    }
+    if (/[A-Za-z_]/.test(ch)) {
+      let j = i + 1;
+      while (j < stripped.length && /[A-Za-z0-9_]/.test(stripped[j]!)) j += 1;
+      const word = stripped.slice(i, j);
+      const lower = word.toLowerCase();
+      out.push(lower === 'from' && stack.at(-1) === true ? ' '.repeat(word.length) : word);
+      lastWord = lower;
+      i = j;
+      continue;
+    }
+    out.push(ch);
+    if (!/\s/.test(ch)) lastWord = '';
+    i += 1;
+  }
+  return out.join('');
+}
+
+/** The tables SQL names after FROM or JOIN, and after a comma in such a list, without the ones it makes itself. */
+export function sqlTableNames(sql: string): string[] {
+  const stripped = maskFunctionFromKeywords(stripSqlLiteralsAndComments(sql));
+  const cteNames = new Set<string>();
+  const cteRegex =
+    /(?:\bWITH(?:\s+RECURSIVE)?|,)\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+AS\s*\(/gi;
+  let match: RegExpExecArray | null;
+  while ((match = cteRegex.exec(stripped)) !== null) {
+    cteNames.add((match[1] ?? match[2]!).toLowerCase());
+  }
+  const names = new Set<string>();
+  const tableRegex = /\b(?:FROM|JOIN)\s+(?:"((?:""|[^"])+)"|([A-Za-z_][A-Za-z0-9_/-]*))/gi;
+  const nextInList =
+    /(?:\s+(?:AS\s+)?(?:"(?:""|[^"])*"|[A-Za-z_]\w*))?\s*,\s*(?:"((?:""|[^"])+)"|([A-Za-z_][A-Za-z0-9_/-]*))/iy;
+  while (names.size < MAX_SQL_TABLE_NAMES && (match = tableRegex.exec(stripped)) !== null) {
+    let end = tableRegex.lastIndex;
+    for (let one: RegExpExecArray | null = match; one; one = nextInList.exec(stripped)) {
+      const name = (one[1] ?? one[2]!).replaceAll('""', '"').trim();
+      if (name && !cteNames.has(name.toLowerCase())) {
+        names.add(name);
+        if (names.size >= MAX_SQL_TABLE_NAMES) break;
+      }
+      if (one !== match) end = nextInList.lastIndex;
+      nextInList.lastIndex = end;
+    }
+    if (end > tableRegex.lastIndex) tableRegex.lastIndex = end;
+  }
+  return [...names];
+}
+
+/** The datasets of one catalog that SQL names, each at the version it is read at. */
 export function inferSqlDatasetBindings(
   snapshot: CatalogSnapshot,
   sql: string,
   defaultReleaseId?: string,
 ): Record<string, ExactBinding> {
-  const stripped = sql
-    .replace(/'(?:''|[^'])*'/g, "''")
-    .replace(/--[^\n]*/g, ' ')
-    .replace(/\/\*[\s\S]*?\*\//g, ' ');
-  const cteNames = new Set<string>();
-  const cteRegex = /\b(?:WITH(?:\s+RECURSIVE)?|,)\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+AS\s*\(/gi;
-  let match: RegExpExecArray | null;
-  while ((match = cteRegex.exec(stripped)) !== null) {
-    cteNames.add((match[1] ?? match[2]!).toLowerCase());
-  }
   const out: Record<string, ExactBinding> = {};
-  const tableRegex = /\b(?:FROM|JOIN)\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_/-]*))/gi;
-  while ((match = tableRegex.exec(stripped)) !== null) {
-    const rawIdent = (match[1] ?? match[2]!).trim();
-    if (!rawIdent || cteNames.has(rawIdent.toLowerCase())) continue;
-    const ds = findDatasetByAliasOrId(snapshot, rawIdent);
+  const find = buildDatasetLookup(snapshot);
+  for (const name of sqlTableNames(sql)) {
+    const ds = find(name);
     if (!ds) continue;
-    const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(rawIdent) ? rawIdent : ds.alias;
-    if (!out[key]) {
-      out[key] = resolveCatalogDatasetBinding(snapshot, {
-        datasetRef: ds.id,
-        releaseId: defaultReleaseId,
-      });
-    }
+    const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(name) ? name : ds.alias;
+    out[key] ??= resolveCatalogDatasetBinding(snapshot, {
+      datasetRef: ds.id,
+      releaseId: defaultReleaseId,
+    });
   }
   return out;
 }

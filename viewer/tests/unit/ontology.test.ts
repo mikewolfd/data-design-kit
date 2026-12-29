@@ -384,9 +384,9 @@ test('MCP ontology keeps both formats when they fit and links to GET when only o
     setDefinition(concept.definition + 'A'.repeat(LIMITS.resultBytes - getBytes), 'd');
     assert.equal((await get(getUrl)).status, 200);
     const rpc = await call();
-    assert.equal(rpc.error.data.viewerCode, 'result_budget');
-    assert.equal(rpc.error.data.status, 413);
-    assert.equal(rpc.result, undefined);
+    assert.equal(rpc.result.structuredContent.error.code, 'result_budget');
+    assert.equal(rpc.result.structuredContent.error.status, 413);
+    assert.equal(rpc.result.isError, true);
   } finally {
     setTestPlatformContainer(undefined);
   }

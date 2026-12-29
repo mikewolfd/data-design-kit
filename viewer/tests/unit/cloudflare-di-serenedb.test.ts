@@ -1207,7 +1207,7 @@ test('Wave 1 & 2 search/facets hardening, identity PK decode, and MCP catalog_on
         searchEngine: container.searchEngine,
       },
     )) as any;
-    assert.equal(badMcpSearch.error.data.viewerCode, 'invalid_search_request');
+    assert.equal(badMcpSearch.result.structuredContent.error.code, 'invalid_search_request');
 
     // Catalog-wide facets on single-mapped catalog auto-scope to that source & strip disallowed backing columns
     const catWideFacets = await facetsPost({
@@ -2089,7 +2089,7 @@ test('cold MCP lookup discovers canonical IDs without hints and verifies stale h
       jsonrpc: '2.0', id: 1, method: 'tools/call',
       params: { name: 'catalog_search', arguments: { catalogId } },
     }, { store: catalogService, access: catalogService as any, searchEngine }) as Promise<any>;
-    if (hint === stale) assert.deepEqual((await lookup(stale)).error.data, { viewerCode: 'unknown_catalog', status: 404 });
+    if (hint === stale) assert.partialDeepStrictEqual((await lookup(stale)).result.structuredContent.error, { code: 'unknown_catalog', status: 404 });
     assert.equal((await lookup(catalog.id)).result.structuredContent.status, 'succeeded');
   }
 });
@@ -2409,15 +2409,15 @@ test('MCP distinguishes an exhausted cold scan from its probe and time limits', 
       },
     }) as Promise<any>;
   }
-  assert.deepEqual((await lookup(32)).error.data, { viewerCode: 'unknown_catalog', status: 404 });
-  assert.deepEqual((await lookup(33)).error.data, { viewerCode: 'catalog_lookup_incomplete', status: 503 });
-  assert.deepEqual((await lookup(2, 'rejected')).error.data, { viewerCode: 'catalog_lookup_incomplete', status: 503 });
+  assert.partialDeepStrictEqual((await lookup(32)).result.structuredContent.error, { code: 'unknown_catalog', status: 404 });
+  assert.partialDeepStrictEqual((await lookup(33)).result.structuredContent.error, { code: 'catalog_lookup_incomplete', status: 503 });
+  assert.partialDeepStrictEqual((await lookup(2, 'rejected')).result.structuredContent.error, { code: 'catalog_lookup_incomplete', status: 503 });
   t.mock.method(AbortSignal, 'timeout', () => {
     const controller = new AbortController();
     setTimeout(() => controller.abort(), 5);
     return controller.signal;
   });
-  assert.deepEqual((await lookup(1, 'pending')).error.data, { viewerCode: 'catalog_lookup_incomplete', status: 503 });
+  assert.partialDeepStrictEqual((await lookup(1, 'pending')).result.structuredContent.error, { code: 'catalog_lookup_incomplete', status: 503 });
 });
 
 test('canonical lookup retries skip verified nonmatches but still verify hints', async () => {
@@ -2441,7 +2441,7 @@ test('canonical lookup retries skip verified nonmatches but still verify hints',
     } as any,
   }) as Promise<any>;
   // The target is just outside the first cold scan, including the unverified hint probe.
-  assert.equal((await lookup()).error?.data.status, 503);
+  assert.equal((await lookup()).result.structuredContent.error?.status, 503);
   assert.equal((await lookup()).result.structuredContent.id, 'target');
 });
 
@@ -2595,7 +2595,7 @@ test('Viewer and Python agree one byte below and above the ontology work limit',
       assert.deepEqual(reply.result.structuredContent.concepts, []);
     } else {
       assert.equal(python, 'CATALOG-MCP-RESULT-BUDGET');
-      assert.equal(reply.error.data.viewerCode, 'result_budget');
+      assert.equal(reply.result.structuredContent.error.code, 'result_budget');
     }
   }
 });
@@ -2614,7 +2614,7 @@ test('Viewer and Python charge a large exact numeric edition at the input budget
       assert.deepEqual(reply.result.structuredContent.concepts, []);
     } else {
       assert.equal(python, 'CATALOG-MCP-RESULT-BUDGET');
-      assert.equal(reply.error.data.viewerCode, 'result_budget');
+      assert.equal(reply.result.structuredContent.error.code, 'result_budget');
     }
   }
 });

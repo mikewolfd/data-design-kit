@@ -1280,6 +1280,9 @@ abstract class RangeSession implements RangeReaderSession {
       }
       return await run(signal);
     } catch (error) {
+      /* This timer can fire just before the caller's, so a read that it ended has to say so. */
+      if (ctrl.signal.aborted && error instanceof ViewerError && error.code === 'read_interrupted')
+        throw ctrl.signal.reason;
       if (!(error instanceof ViewerError) && signal.aborted) {
         throw ctrl.signal.reason instanceof ViewerError
           ? ctrl.signal.reason
