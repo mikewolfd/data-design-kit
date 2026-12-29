@@ -51,9 +51,11 @@ const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.fil
         </li>
       );
     })}
-    {sources.map(({ source, others }) => (
-      loose ? <li class="loose"><h3>Same listed source</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. Listed for the whole group this dataset belongs to, so this one may not have used it. {others > 0 ? `The same is true of ${count(others, 'more dataset')}.` : 'No other dataset here is in that group.'}</p></li>
-      : <li><h3>Built from</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. {others > 0 ? `${count(others, 'more dataset')} ${others === 1 ? 'was' : 'were'} built from it.` : 'Nothing else here was built from it.'}</p></li>
+    {loose && sources.length > 0 && (
+      <li class="loose"><h3>{sources.length === 1 ? 'Source' : 'Sources'} listed for its group</h3><p class="web-hub">The publisher lists {sources.length === 1 ? 'it' : 'these'} for a whole group, so this dataset may not have used {sources.length === 1 ? 'it' : 'all of them'}.</p><ul class="web-list">{sources.map(({ source }) => <li><a href={datasetHref(source.id)}>{source.title}</a><span class="quiet small">{from(source)}</span></li>)}</ul></li>
+    )}
+    {!loose && sources.map(({ source, others }) => (
+      <li><h3>Built from</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. {others > 0 ? `${count(others, 'more dataset')} ${others === 1 ? 'was' : 'were'} built from it.` : 'Nothing else here was built from it.'}</p></li>
     ))}
   </ul>
 </div>
