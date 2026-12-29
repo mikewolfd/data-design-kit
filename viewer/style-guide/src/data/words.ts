@@ -56,7 +56,7 @@ const shared: Record<string, string> = {
   committee_id: 'political committee', candidate_id: 'candidate', vote_id: 'vote', event_id: 'meeting',
   registrant_id: 'lobbying firm', client_id: 'lobbying client', proceeding_id: 'proceeding', document_id: 'document',
   document_number: 'Federal Register document', opinion_id: 'court opinion', cl_docket_id: 'court case', comment_id: 'comment',
-  amendment_id: 'amendment', law_id: 'law', uei: 'registered organization', report_id: 'report', package_id: 'published package',
+  amendment_id: 'amendment', law_id: 'law', table3_key: 'law', uei: 'registered organization', report_id: 'report', package_id: 'published package',
   publication_id: 'publication', nomination_id: 'nomination', record_id: 'record', video_key: 'video', list_row: 'document',
   plant_id_eia: 'power plant', generator_id: 'generator', boiler_id: 'boiler', utility_id_eia: 'utility', plant_id_pudl: 'power plant', utility_id_pudl: 'utility', plant_name_ferc1: 'power plant',
   link_key: 'document link', witness_key: 'witness', agenda_item_id: 'agenda item', handle: 'video channel', publisher_id: 'scorecard publisher',

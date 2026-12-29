@@ -51,6 +51,7 @@ test('only known build wording is moved off a title', () => {
 });
 
 test('a thing matched by several columns is not named by the last one alone', () => {
+  assert.equal(sharedThing(['table3_key'], 'Federal laws'), 'law');
   assert.equal(sharedThing(['generic_name', 'benefit_year']), 'drug and year');
   assert.equal(sharedThing(['state', 'district']), 'congressional district');
   assert.equal(sharedThing(['report_year']), 'report year');
