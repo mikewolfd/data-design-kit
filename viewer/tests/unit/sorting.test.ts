@@ -22,7 +22,13 @@ import {
   type Order,
 } from '../../src/lib/screens/sorting';
 import { fittingSorted, rowsBudget } from '../../src/server/shared';
-import { holdsText, startsInside, typedPart } from '../../src/lib/screens/find';
+import {
+  exampleOf,
+  firstAsked,
+  holdsText,
+  startsInside,
+  typedPart,
+} from '../../src/lib/screens/find';
 import { askInTurn, type Ask } from '../../src/lib/screens/read';
 import {
   queryRemoteParquetShards,
@@ -729,6 +735,29 @@ test('a column of names starts with part of a value, and one of numbers and code
     holdsText({ name: 'day', label: 'Day', type: 'date' }, [{ day: '2026-01-02' }]),
     false,
   );
+});
+
+test('the look-up line opens on a name, and on a key where part of a name can’t be looked for', () => {
+  const columns = ['observation_id', 'brand_name', 'claims'].map((name) => ({
+    name,
+    label: name,
+    type: name === 'claims' ? 'integer' : 'string',
+  }));
+  const id = `sha256:${'d7'.repeat(32)}`;
+  const rows = [{ observation_id: id, brand_name: 'Ozempic', claims: 12 }] as unknown as Row[];
+  const keys = ['observation_id'];
+  const opens = (name: string | undefined, inside: boolean, given = rows) =>
+    firstAsked(columns, given, { name, keys, inside });
+  assert.equal(opens('brand_name', true), 'brand_name');
+  assert.equal(opens('brand_name', false), 'observation_id');
+  /* A row named by a code, or by nothing, is asked for by its key. */
+  assert.equal(opens('observation_id', true), 'observation_id');
+  assert.equal(opens(undefined, true), 'observation_id');
+  /* A column with nothing in it is never the first one offered while another has values. */
+  assert.equal(opens('brand_name', true, [{ claims: 12 }] as unknown as Row[]), 'claims');
+  assert.equal(opens('brand_name', true, []), 'observation_id');
+  assert.equal(exampleOf('brand_name', rows), 'For example, Ozempic');
+  assert.equal(exampleOf('observation_id', rows), undefined);
 });
 
 test('two columns with the same text are each sorted in their own way', async () => {

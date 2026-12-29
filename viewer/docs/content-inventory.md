@@ -10,7 +10,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Home (`/`) | 52 | 44 |
 | Find data (`/find`) | 86 | 36 |
 | About a dataset (`/dataset`) | 105 | 50 |
-| Rows (`/table`) | 163 | 47 |
+| Rows (`/table`) | 164 | 47 |
 | Ask (`/ask`) | 188 | 47 |
 | Connections (`/connections`) | 79 | 45 |
 | Follow a row (`/follow`) | 128 | 42 |
@@ -524,6 +524,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 
 | Text | Verdict |
 | --- | --- |
+| For example, … | Keep |
 | Type at least two letters. | Keep |
 | Type the value to look for. | Keep |
 | Write the date as year, month and day, such as 2026-03-09. | Keep |
