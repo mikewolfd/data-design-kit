@@ -27,7 +27,7 @@ export type Fact = {
   name: string;
   /** The publisher filled this in. When it is false, a line says that it is blank. */
   stated: boolean;
-  /** What is blank, in words that finish "The publisher doesn’t say…". Pages put every blank fact in one such sentence. */
+  /** What is blank, in words that finish "The catalog has no entry for…". Pages put every blank fact in one such sentence. */
   blank: string;
   lines: FactLine[];
 };
@@ -117,7 +117,7 @@ function updatedOf(
   const next = given('nextExpectedUpdate');
   return {
     name: 'Last updated',
-    blank: 'when the data was last updated',
+    blank: 'the last update',
     stated: dated.length > 0,
     short:
       dated[0] ??
@@ -130,7 +130,7 @@ function updatedOf(
       ...(dated.length
         ? dated.map((says) => line(says))
         : [
-            unsaid(`${snapshot.title} doesn’t say when this data was last updated`),
+            unsaid('The catalog has no entry for this'),
             ...(published
               ? [
                   line(
@@ -140,7 +140,7 @@ function updatedOf(
               : listed
                 ? [
                     line(
-                      `Its catalog listed ${live ? 'this address' : 'this copy'} on ${dayWords(listed)}. ${live ? 'The rows may have changed since' : 'The data in it may be older'}`,
+                      `The publisher listed ${live ? 'this address' : 'this copy'} on ${dayWords(listed)}. ${live ? 'The rows may have changed since' : 'The data in it may be older'}`,
                     ),
                   ]
                 : []),
@@ -173,13 +173,13 @@ function sourceOf(
     .map(({ id, scope }) => scope || id);
   const original = originalOf(dataset);
   const named = makers.length > 0 || taken.length > 0 || original !== undefined;
-  const blank = `${snapshot.title} doesn’t name the original source`;
+  const blank = 'The catalog has no entry for the original source';
   return {
     name: 'Where it came from',
-    blank: 'what the original source is',
+    blank: 'the original source',
     stated: named || built.length > 0,
     short: makers.length
-      ? `Published by ${joined(makers.map(({ title }) => title))}`
+      ? `Source: ${joined(makers.map(({ title }) => title))}`
       : built.length
         ? `Built from ${joined(built)}`
         : taken.length
@@ -289,22 +289,22 @@ export function factsOf(
     updated: updatedOf(snapshot, version, metadata, about.live),
     covers: {
       name: 'What it covers',
-      blank: 'which dates or places it covers',
+      blank: 'the dates or places covered',
       stated: covers.length > 0,
       lines: [
         ...(size ? [line(size)] : []),
         ...(covers.length
           ? said(covers)
-          : [unsaid(`${publisher} doesn’t say which dates or places it covers`)]),
+          : [unsaid('The catalog has no entry for dates or places')]),
       ],
     },
     leavesOut: {
       name: 'What it leaves out',
-      blank: 'what it leaves out',
+      blank: 'what is left out',
       stated: leavesOut.length > 0,
       lines: leavesOut.length
         ? said(leavesOut, true)
-        : [unsaid(`${publisher} doesn’t say. Something may still be missing`)],
+        : [unsaid('The catalog has no entry for this. Something may still be missing')],
     },
     terms: {
       name: 'Terms of use',
@@ -312,7 +312,11 @@ export function factsOf(
       stated: termLines.length > 0,
       lines: termLines.length
         ? termLines
-        : [unsaid(`${publisher} states none. Check with it before you republish the data`)],
+        : [
+            unsaid(
+              `The catalog has no entry for this. Ask ${publisher} before you republish the data`,
+            ),
+          ],
     },
     note: [...new Set(about.note.flatMap((item) => (item?.trim() ? [unticked(item.trim())] : [])))],
     makers,
@@ -322,7 +326,7 @@ export function factsOf(
 const ended = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 /** One line of a fact as a sentence, with its address when it has one. */
 export const lineText = ({ title, url, says = '', named }: FactLine) =>
-  lineWords(title, url, says || (named ? 'named as a publisher' : ''));
+  lineWords(title, url, says || (named ? 'named as a source' : ''));
 const lineWords = (title: string, url: string | undefined, says: string) =>
   `${ended(says ? `${title.replace(/\.$/, '')} (${says.replace(/\.$/, '')})` : title)}${url ? ` ${url}` : ''}`;
 

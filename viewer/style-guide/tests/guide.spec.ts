@@ -263,7 +263,7 @@ test('pasted code is checked against the columns that left', async ({ page }) =>
   const box = page.getByRole('textbox', { name: /Your code/ });
   await box.scrollIntoViewIfNeeded();
   await box.fill('SELECT organization_norm FROM links');
-  await expect(page.locator('.break-says')).toContainText('This will stop working');
+  await expect(page.locator('.break-says')).toContainText('This may stop working');
   await box.fill('SELECT unrelated FROM elsewhere');
   await expect(page.locator('.break-says')).toContainText('None of this dataset’s column names appear');
 });

@@ -10,6 +10,7 @@ import DatasetBar from './DatasetBar.astro';
 import { Both } from '../../../style-guide/src/components/Both';
 import { counted, sharedThings } from '../../lib/screens/compact';
 import LinkedThrough from './LinkedThrough.astro';
+import { firstRoute } from '../../lib/screens/routes';
 import Things from './Things.astro';
 import { TrailFinder } from './TrailFinder';
 import Web from './Web.astro';
@@ -25,11 +26,11 @@ const listed = atlas.groupInputs.get(id)?.length ?? 0;
 const tied = new Set(atlas.joins.flatMap((join) => [join.from, join.to]));
 const counts = [...atlas.entries.values()].filter(counted);
 const names = [...atlas.entries.values()].filter((entry) => tied.has(entry.id) || entry.id === id).map(({ id, title, publisher }) => ({ id, title, publisher })).sort((a, b) => a.title.localeCompare(b.title));
-/* Open the finder on a pair that has something to show: the farthest dataset this one can reach. */
+/* Open the finder on a pair that has something to show. */
 const plainly = (key: string) => { const entry = atlas.entries.get(key); return entry && !namedForComputers(entry) ? 0 : 1; };
 const best = [...tied].sort((a, b) => plainly(a) - plainly(b) || (atlas.entries.get(b)?.joins ?? 0) - (atlas.entries.get(a)?.joins ?? 0));
 const from = here ? id : best[0] ?? '';
-const far = [...reach(atlas.joins, from)].filter(([, steps]) => steps <= 3).sort((a, b) => plainly(a[0]) - plainly(b[0]) || b[1] - a[1] || (atlas.entries.get(b[0])?.joins ?? 0) - (atlas.entries.get(a[0])?.joins ?? 0))[0]?.[0] ?? best.find((other) => other !== from) ?? '';
+const far = firstRoute(atlas, from) ?? best.find((other) => other !== from) ?? '';
 /* The few results shown first are the ones whose titles say what they hold. */
 const plainFirst = [...names].sort((a, b) => plainly(a.id) - plainly(b.id));
 const silent = atlas.silent.map(({ title }) => title);
@@ -43,7 +44,7 @@ const pair = own.slice(0, 14).flatMap((one, at) => own.slice(at + 1, 14).map((ot
 const start = pair.length ? pair : own.slice(0, 1).map(({ name }) => name);
 const links = Object.fromEntries(names.map((item) => [item.id, datasetHref(item.id)]));
 const title = here ? `How ${page!.view.title} connects` : 'How the data connects';
-const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => ({ from, to, fromColumns, toColumns, thing }));
+const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing, only }) => ({ from, to, fromColumns, toColumns, thing, ...(only ? { only } : {}) }));
 ---
 <Screen {...(page ? { prompt: datasetPrompt(page.view, Astro.url.origin) } : {})} title={title} here="connections" says={here ? `What ${page!.view.title} shares with other datasets, and the steps between any two.` : 'See which datasets mention the same things, and find the steps from one to another.'}>
   {page && <DatasetBar page={page} here="Connections" />}
@@ -60,7 +61,7 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
   {silent.length > 0 && <p class="wrap read" style="padding-top:24px">{silent.join(' and ')} did not answer, so some links may be missing. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></p>}
   {names.length > 1 && atlas.joins.length > 0 && far && (
     <section class="wrap section">
-      <div class="head"><h2>Get from one dataset to another</h2><p class="quiet">Uses links the publishers have stated</p></div>
+      <div class="head"><h2>Get from one dataset to another</h2><p class="quiet">Uses the links listed in the catalogs</p></div>
       <TrailFinder client:visible names={names} joins={joins} from={from} to={far} silent={silent} />
     </section>
   )}

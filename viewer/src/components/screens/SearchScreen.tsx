@@ -142,7 +142,7 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
           <p>
             {stateRows ? (
               <>
-                <a href={stateRows}>Look for {match.within.state.name} rows</a>, by its column{' '}
+                <a href={stateRows}>Look for {match.within.state.name} rows</a> in the column{' '}
               </>
             ) : (
               'Has a column for the state: '
@@ -501,15 +501,20 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       {!looking && missing.length === 0 && every.length === 0 && query && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
           <p>
-            We checked the title, stored name, description and column names of{' '}
-            {total === 1 ? 'the one dataset' : `all ${total} datasets`}
+            {total === 0
+              ? 'There was no dataset to check'
+              : `We checked the title, description and column names of ${total === 1 ? 'the one dataset' : `all ${total} datasets`}`}
             {inRows('failed') ? ', but the search inside their rows did not finish' : ''}.{' '}
             {near.length > 0 &&
               nowhere.length > 0 &&
               `None of them mentions ${nowhere.join(' or ')}. `}
             {near.length > 0
               ? 'Fewer words find more:'
-              : 'Try a broader word, or start from something the data would mention.'}
+              : inRows('failed')
+                ? 'You can try that part again below.'
+                : total > 0 &&
+                  hits === 0 &&
+                  'Try a broader word, or start from something the data would mention.'}
           </p>
           {near.length > 0 && (
             <div className="actions">
@@ -553,8 +558,8 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       )}
       {inTitles.length > 0 && (
         <section className="outcome" style={{ paddingTop: 12 }}>
-          <h2 style={{ fontSize: 'var(--size-record)' }}>These tables cover every subject</h2>
-          <p>Look for “{topic}” in their titles:</p>
+          <h2 style={{ fontSize: 'var(--size-record)' }}>These tables cover many subjects</h2>
+          <p>Look for “{topic}” in the titles they list:</p>
           <Lookouts items={inTitles} />
         </section>
       )}

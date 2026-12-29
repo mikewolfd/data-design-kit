@@ -94,6 +94,7 @@ const sameMeaning = [
   ['tech', 'technology'],
   ['salary', 'pay'],
   ['senator', 'member of Congress'],
+  ['representative', 'member of Congress'],
   ['election result', 'election return'],
   ['voting machine', 'voting equipment'],
   ['public law', 'law passed by Congress'],
