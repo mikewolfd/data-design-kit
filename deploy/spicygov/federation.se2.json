@@ -1591,6 +1591,7 @@
         "own": "Who represents my ZIP Code in Congress, and what is the typical household income in that district? My ZIP Code:",
         "read": "December 2026",
         "tryLabel": "Ask your AI about your own ZIP Code",
+        "note": "Some ZIP Codes are in two or more districts. Your street address settles it.",
         "steps": [
           {
             "catalog": "spicygov",
@@ -1599,7 +1600,9 @@
             "value": "78704",
             "link": "The ZIP Code leads to a district",
             "finds": "78704 is in Austin, in the 37th District of Texas in the 119th Congress.",
-            "source": "From federal housing and Census Bureau records"
+            "source": "From federal housing and Census Bureau records",
+            "row": {"zip5": "78704", "congress": 119},
+            "mark": "4837"
           },
           {
             "catalog": "spicygov",
@@ -1608,7 +1611,9 @@
             "value": "4837",
             "link": "The district leads to its member",
             "finds": "Lloyd Doggett, whose term runs from January 2025 to January 2027.",
-            "source": "From a public list of members of Congress"
+            "source": "From a public list of members of Congress",
+            "row": {"district_geoid": "4837", "congress": 119},
+            "mark": "Lloyd Doggett"
           },
           {
             "catalog": "spicygov",
@@ -1617,9 +1622,19 @@
             "value": "4837",
             "link": "The same district leads to household income",
             "finds": "The median is about $96,000 a year. Half of households there have more, and half have less.",
-            "source": "From Census Bureau surveys, 2020 to 2024"
+            "source": "From Census Bureau surveys, 2020 to 2024",
+            "row": {"district_geoid": "4837", "measure": "median_household_income"},
+            "mark": "median_household_income"
           }
         ]
+      }
+    ],
+    "rowsToFollow": [
+      {
+        "catalog": "spicygov",
+        "dataset": "congress-bills",
+        "row": {"bill_id": "119-hr-9340"},
+        "says": "Follow a bill from table to table"
       }
     ]
   },
@@ -2103,7 +2118,8 @@
             "source_release"
           ],
           "metadataFields": [
-            "source_record"
+            "source_record",
+            "notations_json"
           ]
         },
         {

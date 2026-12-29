@@ -269,6 +269,11 @@ def _build_synthetic_six_catalog_peers(
     for question in profile["picks"]["questions"]:
         for step in question["steps"]:
             ensure_col(step["catalog"], step["dataset"], step["column"])
+            for col, held in step.get("row", {}).items():
+                ensure_col(step["catalog"], step["dataset"], col, "integer" if isinstance(held, int) else "string")
+    for pick in profile["picks"]["rowsToFollow"]:
+        for col in pick["row"]:
+            ensure_col(pick["catalog"], pick["dataset"], col)
     for search in profile.get("rowSearch", ()):
         for tbl in search["tables"]:
             for col in (
@@ -535,6 +540,7 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     assert se2["picks"]["lead"] == live["picks"]["lead"]
     assert se2["picks"]["openingCharts"] == live["picks"]["openingCharts"]
     assert se2["picks"]["questions"] == live["picks"]["questions"]
+    assert se2["picks"]["rowsToFollow"] == live["picks"]["rowsToFollow"]
     assert se2["picks"]["everySubject"] == live["picks"]["everySubject"]
     assert se2["picks"]["tablesToOpen"][:4] == live["picks"]["tablesToOpen"][:4]
     assert se2["picks"]["tablesToOpen"][5:] == live["picks"]["tablesToOpen"][5:]

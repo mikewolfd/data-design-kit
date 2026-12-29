@@ -2,8 +2,8 @@
 /* For someone who has never been here, and may never have used an AI assistant with data. */
 import { product } from '../data/brand';
 import { byHand, connecting, example, maker, next, people, tries, troubles, withAi } from '../data/start';
-interface Props { name?: string; /** Where searches go. */ find?: string; add?: string }
-const { name = product.name, find = '/find', add = '/add-data' } = Astro.props;
+interface Props { name?: string; /** Where searches go. */ find?: string; add?: string; /** A real row to follow, for the last step. */ follow?: { href: string; says: string } }
+const { name = product.name, find = '/find', add = '/add-data', follow } = Astro.props;
 const most = Math.max(...example.amounts.map(([, amount]) => amount));
 const found = `${find}?${new URLSearchParams({ q: example.search })}`;
 ---
@@ -42,7 +42,7 @@ const found = `${find}?${new URLSearchParams({ q: example.search })}`;
 </section>
 <section class="wrap section" id="yourself">
   <div class="head"><h2>How to use it yourself</h2></div>
-  <ol class="two">{byHand.map(([title, says], at) => <li><h3>{at + 1}. {title}</h3><p>{says}</p></li>)}</ol>
+  <ol class="two">{byHand.map(([title, says], at) => <li><h3>{at + 1}. {title}</h3><p>{says}</p>{follow && at === byHand.length - 1 && <p><a class="link strong" href={follow.href}>{follow.says}</a></p>}</li>)}</ol>
   <p class="start-note"><a class="link strong" href={found}>Try it with “{example.search}”</a></p>
 </section>
 <section class="wrap section" id="ai">

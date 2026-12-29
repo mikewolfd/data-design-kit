@@ -26,9 +26,11 @@ PICKS = {
     "tablesToOpen": [{"catalog": "authors", "dataset": "authors", "holds": "Who wrote what"}],
     "everySubject": [{"catalog": "works", "dataset": "works", "column": "kind", "holds": "Works"}],
     "questions": [{"asks": "Who wrote A?", "own": "Who wrote this? Its code:", "read": "May 2026",
-                   "tryLabel": "Ask your AI about your own work", "steps": [
-        {"catalog": n, "dataset": n, "column": "code", "value": "A", "link": "The code", "finds": "A", "source": "A list"}
+                   "tryLabel": "Ask your AI about your own work", "note": "Some works have two authors.", "steps": [
+        {"catalog": n, "dataset": n, "column": "code", "value": "A", "link": "The code", "finds": "A", "source": "A list",
+         "row": {"code": "A", "kind": "firm"}, "mark": "firm"}
         for n in ("works", "authors")]}],
+    "rowsToFollow": [{"catalog": "works", "dataset": "works", "row": {"code": "A"}, "says": "Follow a work"}],
 }
 QUESTION = PICKS["questions"][0]
 TABLES = {(n, n): ({"alias": n}, {"code": "string", "kind": "string"}) for n in ("authors", "works")}
@@ -51,6 +53,7 @@ def test_picks_reach_the_manifest_and_the_pinned_profile(federation):
     ("tablesToOpen", {"dataset": "gone"}, "no public table authors/gone"),
     ("tablesToOpen", {"catalog": "gone"}, "no public table gone/authors"),
     ("everySubject", {"column": "gone"}, "works/works has no public column gone"),
+    ("rowsToFollow", {"row": {"gone": 1}}, "works/works has no public column gone"),
     ("openingCharts", {"only": {"column": "gone", "value": "x"}}, "works/works has no public column gone"),
 ])
 def test_a_pick_that_is_not_published_stops_a_reviewed_build(federation, kind, change, says):
@@ -76,6 +79,14 @@ def test_a_pick_that_is_not_published_stops_a_reviewed_build(federation, kind, c
     {"questions": [{**QUESTION, "tryLabel": ""}]},
     {"questions": [{**QUESTION, "tryLabel": 1}]},
     {"questions": [{**QUESTION, "tryLabel": "x" * 201}]},
+    {"questions": [{**QUESTION, "note": ""}]},
+    *({"questions": [{**QUESTION, "steps": [QUESTION["steps"][0], {**QUESTION["steps"][1], **step}]}]} for step in (
+        {"row": {}}, {"row": "A"}, {"row": {"code": True}}, {"row": {"code": 1.5}}, {"row": {"code": ""}},
+        {"row": {f"c{i}": 1 for i in range(13)}}, {"mark": 1})),
+    {"questions": [{**QUESTION, "steps": [QUESTION["steps"][0],
+        {k: v for k, v in QUESTION["steps"][1].items() if k != "row"}]}]},
+    {"rowsToFollow": [{**PICKS["rowsToFollow"][0], "row": {}}]},
+    {"rowsToFollow": [{**PICKS["rowsToFollow"][0], "says": ""}]},
     {"questions": [QUESTION, QUESTION]},
     {"lead": ""},
     {"lead": "   "},
@@ -95,6 +106,7 @@ def test_a_misshapen_pick_is_always_refused(picks):
 @pytest.mark.parametrize("change, says", [
     ({"dataset": "gone"}, "no public table authors/gone"),
     ({"column": "gone"}, "authors/authors has no public column gone"),
+    ({"row": {"code": "A", "gone": 1}}, "authors/authors has no public column gone"),
 ])
 def test_a_question_goes_whole_when_one_of_its_steps_does(change, says):
     asked = {**QUESTION, "steps": [QUESTION["steps"][0], {**QUESTION["steps"][1], **change}]}

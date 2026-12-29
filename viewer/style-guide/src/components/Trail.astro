@@ -10,8 +10,9 @@ const number = ['', 'One', 'Two', 'Three', 'Four', 'Five'][tableCount] ?? tableC
   <div class="plane start-asks"><p class="quiet">{number} {tableCount === 1 ? 'table' : 'tables'}, read in {question.read}</p><p class="start-question">{question.asks}</p></div>
   <div>
     <ol class="rules begin">
-      {question.steps.map((step, at) => <li><h3>{at + 1}. {step.link}</h3><p class="lead">{step.finds}</p><p class="quiet small">{step.source.trimEnd().endsWith('.') ? step.source : `${step.source}.`} <a href={href(step)} aria-label={`See the rows: ${step.link}`}>See the rows</a></p></li>)}
+      {question.steps.map((step, at) => <li><h3>{at + 1}. {step.link}</h3><p class="lead">{step.finds}</p><p class="quiet small">{step.source.trimEnd().endsWith('.') ? step.source : `${step.source}.`} <a href={href(step)} aria-label={`${step.row ? 'See the row' : 'See the rows'}: ${step.link}`}>{step.row ? 'See the row' : 'See the rows'}</a></p></li>)}
     </ol>
     <button type="button" class="link strong" data-explore-ai data-question={question.own}>{question.tryLabel ?? 'Ask your AI about your own'}</button>
+    {question.note && <p class="quiet small">{question.note}</p>}
   </div>
 </div>
