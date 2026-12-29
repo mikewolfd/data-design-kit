@@ -18,7 +18,13 @@ import { columnWords, count, namedForComputers } from '../../lib/screens/names';
 import { eachRow } from '../../lib/screens/plainly';
 import { visit } from '../../lib/screens/place';
 import type { SubjectPick } from '../../lib/screens/picks';
-import { lookoutHref, lookouts, lookoutSays, type Lookout } from '../../lib/screens/subjects';
+import {
+  lookoutHref,
+  lookouts,
+  lookoutSays,
+  namesTables,
+  type Lookout,
+} from '../../lib/screens/subjects';
 import { searchTitle } from '../../lib/screens/titles';
 import { closestSays } from '../../lib/screens/closest';
 import { hitsIn, RowHits, useRowHits } from './RowHits';
@@ -257,7 +263,15 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   };
 
   const asked = shelves.filter((shelf) => !only || shelf.id === only);
-  const having = usePeople(query);
+  const allAnswered = asked.every((shelf) => found[shelf.id] !== undefined);
+  const things = useMemo(() => {
+    if (query === '' || !allAnswered) return false;
+    const listed = Object.entries(found).flatMap(([id, answer]) =>
+      answer !== 'failed' && (!only || id === only) ? answer.entries : [],
+    );
+    return namesTables(query, listed, subjects).length > 0;
+  }, [allAnswered, found, only, query, subjects]);
+  const having = usePeople(query, things);
   const held = patient && (!having || asked.some((shelf) => found[shelf.id] === undefined));
   const answers = asked.flatMap((shelf) => {
     const answer = found[shelf.id];
@@ -369,7 +383,8 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   const close = useClosest(entries, query, nothing);
   const elsewhere = query && !looking ? lookouts(query, entries, subjects, having ?? []) : [];
   const people = elsewhere.filter((item) => item.person);
-  const inTitles = elsewhere.filter((item) => !item.person);
+  const naming = elsewhere.filter((item) => item.thing);
+  const inTitles = elsewhere.filter((item) => !item.person && !item.thing);
   const titles = new Map(entries.map((entry) => [entry.id, entry.title]));
 
   return (
@@ -478,6 +493,12 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
         <section className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
           <h2 style={{ fontSize: 'var(--size-record)' }}>If you mean a person</h2>
           <Lookouts items={people} />
+        </section>
+      )}
+      {naming.length > 0 && (
+        <section className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
+          <h2 style={{ fontSize: 'var(--size-record)' }}>Tables with rows for it</h2>
+          <Lookouts items={naming} />
         </section>
       )}
       {!looking && missing.length > 0 && (

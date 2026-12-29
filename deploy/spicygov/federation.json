@@ -1651,6 +1651,18 @@
         "dataset": "grants-opportunity-observations",
         "column": "title",
         "holds": "Federal grants on offer"
+      },
+      {
+        "catalog": "spicygov",
+        "dataset": "cms-part-d-drug-spending",
+        "column": "generic_name",
+        "holds": "Medicare spending on prescription drugs"
+      },
+      {
+        "catalog": "spicygov",
+        "dataset": "cms-medicaid-drug-spending",
+        "column": "generic_name",
+        "holds": "Medicaid spending on drugs"
       }
     ],
     "questions": [

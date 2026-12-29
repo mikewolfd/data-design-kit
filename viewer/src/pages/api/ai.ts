@@ -301,10 +301,15 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       meaning && !found.length && query.length <= LIMITS.meaningQuery
         ? closeInMeaning(meaning, entries, query).catch(() => [])
         : [],
-      tablesWithPerson(query, entries, {
-        snapshot: (id) => snapshotWhenFree(container.catalogService, id),
-        read: (wanted, options) => container.catalogService.read(wanted, options),
-      }),
+      tablesWithPerson(
+        query,
+        entries,
+        {
+          snapshot: (id) => snapshotWhenFree(container.catalogService, id),
+          read: (wanted, options) => container.catalogService.read(wanted, options),
+        },
+        atlas.picks.subjects,
+      ),
     ]);
     return plain(
       searchText(url.origin, query, found, {
