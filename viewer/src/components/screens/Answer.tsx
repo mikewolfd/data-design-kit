@@ -8,6 +8,7 @@ import {
   drawnNumber,
   firstColumns,
   nameColumn,
+  rankingNameColumn,
   shownText,
   type Row,
   type RowColumn,
@@ -83,7 +84,11 @@ export function Answer({
       ? columns
       : first.flatMap((name) => columns.find((column) => column.name === name) ?? []);
   const top = bars ? Math.max(1, ...rows.map((row) => drawnNumber(cell(row, bars)) ?? 0)) : 1;
-  const names = nameColumn(rows, columns);
+  /* A ranking puts the name of each row first, so the sentence above it uses that same name when it is safe to. */
+  const lead = showing[0];
+  const names = end
+    ? rankingNameColumn(rows, columns, end.column, lead)
+    : nameColumn(rows, columns);
   const opened = open === undefined ? undefined : rows[open];
   const save = () =>
     saveFile(

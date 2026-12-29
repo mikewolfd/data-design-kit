@@ -2198,7 +2198,8 @@
             "source_release"
           ],
           "metadataFields": [
-            "source_record"
+            "source_record",
+            "notations_json"
           ]
         },
         {

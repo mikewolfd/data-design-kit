@@ -32,7 +32,7 @@ export type Fact = {
   name: string;
   /** The publisher filled this in. When it is false, a line says that it is blank. */
   stated: boolean;
-  /** What is blank, in words that finish "The catalog has no entry for…". Pages put every blank fact in one such sentence. */
+  /** What is blank, as a page lists it after "Not filled in". Pages put every blank fact in one such line. */
   blank: string;
   lines: FactLine[];
 };
@@ -126,7 +126,7 @@ function updatedOf(
   const next = given('nextExpectedUpdate');
   return {
     name: 'Last updated',
-    blank: 'the last update',
+    blank: 'last update',
     stated: dated.length > 0,
     short:
       dated[0] ??
@@ -185,7 +185,7 @@ function sourceOf(
   const blank = 'The catalog has no entry for the original source';
   return {
     name: 'Where it came from',
-    blank: 'the original source',
+    blank: 'original source',
     stated: named || built.length > 0,
     short: makers.length
       ? `Source: ${joined(makers.map(({ title }) => title))}`
@@ -298,7 +298,7 @@ export function factsOf(
     updated: updatedOf(snapshot, version, metadata, about.live),
     covers: {
       name: 'What it covers',
-      blank: 'the dates or places covered',
+      blank: 'dates or places covered',
       stated: covers.length > 0,
       lines: [
         ...(size ? [line(size)] : []),
@@ -317,7 +317,7 @@ export function factsOf(
     },
     terms: {
       name: 'Terms of use',
-      blank: 'the terms of use',
+      blank: 'terms of use',
       stated: termLines.length > 0,
       lines: termLines.length
         ? termLines
