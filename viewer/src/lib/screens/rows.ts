@@ -264,7 +264,7 @@ export function drawnTime(value: unknown): number | undefined {
 }
 
 /** Codes, positions and years are numbers nobody measures, so they are never drawn as amounts. */
-const notMeasured =
+export const notMeasured =
   /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|roll|roll[_\s]?call|phone|cik|ein|uei|duns|sha256|hash|ordinal|order|position|sequence|seq|offset|bytes|(identifier|id|code|key|source|record|version|conflict)s?[_\s]count)$/i;
 
 /** Seconds or smaller units since 1970, under a name that says it is a time. */
@@ -468,11 +468,21 @@ export function openingColumns(rows: Row[], given: RowColumn[], limit = few): st
     );
   const amounts = of('amount');
   const words = of('words');
+  const first = givenOf(name, words);
+  const firstNames = first ? [first] : [];
   const placed =
     amounts.length > manyAmounts
-      ? words.filter((column) => tally(rows, column.name).length > 1).slice(0, 2)
+      ? words
+          .filter((column) => !firstNames.includes(column) && tally(rows, column.name).length > 1)
+          .slice(0, 2)
       : [];
-  const start = [...(name ? [name] : []), ...of('when'), ...of('outcome'), ...placed];
+  const start = [
+    ...(name ? [name] : []),
+    ...firstNames,
+    ...of('when'),
+    ...of('outcome'),
+    ...placed,
+  ];
   /* When the amounts are years and don't all fit, the newest do. */
   const room = Math.max(limit - start.length, 0);
   const years = amounts.filter((column) => /^(?:19|20)\d\d$/.test(column.name)).length;
@@ -483,7 +493,7 @@ export function openingColumns(rows: Row[], given: RowColumn[], limit = few): st
   return [
     ...start,
     ...kept,
-    ...words.filter((column) => !placed.includes(column)),
+    ...words.filter((column) => !placed.includes(column) && !firstNames.includes(column)),
     ...of('order'),
     ...of('long'),
     ...of('code'),
@@ -525,6 +535,15 @@ export function amountColumn(rows: Row[], columns: RowColumn[]): RowColumn | und
 const textual = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() !== '';
 
+const surname = /(^|_)(last_?name|name_last|surname|family_?name)$/i;
+const givenName = /(^|_)(first_?name|name_first|given_?name)$/i;
+
+/** The rest of a person's name, which stands beside the last name. */
+const givenOf = (name: RowColumn | undefined, columns: RowColumn[]): RowColumn | undefined =>
+  name && surname.test(name.name)
+    ? columns.find((column) => givenName.test(column.name))
+    : undefined;
+
 /** The column that names a row best: words that differ from row to row. */
 export function nameColumn(rows: Row[], columns: RowColumn[]): RowColumn | undefined {
   const scored = columns.flatMap((column, at) => {
@@ -538,13 +557,26 @@ export function nameColumn(rows: Row[], columns: RowColumn[]): RowColumn | undef
     const varied = new Set(values).size / values.length;
     const spaced = values.filter((value) => /\s/.test(value)).length / values.length;
     const long = values.reduce((sum, value) => sum + value.length, 0) / values.length;
-    const said = /(^|_)(title|name|subject|headline|label|question|description|summary)$/i.test(
-      column.name,
-    )
-      ? 1.5
-      : 0;
+    const said =
+      /(^|_)(title|name|subject|headline|label|question|description|summary)$/i.test(column.name) ||
+      surname.test(column.name)
+        ? 1.5
+        : 0;
+    /* A first name says who only beside a last name, so the last name leads. */
+    const given = givenName.test(column.name) && columns.some(({ name }) => surname.test(name));
+    /* Of two names, one that most rows share, such as a maker that is "Overall", tells them apart less. */
+    const shared = said && rows.length ? tally(rows, column.name)[0]!.count / rows.length / 2 : 0;
     const coded = /(^|_)(id|key|code|hash|sha256|url|uri|uuid)$/i.test(column.name) ? -1 : 0;
-    return [{ column, score: varied + spaced + said + coded - (long > 220 ? 1 : 0) - at / 1000 }];
+    const score =
+      varied +
+      spaced +
+      said +
+      coded -
+      shared -
+      (given ? 1.5 : 0) -
+      (long > 220 ? 1 : 0) -
+      at / 1000;
+    return [{ column, score }];
   });
   return scored.sort((a, b) => b.score - a.score)[0]?.column;
 }
@@ -687,8 +719,10 @@ function frontColumns(
   const names = new Set(columns.map((column) => plainName(column.name).toLowerCase()));
   const weights = new Map(filled.map((column) => [column.name, weightOf(rows, column, names)]));
   const read = filled.filter((column) => ['outcome', 'words'].includes(weights.get(column.name)!));
+  const name = nameColumn(rows, filled);
   const chosen = [
-    nameColumn(rows, filled),
+    name,
+    givenOf(name, filled),
     dateColumn(rows, filled) ?? newestColumn(filled, rows),
     read.find((column) => outcomeName.test(plainName(column.name))),
     read.find((column) => groupName.test(plainName(column.name))),
@@ -717,8 +751,10 @@ export function firstColumns(rows: Row[], given: RowColumn[], room = 6): string[
   const filled = columns.filter(
     (column) => share(rows, (row) => blankWords(cell(row, column.name)) === undefined) > 0.2,
   );
+  const name = nameColumn(rows, filled);
   const chosen = [
-    nameColumn(rows, filled),
+    name,
+    givenOf(name, filled),
     dateColumn(rows, filled),
     kindColumn(rows, filled),
     amountColumn(rows, filled),

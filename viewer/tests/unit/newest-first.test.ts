@@ -11,7 +11,9 @@ import type { ReadRequest, ReadResult } from '../../src/domain/types';
 import { openFound, openNewest, openRows, readFront } from '../../src/lib/screens/read';
 import {
   beginsNewest,
+  firstColumns,
   frontOf,
+  nameColumn,
   newestColumn,
   openingColumns,
   type Row,
@@ -55,6 +57,42 @@ test('a table opens with who, when and what was decided, and ends with codes, wi
     'bioguide_id',
     'retrieved_at',
   ]);
+});
+
+test('a person is named by the last name, with the first name beside it', () => {
+  const members = [
+    ['A000001', 'Fred', 'Aandahl', '1951-01-03'],
+    ['A000002', 'Watkins', 'Abbitt', '1947-01-03'],
+    ['A000003', 'Joel', 'Abbott', '1817-12-01'],
+    ['A000004', 'Amos', 'Abbott', '1843-12-04'],
+  ].map(([bioguide_id, name_first, name_last, first_term_start]) => ({
+    bioguide_id,
+    name_first,
+    name_last,
+    first_term_start,
+  })) as unknown as Row[];
+  const columns = Object.keys(members[0]!).map((name) => column(name));
+  assert.deepEqual(openingColumns(members, columns).slice(0, 3), [
+    'name_last',
+    'name_first',
+    'first_term_start',
+  ]);
+  assert.deepEqual(firstColumns(members, columns, 2), ['name_last', 'name_first']);
+});
+
+test('of two names, the one most rows share doesn’t lead', () => {
+  const drugs = [
+    ['Oxiconazole Nitrate', 'Overall'],
+    ['Oxiconazole Nitrate', 'Sun Pharma'],
+    ['Atomoxetine HCl', 'Overall'],
+    ['Atomoxetine HCl', 'Teva USA'],
+    ['Pen Needle', 'Overall'],
+    ['Pen Needle', 'Owen Mumford'],
+  ].map(([brand_name, manufacturer_name]) => ({ brand_name, manufacturer_name })) as Row[];
+  const columns = ['manufacturer_name', 'brand_name'].map((name) => column(name));
+  assert.equal(nameColumn(drugs, columns)?.name, 'brand_name');
+  /* A search that found nothing still has a page to draw. */
+  assert.doesNotThrow(() => openingColumns([], columns));
 });
 
 test('the few columns on a dataset page include the outcome and leave out codes', () => {

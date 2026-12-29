@@ -13,6 +13,8 @@ import { jsonInput, objectOf, releaseFor, selectedVersion, versionsOf } from '..
 import { findDataset, type DatasetView } from './dataset-view';
 import { keyOf } from './links';
 import { filesOf } from './open-files';
+import { easyTexts } from './easy';
+import { isHash, traceName } from './hashes';
 import { columnWords, count, firstSentence, plainTitle, type Column } from './names';
 import { blankWords, cell, drawnNumber, shownText, type Row } from './rows';
 import { mentions } from './mentions';
@@ -242,6 +244,8 @@ export type Choices = Record<string, string>;
 const simple = /^(string|boolean|integer|number|date|timestamp|time)$/;
 const coded =
   /(^|[_\s])(id|ids|key|code|hash|sha256|url|uri|uuid|number|num|no|zip|fips|lat|lon)$/i;
+/** Columns kept for computers. Nobody counts or reads them. */
+const forComputers = (name: string) => /(^|[_\s])json$/i.test(name) || traceName.test(name);
 const grouping =
   /(^|_)(type|kind|status|state|category|party|agency|chamber|result|outcome|class|group|level|country|region|year|source|language|gender|sector)s?$/i;
 const naming = /(^|_)(title|name|subject|headline|description|summary|text|question|label)s?$/i;
@@ -255,7 +259,7 @@ export function plainQuestions(snapshot: CatalogSnapshot, view: DatasetView): Pl
   if (!sql && !(inBrowser && filesOf(snapshot, representationId))) return undefined;
   const columns = view.columns.filter((column) => simple.test(column.type) && !column.inside);
   const words = columns.filter((column) => column.type === 'string');
-  const plain = columns.filter((column) => !coded.test(column.name));
+  const plain = columns.filter((column) => !coded.test(column.name) && !forComputers(column.name));
   const found = {
     table: /^[A-Za-z_][A-Za-z0-9_-]{0,127}$/.test(view.place.dataset ?? '')
       ? view.place.dataset!
@@ -279,7 +283,10 @@ export function plainQuestions(snapshot: CatalogSnapshot, view: DatasetView): Pl
         ...first(words, naming)
           .slice(0, 1)
           .map((column) => column.name),
-        ...columns.slice(0, 6).map((column) => column.name),
+        /* A code says little beside a name, so it is shown only where there is little else. */
+        ...[...plain, ...columns.filter((column) => !plain.includes(column))]
+          .slice(0, 6)
+          .map((column) => column.name),
       ]),
     ],
   };
@@ -429,4 +436,20 @@ export function mostWords(
   return tied > 1
     ? `${name} and ${count(tied - 1, 'other')} have the most, with ${each} each`
     : `${name} has the most, with ${each}`;
+}
+
+/** Which row has the highest or lowest value. It is named where every row that ties has the same name. */
+export function endWords(
+  rows: Row[],
+  end: { column: string; way: string },
+  names?: { name: string },
+): string {
+  const top = cell(rows[0]!, end.column);
+  const value = easyTexts(rows, end.column)(top);
+  const tied = rows.filter((row) => exactEqual(cell(row, end.column), top));
+  const called = names && names.name !== end.column ? cell(tied[0]!, names.name) : undefined;
+  const name = isHash(called) || typeof called !== 'string' ? '' : called.trim();
+  return name && tied.every((row) => cell(row, names!.name) === called)
+    ? `${name.length > 80 ? `${name.slice(0, 80)}…` : name} has the ${end.way}, ${value}`
+    : `The ${end.way} is ${value}`;
 }
