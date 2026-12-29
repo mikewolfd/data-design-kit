@@ -395,12 +395,16 @@ test('MCP graph tools reject misplaced or invalid filters before reading a snaps
         : { target: { ...vessel, key: [2 ** 53] } },
     ]) {
       const reply = await call(extra);
+      const { isError, structuredContent } = reply.result as {
+        isError?: boolean;
+        structuredContent: { error?: { code?: string; status?: number } };
+      };
+      assert.equal(isError, true);
       assert.deepEqual(
-        (reply.error as { data?: unknown })?.data,
-        { viewerCode: 'invalid_search_request', status: 400 },
+        [structuredContent.error?.code, structuredContent.error?.status],
+        ['invalid_search_request', 400],
         JSON.stringify({ action, extra }),
       );
-      assert.equal(reply.result, undefined);
     }
     assert.equal(snapshots, 0);
     assert.equal(h.getManifestReads(), 0);

@@ -3,7 +3,7 @@
   "src/domain/source-gaps.ts": 3,
   "src/features/publisher-metadata/workflows.ts": 2,
   "src/pages/api/iceberg/[...path].ts": 1,
-  "src/pages/api/mcp.ts": 19,
+  "src/pages/api/mcp.ts": 18,
   "src/server/access.ts": 7,
   "src/server/arrow-ipc-exact.ts": 5,
   "src/server/catalog-store.ts": 25,
