@@ -5,6 +5,7 @@ import { SearchBox } from '../components/SearchBox';
 import { datasets } from '../data/catalogs';
 import { count } from '../data/words';
 import { totals } from '../data/screens';
+import Trail from '../components/Trail.astro';
 import Map from '../components/Map.astro';
 import Things from '../components/Things.astro';
 import Invite from '../components/Invite.astro';
@@ -20,11 +21,12 @@ const publishers = [...Object.entries(Object.groupBy(datasets, (item) => item.pu
       <p class="lead">{opening.lead}</p>
       <SearchBox client:load label="Find data" example="Try “roll call votes”" />
       <div class="front-ai"><button type="button" class="main second" data-explore-ai>Explore with AI</button><p class="quiet small">{aiNote}. <a href="how-it-works.html">New here? See how it works</a></p></div>
-      <div><p class="quiet small" id="one-publisher" style="margin-bottom:8px">Or see one publisher’s tables</p><ul class="tags" aria-labelledby="one-publisher">{publishers.map(([name]) => <li><a class="tag" href={`search.html?q=${encodeURIComponent(name)}`}>{name}</a></li>)}</ul></div>
+      <div><p class="quiet small" id="one-publisher" style="margin-bottom:8px">Or see one publisher’s tables</p><ul class="tags" aria-labelledby="one-publisher">{publishers.map(([name]) => <li><a class="tag" href={`search.html?q=${encodeURIComponent(name)}`}>{name}</a></li>)}</ul><p class="small" style="margin-top:8px"><a href="#publishers">Who are they?</a></p></div>
     </div>
   </div>
   <section class="wrap section">
     <div class="head"><h2>{connecting.title}</h2></div>
+    <Trail href={() => 'table.html'} />
     <div class="connects-says">
       <p class="read">{connecting.says(['bill', 'state', 'committee'])}</p>
       <div><p class="read">{connecting.ai}</p><button type="button" class="link strong" data-explore-ai>Explore with AI</button></div>
@@ -50,7 +52,7 @@ const publishers = [...Object.entries(Object.groupBy(datasets, (item) => item.pu
     <div class="picture"><VoteFront client:load votes={votes} tall="clamp(220px,23vw,330px)" /></div>
   </section>
   <section class="wrap section last">
-    <div class="head"><h2>Who publishes here</h2><p class="quiet">{count(totals.datasets, 'dataset')} from {count(totals.publishers, 'publisher')}</p></div>
+    <div class="head"><h2 id="publishers">Who publishes here</h2><p class="quiet">{count(totals.datasets, 'dataset')} from {count(totals.publishers, 'publisher')}</p></div>
     <ul class="rules begin">
       {publishers.map(([name, n]) => (
         <li style="display:flex;justify-content:space-between;gap:24px;align-items:baseline"><b style="font-size:var(--size-item)">{name}</b><span class="quiet num">{count(n, 'dataset')}</span></li>

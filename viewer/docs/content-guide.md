@@ -152,7 +152,7 @@ An audit on December 23, 2026 found 90 lines to change on the nine pages, and 23
 
 | Where | Before | After | What was wrong |
 | --- | --- | --- | --- |
-| Home | Find public data and know what you're using | Open any table and see how it connects | It could describe any data portal. It didn't say what a visitor can do here |
+| Home | Find public data and know what you're using | Open public data and see how it connects | It could describe any data portal. It didn't say what a visitor can do here. "Open any table" came between, and didn't say what the tables hold |
 | Every page, under the name | Explore data that stays with its publishers | Nothing. The line is gone | Where files are kept matters to publishers. Visitors came to use a table |
 | Home, examples | Organization cross-registry identifier crosswalk | Hearing witnesses, with their job and organization | Say what a table holds, not what a query is called |
 | Dataset, coverage | 30,738 votes: the House from 1990, and the Senate, up to 2026. | 30,738 votes up to 2026. House votes start in 1990. The Senate's start date isn't stated here. | It hid a gap that a "first since" claim depends on |
@@ -184,7 +184,7 @@ The site is the **DDK Data Warehouse**, by TealWolf Consulting. Use the full nam
 
 The name, and leading with tables instead of how the site is built, were decided by the product's owner. The exact headline is a working choice.
 
-**First, say what the visitor can do:** open any table in the warehouse, make sense of it, and see which other tables it connects to, by yourself or with an AI assistant. The front page opens with this and a search box. Next it explains how the data connects, beside a drawing of one real table's links, and says that the visitor's own AI assistant can use the same links to find real rows. That is the main value. Tables to open come after that, and then one table opened on its rows, labeled as an example. Say what "connects" means beside the drawing, not in the opening lines: tables mention the same thing, such as a state.
+**First, say what the visitor can do:** open any table in the warehouse, make sense of it, and see which other tables it connects to, by yourself or with an AI assistant. The front page opens with this and a search box. The line under the headline names a few subjects, so a newcomer can picture what is here. Next it explains how the data connects. It answers one question that takes three tables, with a link to the rows behind each part, then draws one real table's links, and says that the visitor's own AI assistant can use the same links to find real rows. That is the main value. Tables to open come after that, and then one table opened on its rows, labeled as an example. Say what "connects" means beside the drawing, not in the opening lines: tables mention the same thing, such as a state.
 
 DDK is the viewer for the tables. It isn't a search engine for government records, and other kinds of data can join. Don't name a subject in the headline. Examples can come from any table here, named as a table.
 

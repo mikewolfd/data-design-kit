@@ -56,10 +56,10 @@ const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
 )}
 <HomeFront atlas={atlas} />
 <section class="wrap section last">
-  <div class="head"><h2>Who publishes here</h2>{publishers.length > 0 && <p class="quiet">{count(total, 'dataset')} from {count(publishers.length, 'publisher')}</p>}</div>
+  <div class="head"><h2 id="publishers">Who publishes here</h2>{publishers.length > 0 && <p class="quiet">{count(total, 'table')} from {count(publishers.length, 'publisher')}</p>}</div>
   {publishers.length > 0 && (
     <ul class="rules begin publishers">
-      {publishers.map(({ id, title, website, example, n }) => <li>{logos && <SiteLogo site={website} />}<div><a href={`/find?${new URLSearchParams({ catalog: id })}`}>{title}</a>{example && <span class="quiet small"> Example data</span>}{website && <SiteSays site={website} />}</div><span class="quiet num">{count(n, 'dataset')}</span></li>)}
+      {publishers.map(({ id, title, website, example, n }) => <li>{logos && <SiteLogo site={website} />}<div><a href={`/find?${new URLSearchParams({ catalog: id })}`}>{title}</a>{example && <span class="quiet small"> Example data</span>}{website && <SiteSays site={website} />}</div><span class="quiet num">{count(n, 'table')}</span></li>)}
     </ul>
   )}
   {atlas.silent.length > 0 && <p class="read" style="margin-top:16px">{atlas.silent.map(({ title }) => title).join(' and ')} did not answer just now, so {atlas.silent.length === 1 ? 'its data is' : 'their data is'} missing from this page.</p>}

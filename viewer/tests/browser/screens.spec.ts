@@ -102,6 +102,16 @@ test('search starts from home, and Back returns to the last search', async ({ pa
   await expect(h1(page)).toHaveText('Watershed observations');
 });
 
+test('the front page says who its publishers are, and shows the three-table answer only with its tables', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Who are they?' }).click();
+  await expect(page.getByRole('heading', { name: 'Who publishes here' })).toBeInViewport();
+  /* These catalogs have none of the tables that the worked example needs. */
+  await expect(page.getByText('Three tables, read in')).toHaveCount(0);
+});
+
 test('publisher tags take the typed words along, and filter the search in place', async ({
   page,
 }) => {

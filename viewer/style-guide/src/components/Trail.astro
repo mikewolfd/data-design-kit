@@ -1,0 +1,15 @@
+---
+/* One question answered from several tables, with a link to the rows behind each part of the answer. */
+import { trail } from '../data/start';
+interface Props { href: (step: (typeof trail.steps)[number]) => string }
+const { href } = Astro.props;
+---
+<div class="start-talk trail">
+  <div class="plane start-asks"><p class="quiet">Three tables, read in {trail.read}</p><p class="start-question">{trail.asks}</p></div>
+  <div>
+    <ol class="rules begin">
+      {trail.steps.map((step, at) => <li><h3>{at + 1}. {step.link}</h3><p class="lead">{step.finds}</p><p class="quiet small">{step.source}. <a href={href(step)} aria-label={`See the rows: ${step.link}`}>See the rows</a></p></li>)}
+    </ol>
+    <button type="button" class="link strong" data-explore-ai data-question={trail.own}>Ask your AI about your own ZIP Code</button>
+  </div>
+</div>

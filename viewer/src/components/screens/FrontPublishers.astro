@@ -16,6 +16,7 @@ const publishers = await Promise.race([listed, late]);
     <ul class="tags" aria-labelledby="one-publisher">
       {publishers.map(({ id, title }) => <li><a class="tag" href={`/find?${new URLSearchParams({ catalog: id })}`}>{title}</a></li>)}
     </ul>
+    <p class="small" style="margin-top:8px"><a href="#publishers">Who are they?</a></p>
   </div>
 )}
 <script>

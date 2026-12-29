@@ -56,12 +56,62 @@ export const example = {
     'These totals are from before drug makers’ rebates, so they aren’t what the drugs cost in the end.',
 };
 
+/**
+ * One question that takes three tables, each about something different. Shown only on a site that has all three.
+ * Read from the public site on December 29, 2026. The member and the district are the 119th Congress's, so the words give its dates.
+ */
+export const trail = {
+  read: 'December 2026',
+  asks: 'Who represents ZIP Code 78704 in Congress, and what is the typical household income in that district?',
+  /** The same question about the reader's own home. */
+  own: 'Who represents my ZIP Code in Congress, and what is the typical household income in that district? My ZIP Code:',
+  steps: [
+    {
+      table: 'spicygov/geo-zip-congressional-districts',
+      find: ['zip5', '78704'],
+      link: 'The ZIP Code leads to a district',
+      finds: '78704 is in Austin, in the 37th District of Texas.',
+      source: 'From federal housing and Census Bureau records',
+    },
+    {
+      table: 'spicygov/house-district-members',
+      find: ['district_geoid', '4837'],
+      link: 'The district leads to its member',
+      finds: 'Lloyd Doggett, for the Congress of January 2025 to January 2027.',
+      source: 'From a public list of members of Congress',
+    },
+    {
+      table: 'spicygov/census-acs-congressional-district-observations',
+      find: ['district_geoid', '4837'],
+      link: 'The same district leads to household income',
+      finds:
+        'The median is about $96,000 a year. Half of households there have more, and half have less.',
+      source: 'From Census Bureau surveys, 2020 to 2024',
+    },
+  ] as {
+    table: string;
+    find: [column: string, value: string];
+    link: string;
+    finds: string;
+    source: string;
+  }[],
+};
+
 /** Questions to try. One that ends in a colon is finished by the person who asks it. */
 export const tries: [question: string, needs: string][] = [
   [example.question, 'Ready to send'],
   ['Which bills in Congress are about insulin, and what has happened to each?', 'Ready to send'],
+  [trail.own, 'Add your ZIP Code'],
   ['What voting equipment did my county use in 2024? My county and state:', 'Add your county'],
 ];
+
+/** What to do once one table isn't enough. */
+export const further =
+  'One table may not be enough. Its Connections page shows which others mention the same thing, such as the same bill or county, so you can go from one to the next.';
+
+/** Who is behind the site, and what they did. */
+export const maker = (name: string) =>
+  `This isn’t a government website. ${name} built it to put public data from different publishers in one place and show how it connects.`;
 
 export const withAi: [title: string, says: string][] = [
   [

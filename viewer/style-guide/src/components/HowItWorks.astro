@@ -1,7 +1,7 @@
 ---
 /* For someone who has never been here, and may never have used an AI assistant with data. */
 import { product } from '../data/brand';
-import { byHand, connecting, example, next, people, tries, troubles, withAi } from '../data/start';
+import { byHand, connecting, example, further, maker, next, people, tries, troubles, withAi } from '../data/start';
 interface Props { name?: string; /** Where searches go. */ find?: string; add?: string }
 const { name = product.name, find = '/find', add = '/add-data' } = Astro.props;
 const most = Math.max(...example.amounts.map(([, amount]) => amount));
@@ -38,17 +38,18 @@ const found = `${find}?${new URLSearchParams({ q: example.search })}`;
 <section class="wrap section" id="who">
   <div class="head"><h2>Who it’s for</h2></div>
   <div class="three">{people.map(([who, does]) => <div><h3>{who}</h3><p>{does}</p></div>)}</div>
-  <p class="read quiet start-note">This isn’t a government website. Each table names who published it and, where they say so, where the facts came from. If you have data of your own, you can <a href={add}>add it</a>.</p>
+  <p class="read start-note">{maker(product.maker.name)} Each table names who published it and, where they say so, where the facts came from. If you have data of your own, you can <a href={add}>add it</a>.</p>
 </section>
 <section class="wrap section" id="yourself">
   <div class="head"><h2>How to use it yourself</h2></div>
   <ol class="three">{byHand.map(([title, says], at) => <li><h3>{at + 1}. {title}</h3><p>{says}</p></li>)}</ol>
-  <p class="start-note"><a class="link strong" href={found}>Try it with “{example.search}”</a></p>
+  <p class="read start-note">{further}</p>
+  <p><a class="link strong" href={found}>Try it with “{example.search}”</a></p>
 </section>
 <section class="wrap section" id="ai">
   <div class="head"><h2>How to use AI with it</h2></div>
   <div class="two">
-    <p class="lead start-wide">An AI assistant is an app you talk to by typing. ChatGPT, Claude, Gemini and Copilot are four of them. It can find the right table, read it and explain it to you.</p>
+    <p class="lead start-wide">An AI assistant is an app you talk to by typing. ChatGPT, Claude, Gemini and Copilot are four of them. Some can find the right table here, read it and explain it to you. Others need your help to open it.</p>
     <p class="read">This site has no AI of its own. You copy a message here and paste it into the assistant you already use, on your computer or your phone. If you don’t have one yet, you will need to pick one first. Most have a free version.</p>
   </div>
   <ol class="join-steps start-steps">
