@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { datasetPrompt, datasetText } from '../../src/lib/screens/assistant';
 import { compactCatalog } from '../../src/lib/screens/compact';
-import { datasetView, type DatasetView } from '../../src/lib/screens/dataset-view';
+import { datasetView, sourcesView, type DatasetView } from '../../src/lib/screens/dataset-view';
 import { factsText, lineText, listOf } from '../../src/lib/screens/facts';
 import { waysToUse } from '../../src/lib/screens/use';
 
@@ -37,14 +37,31 @@ function open(snapshot: CatalogSnapshot, alias = 'daily-revenue'): DatasetView {
   const dataset = snapshot.catalog.datasets.find((item) => item.alias === alias)!;
   return datasetView(snapshot, dataset, { catalog: 'shop', dataset: alias }, site);
 }
-/** Adds one publisher record about daily-revenue, and one about its version. */
-function withRecords(own: object, versioned?: object) {
+/** Add only the requested scopes, each bound to the fixture's own identifiers. */
+function withRecords({
+  own,
+  versioned,
+  defaults,
+  file,
+}: {
+  own?: object;
+  versioned?: object;
+  defaults?: object;
+  file?: object;
+}) {
   return shop((catalog) => {
     const dataset = catalog.datasets.find((item) => item.alias === 'daily-revenue')!;
     const version = catalog.versions.find(
       (item) => item.dataset === dataset.alias || item.dataset === dataset.id,
     )!;
     const { contractId, version: definition, object, source } = dataset.definition;
+    const resource = catalog.representations.find((item) => item.version === version.id)!;
+    const binding = { datasetId: dataset.id, versionId: version.id };
+    const target = {
+      kind: 'dataset',
+      datasetId: dataset.id,
+      definition: { contractId, version: definition, object, sourceSha256: source.sha256 },
+    };
     const assembly = (catalog.extensions ??= {})['urn:ddk:catalog:assembly'] as Record<
       string,
       unknown
@@ -56,25 +73,15 @@ function withRecords(own: object, versioned?: object) {
         extensions: {
           'urn:ddk:publisher:discovery': {
             schemaVersion: 1,
+            ...(defaults ? { defaults } : {}),
             records: [
-              {
-                target: {
-                  kind: 'dataset',
-                  datasetId: dataset.id,
-                  definition: {
-                    contractId,
-                    version: definition,
-                    object,
-                    sourceSha256: source.sha256,
-                  },
-                },
-                ...own,
-              },
-              ...(versioned
+              ...(own ? [{ target, ...own }] : []),
+              ...(versioned ? [{ target: { kind: 'version', ...binding }, ...versioned }] : []),
+              ...(file
                 ? [
                     {
-                      target: { kind: 'version', datasetId: dataset.id, versionId: version.id },
-                      ...versioned,
+                      target: { kind: 'representation', ...binding, representationId: resource.id },
+                      ...file,
                     },
                   ]
                 : []),
@@ -111,19 +118,116 @@ test('every fact a publisher left blank says that it is blank', () => {
   assert.match(citationNote, /add the original source if you know it/);
 });
 
-const records = [
-  {
+const records = {
+  own: {
     publishers: [{ name: 'Harbor Office', url: 'https://harbor.example/' }],
     dates: [{ kind: 'dataUpdated', value: '2026-01-05' }],
     updateFrequency: 'Weekly',
     coverage: { geography: 'The north quay', exclusions: 'Boats under five meters.' },
     terms: [{ label: 'Harbor open terms', scope: 'data', url: 'https://harbor.example/terms' }],
   },
-  { dates: [{ kind: 'dataUpdated', value: '2026-03-09' }] },
-] as const;
+  versioned: { dates: [{ kind: 'dataUpdated', value: '2026-03-09' }] },
+} as const;
+
+const defaults = {
+  publishers: [{ name: 'Public Records Office' }],
+  terms: [{ label: 'Public domain', scope: 'data', url: 'https://records.example/terms' }],
+  support: [{ label: 'Questions', url: 'mailto:help@records.example' }],
+};
+
+test('catalog defaults reach a table with no record, leaving the other missing facts visible', () => {
+  const snapshot = withRecords({ defaults });
+  const view = open(snapshot, 'customers');
+  assert.deepEqual(view.facts.terms.lines, [
+    { title: 'Public domain', url: 'https://records.example/terms', says: 'for the data' },
+  ]);
+  assert.deepEqual(
+    listOf(view.facts)
+      .filter((fact) => !fact.stated)
+      .map((fact) => fact.blank),
+    ['the last update', 'the dates or places covered', 'what is left out'],
+  );
+  assert.match(view.citation, /^Public Records Office\./);
+  const dataset = snapshot.catalog.datasets.find(({ alias }) => alias === 'customers')!;
+  assert.deepEqual(sourcesView(snapshot, dataset, view).help, [
+    { title: 'Questions', url: 'mailto:help@records.example' },
+  ]);
+  assert.doesNotMatch(factsText(view.facts).join('\n'), /for derived tables/);
+});
+
+test('local credits and help replace their defaults without hiding inherited terms', () => {
+  const snapshot = withRecords({
+    defaults,
+    own: { publishers: [{ name: 'Local Office' }] },
+    file: { support: [{ label: 'File help', url: 'https://help.example/' }] },
+  });
+  const view = open(snapshot);
+  assert.deepEqual(view.facts.makers, [{ title: 'Local Office' }]);
+  assert.deepEqual(view.facts.attribution.terms, defaults.terms);
+  const dataset = snapshot.catalog.datasets.find(({ alias }) => alias === 'daily-revenue')!;
+  assert.deepEqual(sourcesView(snapshot, dataset, view).help, [
+    { title: 'File help', url: 'https://help.example/' },
+  ]);
+});
+
+test('the narrowest terms replace the whole list, independently of publishers and support', () => {
+  const own = { terms: [{ label: 'No commercial use', scope: 'data' }] };
+  const version = { terms: [{ label: 'Research only', scope: 'data' }] };
+  const file = { terms: [{ label: 'No solicitation', scope: 'data' }] };
+  const sample = {
+    ...defaults,
+    terms: [...defaults.terms, { label: 'Open text', scope: 'portalText' }],
+  };
+  for (const [snapshot, expected] of [
+    [
+      withRecords({ own, versioned: { coverage: { geography: 'North' } }, defaults: sample }),
+      'No commercial use',
+    ],
+    [withRecords({ own, versioned: version, defaults: sample }), 'Research only'],
+    [withRecords({ own, versioned: version, defaults: sample, file }), 'No solicitation'],
+    [withRecords({ defaults: sample, file }), 'No solicitation'],
+    [withRecords({ own, versioned: version, file }), 'No solicitation'],
+  ] as const) {
+    const view = open(snapshot);
+    assert.deepEqual(view.facts.terms.lines, [{ title: expected, says: 'for the data' }]);
+    assert.doesNotMatch(datasetPrompt(view, site).text, /Public domain|Open text/);
+  }
+  const snapshot = withRecords({ own, defaults });
+  assert.equal(open(snapshot).facts.source.short, 'Source: Public Records Office');
+  assert.equal(open(snapshot, 'customers').facts.terms.lines[0]?.title, 'Public domain');
+});
+
+test('an empty list or explicit unknown stops inheritance at the selected scope', () => {
+  for (const snapshot of [
+    withRecords({ own: { terms: [] }, defaults }),
+    withRecords({ own: { unknowns: [{ fact: 'terms' }] }, defaults }),
+    withRecords({ own: records.own, defaults, file: { unknowns: [{ fact: 'terms' }] } }),
+  ]) {
+    const { facts } = open(snapshot);
+    assert.equal(facts.terms.stated, false);
+    assert.doesNotMatch(factsText(facts).join('\n'), /Public domain|Harbor open terms/);
+  }
+});
+
+test('a derived-view exception grants no data terms, and equal labels keep distinct scopes', () => {
+  const only = { terms: [{ label: 'Attribution required', scope: 'derivedView' }] };
+  const view = open(withRecords({ own: only, defaults }));
+  assert.deepEqual(view.facts.terms.lines, [
+    { title: 'Attribution required', says: 'for derived tables' },
+  ]);
+  const terms = ['data', 'portalText', 'derivedView'].map((scope) => ({
+    scope,
+    label: 'Credit us',
+  }));
+  const all = open(withRecords({ defaults: { terms } }));
+  assert.deepEqual(
+    all.facts.terms.lines.map((item) => item.says),
+    ['for the data', 'for the descriptions', 'for derived tables'],
+  );
+});
 
 test('a stated fact reads the same in the prompt, the plain text, copied code and the citation', () => {
-  const view = open(withRecords(...records));
+  const view = open(withRecords(records));
   const file = { url: 'https://harbor.example/a.parquet', says: 'Parquet file' };
   const shown = { ...view, downloads: [file] };
   const python = waysToUse(shown, view.link)
@@ -151,7 +255,7 @@ test('a stated fact reads the same in the prompt, the plain text, copied code an
 });
 
 test('a date about one version beats the date about the dataset', () => {
-  const { facts } = open(withRecords(...records));
+  const { facts } = open(withRecords(records));
   assert.equal(facts.updated.short, 'Data updated March 9, 2026');
   assert.doesNotMatch(lineText(facts.updated.lines[0]!), /January/);
 });

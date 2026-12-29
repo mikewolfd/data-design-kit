@@ -25,7 +25,38 @@ The native grant also requires the correct base DDK disclosure of each reference
 
 ## Payload and binding
 
-The [runtime schema](../src/features/publisher-metadata/schema.ts) is the executable v1 profile. The top-level object has `schemaVersion:1` and optional `records`, `guides`, and `workflows`. It accepts up to 512 KiB of UTF-8 JSON, 1,024 records, 32 guides, and 16 workflows. Nested lists are bounded to 20 by default. The schema closes every object. Each supported field is optional unless explicitly required in its type. Dates and timestamps retain the supplied value, including time zone and fractional seconds. External links are absolute HTTP(S) URLs with no embedded credentials. Support may also specify one plain `mailto:` address without headers.
+The [runtime schema](../src/features/publisher-metadata/schema.ts) is the executable v1 profile. The top-level object requires `schemaVersion: 1` and accepts optional `defaults`, `records`, `guides` and `workflows`. It accepts up to 512 KiB of UTF-8 JSON, 1,024 records, 32 guides and 16 workflows. Nested lists are bounded to 20 by default. The schema closes every object. Each supported field is optional unless explicitly required in its type. Dates and timestamps retain the supplied value, including time zone and fractional seconds. External links are absolute HTTP(S) URLs with no embedded credentials. Support may also specify one plain `mailto:` address without headers.
+
+### Catalog defaults
+
+For [D36](../../docs/standards/data.md#quality-and-publishing), put common credits, terms and contacts in the root project's discovery value. Add exact records for exceptions. A catalog with the same terms throughout needs no dataset records. Check that the terms apply to every dataset that will inherit them, including newly added datasets. These statements describe the publisher's terms. The viewer does not verify permission to republish.
+
+```json
+{
+  "schemaVersion": 1,
+  "defaults": {
+    "publishers": [{"name": "Harbor Office", "url": "https://harbor.example/"}],
+    "terms": [{"label": "Public domain", "scope": "data", "url": "https://harbor.example/terms"}],
+    "support": [{"label": "Ask the office", "url": "mailto:help@harbor.example"}]
+  }
+}
+```
+
+`defaults` must contain at least one of the three lists below. Each accepts zero to 20 entries. With defaults present, each of these lists must contain distinct entries, both in the defaults and in each record. Objects accept only the fields shown. Names and labels must contain a non-whitespace character and be at most 256 characters long. URLs have a 2,048-character limit.
+
+| List | Required per entry | Optional per entry |
+| --- | --- | --- |
+| `publishers` | `name` | `url` |
+| `terms` | `label` and exactly one `scope` of `data`, `portalText` or `derivedView` | `url` |
+| `support` | `label` and `url` | None |
+
+The viewer resolves each list independently for the selected dataset, version and representation (file or service).
+
+- **Terms.** The first record that states `terms` wins, in order of selected representation, selected version, then dataset. The viewer uses the catalog default only if all three omit the field. A record replaces the **whole** list, across all scopes. For example, a file marked “No solicitation” shows only that restriction even if the catalog says “Public domain.” An empty list or an explicit `unknowns` entry for `terms` without a list stops inheritance and leaves terms unstated.
+- **Scope.** `data` covers the data and `portalText` covers the descriptions. Only `derivedView` states terms for a derived view. A record with just that scope inherits no data rights. Recipe records stand on their own. A multi-dataset tool listing omits blanket terms for a dataset with version or file exceptions until a specific copy is selected.
+- **Credits and help.** The viewer keeps the credits and contacts from the selected records. It uses the corresponding default only when no selected record supplies that list or marks it unknown. Defaults never fill missing dates, coverage, exclusions or citations. Workflow parameter `defaults` are separate.
+
+### Exact records and guides
 
 | Target | Required identity |
 | --- | --- |
@@ -46,7 +77,13 @@ Records use `target` plus the following supplied facts:
 
 A guide requires `id`, `title`, `question`, `summary`, `author:{name,url?}`, `reviewedOn`, `links:[{label,purpose,target}]`, and `evidence`. It may supply structured coverage and a `reviewTrigger` describing consequential changes that require a new review. Evidence takes `{label,url,sourceVersion?}` or `{label,record:{uri,sha256},sourceVersion?}`. A record must exactly match a disclosed source inventory, dataset/product/production definition, or standard evidence record. Display a record URI as a technical reference and use existing allowlisted evidence readers if available. Give each link a task and disclose what can be done at its destination. A recipe link requires at least one disclosed dataset context where the viewer can show that recipe. The pilot guide should give two or three useful data choices.
 
-Reject duplicate root declarations, target records, guide IDs, workflow IDs, dates of the same kind, topic IDs per record, unknown fact keys per record, wrong cross-record bindings, invalid date periods, unsafe links, and unadmitted record evidence. A malformed or unsupported extension refuses the whole value. The viewer keeps the standard catalog available and shows the distinct refusal. An absent key, omitted optional fact, explicit unknown, valid zero, and valid empty list remain separate. The viewer caches the parsed result by its immutable snapshot object. [Typed extraction](../src/features/publisher-metadata/index.ts) · [Focused tests](../tests/unit/publisher-metadata.test.ts)
+### When the viewer refuses metadata
+
+The viewer rejects duplicate root declarations, target records, guide IDs, workflow IDs, dates of the same kind, topic IDs per record and unknown fact keys per record. It also checks exact target identities, date order, safe links and disclosed evidence.
+
+With `defaults` present, any invalid field, record, guide, workflow or binding refuses **the entire discovery value**. For example, a stale definition digest must never drop a restriction and expose broader default terms. Without `defaults`, v1 keeps its existing behavior of isolating invalid items where possible. Duplicate root declarations, invalid top-level fields and oversized values always refuse the whole value.
+
+The [viewer reader](../src/features/publisher-metadata/index.ts) reports `malformed` for invalid metadata and `unsupported_version` for an unsupported integer version. The standard catalog remains available. An absent extension, omitted fact, explicit unknown, valid zero and empty list remain distinct. The viewer caches the result by immutable snapshot. See the [validation tests](../tests/unit/publisher-metadata.test.ts) and [dataset examples](../tests/unit/facts.test.ts).
 
 ## Record lookups and follow-up actions
 

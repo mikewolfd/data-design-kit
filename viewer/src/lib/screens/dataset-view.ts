@@ -615,7 +615,6 @@ export function sourcesView(
     ...(version ? { version } : {}),
     ...(resource ? { representation: resource } : {}),
   });
-  const metadata = scopes.flatMap((scope) => (scope.metadata ? [scope.metadata] : []));
   const own = scopes[0]!.metadata;
   const line = (title: string, url?: string, says?: string): SourceLine => {
     const href = url && safeLink(url);
@@ -675,10 +674,8 @@ export function sourcesView(
       ),
     ]),
     help: once(
-      metadata.flatMap((item) =>
-        (item.support ?? []).map(({ label, url }) =>
-          url.startsWith('mailto:') ? { title: label, url } : line(label, url),
-        ),
+      (view.facts.attribution.support ?? []).map(({ label, url }) =>
+        url.startsWith('mailto:') ? { title: label, url } : line(label, url),
       ),
     ),
     checks: snapshot.catalog.checks
