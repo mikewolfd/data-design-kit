@@ -39,9 +39,11 @@ def _place(pick, where):
 
 def _question(pick, where):
     """A question answered from several tables. It stands or falls as a whole, because part of an answer misleads."""
-    _shape(pick, {"asks", "own", "read", "steps"}, set(), where)
+    _shape(pick, {"asks", "own", "read", "steps"}, {"tryLabel"}, where)
     for name in ("asks", "own", "read"):
         _text(pick[name], f"{where}.{name}")
+    if "tryLabel" in pick:
+        _text(pick["tryLabel"], f"{where}.tryLabel")
     uses = []
     for at, step in enumerate(_list(pick["steps"], f"{where}.steps")):
         here = f"{where}.steps[{at}]"
@@ -117,12 +119,15 @@ def _absent(place, columns, tables):
 
 def resolve_picks(
     picks: Any, tables: Mapping[tuple[str, str], tuple[Any, Any]],
-) -> tuple[dict[str, list[Any]], list[str]]:
+) -> tuple[dict[str, Any], list[str]]:
     """Return the picks whose table and columns are public, and a sentence about each of the others."""
-    _shape(picks, set(), {*_KINDS, "questions"}, "picks")
-    kept: dict[str, list[Any]] = {}
+    _shape(picks, set(), {*_KINDS, "questions", "lead"}, "picks")
+    kept: dict[str, Any] = {}
     missing = []
     for kind, chosen in picks.items():
+        if kind == "lead":
+            kept["lead"] = _text(chosen, "picks.lead")
+            continue
         kept[kind] = []
         seen = set()
         for at, pick in enumerate(_list(chosen, kind)):

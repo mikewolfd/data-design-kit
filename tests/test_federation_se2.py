@@ -532,6 +532,7 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     assert [r for r in se2["relationships"] if r["id"] not in EXPECTED_SE2_REL_SCHEMES] == [
         r for r in live["relationships"] if r["id"] not in EXPECTED_SE2_REL_SCHEMES
     ]
+    assert se2["picks"]["lead"] == live["picks"]["lead"]
     assert se2["picks"]["openingCharts"] == live["picks"]["openingCharts"]
     assert se2["picks"]["questions"] == live["picks"]["questions"]
     assert se2["picks"]["everySubject"] == live["picks"]["everySubject"]

@@ -205,18 +205,18 @@ web request.
 
 ## Choose what a site shows first
 
-A profile can say which tables a viewer of this federation leads with. The names belong here because the viewer's code knows no catalog. `picks` may hold four lists of at most 24 entries. In the first three, every entry names a `catalog` and `dataset`:
+A profile can say which tables a viewer of this federation leads with. The names belong here because the viewer's code knows no catalog. `picks` may hold an optional `lead` (up to 200 characters, shown under the front page headline instead of the generic default) and four lists of at most 24 entries. In the first three, every entry names a `catalog` and `dataset`:
 
 - `openingCharts`: tables the front page may show as its example, best first. `columns` are read, `newest` is the date to sort by, `only` narrows to one value, `told` says each row in words, and `labels` gives columns plainer names. `told` and `labels` may use only the columns listed.
 - `tablesToOpen`: tables to offer on the front page. `holds` says in a few words what is in it.
 - `everySubject`: tables that take in every subject, for a search no table is about. `column` holds a title in plain words.
-- `questions`: a question that takes several tables, already answered. `asks` is the question, `own` puts it to a reader about their own case, and `read` says when the answers were read. Each of its `steps` names a `catalog` and `dataset`, the `column` and `value` that find its rows, the `link` that led there, what it `finds` and its `source`. The question is shown whole or not at all, so it goes when one of its tables or columns does. Check every answer again when the data changes.
+- `questions`: a question that takes several tables, already answered. `asks` is the question, `own` puts it to a reader about their own case, `read` says when the answers were read, and optional `tryLabel` sets the label for the button that copies `own` (defaulting to `"Ask your AI about your own"`). Each of its `steps` names a `catalog` and `dataset`, the `column` and `value` that find its rows, the `link` that led there, what it `finds` and its `source`. The question is shown whole or not at all, so it goes when one of its tables or columns does. Check every answer again when the data changes.
 
 The manifest repeats the picks under `picks`. A viewer reads them there, so a changed pick needs a published federation and no viewer deployment. Open a table's rows on live data before you pick it.
 
 A build or a refresh from a profile file stops when a pick names a table or column that isn't public. The routine refresh of a published federation can't stop there, or one publisher's change would hold back every catalog. It leaves the pick out of the manifest, names it under `leftOut` in `checks.json`, and brings it back when the table returns.
 
-A DDK version older than this feature drops `picks` when it refreshes a federation. Update the job that refreshes yours before you publish the first ones. One that knows `picks` but not `questions` refuses the whole profile, so update it before you publish a question too.
+A DDK version older than this feature drops `picks` when it refreshes a federation. Update the job that refreshes yours before you publish the first ones. One that knows `picks` but not `questions`, `lead`, or `tryLabel` refuses the whole profile, so update it before you publish those too.
 
 ## State each catalog's public website
 

@@ -1500,6 +1500,7 @@
     "https://data.spicy-regs.dev"
   ],
   "picks": {
+    "lead": "Medicare drug spending, lobbying, votes in Congress, household income and more. Search it yourself, or ask your own AI assistant.",
     "openingCharts": [
       {
         "catalog": "spicygov",
@@ -1657,6 +1658,7 @@
         "asks": "Who represented ZIP Code 78704 in Congress in 2026, and what is the typical household income in that district?",
         "own": "Who represents my ZIP Code in Congress, and what is the typical household income in that district? My ZIP Code:",
         "read": "December 2026",
+        "tryLabel": "Ask your AI about your own ZIP Code",
         "steps": [
           {
             "catalog": "spicygov",
@@ -1664,7 +1666,7 @@
             "column": "zip5",
             "value": "78704",
             "link": "The ZIP Code leads to a district",
-            "finds": "78704 is in Austin, in the 37th District of Texas.",
+            "finds": "78704 is in Austin, in the 37th District of Texas in the 119th Congress.",
             "source": "From federal housing and Census Bureau records"
           },
           {

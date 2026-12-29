@@ -9,7 +9,7 @@ export const opening = {
   title: 'Open public data and see how it connects',
   says: 'Public data in one place, table by table. See what a row means, filter the rows, ask a question and follow it to related tables, by yourself or with your own AI assistant.',
   headline: 'Open public data and see how it connects',
-  lead: 'Medicare drug spending, lobbying, votes in Congress, household income and more. Search it yourself, or ask your own AI assistant.',
+  lead: 'Public tables from connected publishers, in one place. Search them yourself, or ask your own AI assistant.',
   example: 'Table, subject or column',
 };
 const either = new Intl.ListFormat('en-GB', { type: 'disjunction' });

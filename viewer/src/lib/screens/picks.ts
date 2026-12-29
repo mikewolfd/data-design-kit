@@ -14,6 +14,8 @@ export type Worked = {
   own: string;
   /** When the answers were read. */
   read: string;
+  /** Optional button label for copying `own` into an AI assistant. */
+  tryLabel?: string;
   steps: {
     id: string;
     column: string;
@@ -24,6 +26,8 @@ export type Worked = {
   }[];
 };
 export type Picks = {
+  /** Optional site-specific subject summary shown under the front page headline. */
+  lead?: string;
   /** The front page opens on the first of these that is here. */
   charts: Lead[];
   tables: TablePick[];
@@ -105,6 +109,7 @@ function chart(pick: unknown): Lead | undefined {
 /** All of it or nothing: part of an answer misleads. */
 function worked(pick: unknown): Worked | undefined {
   if (!isObject(pick) || !text(pick.asks) || !text(pick.own) || !text(pick.read)) return undefined;
+  if (pick.tryLabel !== undefined && !text(pick.tryLabel)) return undefined;
   if (!Array.isArray(pick.steps)) return undefined;
   const steps = listOf(pick.steps, (step) =>
     isObject(step) &&
@@ -125,15 +130,35 @@ function worked(pick: unknown): Worked | undefined {
         }
       : undefined,
   );
-  return steps.length > 1 && steps.length === pick.steps.length
-    ? { asks: pick.asks, own: pick.own, read: pick.read, steps }
+  return new Set(steps.map((step) => step.id)).size > 1 && steps.length === pick.steps.length
+    ? {
+        asks: pick.asks,
+        own: pick.own,
+        read: pick.read,
+        ...(text(pick.tryLabel) ? { tryLabel: pick.tryLabel } : {}),
+        steps,
+      }
     : undefined;
+}
+
+/** The first worked question whose tables are present with rows, not kept, and expose every step column. */
+export function workedHere(
+  questions: readonly Worked[],
+  entries: ReadonlyMap<string, { rows: boolean; kept: boolean; columns: readonly string[] }>,
+): Worked | undefined {
+  return questions.find(({ steps }) =>
+    steps.every(({ id, column }) => {
+      const entry = entries.get(id);
+      return Boolean(entry?.rows && !entry.kept && entry.columns.includes(column));
+    }),
+  );
 }
 
 /** Reads the `picks` of a published list. One that can't be read is left out, because a page works without it. */
 export function readPicks(raw: unknown): Picks {
   if (!isObject(raw)) return noPicks;
   return {
+    ...(text(raw.lead) ? { lead: raw.lead } : {}),
     charts: listOf(raw.openingCharts, chart),
     tables: listOf(raw.tablesToOpen, table),
     subjects: listOf(raw.everySubject, subject),

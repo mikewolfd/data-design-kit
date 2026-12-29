@@ -539,6 +539,7 @@ def _refresh(
         shown = parse_json(files[candidate["federation"]["url"].removeprefix(base)])
         left_out = [f"{kind}: {pick_name(pick)}"
                     for kind, chosen in profile.get("picks", {}).items()
+                    if isinstance(chosen, list)
                     for pick in chosen if pick not in shown["picks"][kind]]
         left_out += [
             f"{field}: {offer.get('id') or offer['catalog']}"
