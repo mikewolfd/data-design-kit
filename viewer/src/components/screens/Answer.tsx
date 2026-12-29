@@ -72,7 +72,7 @@ export function Answer({
           {more === false || total === 0 ? none : 'No rows came back'}
         </p>
         {more !== false && total !== 0 && (
-          <p>The source did not say whether it finished looking, so a match may still be there.</p>
+          <p>We couldn’t tell whether every row was looked at, so a match may still be there.</p>
         )}
       </>
     );
@@ -123,7 +123,7 @@ export function Answer({
         <p className="quiet" style={{ marginBottom: 16 }}>
           {more
             ? `These are the first ${rows.length}. The rest are not shown here.`
-            : 'The source did not say whether there are more.'}
+            : 'We couldn’t tell whether there are more.'}
         </p>
       )}
       {rounded && (

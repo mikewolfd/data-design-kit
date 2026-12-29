@@ -46,9 +46,9 @@ test('linking tables wait apart, unless asked for or alone', () => {
 });
 
 test('what a linking table joins is said in words', () => {
-  assert.equal(joinsWords(['Agencies', 'Agencies']), 'Links entries in Agencies to each other');
-  assert.equal(joinsWords(['Bills', 'Votes', 'Bills']), 'Links Bills and Votes');
-  assert.equal(joinsWords(['Bills']), 'Links to Bills');
+  assert.equal(joinsWords(['Agencies', 'Agencies']), 'Links entries in “Agencies” to each other');
+  assert.equal(joinsWords(['Bills', 'Votes', 'Bills']), 'Links “Bills” and “Votes”');
+  assert.equal(joinsWords(['Bills']), 'Links to “Bills”');
   assert.equal(joinsWords([]), '');
 });
 

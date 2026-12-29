@@ -11,7 +11,7 @@ const own = inputs.filter(([, origin]) => origin === 'publisher');
 const others = inputs.filter(([, origin]) => origin !== 'publisher');
 const outcomes = [
   ['found', 'Collected', 'The publisher kept a copy of it'],
-  ['none', 'Read, and nothing in it', 'The source opened and held no records'],
+  ['none', 'Read, and nothing in it', 'The source opened and held no rows'],
   ['none', 'Confirmed not there', 'The publisher recorded that the source has no such file'],
   ['stopped', 'Couldn’t be collected', 'Records may be missing here because of it'],
   ['cant', 'Not known', 'Nothing says whether it was collected'],
@@ -22,10 +22,10 @@ const outcomes = [
   <section class="wrap" style="padding-top:clamp(16px,2vw,32px)">
     <h1 class="long" style="margin:8px 0 16px;max-width:24ch">USPS county exposure, 2026: which sources it used isn’t stated</h1>
     <div class="read"><Made data={{ origin: 'rule', role: 'derived' }} /></div>
-    <p class="read" style="margin-top:12px">It belongs to a group of 6 datasets, Mail Voting Lifecycle &amp; USPS Delivery. The publisher lists {inputs.length} inputs for the group. Nothing says which of them this dataset used.</p>
+    <p class="read" style="margin-top:12px">It belongs to a group of 6 datasets, Mail Voting Lifecycle &amp; USPS Delivery. The publisher lists {inputs.length} sources for the group. Nothing says which of them this dataset used.</p>
   </section>
   <section class="wrap section">
-    <div class="head"><h2>What the group lists as its sources</h2><p class="quiet">Any of them may not have been used for this one</p></div>
+    <div class="head"><h2>What the group lists as its sources</h2><p class="quiet">This dataset may not use them all</p></div>
     <div class="two">
       <div><h3 class="begin">The original source’s own values</h3><ul class="rules">{own.map(([title]) => <li>{title}</li>)}</ul></div>
       <div><h3 class="begin">From another organization</h3><ul class="rules">{others.map(([title]) => <li>{title}</li>)}</ul></div>

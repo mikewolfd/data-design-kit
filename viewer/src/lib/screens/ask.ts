@@ -213,7 +213,7 @@ export function questionsOf(snapshot: CatalogSnapshot, alias?: string): Question
                 capabilities.inBrowser && !able
                   ? 'This site can’t open the files this question reads. You can copy it and run it yourself.'
                   : !capabilities.query
-                    ? 'This site can’t run it, so copy it and run it on your own copy.'
+                    ? 'This site can’t run it, so copy it and run it on files you download.'
                     : !able
                       ? 'This question can’t run here, because the publisher hasn’t linked it to rows. You can copy it and run it yourself.'
                       : 'This site can’t open the exact versions this question needs. You can copy it and run it yourself.',

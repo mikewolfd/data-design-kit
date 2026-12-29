@@ -60,7 +60,7 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing }) => (
   {silent.length > 0 && <p class="wrap read" style="padding-top:24px">{silent.join(' and ')} did not answer, so some links may be missing. <a href={Astro.url.pathname + Astro.url.search}>Try again</a></p>}
   {names.length > 1 && atlas.joins.length > 0 && far && (
     <section class="wrap section">
-      <div class="head"><h2>Get from one dataset to another</h2><p class="quiet">Uses links the publishers have stated</p></div>
+      <div class="head"><h2>Get from one dataset to another</h2><p class="quiet">Uses the links listed in the catalogs</p></div>
       <TrailFinder client:visible names={names} joins={joins} from={from} to={far} silent={silent} />
     </section>
   )}

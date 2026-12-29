@@ -101,7 +101,7 @@ test('a link opens in the order it names, and more rows and downloads keep it', 
 test('rows that are all on the page are sorted there', async ({ page }) => {
   const asked = await table(page, { whole: true });
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('30 rows, which is the whole table')).toBeVisible();
+  await expect(page.getByText('Showing all 30 rows')).toBeVisible();
   const before = asked.length;
   await heading(page, 'Paid').getByRole('button').click();
   await expect(page.locator('tbody tr').first()).toContainText('$29');

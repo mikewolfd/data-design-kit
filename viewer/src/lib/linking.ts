@@ -25,7 +25,8 @@ export const linkingUse =
 
 /** What a linking table joins, in words. A table can join the rows of one other table to each other. */
 export function joinsWords(ends: string[]): string {
-  const titles = [...new Set(ends)];
+  /* A title can hold “and” or a comma, so quotation marks show where each one ends. */
+  const titles = [...new Set(ends)].map((title) => `“${title}”`);
   if (!titles.length) return '';
   if (titles.length === 1)
     return ends.length > 1

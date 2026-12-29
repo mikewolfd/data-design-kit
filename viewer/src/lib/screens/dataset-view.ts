@@ -338,7 +338,7 @@ export function datasetView(
       ? [
           {
             says: 'The catalog calls this a sample.',
-            more: 'Don’t treat its totals as the whole, or a missing row as proof of nothing.',
+            more: 'Don’t treat its totals as the whole, or a missing row as proof that none exists.',
           },
         ]
       : []),
@@ -628,7 +628,7 @@ export function sourcesView(
     );
   const outcome: Record<string, string> = {
     retained: 'The publisher kept a copy of it',
-    empty: 'It opened and held no records',
+    empty: 'It opened and held no rows',
     confirmed_absent: 'The publisher recorded that the source has no such file',
     failed: 'It couldn’t be collected, so records may be missing here',
     unknown: 'Nothing says whether it was collected',
@@ -648,7 +648,7 @@ export function sourcesView(
     ['Definition version', definition.version],
     ['Definition fingerprint', definition.source.sha256],
     ['The publisher’s own citation', view.exactCitation],
-    ['Link to exactly this copy', view.link],
+    ['Link to this version, while it is listed', view.link],
     ['Data version', version?.id],
     ['Data fingerprint', fingerprint(version)],
     ['Catalog', snapshot.catalog.id],

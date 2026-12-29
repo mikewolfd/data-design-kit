@@ -267,7 +267,7 @@ export function RowPathFinder({
         if (abort.signal.aborted) return;
         const message =
           error instanceof RequestError && error.code === 'catalog_mismatch'
-            ? 'This catalog changed after its links were prepared, so connections can’t be checked until they are prepared again.'
+            ? 'This data has changed since its links were last read, so connections can’t be checked until they are read again.'
             : 'We couldn’t load notable connections just now.';
         setAutoState({ kind: 'failed', message });
       }
@@ -297,7 +297,7 @@ export function RowPathFinder({
         if (abort.signal.aborted) return;
         const message =
           error instanceof RequestError && error.code === 'catalog_mismatch'
-            ? 'This catalog changed after its links were prepared, so paths can’t be checked until they are prepared again.'
+            ? 'This data has changed since its links were last read, so paths can’t be checked until they are read again.'
             : 'We couldn’t check for paths just now. A connection may still exist.';
         setPathState({ kind: 'failed', target, hops, message });
       }
@@ -385,7 +385,7 @@ export function RowPathFinder({
     <section className="section" aria-labelledby="row-path-finder-heading">
       <div className="head">
         <h2 id="row-path-finder-heading">Find how this row connects to another</h2>
-        <p className="quiet">Searches up to {maxAllowed} steps through linked records</p>
+        <p className="quiet">Searches up to {maxAllowed} steps through linked rows</p>
       </div>
       <form
         className="find-value"
@@ -505,7 +505,7 @@ export function RowPathFinder({
                 placeholder={
                   activeDirect && activeDirect.keys.length > 1
                     ? activeDirect.keys.join(', ')
-                    : 'Exact key value'
+                    : 'Exact value'
                 }
                 onChange={(event) => {
                   setDirectKey(event.target.value);
@@ -603,8 +603,8 @@ export function RowPathFinder({
               </p>
               <p role="status" className="small quiet" style={{ marginBottom: 16 }}>
                 {autoState.kind === 'loading'
-                  ? `Showing top ${count(autoState.paths.length, 'connection')} so far. Looking further, up to ${maxHops} steps…`
-                  : `Top ${count(autoState.paths.length, 'connection')} from the ${count(autoState.totalExplored, 'path')} checked.`}
+                  ? `Showing ${count(autoState.paths.length, 'connection')} so far. Looking further, up to ${maxHops} steps…`
+                  : `${count(autoState.paths.length, 'connection')}, from ${count(autoState.totalExplored, 'path')} checked.`}
               </p>
               {autoState.paths.map(({ path, reason }, idx) => (
                 <PathResult
@@ -623,7 +623,7 @@ export function RowPathFinder({
               )}
               {autoState.kind === 'ready' && autoState.filteredWithheld > 0 && (
                 <p className="quiet small" style={{ marginTop: 12 }}>
-                  Some paths pass through withheld records and were left out.
+                  Some paths go through rows the publisher keeps private, so they were left out.
                 </p>
               )}
               <p className="quiet small" style={{ marginTop: 8 }}>
@@ -719,8 +719,8 @@ function PathResult({
         <Copy
           key={receipt}
           text={receipt}
-          label="Copy path receipt (Markdown)"
-          fallbackLabel="Path receipt (Markdown)"
+          label="Copy these steps as text"
+          fallbackLabel="These steps as text"
         />
       </div>
     </div>
@@ -774,8 +774,9 @@ export function PathAnswer({
       ) : (
         <>
           <p role="status" className="lead" style={{ marginBottom: 16 }}>
-            Found <b>{count(paths.length, 'path')}</b> to <b>{target.title}</b>. The shortest one
-            here has {count(Math.min(...paths.map((entry) => entry.hops.length)), 'step')}.
+            Found <b>{count(paths.length, 'path')}</b> to <b>{target.title}</b>.{' '}
+            {paths.length === 1 ? 'It has' : 'The shortest one here has'}{' '}
+            {count(Math.min(...paths.map((entry) => entry.hops.length)), 'step')}.
           </p>
           {paths.map((path, idx) => (
             <PathResult
@@ -802,7 +803,7 @@ export function PathAnswer({
       )}
       {Boolean(filteredWithheld) && (
         <p className="quiet small" style={{ marginTop: 12 }}>
-          Some paths pass through withheld records and were left out.
+          Some paths go through rows the publisher keeps private, so they were left out.
         </p>
       )}
       <p className="quiet small" style={{ marginTop: 8 }}>
