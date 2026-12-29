@@ -629,9 +629,7 @@ export function Ask({
         </>
       ) : (
         <>
-          <h1 className="sr">
-            Ask {dataset} a question: {words}
-          </h1>
+          <h1 className="sr">{words}</h1>
           <div className="ask-line">{sentence}</div>
         </>
       )}
@@ -701,7 +699,7 @@ export function Ask({
               <p>
                 {answer.more
                   ? `Go on only if a large download is fine. It stops at ${sizeWords(lastMost)}.`
-                  : 'Choose a column with shorter values, or copy the SQL and run it on your own computer.'}
+                  : 'Copy the SQL and run it on your own computer, or choose a column with shorter values if the question has one.'}
               </p>
               {answer.more && (
                 <div className="actions" style={{ marginTop: 12 }}>
@@ -906,7 +904,7 @@ export function Ask({
         {sql === undefined ? (
           <p role="status">Opening the SQL</p>
         ) : !sql ? (
-          <p>The SQL didn’t open.</p>
+          <p>The SQL didn’t open. Reload the page to try again.</p>
         ) : draft === undefined ? (
           <pre className="code" tabIndex={0} role="region" aria-label="SQL for this question">
             <code>{sql}</code>

@@ -3,6 +3,7 @@
 import type { Ready } from '../../lib/screens/asked';
 import type { Question } from '../../lib/screens/ask';
 import type { Entry } from '../../lib/screens/compact';
+import { rowSays } from '../../lib/screens/plainly';
 import { datasetHref, placeOf, screenHref, type Place } from '../../lib/screens/links';
 interface Props {
   typed: string;
@@ -20,13 +21,13 @@ const asks = [
   ...ready.map((item) => ({ title: item.title, says: 'Filled in from your words', href: screenHref('ask', place!, item.with) })),
   ...questions.flatMap((question) => {
     const about = question.inputs.find((input) => input.key);
-    return about ? [{ title: question.title, says: `${question.run ? 'Written by the publisher' : 'Written by the publisher, to run on your own copy'}. Reads ${question.inputs.map((input) => input.title).join(' and ')}`, href: screenHref('ask', place ?? placeOf(about.key), { q: question.id }) }] : [];
+    return about ? [{ title: question.title, says: `${question.run ? 'Written by the publisher' : 'Written by the publisher, to run on files you download'}. Reads ${question.inputs.map((input) => input.title).join(' and ')}`, href: screenHref('ask', place ?? placeOf(about.key), { q: question.id }) }] : [];
   }),
 ].slice(0, 5);
 ---
 <section class="section">
   <div class="head"><h2>Ask your own AI</h2></div>
-  <p class="read">This site has no AI of its own, but yours can open it, look through the rows and link you to the ones it used. The button copies a prompt that ends with your question.</p>
+  <p class="read">This site has no AI of its own. Some assistants can open it and link you to the rows they used. The button copies a message, called a prompt, that ends with your question.</p>
   <p class="actions" style="margin-top:16px"><button type="button" class="main" data-explore-ai data-question={typed}>Copy a prompt with this question</button></p>
 </section>
 {asks.length > 0 && (
@@ -41,7 +42,7 @@ const asks = [
   <section class="section">
     <div class="head"><h2>Tables that share your words</h2><p class="quiet">The answer may be in their rows</p></div>
     <ul class="rules begin">
-      {tables.slice(0, 5).map((entry) => <li><b><a href={datasetHref(entry.id)}>{entry.title}</a></b> <span class="quiet">from {entry.publisher}</span>{entry.row && <><br /><span class="quiet">{entry.row}</span></>}</li>)}
+      {tables.slice(0, 5).map((entry) => <li><b><a href={datasetHref(entry.id)}>{entry.title}</a></b> <span class="quiet">from {entry.publisher}</span>{entry.row && <><br /><span class="quiet">{rowSays(entry.row)}</span></>}</li>)}
     </ul>
   </section>
 )}

@@ -127,7 +127,7 @@ export function RowsChart({ front, picture, at, onPick, tall, told, called }: Pr
           {told ? `The newest ${front.rows.length} ${told.rows}` : lookedAt(front)},{' '}
           {picture.kind === 'time'
             ? `in order of ${lower(picture.date.label)}`
-            : 'from least to most'}
+            : `sorted by ${lower(amount.label)}, lowest first`}
           .{' '}
           {against ? (
             <>

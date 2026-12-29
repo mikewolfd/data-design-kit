@@ -170,7 +170,7 @@ export function pathReceipt(
 ): string {
   const pin = isSha256(catalogSha256) ? '`' + catalogSha256 + '`' : 'unknown';
   return [
-    '# Path receipt',
+    '# How these rows connect',
     '',
     `- Catalog: ${code(catalog)}`,
     `- Catalog snapshot SHA-256: ${pin}`,
@@ -207,7 +207,7 @@ function tieLabel(hop: GraphPathHop, edges?: Record<string, string>): string {
   const years = yearSpan(hop);
   /* `asserted` is false on every link read backwards, so it says nothing about doubt. */
   const doubt = hop.edgeState?.conflict ? 'sources disagree' : '';
-  const assumed = hop.edgeState?.assumedOpen === true ? 'assumed open' : '';
+  const assumed = hop.edgeState?.assumedOpen === true ? 'no end date given' : '';
   const notes = [years, assumed, doubt].filter(Boolean).join(', ');
   return notes ? `${base} (${notes})` : base;
 }
