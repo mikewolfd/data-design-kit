@@ -6,6 +6,9 @@ const follow =
   encodeURIComponent('{"station_code":"ALDER"}');
 const copyLabel = 'Copy path receipt (Markdown)';
 
+/* A page can still be asking for another table when a test has seen enough. That answer has nobody left to read it. */
+test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
+
 test('main navigation wraps within the phone and keeps every visible control readable', async ({
   page,
 }) => {
