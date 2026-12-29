@@ -2165,7 +2165,8 @@ test('deep offset exhausting LOOKUP_BUDGET or FIND_TIME fails fast instead of fa
     filters: [{ column: 'key', op: 'eq', value: 'hot' }],
     offset: 500,
     limit: 20,
-    timeoutMs: 180,
+    /* A third of this is for finding the key. With 60 ms, a slow machine ran out before the index opened. */
+    timeoutMs: 1_500,
   });
   assert.equal(genericTimedOut.outcome, 'incomplete');
   assert.equal(genericTimedOut.errorCode, 'deep_offset_unsupported');
