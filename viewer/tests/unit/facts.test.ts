@@ -145,7 +145,7 @@ test('catalog defaults reach a table with no record, leaving the other missing f
     listOf(view.facts)
       .filter((fact) => !fact.stated)
       .map((fact) => fact.blank),
-    ['the last update', 'the dates or places covered', 'what is left out'],
+    ['last update', 'dates or places covered', 'what is left out'],
   );
   assert.match(view.citation, /^Public Records Office\./);
   const dataset = snapshot.catalog.datasets.find(({ alias }) => alias === 'customers')!;
