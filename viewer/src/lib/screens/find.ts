@@ -55,6 +55,31 @@ export function sampleOf(column: string, rows: Row[]): string {
   return said.find((text) => text.length <= 40) ?? said.find((text) => text.length <= 400) ?? '';
 }
 
+/** An example short enough to read inside the box it is an example for. */
+export function exampleOf(column: string, rows: Row[]): string | undefined {
+  const text = sampleOf(column, rows);
+  return text && text.length <= 40 ? `For example, ${text}` : undefined;
+}
+
+/**
+ * The column the look-up line opens on. People come with a name, such as a drug or a company, and few have a record
+ * number. A table too large to look for part of a name in is asked for a key, which is found much faster.
+ */
+export function firstAsked(
+  columns: Label[],
+  rows: Row[],
+  { name, keys, inside }: { name?: string | undefined; keys: string[]; inside: boolean },
+): string | undefined {
+  const filled = columns.filter((column) => sampleOf(column.name, rows) !== '');
+  const has = (item: string | undefined) =>
+    item !== undefined && filled.some((column) => column.name === item);
+  const named = filled.find((column) => column.name === name);
+  const words = inside && named && holdsText(named, rows) && startsInside(named, rows);
+  return (
+    (words ? [name, ...keys] : [...keys, name]).find(has) ?? filled[0]?.name ?? columns[0]?.name
+  );
+}
+
 /** Text to find anywhere in a value. One letter is in nearly every value. */
 export const typedPart = (text: string): Typed =>
   text.trim().length < 2 ? { wrong: 'Type at least two letters.' } : { value: text.trim() };
