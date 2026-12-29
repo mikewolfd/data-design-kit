@@ -36,16 +36,17 @@ export function tablesFor(entries: Entry[], query: string): Tables {
     : whole.length
       ? []
       : single.filter(({ found }) => found.length > 0);
+  const interleaved = matched
+    .flatMap(({ found }) => found.map((match, rank) => ({ match, rank })))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ match }) => match);
+  const aboutSingle = interleaved.filter(({ passing }) => !passing);
+  const passingSingle = interleaved.filter(({ passing }) => passing);
   const seen = new Set<string>();
   return {
-    found: [
-      ...several,
-      ...whole,
-      ...matched
-        .flatMap(({ found }) => found.map((match, rank) => ({ match, rank })))
-        .sort((a, b) => a.rank - b.rank)
-        .map(({ match }) => match),
-    ].filter(({ entry }) => !seen.has(entry.id) && seen.add(entry.id)),
+    found: [...several, ...aboutSingle, ...whole, ...passingSingle].filter(
+      ({ entry }) => !seen.has(entry.id) && seen.add(entry.id),
+    ),
     matchedWords: matched.map(({ word }) => word),
     words,
   };

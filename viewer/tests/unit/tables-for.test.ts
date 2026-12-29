@@ -33,6 +33,25 @@ test('tables about part of a question come before one that only mentions all of 
   assert.equal(new Set(found).size, found.length, 'no table is named twice');
 });
 
+test('on a two-word query, tables about either word rank ahead of a table mentioning both in passing', () => {
+  const bills = table('bills', 'Federal bills', { row: 'One bill' });
+  const passingBoth = table('digest', 'Weekly news digest', {
+    row: 'One newsletter issue',
+    about: 'Mentions bills and votes in passing.',
+  });
+  const set = [passingBoth, bills, votes];
+  assert.deepEqual(
+    search(set, 'bills votes').map(({ entry, passing }) => [entry.id, Boolean(passing)]),
+    [['x/digest', true]],
+  );
+  const { found, matchedWords } = tablesFor(set, 'bills votes');
+  assert.deepEqual(
+    found.map(({ entry }) => entry.id),
+    ['x/bills', 'x/votes', 'x/digest'],
+  );
+  assert.deepEqual(matchedWords, ['bills', 'votes']);
+});
+
 test('a table about the whole question is enough by itself', () => {
   assert.deepEqual(tablesFor(entries, 'members of congress'), {
     found: search(entries, 'members of congress'),
