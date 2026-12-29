@@ -77,6 +77,7 @@ export const noOffers: Offers = {
 
 const most = 24;
 const maxTableEntries = 64;
+const maxGraphEntries = 256;
 const maxFieldEntries = 128;
 const sha256HexRe = /^[a-f0-9]{64}$/;
 const keyEncodings = new Set<KeyEncoding>(['raw', 'at', 'hex', 'colon']);
@@ -475,12 +476,16 @@ function graphIndex(raw: unknown): GraphIndexOffer | undefined {
   const nodeTables = listOf(
     raw.nodeTables,
     (item) => graphNodeTable(item, own.catalog),
-    maxTableEntries,
+    maxGraphEntries,
   );
   if (!nodeTables.length || nodeTables.length !== raw.nodeTables.length) return undefined;
   const nodeByIndex = new Map(nodeTables.map((node) => [node.nodeIndex, node] as const));
   if (nodeByIndex.size !== nodeTables.length) return undefined;
-  const edgeTypes = listOf(raw.edgeTypes, (item) => graphEdgeType(item, nodeByIndex), 256);
+  const edgeTypes = listOf(
+    raw.edgeTypes,
+    (item) => graphEdgeType(item, nodeByIndex),
+    maxGraphEntries,
+  );
   if (edgeTypes.length !== raw.edgeTypes.length) return undefined;
   return {
     catalog: own.catalog,

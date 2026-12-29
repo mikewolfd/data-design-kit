@@ -128,7 +128,6 @@ def test_the_reviewed_file_reads():
 
 def test_live_and_staged_federation_offers_stay_safe_and_complete():
     deploy_dir = Path(__file__).parents[1] / "deploy/spicygov"
-    live_ready_catalogs = ["congressional-tech", "eavs-clc", "refspec"]
     expected_catalogs = [
         "congressional-tech",
         "eavs-clc",
@@ -172,55 +171,68 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
                 if not node["external"]:
                     prev = tables.setdefault((entry["catalog"], node["dataset"]), ({"alias": node["dataset"]}, {}))
                     prev[1].update(dict.fromkeys(node["key"]))
+            for edge in entry["edgeTypes"]:
+                for side in ("source", "target"):
+                    when = edge[side + "When"]
+                    node = entry["nodeTables"][edge[side + "Node"]]
+                    if when and not node["external"]:
+                        tables[entry["catalog"], node["dataset"]][1][when["field"]] = None
         return tables
 
-    # Live federation.json must ONLY declare live-verified R2 catalogs (no unbuilt overrides).
-    live = json.loads((deploy_dir / "federation.json").read_text(encoding="utf-8"))
-    assert sorted(live["catalogs"]) == expected_catalogs
-    assert sorted(e["catalog"] for e in live["rowSearch"]) == live_ready_catalogs
-    assert sorted(e["catalog"] for e in live["exactKeyIndex"]) == live_ready_catalogs
-    assert "graphIndex" not in live
-    live_tables = _collect_tables(live["rowSearch"], live["exactKeyIndex"])
-    kept_live_rs, missing_live_rs = resolve_row_search(live["rowSearch"], live_tables)
-    assert len(kept_live_rs) == 3 and not missing_live_rs
-    kept_live_ek, missing_live_ek = resolve_exact_key_index(live["exactKeyIndex"], live_tables)
-    assert len(kept_live_ek) == 3 and not missing_live_ek
+    live = json.loads((deploy_dir / "federation.json").read_bytes())
+    se2 = json.loads((deploy_dir / "federation.se2.json").read_bytes())
+    planes = {
+        "rowSearch": resolve_row_search,
+        "exactKeyIndex": resolve_exact_key_index,
+        "graphIndex": resolve_graph_index,
+    }
+    for profile in (live, se2):
+        assert sorted(profile["catalogs"]) == expected_catalogs
+        tables = _collect_tables(profile["rowSearch"], profile["exactKeyIndex"], profile["graphIndex"])
+        for key, resolve in planes.items():
+            expected = expected_catalogs
+            if profile is se2 and key == "graphIndex":
+                # The live registry graph still targets the retired v1 crosswalk.
+                expected = [name for name in expected_catalogs if name != "refspec"]
+            entries = profile[key]
+            assert sorted(e["catalog"] for e in entries) == expected
+            assert resolve(entries, tables) == (entries, [])
+            for offer in entries:
+                assert offer["url"] == f"https://row-search.internal/{offer['catalog']}"
+                if key == "graphIndex":
+                    assert offer["edgeTypes"]
+                    assert all("datasetId" not in node for node in offer["nodeTables"])
 
-    # Staged federation.se2.json holds full 6/6 rowSearch + 6/6 exactKeyIndex + SE2 graphIndex.
-    se2 = json.loads((deploy_dir / "federation.se2.json").read_text(encoding="utf-8"))
-    assert sorted(se2["catalogs"]) == expected_catalogs
-    assert sorted(e["catalog"] for e in se2["rowSearch"]) == expected_catalogs
-    assert sorted(e["catalog"] for e in se2["exactKeyIndex"]) == expected_catalogs
-    se2_tables = _collect_tables(se2["rowSearch"], se2["exactKeyIndex"], se2["graphIndex"])
-    kept_se2_rs, missing_se2_rs = resolve_row_search(se2["rowSearch"], se2_tables)
-    assert len(kept_se2_rs) == 6 and not missing_se2_rs
-    kept_se2_ek, missing_se2_ek = resolve_exact_key_index(se2["exactKeyIndex"], se2_tables)
-    assert len(kept_se2_ek) == 6 and not missing_se2_ek
-    kept_se2_gi, missing_se2_gi = resolve_graph_index(se2["graphIndex"], se2_tables)
-    assert len(kept_se2_gi) == 1 and kept_se2_gi[0]["catalog"] == "spicyentities" and not missing_se2_gi
-    assert all("datasetId" not in node for node in kept_se2_gi[0]["nodeTables"])
-
-    # Standalone index profiles cover all 6/6 catalogs and resolve cleanly.
-    standalone_rs, standalone_ek = [], []
-    for catalog_name in expected_catalogs:
-        prof = json.loads((deploy_dir / f"{catalog_name}-index-profile.json").read_text(encoding="utf-8"))
-        assert list(prof["catalogs"]) == [catalog_name]
-        assert prof["catalogs"][catalog_name] == live["catalogs"][catalog_name]
-        standalone_rs.extend(prof["rowSearch"])
-        standalone_ek.extend(prof["exactKeyIndex"])
-    standalone_tables = _collect_tables(standalone_rs, standalone_ek)
-    kept_s_rs, missing_s_rs = resolve_row_search(standalone_rs, standalone_tables)
-    assert len(kept_s_rs) == 6 and not missing_s_rs
-    kept_s_ek, missing_s_ek = resolve_exact_key_index(standalone_ek, standalone_tables)
-    assert len(kept_s_ek) == 6 and not missing_s_ek
-    se2_rs_by_cat = {e["catalog"]: e for e in se2["rowSearch"]}
-    se2_ek_by_cat = {e["catalog"]: e for e in se2["exactKeyIndex"]}
-    for entry in standalone_rs:
-        if entry["catalog"] != "spicyentities":
-            assert se2_rs_by_cat[entry["catalog"]] == entry
-    for entry in standalone_ek:
-        if entry["catalog"] != "spicyentities":
-            assert se2_ek_by_cat[entry["catalog"]] == entry
+    # Independent counts from the six published indexes, in search, exact-key, edge-type order.
+    expected_counts = {
+        "congressional-tech": (4, 6, 27),
+        "eavs-clc": (12, 13, 186),
+        "refspec": (3, 6, 21),
+        "spicyentities": (2, 2, 20),
+        "spicygov": (11, 8, 27),
+        "spicyregs": (8, 4, 11),
+    }
+    for name, counts in expected_counts.items():
+        standalone = json.loads((deploy_dir / f"{name}-index-profile.json").read_bytes())
+        assert standalone["catalogs"] == {name: live["catalogs"][name]}
+        for key in planes:
+            assert standalone[key] == [entry for entry in live[key] if entry["catalog"] == name]
+        search, exact, graph = (standalone[key][0] for key in planes)
+        assert (len(search["tables"]), len(exact["tables"]), len(graph["edgeTypes"])) == counts
+        if name == "spicyentities":
+            for offer in (search, exact):
+                assert {table["dataset"] for table in offer["tables"]} == {"organizations", "people"}
+            assert {"organizations", "people"} <= {node["dataset"] for node in graph["nodeTables"]}
+        if name == "spicygov":
+            # The source omits part of the composite key for most rows. A UEI can match several records.
+            assert "sam-entities" not in {table["dataset"] for table in search["tables"]}
+            sam = next(table for table in exact["tables"] if table["dataset"] == "sam-entities")
+            assert sam["lookupIndexes"][0]["cardinality"] == "one-to-many"
+            assert "entity_eft_indicator" in sam["payloadFields"]
+        if name in ("spicygov", "spicyregs"):
+            assert not {"rulemaking-lifecycles", "grants-opportunity-observations"} & {
+                node["dataset"] for node in graph["nodeTables"]
+            }
 
 
 def test_catalog_index_offers_reuse_validators_and_fail_closed():
@@ -376,8 +388,8 @@ def test_spicygov_index_profiles_declare_facets_and_no_dead_workers_dev_urls():
         assert kept_ek and not missing_ek, f"{filename}: {missing_ek}"
 
     ct = json.loads((deploy_dir / "congressional-tech-index-profile.json").read_text(encoding="utf-8"))
-    witnesses = next(t for t in ct["rowSearch"][0]["tables"] if t["dataset"] == "witnesses")
-    assert witnesses["facets"]
+    facets = {t["dataset"]: t["facets"] for t in ct["rowSearch"][0]["tables"] if t.get("facets")}
+    assert facets == {"organizations": ["kind"], "bills": ["policy_area"]}
 
 
 @pytest.mark.parametrize("bad_url", [

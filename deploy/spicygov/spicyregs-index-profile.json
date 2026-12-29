@@ -3,8 +3,8 @@
     "spicyregs": {
       "id": "urn:ddk:catalog:civictechdc-spicy-regs",
       "title": "SpicyRegs",
-      "lockSha256": "aff7b92d6e236cb480c441e1036cafe652896b7c1c7587e2d526cd9f677f572f",
-      "url": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/releases/f90f98ababf4e6753999baaf17c7c6f2d2351df11ba0746a57a1dbab61ea7584/catalog/catalog.ddk.json",
+      "lockSha256": "ffb5588da16a9d04ec69aa0a8182f19142eb701d18f975de449b54ca65ba0909",
+      "url": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/releases/9770753b927de0cec6314a17d1b36985aa84fafcc16ea6abd5eb1db00d700f84/catalog/catalog.ddk.json",
       "current": "https://civictechdc-data.spicygov.ai/ddk-catalogs/civictechdc-spicy-regs/current.json"
     }
   },
@@ -85,30 +85,6 @@
             "agency_code",
             "docket_type",
             "rin"
-          ]
-        },
-        {
-          "dataset": "comments",
-          "title": "title",
-          "text": [
-            "comment",
-            "text_content",
-            "organization",
-            "first_name",
-            "last_name"
-          ],
-          "date": "posted_date",
-          "facets": [
-            "agency_code",
-            "document_type",
-            "category"
-          ],
-          "metadataFields": [
-            "comment_id",
-            "docket_id",
-            "agency_code",
-            "document_type",
-            "posted_date"
           ]
         },
         {
@@ -208,31 +184,6 @@
           ]
         },
         {
-          "dataset": "oira-reviews",
-          "title": "title",
-          "text": [
-            "rin",
-            "agency_code",
-            "agency_name",
-            "review_outcome"
-          ],
-          "date": "received_date",
-          "facets": [
-            "agency_code",
-            "stage",
-            "review_status",
-            "review_outcome"
-          ],
-          "metadataFields": [
-            "rin",
-            "agency_code",
-            "stage",
-            "review_status",
-            "received_date",
-            "concluded_date"
-          ]
-        },
-        {
           "dataset": "oira-meetings",
           "title": "title",
           "text": [
@@ -271,13 +222,13 @@
           "shardHashAlgorithm": "sha256_be_u32_mod",
           "lookupIndexes": [
             {
-              "name": "by_jurisdiction_comment_id",
+              "cardinality": "one-to-one",
               "fields": [
                 "jurisdiction",
                 "comment_id"
               ],
               "keyEncoding": "colon",
-              "cardinality": "one-to-one"
+              "name": "by_jurisdiction_comment_id"
             }
           ],
           "payloadFields": [
@@ -295,12 +246,12 @@
           "shardHashAlgorithm": "sha256_be_u32_mod",
           "lookupIndexes": [
             {
-              "name": "by_id_submission",
+              "cardinality": "one-to-one",
               "fields": [
                 "id_submission"
               ],
               "keyEncoding": "raw",
-              "cardinality": "one-to-one"
+              "name": "by_id_submission"
             }
           ],
           "payloadFields": [
@@ -317,20 +268,20 @@
           "shardHashAlgorithm": "sha256_be_u32_mod",
           "lookupIndexes": [
             {
-              "name": "by_docket_id",
+              "cardinality": "one-to-one",
               "fields": [
                 "docket_id"
               ],
               "keyEncoding": "raw",
-              "cardinality": "one-to-one"
+              "name": "by_docket_id"
             },
             {
-              "name": "by_agency_code",
+              "cardinality": "one-to-many",
               "fields": [
                 "agency_code"
               ],
               "keyEncoding": "raw",
-              "cardinality": "one-to-many"
+              "name": "by_agency_code"
             }
           ],
           "payloadFields": [
@@ -347,12 +298,12 @@
           "shardHashAlgorithm": "sha256_be_u32_mod",
           "lookupIndexes": [
             {
-              "name": "by_filing_uuid",
+              "cardinality": "one-to-one",
               "fields": [
                 "filing_uuid"
               ],
               "keyEncoding": "raw",
-              "cardinality": "one-to-one"
+              "name": "by_filing_uuid"
             }
           ],
           "payloadFields": [
@@ -363,6 +314,41 @@
             "client_name"
           ]
         }
+      ]
+    }
+  ],
+  "graphIndex": [
+    {
+      "catalog": "spicyregs",
+      "url": "https://row-search.internal/spicyregs",
+      "schemaVersion": "ddk-graph-index-v1",
+      "nodeTables": [
+        {"nodeIndex": 0, "external": false, "dataset": "unified-agenda", "key": ["rin", "agenda_edition"]},
+        {"nodeIndex": 1, "external": false, "dataset": "dockets", "key": ["docket_id"]},
+        {"nodeIndex": 2, "external": false, "dataset": "org-committee-links", "key": ["organization", "committee_id"]},
+        {"nodeIndex": 3, "external": false, "dataset": "lobbying-filings", "key": ["filing_uuid"]},
+        {"nodeIndex": 4, "external": false, "dataset": "oira-meetings", "key": ["rin", "meeting_date", "requestor_organization", "requestor_name"]},
+        {"nodeIndex": 5, "external": false, "dataset": "agency-stats", "key": ["agency_code"]},
+        {"nodeIndex": 6, "external": false, "dataset": "agency-monthly-volume", "key": ["agency_code", "year", "month", "document_type"]},
+        {"nodeIndex": 7, "external": false, "dataset": "comments-index", "key": ["agency_code", "docket_id", "year", "month"]},
+        {"nodeIndex": 8, "external": false, "dataset": "discovery-signals", "key": ["agency_code"]},
+        {"nodeIndex": 9, "external": false, "dataset": "fec-committees", "key": ["committee_id"]},
+        {"nodeIndex": 10, "external": false, "dataset": "state-stages", "key": ["jurisdiction", "stage_id"]},
+        {"nodeIndex": 11, "external": false, "dataset": "state-comments", "key": ["jurisdiction", "comment_id"]},
+        {"nodeIndex": 12, "external": false, "dataset": "state-actions", "key": ["jurisdiction", "action_id"]}
+      ],
+      "edgeTypes": [
+        {"edgeTypeId": 0, "id": "urn:civictechdc:spicy-regs:relationship:dockets-unified-agenda", "origin": "catalog", "sourceNode": 1, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 1, "id": "urn:civictechdc:spicy-regs:relationship:lobbying-client-commenter", "origin": "catalog", "sourceNode": 3, "targetNode": 2, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 2, "id": "urn:civictechdc:spicy-regs:relationship:oira-meetings-unified-agenda", "origin": "catalog", "sourceNode": 4, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 3, "id": "urn:civictechdc:spicy-regs:relationship:agency-monthly-volume-agency", "origin": "catalog", "sourceNode": 6, "targetNode": 5, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 4, "id": "urn:civictechdc:spicy-regs:relationship:comments-index-agency", "origin": "catalog", "sourceNode": 7, "targetNode": 5, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 5, "id": "urn:civictechdc:spicy-regs:relationship:comments-index-docket", "origin": "catalog", "sourceNode": 7, "targetNode": 1, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 6, "id": "urn:civictechdc:spicy-regs:relationship:discovery-signals-agency", "origin": "catalog", "sourceNode": 8, "targetNode": 5, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 7, "id": "urn:civictechdc:spicy-regs:relationship:dockets-agency", "origin": "catalog", "sourceNode": 1, "targetNode": 5, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 8, "id": "urn:civictechdc:spicy-regs:relationship:org-committee-links-fec", "origin": "catalog", "sourceNode": 2, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 9, "id": "urn:civictechdc:spicy-regs:relationship:state-comments-stage", "origin": "catalog", "sourceNode": 11, "targetNode": 10, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 10, "id": "urn:civictechdc:spicy-regs:relationship:state-stages-action", "origin": "catalog", "sourceNode": 10, "targetNode": 12, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null}
       ]
     }
   ]

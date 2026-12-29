@@ -3,8 +3,8 @@
     "spicyentities": {
       "id": "urn:spicyentities:catalog:public",
       "title": "SpicyEntities",
-      "lockSha256": "4be534ad021113944606c2ab1e4e282a77d5652004cda13d21a8fa2b387953bc",
-      "url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/releases/bd3af292600e53a9b4b4f6c83c0793840fdf2f879e9a0bd4f02bdde98c2bbb99/catalog/catalog.ddk.json",
+      "lockSha256": "7128d732d9200e771cefb0fbd23c5d330fe982af69617ecacf2de9857da70dcf",
+      "url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/releases/04a4e069d3c701bbe6b0dd37e4683fdcc438cfc6d1af51e3a0f91e3696426c02/catalog/catalog.ddk.json",
       "current": "https://data.spicygov.ai/ddk-catalogs/spicyentities/current.json"
     }
   },
@@ -19,29 +19,6 @@
         "cursors"
       ],
       "tables": [
-        {
-          "dataset": "organizations",
-          "title": "canonical_name",
-          "text": [
-            "org_id",
-            "org_kind",
-            "state",
-            "country"
-          ],
-          "facets": [
-            "org_kind",
-            "state",
-            "status"
-          ],
-          "metadataFields": [
-            "org_id",
-            "org_kind",
-            "parent_org_id",
-            "state",
-            "country",
-            "status"
-          ]
-        },
         {
           "dataset": "people",
           "title": "canonical_name",
@@ -62,52 +39,18 @@
           ]
         },
         {
-          "dataset": "organization-crosswalk",
+          "dataset": "organizations",
           "title": "canonical_name",
           "text": [
-            "org_id",
-            "agency_id",
-            "agency_code",
-            "uei",
-            "ein",
-            "sec_cik",
-            "fec_committee_id",
-            "lda_registrant_id",
-            "lda_client_id"
+            "state",
+            "country"
           ],
-          "facets": [
+          "metadataFields": [
+            "org_id",
             "org_kind",
             "state",
+            "country",
             "status"
-          ],
-          "metadataFields": [
-            "org_id",
-            "agency_code",
-            "uei",
-            "ein",
-            "sec_cik",
-            "state",
-            "status"
-          ]
-        },
-        {
-          "dataset": "entity-labels",
-          "title": "label",
-          "text": [
-            "entity_id",
-            "label_kind",
-            "tenure"
-          ],
-          "facets": [
-            "label_kind",
-            "entity_kind"
-          ],
-          "metadataFields": [
-            "entity_id",
-            "label_kind",
-            "entity_kind",
-            "valid_from",
-            "valid_through"
           ]
         }
       ]
@@ -119,40 +62,17 @@
       "url": "https://row-search.internal/spicyentities",
       "tables": [
         {
-          "dataset": "organizations",
-          "hashShardCount": 1,
-          "shardHashAlgorithm": "sha256_be_u32_mod",
-          "lookupIndexes": [
-            {
-              "name": "by_org_id",
-              "fields": [
-                "org_id"
-              ],
-              "keyEncoding": "raw",
-              "cardinality": "one-to-one"
-            }
-          ],
-          "payloadFields": [
-            "org_id",
-            "canonical_name",
-            "org_kind",
-            "parent_org_id",
-            "state",
-            "status"
-          ]
-        },
-        {
           "dataset": "people",
           "hashShardCount": 1,
           "shardHashAlgorithm": "sha256_be_u32_mod",
           "lookupIndexes": [
             {
-              "name": "by_person_id",
+              "cardinality": "one-to-one",
               "fields": [
                 "person_id"
               ],
               "keyEncoding": "raw",
-              "cardinality": "one-to-one"
+              "name": "by_person_id"
             }
           ],
           "payloadFields": [
@@ -163,29 +83,67 @@
           ]
         },
         {
-          "dataset": "entity-identifiers",
-          "hashShardCount": 1,
+          "dataset": "organizations",
+          "hashShardCount": 64,
           "shardHashAlgorithm": "sha256_be_u32_mod",
           "lookupIndexes": [
             {
-              "name": "by_entity_kind_system_id",
+              "cardinality": "one-to-one",
               "fields": [
-                "entity_kind",
-                "source_system",
-                "source_identifier"
+                "org_id"
               ],
-              "keyEncoding": "at",
-              "cardinality": "one-to-many"
+              "keyEncoding": "raw",
+              "name": "by_org_id"
             }
           ],
           "payloadFields": [
-            "entity_kind",
-            "source_system",
-            "source_identifier",
-            "person_id",
-            "org_id"
+            "org_id",
+            "canonical_name",
+            "org_kind",
+            "parent_org_id",
+            "state",
+            "status"
           ]
         }
+      ]
+    }
+  ],
+  "graphIndex": [
+    {
+      "catalog": "spicyentities",
+      "url": "https://row-search.internal/spicyentities",
+      "schemaVersion": "ddk-graph-index-v1",
+      "nodeTables": [
+        {"nodeIndex": 0, "external": false, "dataset": "organizations", "key": ["org_id"]},
+        {"nodeIndex": 1, "external": false, "dataset": "entity-lifecycle-events", "key": ["event_id"]},
+        {"nodeIndex": 2, "external": false, "dataset": "people", "key": ["person_id"]},
+        {"nodeIndex": 3, "external": false, "dataset": "entity-redirects", "key": ["superseded_id"]},
+        {"nodeIndex": 4, "external": false, "dataset": "government-units", "key": ["gov_unit_id"]},
+        {"nodeIndex": 5, "external": false, "dataset": "government-unit-codes", "key": ["source_system", "source_identifier", "gov_unit_id"]},
+        {"nodeIndex": 6, "external": false, "dataset": "government-unit-events", "key": ["gov_unit_id", "successor_id", "effective_on", "event_kind"]},
+        {"nodeIndex": 7, "external": false, "dataset": "person-crosswalk", "key": ["person_id"]}
+      ],
+      "edgeTypes": [
+        {"edgeTypeId": 0, "id": "urn:spicyentities:relationship:entity-lifecycle-org", "origin": "catalog", "sourceNode": 1, "targetNode": 0, "sourceWhen": {"equals": "organization", "field": "entity_kind"}, "crossCatalogStub": false, "targetWhen": null},
+        {"edgeTypeId": 1, "id": "urn:spicyentities:relationship:entity-lifecycle-person", "origin": "catalog", "sourceNode": 1, "targetNode": 2, "sourceWhen": {"equals": "person", "field": "entity_kind"}, "crossCatalogStub": false, "targetWhen": null},
+        {"edgeTypeId": 2, "id": "urn:spicyentities:relationship:entity-lifecycle-related-org", "origin": "catalog", "sourceNode": 1, "targetNode": 0, "sourceWhen": {"equals": "organization", "field": "entity_kind"}, "crossCatalogStub": false, "targetWhen": null},
+        {"edgeTypeId": 3, "id": "urn:spicyentities:relationship:entity-lifecycle-related-person", "origin": "catalog", "sourceNode": 1, "targetNode": 2, "sourceWhen": {"equals": "person", "field": "entity_kind"}, "crossCatalogStub": false, "targetWhen": null},
+        {"edgeTypeId": 4, "id": "urn:spicyentities:relationship:entity-redirects-current-org", "origin": "catalog", "sourceNode": 3, "targetNode": 0, "sourceWhen": {"equals": "organization", "field": "entity_kind"}, "crossCatalogStub": false, "targetWhen": null},
+        {"edgeTypeId": 5, "id": "urn:spicyentities:relationship:entity-redirects-current-person", "origin": "catalog", "sourceNode": 3, "targetNode": 2, "sourceWhen": {"equals": "person", "field": "entity_kind"}, "crossCatalogStub": false, "targetWhen": null},
+        {"edgeTypeId": 6, "id": "urn:spicyentities:relationship:government-unit-codes-government-units", "origin": "catalog", "sourceNode": 5, "targetNode": 4, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 7, "id": "urn:spicyentities:relationship:government-unit-events-government-units", "origin": "catalog", "sourceNode": 6, "targetNode": 4, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 8, "id": "urn:spicyentities:relationship:government-unit-events-successor", "origin": "catalog", "sourceNode": 6, "targetNode": 4, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 9, "id": "urn:spicyentities:relationship:organizations-parent", "origin": "catalog", "sourceNode": 0, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 10, "id": "urn:spicyentities:relationship:organizations-entity-lifecycle-events", "origin": "catalog", "sourceNode": 0, "targetNode": 1, "targetWhen": {"equals": "organization", "field": "entity_kind"}, "crossCatalogStub": false, "sourceWhen": null},
+        {"edgeTypeId": 11, "id": "urn:spicyentities:relationship:organizations-entity-redirects-current", "origin": "catalog", "sourceNode": 0, "targetNode": 3, "targetWhen": {"equals": "organization", "field": "entity_kind"}, "crossCatalogStub": false, "sourceWhen": null},
+        {"edgeTypeId": 12, "id": "urn:spicyentities:relationship:people-entity-lifecycle-events", "origin": "catalog", "sourceNode": 2, "targetNode": 1, "targetWhen": {"equals": "person", "field": "entity_kind"}, "crossCatalogStub": false, "sourceWhen": null},
+        {"edgeTypeId": 13, "id": "urn:spicyentities:relationship:people-entity-redirects-current", "origin": "catalog", "sourceNode": 2, "targetNode": 3, "targetWhen": {"equals": "person", "field": "entity_kind"}, "crossCatalogStub": false, "sourceWhen": null},
+        {"edgeTypeId": 14, "id": "urn:spicyentities:relationship:entity-redirects-superseded-org", "origin": "catalog", "sourceNode": 3, "targetNode": 0, "sourceWhen": {"equals": "organization", "field": "entity_kind"}, "crossCatalogStub": false, "targetWhen": null},
+        {"edgeTypeId": 15, "id": "urn:spicyentities:relationship:entity-redirects-superseded-person", "origin": "catalog", "sourceNode": 3, "targetNode": 2, "sourceWhen": {"equals": "person", "field": "entity_kind"}, "crossCatalogStub": false, "targetWhen": null},
+        {"edgeTypeId": 16, "id": "urn:spicyentities:relationship:organizations-entity-redirects-superseded", "origin": "catalog", "sourceNode": 0, "targetNode": 3, "targetWhen": {"equals": "organization", "field": "entity_kind"}, "crossCatalogStub": false, "sourceWhen": null},
+        {"edgeTypeId": 17, "id": "urn:spicyentities:relationship:people-entity-redirects-superseded", "origin": "catalog", "sourceNode": 2, "targetNode": 3, "targetWhen": {"equals": "person", "field": "entity_kind"}, "crossCatalogStub": false, "sourceWhen": null},
+        {"edgeTypeId": 18, "id": "urn:spicyentities:relationship:people-person-crosswalk", "origin": "catalog", "sourceNode": 2, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 19, "id": "urn:spicyentities:relationship:person-crosswalk-people", "origin": "catalog", "sourceNode": 7, "targetNode": 2, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null}
       ]
     }
   ]

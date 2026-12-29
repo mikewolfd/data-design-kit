@@ -201,7 +201,7 @@ Pass `--clean` to remove staged `engine.mjs` and `.engine/` artifacts after a de
      --r2-bucket <index bucket> --replace-all
    ```
 
-   For v2 local development, pass `--storage-root <dir>` to `ddk index-publish` or upload with `wrangler r2 object put --local`, then run `npm run dev` from `search-server/`. (`npm run upload` is only for legacy v1 `ddk row-search-index` manifests.)
+   For local development, run `npm run upload -- <catalog index folder> <bucket>` and then `npm run dev` from `search-server/`. The uploader accepts v1 and v2 indexes, checks that each referenced file is under 300 MB, and uploads `current.json` last. Append `--remote` to write to the live bucket.
 
 3. Put your engine in place, deploy the Worker from `search-server/` (`npm run deploy`; it stops if `engine.mjs` is missing) and publish the federation manifest pointing to the Worker's base URL followed by the catalog name.
 

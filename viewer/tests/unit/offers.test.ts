@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { parse } from 'jsonc-parser';
 import profile from '../../../deploy/spicygov/federation.json' with { type: 'json' };
 import {
   CATALOG_INDEX_OFFERS_EXT,
@@ -7,6 +9,29 @@ import {
   readCatalogIndexOffers,
   readOffers,
 } from '../../src/lib/offers';
+
+test('all six catalog registrations agree with the offers the viewer accepts', () => {
+  const file = new URL('../../wrangler.jsonc', import.meta.url);
+  const config = parse(readFileSync(file, 'utf8'));
+  const registrations = JSON.parse(config.vars.DDK_CATALOG_REGISTRATIONS);
+  const offers = readOffers(profile);
+  const aliases = Object.keys(profile.catalogs).sort();
+  assert.equal(aliases.length, 6);
+  assert.deepEqual(registrations.map((entry: { id: string }) => entry.id).sort(), aliases);
+  for (const [plane, field] of [
+    ['rowSearch', 'rowSearchUrl'],
+    ['exactKeyIndex', 'exactKeyUrl'],
+    ['graphIndex', 'graphIndexUrl'],
+  ] as const) {
+    const urls = new Map(offers[plane].map(({ catalog, url }) => [catalog, url]));
+    assert.deepEqual([...urls.keys()].sort(), aliases);
+    for (const registration of registrations) {
+      const url = `https://row-search.internal/${registration.id}`;
+      assert.equal(urls.get(registration.id), url);
+      assert.equal(registration[field], url);
+    }
+  }
+});
 
 const [view] = profile.combinedViews;
 const [feed] = profile.feeds;
@@ -118,4 +143,26 @@ test('readCatalogIndexOffers reads self-declared catalog offers and rejects fore
     ],
   });
   assert.deepEqual(mismatchedNode.graphIndex, []);
+});
+
+test('graph node tables have the same 256-entry bound as graph edge types', () => {
+  const readGraph = (count: number) =>
+    readOffers({
+      graphIndex: [
+        {
+          catalog: 'sea',
+          url: 'https://rows.example/sea',
+          schemaVersion: 'ddk-graph-index-v1',
+          nodeTables: Array.from({ length: count }, (_, nodeIndex) => ({
+            nodeIndex,
+            external: false,
+            dataset: `stations-${nodeIndex}`,
+            key: ['id'],
+          })),
+          edgeTypes: [],
+        },
+      ],
+    }).graphIndex;
+  assert.equal(readGraph(256)[0].nodeTables.length, 256);
+  assert.deepEqual(readGraph(257), []);
 });

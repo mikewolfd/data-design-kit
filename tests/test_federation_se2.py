@@ -288,6 +288,12 @@ def _build_synthetic_six_catalog_peers(
             ):
                 schemas[ek["catalog"]].setdefault(tbl["dataset"], {}).setdefault(col, "string")
     for gi in profile.get("graphIndex", ()):
+        for edge in gi["edgeTypes"]:
+            for side in ("source", "target"):
+                when = edge[side + "When"]
+                node = gi["nodeTables"][edge[side + "Node"]]
+                if when and not node["external"]:
+                    ensure_col(gi["catalog"], node["dataset"], when["field"], _logical_type_for_when(when["equals"]))
         for node in gi["nodeTables"]:
             if not node["external"]:
                 for col in node["key"]:
@@ -466,8 +472,11 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     raw_stripped = json.dumps(stripped)
     for token in V1_FORBIDDEN_TOKENS:
         assert token not in raw_stripped, f"Stale v1 token {token!r} left in federation.se2.json"
-    for token in ("source_identifier", "source_system", "organization-crosswalk", "government-unit-codes"):
-        assert token not in json.dumps({k: se2[k] for k in ("rowSearch", "exactKeyIndex", "graphIndex")})
+    # The elections graph has its own unrelated source_system key.
+    offers = [entry for key in ("rowSearch", "exactKeyIndex", "graphIndex") for entry in se2[key]]
+    for token in ("source_identifier", "organization-crosswalk", "government-unit-codes"):
+        assert token not in json.dumps(offers)
+    assert "source_system" not in json.dumps([e for e in offers if e["catalog"] != "eavs-clc"])
 
     se2_rels = {
         r["id"]: r for r in se2["relationships"]
@@ -500,20 +509,20 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
         if key in ("catalogs", "relationships", "federatedImports", "example", "picks", "rowSearch", "exactKeyIndex", "graphIndex"):
             continue
         assert se2[key] == live[key], f"Unexpected drift on {key}"
-    live_by_rs = {e["catalog"]: e for e in live["rowSearch"]}
-    live_by_ek = {e["catalog"]: e for e in live["exactKeyIndex"]}
-    se2_by_rs = {e["catalog"]: e for e in se2["rowSearch"]}
-    se2_by_ek = {e["catalog"]: e for e in se2["exactKeyIndex"]}
-    assert sorted(live_by_rs) == ["congressional-tech", "eavs-clc", "refspec"]
-    assert sorted(live_by_ek) == ["congressional-tech", "eavs-clc", "refspec"]
-    assert sorted(se2_by_rs) == sorted(se2["catalogs"])
-    assert sorted(se2_by_ek) == sorted(se2["catalogs"])
-    for catalog_name in live_by_rs:
-        assert se2_by_rs[catalog_name] == live_by_rs[catalog_name]
-        assert se2_by_ek[catalog_name] == live_by_ek[catalog_name]
-    assert "graphIndex" not in live
-    assert [e["catalog"] for e in se2["graphIndex"]] == ["spicyentities"]
-    assert all("datasetId" not in node for node in se2["graphIndex"][0]["nodeTables"])
+    for key in ("rowSearch", "exactKeyIndex", "graphIndex"):
+        published = {entry["catalog"]: entry for entry in live[key]}
+        staged = {entry["catalog"]: entry for entry in se2[key]}
+        assert sorted(published) == sorted(live["catalogs"])
+        # A registry graph that still links to the retired entity crosswalk cannot serve SE2.
+        if key == "graphIndex":
+            assert any(n.get("catalog") == "spicyentities" and n["dataset"] == "organization-crosswalk"
+                       for n in published["refspec"]["nodeTables"])
+            del published["refspec"]
+        assert staged.keys() == published.keys()
+        for name, entry in published.items():
+            if name != "spicyentities":
+                assert staged[name] == entry
+        assert staged["spicyentities"] != published["spicyentities"]
     assert {k: v for k, v in se2["catalogs"].items() if k != "spicyentities"} == {
         k: v for k, v in live["catalogs"].items() if k != "spicyentities"
     }
