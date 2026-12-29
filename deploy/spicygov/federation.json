@@ -1660,20 +1660,8 @@
       },
       {
         "catalog": "spicygov",
-        "dataset": "cms-part-d-drug-spending",
-        "column": "brand_name",
-        "holds": "Medicare spending on prescription drugs"
-      },
-      {
-        "catalog": "spicygov",
         "dataset": "cms-medicaid-drug-spending",
         "column": "generic_name",
-        "holds": "Medicaid spending on drugs"
-      },
-      {
-        "catalog": "spicygov",
-        "dataset": "cms-medicaid-drug-spending",
-        "column": "brand_name",
         "holds": "Medicaid spending on drugs"
       }
     ],

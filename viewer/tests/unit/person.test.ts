@@ -195,7 +195,6 @@ test('a drug that no table is about leads to the spending rows that name it', as
   const picks = [
     ...subjects,
     { id: 'c/drugs', column: 'generic_name', holds: 'Medicare drug spending' },
-    { id: 'c/drugs', column: 'brand_name', holds: 'Medicare drug spending' },
     { id: 'c/drugs', column: 'gone_name', holds: 'Nothing' },
   ];
   const names = [

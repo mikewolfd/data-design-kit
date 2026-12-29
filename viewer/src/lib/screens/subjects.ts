@@ -27,6 +27,9 @@ export type Lookout = {
 /** A title can mention any subject. A name is of one thing, so its rows are checked before the table is offered. */
 const isNames = (column: string) => /(^|_)name$/i.test(column);
 
+/** Each column is one more read for a search that finds nothing. */
+const mostNames = 3;
+
 const singular = (text: string) => (/[^aeious]s$/i.test(text) ? text.slice(0, -1) : text);
 
 const lastName = /^(name_last|last_name|surname)$/;
@@ -73,7 +76,12 @@ export function namesTables(query: string, entries: Entry[], subjects: SubjectPi
     const entry = entries.find((item) => item.id === id);
     if (!entry?.rows || !entry.columns.includes(column)) return [];
     const text = words.filter((word) => search([entry], word).length === 0).join(' ');
-    return text ? [{ entry, holds, column, text: singular(text), thing: true }] : [];
+    if (!text) return [];
+    /* A drug has a generic name, a brand name and a maker, and people search for any of them. */
+    const names = [column, ...entry.columns.filter((name) => name !== column && isNames(name))];
+    return names
+      .slice(0, mostNames)
+      .map((name) => ({ entry, holds, column: name, text: singular(text), thing: true }));
   });
 }
 
@@ -99,7 +107,7 @@ export function lookouts(
       person: true,
     }))
     .sort((a, b) => b.entry.joins - a.entry.joins);
-  /* One table can hold both the generic and the brand name, and one way into it is enough. */
+  /* One way into a table is enough, even where two of its names have it. */
   const things = namesTables(query, entries, subjects)
     .filter((thing) => having.includes(thingKey(thing)))
     .filter(({ entry }, at, all) => all.findIndex((other) => other.entry.id === entry.id) === at);
