@@ -244,6 +244,10 @@ const safePolicy = {
   allowConduitEndpoints: true,
   excludeSentinels: true,
 };
+const defaultPolicy = {
+  blockConduitTransit: true,
+  allowConduitEndpoints: true,
+};
 const vessel = { dataset: 'vessels', key: ['V-1042'] };
 
 test('/api/graph forwards explicit policies and edge IDs unchanged on both routes', async () => {
@@ -430,10 +434,10 @@ test('direct graph calls refuse unknown and wrong-action fields before applying 
   assert.deepEqual(h.graphRequests, []);
 });
 
-test('only a graph with extended metadata defaults to blocking transit and excluding sentinels', async () => {
+test('only a graph with extended metadata defaults to blocking transit without explicit excludeSentinels', async () => {
   for (const [metadata, expected] of [
-    [{ fsgxHeaderBytes: 256 }, safePolicy],
-    [{ hasExtMeta: true }, safePolicy],
+    [{ fsgxHeaderBytes: 256 }, defaultPolicy],
+    [{ hasExtMeta: true }, defaultPolicy],
     [{ fsgxHeaderBytes: 0, hasExtMeta: false }, undefined],
     [{ fsgxHeaderBytes: '256', hasExtMeta: 'true' }, undefined],
     [{}, undefined],
@@ -448,8 +452,25 @@ test('only a graph with extended metadata defaults to blocking transit and exclu
       h.graphRequests.map((request) => request.fsgxPolicy),
       [expected, expected],
     );
+    if (expected) {
+      for (const request of h.graphRequests) {
+        assert.equal('excludeSentinels' in (request.fsgxPolicy as object), false);
+      }
+    }
     assert.equal(h.getManifestReads(), 1);
   }
+});
+
+test('explicit excludeSentinels: true is still forwarded verbatim on extended-metadata graphs', async () => {
+  const h = createV2Harness();
+  h.manifest.planes.graph!.fsgxHeaderBytes = 256;
+  const res = await askGraph(
+    'neighbors',
+    { node: vessel, fsgxPolicy: { excludeSentinels: true } },
+    h.fetcher,
+  );
+  assert.equal(res.status, 200);
+  assert.deepEqual(h.graphRequests[0]?.fsgxPolicy, { excludeSentinels: true });
 });
 
 test('federation and catalog graph offers reject malformed or contradictory metadata', () => {
@@ -501,7 +522,7 @@ test('a catalog graph offer only sets defaults for its own endpoint', async () =
   });
   assert.deepEqual(
     h.graphRequests.map((request) => request.fsgxPolicy),
-    [safePolicy, { blockConduitTransit: false }, undefined],
+    [defaultPolicy, { blockConduitTransit: false }, undefined],
   );
 });
 
