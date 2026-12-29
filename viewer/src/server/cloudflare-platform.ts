@@ -1418,14 +1418,21 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         ? columns.filter((name) => !withheldSet.has(name))
         : columns;
     const askServer = async (): Promise<ReadResult | undefined> => {
-      if (!this.queryServer || !options?.askServer || reqSort?.length || isPointLookup) return;
+      if (
+        !this.queryServer ||
+        !options?.askServer ||
+        options?.signal?.aborted ||
+        reqSort?.length ||
+        isPointLookup
+      )
+        return;
       const wanted = {
         filters: reqFilters,
         limit,
         offset,
         ...(reqColumns && { columns: reqColumns }),
       };
-      const found = await this.lookInside(snapshot, binding, wanted);
+      const found = await this.lookInside(snapshot, binding, wanted, options?.signal);
       if (!found) return;
       const rows = fittingSorted(found.rows.map(shownRow));
       const hasMore = found.more || rows.length < found.rows.length;
@@ -1440,7 +1447,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         returned: rows.length,
         ...(hasMore
           ? { nextCursor: this.encodeCursor(scopeDigest ?? (await cursorScope()), next) }
-          : { total: next }),
+          : offset === 0 || rows.length > 0
+            ? { total: next }
+            : {}),
         hasMore,
         continuation: hasMore ? ('more' as const) : ('complete' as const),
         transport: TRANSPORT,
@@ -1453,7 +1462,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       out = await readHere;
     } catch (error) {
       const found =
-        isHttpErrorLike(error) && error.code === 'remote_budget' ? await askServer() : undefined;
+        !options?.signal?.aborted && isHttpErrorLike(error) && error.code === 'remote_budget'
+          ? await askServer()
+          : undefined;
       if (found) return found;
       throw error;
     }
@@ -1658,6 +1669,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     snapshot: CatalogSnapshot,
     binding: ExactBinding,
     wanted: { filters: RemoteFilterSpec[]; columns?: string[]; limit: number; offset: number },
+    signal?: AbortSignal,
   ): Promise<{ rows: ExactObject[]; columns: string[]; more: boolean } | undefined> {
     const { filters, columns, limit, offset } = wanted;
     if (
@@ -1673,17 +1685,24 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const sql = `SELECT ${names} FROM (${matching})${offset ? ` OFFSET ${offset}` : ''}`;
     /* Rows with long texts may be too large together, so fewer are asked for next. */
     for (const most of new Set([limit, Math.min(limit, 10), Math.min(limit, 3)])) {
+      if (signal?.aborted) return undefined;
       try {
-        const answer = await askSql(this, this.queryServer!, {
-          catalogId: snapshot.id,
-          catalogSha256: snapshot.identity.catalogSha256,
-          bindings: { searched: binding },
-          sql,
-          limit: most,
-        });
-        if (answer.status !== 'ok') return undefined;
+        const answer = await askSql(
+          this,
+          this.queryServer!,
+          {
+            catalogId: snapshot.id,
+            catalogSha256: snapshot.identity.catalogSha256,
+            bindings: { searched: binding },
+            sql,
+            limit: most,
+          },
+          signal,
+        );
+        if (answer.status !== 'ok' || signal?.aborted) return undefined;
         return { rows: answer.rows, columns: answer.columns, more: answer.hasMore === true };
       } catch (error) {
+        if (signal?.aborted) return undefined;
         if (!isHttpErrorLike(error)) throw error;
         if (error.code !== 'result_budget') return undefined;
       }

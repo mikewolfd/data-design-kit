@@ -616,9 +616,60 @@ pq.write_table(pa.table({"id": list(range(60)), "note": [os.urandom(500000).hex(
         asked.map(({ offset }) => offset),
         [0, 1],
       );
+      /* Empty page at offset 0 keeps total: 0; empty page past offset 0 omits total; non-empty page at offset 50 reports total: 51. */
+      const edge50 = Object.assign(Object.create(CloudflareEdgeCatalogService.prototype), {
+        registrations: new Map([['watershed', { allowInsecureRemoteHttp: true }]]),
+        loadBundle: async () => ({ snapshot, resolvedPrefix: '', outputFiles: new Map() }),
+        storeFor: () => undefined,
+        queryServer: {},
+        lookInside: async (_: unknown, __: unknown, wanted: (typeof asked)[number]) => {
+          asked.push(wanted);
+          return wanted.offset === 0
+            ? { rows: [], columns, more: false }
+            : { rows: [], columns, more: false };
+        },
+      });
+      const baseReq = {
+        catalogId: 'watershed',
+        catalogSha256: identity.catalogSha256,
+        datasetId: dataset.id,
+        versionId: file.version,
+        representationId: file.id,
+        filters,
+        columns,
+        limit: 5,
+      };
+      const emptyStart = await edge50.read({ ...baseReq, offset: 0 }, askServer);
+      assert.equal(emptyStart.total, 0);
+      const emptyPastEnd = await edge50.read({ ...baseReq, offset: 50 }, askServer);
+      assert.equal(emptyPastEnd.total, undefined);
+      assert.equal('total' in emptyPastEnd, false);
+      const onePast50 = await lookFor({ rows, columns, more: false }, askServer, undefined);
+      assert.equal(onePast50.total, 1);
+      const edge51 = Object.assign(Object.create(CloudflareEdgeCatalogService.prototype), {
+        registrations: new Map([['watershed', { allowInsecureRemoteHttp: true }]]),
+        loadBundle: async () => ({ snapshot, resolvedPrefix: '', outputFiles: new Map() }),
+        storeFor: () => undefined,
+        queryServer: {},
+        lookInside: async () => ({ rows, columns, more: false }),
+      });
+      const rowAt50 = await edge51.read({ ...baseReq, offset: 50 }, askServer);
+      assert.equal(rowAt50.total, 51);
+      /* An aborted signal never falls back to askServer even on remote_budget or interruption. */
+      const beforeAbort = asked.length;
+      const stopped = new AbortController();
+      stopped.abort();
+      const abortedRead = await edge50.read(
+        { ...baseReq, offset: 0 },
+        { askServer: true, signal: stopped.signal },
+      );
+      assert.equal(abortedRead.status, 'unknown');
+      assert.equal(abortedRead.outcome, 'incomplete');
+      assert.equal(abortedRead.error.code, 'remote_budget');
+      assert.equal(asked.length, beforeAbort);
       assert.equal((await lookFor(undefined, askServer)).error.code, 'remote_budget');
       assert.equal((await lookFor({ rows, columns }, {})).error.code, 'remote_budget');
-      assert.equal(asked.length, 3);
+      assert.equal(asked.length, beforeAbort + 1);
     },
   );
 });

@@ -60,13 +60,16 @@ async function askOnce(
   server: CloudflareServiceFetcherLike,
   question: Question,
   left: number,
+  signal?: AbortSignal,
 ): Promise<Answer | Problem> {
   try {
     const response = await server.fetch('https://query-server/', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(question),
-      signal: AbortSignal.timeout(left),
+      signal: signal
+        ? AbortSignal.any([AbortSignal.timeout(left), signal])
+        : AbortSignal.timeout(left),
     });
     const bytes = await readBoundedBody(response.body, LIMITS.resultBytes);
     return JSON.parse(new TextDecoder().decode(bytes)) as Answer | Problem;
@@ -75,21 +78,46 @@ async function askOnce(
   }
 }
 
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const pause = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', done);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', done, { once: true });
+  });
 
 /** The server holds a short line and turns the next question away at once, so a turned away question waits here. */
-async function ask(server: CloudflareServiceFetcherLike, question: Question): Promise<Answer> {
+async function ask(
+  server: CloudflareServiceFetcherLike,
+  question: Question,
+  signal?: AbortSignal,
+): Promise<Answer> {
   const start = Date.now();
-  let said: Answer | Problem;
+  let said: Answer | Problem = { problem: 'broken' };
   for (let turn = 1; ; turn += 1) {
+    if (signal?.aborted) break;
     const asked = Date.now();
-    said = await askOnce(server, question, patience.answerMs - (asked - start));
+    const left = patience.answerMs - (asked - start);
+    if (left <= 0) break;
+    said = await askOnce(server, question, left, signal);
+    if (signal?.aborted) break;
     /* One that already waited in the line and ran out of time has waited enough. */
     const turnedAway = 'problem' in said && said.problem === 'busy' && Date.now() - asked < 5_000;
     const next = Math.min(500 * turn, 2_000) * (0.75 + Math.random() / 2);
     if (!turnedAway || Date.now() - start + next > patience.lineMs) break;
-    await pause(next);
+    await pause(next, signal);
+    if (signal?.aborted) break;
   }
+  if (signal?.aborted) fail('query_unavailable', 'The request was cancelled.', 503);
   if ('rows' in said) return said;
   const [code, message, status] = reasons[said.problem] ?? reasons.broken;
   return fail(code, said.says ? `${message} DuckDB says: ${said.says}` : message, status);
@@ -111,9 +139,10 @@ async function askOrRecall(
   question: Question,
   bindings: Bindings,
   seconds: number,
+  signal?: AbortSignal,
 ): Promise<Answer> {
   const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
-  if (!cache || changing.test(question.sql)) return ask(server, question);
+  if (!cache || changing.test(question.sql)) return ask(server, question, signal);
   const said = new TextEncoder().encode(JSON.stringify([question, bindings]));
   const key = `https://ddk-cache.internal/answer/${await sha256HexWeb(said)}`;
   const known = await cache.match(key).catch(() => undefined);
@@ -121,7 +150,8 @@ async function askOrRecall(
     const kept = (await known.json().catch(() => undefined)) as Answer | undefined;
     if (kept && Array.isArray(kept.rows)) return kept;
   }
-  const answer = await ask(server, question);
+  const answer = await ask(server, question, signal);
+  if (signal?.aborted) fail('query_unavailable', 'The request was cancelled.', 503);
   await cache
     .put(
       key,
@@ -140,6 +170,7 @@ async function answered(
   server: CloudflareServiceFetcherLike,
   { snapshot, bindings, limit }: Asked,
   { sql, source, recipeId }: { sql: string; source: Uint8Array; recipeId: string },
+  signal?: AbortSignal,
 ): Promise<QueryResult> {
   const nothing = { bindings, rows: [], columns: [], returned: 0, transport: TRANSPORT };
   for (const binding of Object.values(bindings)) {
@@ -156,6 +187,7 @@ async function answered(
     { tables, sql, limit },
     bindings,
     live ? liveSeconds : keptSeconds,
+    signal,
   );
   return resultBudget({
     status: 'ok',
@@ -182,6 +214,7 @@ export async function askSql(
   service: CatalogServicePort,
   server: CloudflareServiceFetcherLike,
   body: unknown,
+  signal?: AbortSignal,
 ): Promise<QueryResult> {
   const request = await asked(service, body);
   const { sql } = request;
@@ -190,7 +223,7 @@ export async function askSql(
   if (request.explain || request.columnsByBinding !== undefined)
     fail('invalid_request', 'This server does not take explain or columnsByBinding.');
   const source = new TextEncoder().encode(sql);
-  return answered(server, request, { sql, source, recipeId: 'sql' });
+  return answered(server, request, { sql, source, recipeId: 'sql' }, signal);
 }
 
 /** Runs a question its publisher wrote, with the assistant's choices in it. */

@@ -209,6 +209,55 @@ test('part of a text is looked for by the query server, a few rows at a time whe
     const { found, heard } = await look(() => ({ rows, columns, more: false }), { filters });
     assert.deepEqual([found, heard.length], [undefined, 0]);
   }
+  /* An already-aborted signal never reaches queryServer.fetch. */
+  let calls = 0;
+  const abortedEdge = Object.assign(Object.create(CloudflareEdgeCatalogService.prototype), {
+    queryServer: {
+      fetch: async () => {
+        calls += 1;
+        return Response.json({ rows, columns, more: false });
+      },
+    },
+    snapshot: service.snapshot,
+  });
+  const already = new AbortController();
+  already.abort();
+  const wanted = {
+    filters: [{ column: 'note', op: 'contains', value: 'test' }],
+    limit: 10,
+    offset: 0,
+  };
+  assert.equal(await abortedEdge.lookInside(snapshot, binding, wanted, already.signal), undefined);
+  assert.equal(calls, 0);
+
+  /* An active signal is forwarded and cancels both in-flight requests and busy retry backoff. */
+  const active = new AbortController();
+  let seenAborted = false;
+  const cancellableEdge = Object.assign(Object.create(CloudflareEdgeCatalogService.prototype), {
+    queryServer: {
+      fetch: async (_: unknown, init?: RequestInit) => {
+        calls += 1;
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            seenAborted = true;
+          },
+          { once: true },
+        );
+        active.abort();
+        return Response.json({ problem: 'busy' });
+      },
+    },
+    snapshot: service.snapshot,
+  });
+  const start = performance.now();
+  assert.equal(
+    await cancellableEdge.lookInside(snapshot, binding, wanted, active.signal),
+    undefined,
+  );
+  assert.equal(calls, 1);
+  assert.equal(seenAborted, true);
+  assert.ok(performance.now() - start < 250, 'abort must stop busy retry backoff immediately');
 });
 
 test('a link to a table too large to read here is followed by the query server', async () => {
