@@ -30,7 +30,7 @@ export function findDatasetByAliasOrId(
     (d) => d.id.endsWith(`:${ref}`) || d.id.endsWith(`/${ref}`) || d.alias.endsWith(`/${ref}`),
   );
   if (suffixMatches.length > 0) return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
-  /* SQL can't take a hyphen without quotes, so people and assistants write "congress_bills" for "congress-bills". */
+  /* SQL can't take a hyphen without quotes, so people and assistants write "city_parks" for "city-parks". */
   const written = (name: string) => name.toLowerCase().replaceAll('-', '_');
   const sameWords = snapshot.catalog.datasets.filter((d) => written(d.alias) === written(ref));
   return sameWords.length === 1 ? sameWords[0] : undefined;
