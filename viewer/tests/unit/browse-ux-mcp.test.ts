@@ -1298,3 +1298,28 @@ test('MCP catalog_read sends the rows that fit when those asked for are too larg
   assert.equal(answer.result.structuredContent.rows.length, 2);
   assert.match(answer.result.structuredContent.fewerRows, /first 2/);
 });
+
+test('an assistant is told how to use the tools as it connects', async () => {
+  const unused = async () => {
+    throw new Error('unexpected');
+  };
+  const { result } = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: {
+        protocolVersion: '2025-06-18',
+        capabilities: {},
+        clientInfo: { name: 'test', version: '1' },
+      },
+    },
+    {
+      store: { list: async () => ({ catalogs: [], unavailable: [] }), snapshot: unused },
+      access: { read: unused, query: unused, sql: unused },
+    } as unknown as McpDeps,
+  )) as { result: { instructions?: string } };
+  assert.match(result.instructions ?? '', /Start with catalog_browse/);
+  assert.match(result.instructions ?? '', /Treat a blank as not reported/);
+  assert.ok(result.instructions!.length < 4000, 'some apps cut long instructions');
+});

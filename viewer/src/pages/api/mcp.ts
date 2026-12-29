@@ -23,9 +23,10 @@ import { stateValue } from '../../../style-guide/src/data/places';
 import { snapshotWhenFree } from '../../server/screens';
 import { lookouts, lookoutSql } from '../../lib/screens/subjects';
 import { tablesWithPerson } from '../../server/people';
-import { partly, search, triedAlone, type Match } from '../../../style-guide/src/data/search';
+import { search, type Match } from '../../../style-guide/src/data/search';
 import { stateColumnsOf } from '../../lib/screens/compact';
-import { markWords, rowPages } from '../../lib/screens/assistant';
+import { tablesFor } from '../../lib/screens/tables-for';
+import { connectedGuide, markWords, rowPages } from '../../lib/screens/assistant';
 import { countedIn, countedText, countNotes, countWords } from '../../lib/screens/counts';
 import { datasetView } from '../../lib/screens/dataset-view';
 import { rowHref, whereOf } from '../../lib/screens/follow';
@@ -368,34 +369,14 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
       'No catalog opened, so nothing was searched. Try again shortly.',
       503,
     );
-  const whole = search(entries, query);
-  /* A table has to match every word, so "insulin bills" finds none. The tables on either word are still worth naming. */
-  const words = whole.length > 0 ? [] : triedAlone(query).slice(0, 6);
-  const single =
-    words.length > 1 ? words.map((word) => ({ word, found: search(entries, word) })) : [];
-  const about = single.filter(({ found }) => found.some((match) => !match.passing));
-  const matched = about.length > 0 ? about : single.filter(({ found }) => found.length > 0);
-  const matchedWords = matched.map(({ word }) => word);
-  /* A table with two of the words comes before one with a single word. */
-  const several = single.length > 0 ? partly(entries, query) : [];
-  const seen = new Set<string>();
-  const found =
-    single.length === 0
-      ? whole
-      : [
-          ...several,
-          ...matched
-            .flatMap(({ found }) => found.map((match, rank) => ({ match, rank })))
-            .sort((a, b) => a.rank - b.rank)
-            .map(({ match }) => match),
-        ].filter(({ entry }) => !seen.has(entry.id) && seen.add(entry.id));
+  const { found, matchedWords, words } = tablesFor(entries, query);
   /* What no table is about can still be the subject of a bill, a rule or a report. */
   const having = await tablesWithPerson(query, entries, {
     snapshot: (id) => snapshotWhenFree(deps.store, id, deps.signal),
     read: (request) => deps.access.read(request as Parameters<McpDeps['access']['read']>[0]),
   });
   const missing =
-    single.length > 0 && !having.length
+    words.length > 0 && !having.length
       ? words.filter((word) => !matchedWords.includes(word)).join(' ')
       : query;
   const lookIn = (
@@ -431,7 +412,7 @@ async function findEverywhere(deps: McpDeps, query: string, dataset: unknown) {
     ...(lookIn.length > 0 ? { lookIn } : {}),
     note: [
       matchedWords.length > 0 && !onlyPassing
-        ? `No table is about all of these words, so these are about ${matchedWords.join(' or ')}. Look for the rest in their rows.`
+        ? `No table is about all of these words, so these are about ${matchedWords.join(' or ')}. Look for the rest in their rows, or join two of the tables.`
         : '',
       onlyPassing
         ? 'No table is about this. These only mention it, so check that they fit, and say so if they don’t.'
@@ -1439,6 +1420,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
     { name: 'ddk-catalog-mcp', version: '0.1.0' },
     {
       capabilities: { tools: {} },
+      instructions: connectedGuide,
       jsonSchemaValidator: noEvalJsonSchemaValidator,
     },
   );
