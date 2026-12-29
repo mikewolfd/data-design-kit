@@ -19,13 +19,13 @@ const technical = [...new Set([...notes.map(({ computers }) => withoutSaid(compu
 ---
 <dl class="facts table-facts">
   {shown.map(({ name, lines }) => <><dt>{name}</dt><dd>
-    {lines.length === 0 && <p class="read">See the publisher’s notes on this page.</p>}
+    {lines.length === 0 && <p class="read">This is already said above.</p>}
     {[lines.slice(0, first), lines.slice(first)].filter((part) => part.length).map((part, at) => {
       const items = <Fragment>{part.map((item) => <p class="read">{item.url ? <a href={item.url}>{item.title}</a> : item.title}{item.says && ` (${item.says})`}</p>)}</Fragment>;
       return at ? <details class="more"><summary>{part.length} more</summary>{items}</details> : items;
     })}
   </dd></>)}
   {note.length > 0 && <><dt>{said ? 'Also from the publisher' : 'The publisher’s own note'}</dt><dd>{note.map((item) => <p class="read">{item}</p>)}</dd></>}
-  {blank.length > 0 && <><dt>Not stated</dt><dd class="quiet"><p class="read">{publisher} doesn’t say {list}. Check with it before you rely on this data or republish it.</p></dd></>}
+  {blank.length > 0 && <><dt>Not stated</dt><dd class="quiet"><p class="read">The catalog has no entry for {list}. {(said || note.length > 0) && blank.some((item) => item !== facts.terms.blank) && 'The publisher’s notes on this page may say more. '}Ask {publisher} before you rely on this data or republish it.</p></dd></>}
 </dl>
 {technical.length > 0 && <details class="more" style="margin-top:12px"><summary>{count(technical.length, 'technical note')} from the publisher</summary>{technical.map((item) => <p class="read quiet" style="margin-bottom:8px">{item}</p>)}</details>}

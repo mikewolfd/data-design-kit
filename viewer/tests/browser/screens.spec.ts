@@ -551,7 +551,7 @@ test('rows that fail to open are never shown as an empty table', async ({ page }
   await expect(page.getByText('has no rows')).toHaveCount(0);
   down = false;
   await page.getByRole('button', { name: 'Try again' }).click();
-  await expect(page.getByText('14 rows, which is the whole table')).toBeVisible();
+  await expect(page.getByText('Showing all 14 rows')).toBeVisible();
 });
 
 /** Answers every read the way a reader might, with a hundred rows unless told otherwise. */
@@ -589,8 +589,8 @@ test('an end the source did not state is never called the whole table', async ({
   await page.goto(`/table?${observations}`);
   await page.getByRole('button', { name: 'Open 100 more rows' }).click();
   await expect(page.getByText('Showing the first 200 rows')).toBeVisible();
-  await expect(page.getByText('did not say whether there are more rows')).toBeVisible();
-  await expect(page.getByText('which is the whole table')).toHaveCount(0);
+  await expect(page.getByText('We couldn’t tell whether there are more rows')).toBeVisible();
+  await expect(page.getByText('Showing all')).toHaveCount(0);
 
   const states = page.getByRole('group', { name: 'Filter by State' });
   await states.getByRole('button', { name: /Open/ }).click();
@@ -620,7 +620,7 @@ test('matches found before the time ran out are shown, and never called all of t
   await page.getByRole('button', { name: 'Look through the whole table' }).click();
   await expect(page.getByText('1 match found so far')).toBeVisible();
   await expect(page.getByText('so there may be more matches')).toBeVisible();
-  await expect(page.getByText('did not say whether')).toHaveCount(0);
+  await expect(page.getByText('We couldn’t tell whether')).toHaveCount(0);
   await expect(page.getByText('No row in the whole table matches')).toHaveCount(0);
 });
 
@@ -784,7 +784,7 @@ test('a column too large to show is left out by name, and the other columns open
     });
   });
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('12 rows, which is the whole table')).toBeVisible();
+  await expect(page.getByText('Showing all 12 rows')).toBeVisible();
   await expect(
     page.getByText('is left out because its values are too large to show here'),
   ).toBeVisible();
@@ -804,7 +804,7 @@ test('a column called constructor hides no rows, and one long list is folded', a
     total: 30,
   }));
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('30 rows, which is the whole table')).toBeVisible();
+  await expect(page.getByText('Showing all 30 rows')).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Oct 4, 2024' })).toBeVisible();
   await page.getByRole('button', { name: 'Record 0 about something' }).click();
   const row = page.getByRole('region', { name: 'Record 0 about something' });
@@ -865,7 +865,7 @@ test('a link that names a row by its key opens that row, and says when it is gon
   await expect(page.getByRole('main')).toContainText('No row in the whole table matches');
   await expect(page.getByRole('main')).toContainText('since the link was made');
   await page.getByRole('button', { name: 'Clear filters' }).first().click();
-  await expect(page.getByRole('main')).toContainText('14 rows, which is the whole table');
+  await expect(page.getByRole('main')).toContainText('Showing all 14 rows');
   await expect(page).not.toHaveURL(/row=/);
 });
 
@@ -884,7 +884,7 @@ test('a question that got no answer is never shown as one with no rows', async (
   await expect(answer.getByRole('alert')).toContainText('We couldn’t finish working this out');
   status = 200;
   await answer.getByRole('button', { name: 'Try again' }).click();
-  await expect(answer).toContainText('did not say whether it finished looking');
+  await expect(answer).toContainText('We couldn’t tell whether every row was looked at');
 });
 
 test('one row opens the rows it leads to, and the address keeps the trail', async ({ page }) => {
@@ -1396,7 +1396,7 @@ test('no match, not finished and not possible are three different answers', asyn
     { error: { code: 'native_scope_refused', message: 'Source-order paging only.' } },
   ]) {
     await look({ status: 'refused', ...refusal, rows: [], returned: 0 });
-    await expect(page.getByText('This catalog can’t look that up')).toBeVisible();
+    await expect(page.getByText('This site can’t look that up')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Try again' })).toHaveCount(0);
     await expect(none).toHaveCount(0);
     /* What was typed stays, so it can be changed and asked again. */
@@ -1419,10 +1419,7 @@ test('the keyboard keeps its place while a value is looked up', async ({ page })
   });
   for (const [next, says] of [
     [{ continuation: 'complete' }, 'Where State contains'],
-    [
-      { status: 'refused', reason: 'No.', rows: [], returned: 0 },
-      'This catalog can’t look that up',
-    ],
+    [{ status: 'refused', reason: 'No.', rows: [], returned: 0 }, 'This site can’t look that up'],
     [{ rows: [], returned: 0, continuation: 'unknown' }, 'We couldn’t finish looking'],
   ] as const) {
     reply = next;
@@ -1898,13 +1895,13 @@ test('a table wider than a phone says so, and its arrows bring each column in', 
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('Column 1, and column 2 of 7')).toBeVisible();
+  await expect(page.getByText('Columns 1 and 2 of 7')).toBeVisible();
   const later = page.getByRole('button', { name: 'Later columns' });
   /* Dates and amounts come first, so the last column is one of the plain ones. */
   const last = page.getByRole('columnheader').last();
   await expect(last).not.toBeInViewport();
   for (let press = 0; press < 7 && (await later.isEnabled()); press += 1) {
-    const before = await page.getByText(/^Column 1, and column/).textContent();
+    const before = await page.getByText(/^Columns? 1/).textContent();
     await later.click();
     await expect(page.getByText(before!, { exact: true })).toHaveCount(0);
   }
@@ -2025,7 +2022,7 @@ test('a read that stopped early without rows still offers to try them', async ({
   const again = page.locator('.front-side .actions').getByRole('link', { name: 'Try the rows' });
   counted = false;
   await page.goto(`/dataset?${observations}`);
-  await expect(page.getByText('the source did not say whether there are any')).toBeVisible();
+  await expect(page.getByText('we couldn’t tell whether there are any')).toBeVisible();
   await expect(again).toBeVisible();
   /* The catalog says this table has 14 rows, so an empty answer is not the end of it. */
   continuation = 'complete';

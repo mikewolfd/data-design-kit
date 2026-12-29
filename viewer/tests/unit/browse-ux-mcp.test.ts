@@ -1,3 +1,4 @@
+import { plainValue } from '../../src/lib/screens/rows';
 import { fail, ViewerError } from '../../src/server/shared';
 import {
   inferSqlDatasetBindings,
@@ -1302,6 +1303,97 @@ test('MCP catalog_read sends the rows that fit when those asked for are too larg
   assert.deepEqual(asked, [5, 2]);
   assert.equal(answer.result.structuredContent.rows.length, 2);
   assert.match(answer.result.structuredContent.fewerRows, /first 2/);
+});
+
+test('MCP says what the columns of one table hold, and gives dates and numbers as written', async () => {
+  const snap = await baseSnapshot();
+  const dataset = snap.catalog.datasets[0]!;
+  const fields = snap.definitions![dataset.alias]!.properties!;
+  const [first, second] = fields;
+  const shown = disclosedDatasetColumns(snap, dataset.id)!;
+  assert.ok(shown.has(first!.name) && shown.has(second!.name));
+  first!.description = 'People served. Never add it across years.';
+  const row = {
+    count: { $number: '119' },
+    share: { $number: '10454.600000000000' },
+    big: { $number: '9007199254740993' },
+    day: { type: 'date', days: { $number: '20091' } },
+    at: { type: 'timestamp', unit: 'ms', value: { $number: '1735862400000' } },
+    list: [{ $number: '1' }],
+    none: null,
+  };
+  const deps = {
+    store: { list: async () => ({ catalogs: [{ id: snap.id }], unavailable: [] }), snapshot: async () => snap },
+    access: { read: async () => ({ status: 'ok', rows: [row], columns: Object.keys(row) }) },
+  } as unknown as McpDeps;
+  const ask = async (name: string, args: object) =>
+    ((await handleMcpRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { catalogId: snap.id, ...args } } },
+      deps,
+    )) as any).result.structuredContent;
+
+  const one = (await ask('catalog_browse', { dataset: dataset.alias })).datasets[0];
+  assert.equal(one.columnNotes.length, one.disclosedColumns.length);
+  assert.match(one.columnNotes[0], new RegExp(`^${first!.name} \\(.+\\): People served\\. Never add it across years\\.`));
+  assert.equal(one.columnNotesCut, undefined);
+
+  second!.description = `Short. ${'Long. '.repeat(4000)}`;
+  const cut = (await ask('catalog_browse', { dataset: dataset.alias })).datasets[0];
+  assert.match(cut.columnNotes[1], /: Short\.$/);
+  assert.match(cut.columnNotesCut, /first sentence/);
+
+  const several = (await ask('catalog_browse', { query: 'a' })).datasets;
+  assert.ok(several.every((item: object) => !('columnNotes' in item)), 'a list stays short');
+
+  /* 20,091 days after the start of 1970 is January 3, 2025. */
+  assert.deepEqual((await ask('catalog_read', { dataset: dataset.alias })).rows, [
+    {
+      count: 119,
+      share: 10454.6,
+      big: { $number: '9007199254740993' },
+      day: '2025-01-03',
+      at: '2025-01-03 00:00:00',
+      list: [1],
+      none: null,
+    },
+  ]);
+  const twice = { $object: [['a', 1], ['a', 2]] };
+  assert.deepEqual(plainValue(twice), twice, 'a key held twice keeps both values');
+  assert.deepEqual(plainValue({ $object: [['type', 'date'], ['days', 'Monday']] }), { type: 'date', days: 'Monday' });
+
+  /* Local/unrestricted catalogs without disclosedDefinitionPaths or withheldColumns return undefined from disclosedDatasetColumns; columnNotes still populate and withheldColumns stay excluded. */
+  const localSnap = await baseSnapshot();
+  localSnap.audience = 'local';
+  delete localSnap.catalog.extensions;
+  const localDs = localSnap.catalog.datasets[0]!;
+  const localDef = localSnap.definitions![localDs.alias]!;
+  const [keepCol, hideCol] = localDef.properties!;
+  keepCol!.description = 'Visible on local catalog.';
+  hideCol!.description = 'Must stay hidden.';
+  (localDef as Record<string, unknown>).withheldColumns = [hideCol!.name];
+  const localDeps = {
+    store: {
+      list: async () => ({ catalogs: [{ id: localSnap.id }], unavailable: [] }),
+      snapshot: async () => localSnap,
+    },
+    access: { read: async () => ({ status: 'ok', rows: [], columns: [] }) },
+  } as unknown as McpDeps;
+  const localOne = ((await handleMcpRequest(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_browse', arguments: { catalogId: localSnap.id, dataset: localDs.alias } } },
+    localDeps,
+  )) as any).result.structuredContent.datasets[0];
+  assert.ok(localOne.columnNotes.some((line: string) => line.startsWith(`${keepCol!.name} (`) && line.includes('Visible on local catalog.')));
+  assert.ok(localOne.columnNotes.every((line: string) => !line.startsWith(`${hideCol!.name} (`) && !line.includes('Must stay hidden.')));
+
+  /* With no disclosedDefinitionPaths and no withheldColumns, disclosedDatasetColumns returns undefined and every column note is still included. */
+  delete (localDef as Record<string, unknown>).withheldColumns;
+  assert.equal(disclosedDatasetColumns(localSnap, localDs.id), undefined);
+  const localAll = ((await handleMcpRequest(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_browse', arguments: { catalogId: localSnap.id, dataset: localDs.alias } } },
+    localDeps,
+  )) as any).result.structuredContent.datasets[0];
+  assert.equal(localAll.columnNotes.length, localDef.properties!.length);
+  assert.ok(localAll.columnNotes.some((line: string) => line.startsWith(`${hideCol!.name} (`)));
 });
 
 test('MCP reads the table names assistants write, and says which name to put right', async () => {

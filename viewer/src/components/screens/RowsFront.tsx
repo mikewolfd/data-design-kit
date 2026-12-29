@@ -153,7 +153,7 @@ export function RowsFront({
             ? `No rows came back, but the catalog lists ${rows} ${rows === '1' ? 'row' : 'rows'}`
             : front.end === 'whole'
               ? 'This table opened and has no rows in it'
-              : 'No rows came back, and the source did not say whether there are any'}
+              : 'No rows came back, and we couldn’t tell whether there are any'}
         </p>
         {expected && (
           <p style={{ marginTop: 12 }}>

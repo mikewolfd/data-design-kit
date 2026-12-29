@@ -322,8 +322,7 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
         )}
         {unread.length > 0 && (
           <p>
-            Only titles, descriptions and column names were read for {and(unread)}. A row there may
-            mention this.
+            The rows of {and(unread)} can’t be searched here, so a row there may still mention this.
           </p>
         )}
       </div>

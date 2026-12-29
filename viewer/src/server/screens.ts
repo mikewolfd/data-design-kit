@@ -141,8 +141,8 @@ export async function openCatalog(locals: unknown, id: string): Promise<Opened |
     if (isHttpErrorLike(error) && error.status === 404)
       return {
         status: 404,
-        title: 'This site has no catalog by that name',
-        says: 'The link may be old, or the catalog may have moved.',
+        title: 'This site has no publisher by that name',
+        says: 'The link may be old, or the publisher’s data may have moved.',
         again: false,
       };
     if (!(error instanceof ViewerError))

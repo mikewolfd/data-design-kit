@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 const follow =
   '/follow?catalog=watershed&dataset=observations&row=' +
   encodeURIComponent('{"station_code":"ALDER"}');
-const copyLabel = 'Copy path receipt (Markdown)';
+const copyLabel = 'Copy these steps as text';
 
 /* A page can still be asking for another table when a test has seen enough. That answer has nobody left to read it. */
 test.afterEach(({ page }) => page.unrouteAll({ behavior: 'ignoreErrors' }));
@@ -110,7 +110,7 @@ test('notable and searched paths copy their own provenance and switch views by k
   await expect(table.getByRole('rowheader')).toHaveCount(3);
   await expect(table).toContainText('LOWER');
   await expect(table).toContainText('measured at');
-  await expect(table).toContainText('assumed open');
+  await expect(table).toContainText('no end date given');
   const toggle = path.getByRole('button', { name: 'Show as step list' });
   expect(await toggle.getAttribute('aria-controls')).toBe(
     await table.locator('..').getAttribute('id'),
@@ -157,7 +157,7 @@ test('when clipboard permission is denied the reader can select the full receipt
   const path = page.locator('.path-result');
   await path.getByRole('button', { name: copyLabel }).click();
   await expect(path.getByRole('status')).toContainText('blocked copying');
-  const receipt = path.getByRole('textbox', { name: 'Path receipt (Markdown)' });
+  const receipt = path.getByRole('textbox', { name: 'These steps as text' });
   expect(await receipt.inputValue()).toContain(pin);
   await expect(receipt).toHaveAttribute('readonly', '');
   expect(await receipt.inputValue()).not.toContain('do not copy');

@@ -1,5 +1,12 @@
 /** The little that home, search and connections need from a catalog, so a phone never downloads the whole thing. */
-import type { CatalogSnapshot, FieldPath, Website } from '../../domain/types';
+import { isExactNumber } from '../../domain/exact';
+import { whenClauses } from '../../domain/row-actions';
+import type {
+  CatalogSnapshot,
+  FieldPath,
+  RelationshipWhenDiscriminator,
+  Website,
+} from '../../domain/types';
 import { isLinking } from '../linking';
 import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
@@ -7,6 +14,7 @@ import { columnsOf, firstSentence, plainTitle, synonymsOf, thingOf } from './nam
 import { mayHoldAmountsOverTime, type Told } from './rows';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { addressStates, type StateColumn } from '../../../style-guide/src/data/places';
+import type { Holds, JoinRows } from '../../../style-guide/src/data/types';
 import { questionsOf } from './ask';
 import { builtFromOf } from './built';
 import { guidesOf } from './guides';
@@ -62,6 +70,8 @@ export type StatedJoin = {
   fromColumns: string[];
   toColumns: string[];
   thing: string;
+  /** The rows it is about, where that is not all of them. */
+  only?: JoinRows[];
   /** Publisher's measured share of rows that match, when it gave one. */
   measured?: string;
 };
@@ -150,9 +160,24 @@ const listKey = (id: string, columns: string[]) => `${id}|${columns.join()}`;
 
 type Federated = {
   id: string;
-  source: { dataset: string; paths: FieldPath[] };
-  target: { dataset: string; paths: FieldPath[]; pin: { id: string; registration: string } };
+  source: { dataset: string; paths: FieldPath[]; when?: RelationshipWhenDiscriminator };
+  target: {
+    dataset: string;
+    paths: FieldPath[];
+    when?: RelationshipWhenDiscriminator;
+    pin: { id: string; registration: string };
+  };
 };
+
+const holds = (when?: RelationshipWhenDiscriminator): Holds[] =>
+  whenClauses(when).map(({ field, equals }) => ({
+    field,
+    equals: isExactNumber(equals) ? equals.$number : String(equals),
+  }));
+function onlyRows(source: Federated['source'], target: { when?: RelationshipWhenDiscriminator }) {
+  const rows = { from: holds(source.when), to: holds(target.when) };
+  return rows.from.length || rows.to.length ? { only: [rows] } : {};
+}
 
 /** `federated` holds the operator's reviewed links that start in this catalog. */
 export function compactCatalog(
@@ -182,6 +207,7 @@ export function compactCatalog(
       from: keyOf(snapshot.id, from),
       fromColumns: dotted(link.source.paths),
       toColumns: dotted(link.target.paths),
+      ...onlyRows(link.source, link.target),
       ...(measured ? { measured } : {}),
     };
     if (link.target.catalog) {
@@ -205,6 +231,7 @@ export function compactCatalog(
         from: keyOf(snapshot.id, from),
         fromColumns: dotted(link.source.paths),
         toColumns: dotted(link.target.paths),
+        ...onlyRows(link.source, link.target),
         registration: link.target.pin.registration,
         catalogId: link.target.pin.id,
         dataset: link.target.dataset,
@@ -395,6 +422,9 @@ export function linkCounts(
   return new Map([...near].map(([id, others]) => [id, others.size]));
 }
 
+const turned = (only: JoinRows[]): JoinRows[] =>
+  only.map(({ from, to }) => ({ from: to, to: from }));
+
 /**
  * Points every link at the main list. A publisher can state a link from either end, such as from the list of states
  * to one table of awards, and that never makes the awards the list of states. The end that names one row is the list.
@@ -420,6 +450,7 @@ function towardsLists(joins: StatedJoin[], keys: Set<string>, entries: Map<strin
           fromColumns: toColumns,
           toColumns: fromColumns,
           thing: thingOf(toColumns, fromColumns, entries.get(from)!.title),
+          ...(join.only ? { only: turned(join.only) } : {}),
           /* The share counts rows of the end the publisher stated it from, which a turned link no longer starts at. */
           ...(join.measured
             ? { measured: `${join.measured}, counting rows in ${entries.get(from)!.title}` }
@@ -429,7 +460,19 @@ function towardsLists(joins: StatedJoin[], keys: Set<string>, entries: Map<strin
     /* A link stated from both ends is one link. */
     const same = [one, other].sort().join(' ');
     const kept = once.get(same);
-    if (!kept || (!kept.measured && facing.measured)) once.set(same, facing);
+    if (!kept) {
+      once.set(same, facing);
+      continue;
+    }
+    const [link, again] = !kept.measured && facing.measured ? [facing, kept] : [kept, facing];
+    const { only, ...every } = link;
+    if (!only || !again.only) {
+      once.set(same, every);
+      continue;
+    }
+    const more = again.from === link.from ? again.only : turned(again.only);
+    const rows = new Map([...only, ...more].map((item) => [JSON.stringify(item), item]));
+    once.set(same, { ...every, only: [...rows.values()] });
   }
   return [...once.values()];
 }
