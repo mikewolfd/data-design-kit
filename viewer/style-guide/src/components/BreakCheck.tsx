@@ -59,7 +59,7 @@ export function BreakCheck({ changes, example }: Props) {
           <>
             <p className="both-says">
               {gone.length
-                ? 'This will stop working'
+                ? 'This may stop working'
                 : retyped.length
                   ? 'This may need a small change'
                   : 'These columns have not changed'}

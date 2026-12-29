@@ -113,6 +113,17 @@ export const firstTool = (one?: Shelf) =>
     ? `catalog_browse, with catalogId "${one.id}" and one word as the query`
     : 'catalog_browse, with one or two words as the query and no catalogId, to find tables in every catalog. To look inside the rows, use catalog_search, if it is listed';
 
+/** What an assistant is told as it connects, before it has seen a tool answer. Someone who connects once never pastes the prompt. */
+export const connectedGuide = [
+  'DDK holds public tables from several catalogs. These tools find a table, explain it, and answer questions from its rows.',
+  `To answer a question:\n${steps([
+    `Start with ${firstTool()}.`,
+    'Call catalog_browse with the catalogId and dataset you chose. Read its limitations and what its columns mean before you count anything.',
+    'Use catalog_query to count, total, rank or join, because it reads the whole table. Use catalog_read to look at a few rows.',
+  ])}`,
+  `How to answer:\n${list([...staying, ...honest])}`,
+].join('\n\n');
+
 /** The prompt for the whole site, or for one catalog of it. */
 export function sitePrompt(
   origin: string,
@@ -149,16 +160,25 @@ const rowMeaning = (view: DatasetView) =>
 /** Room for what the publisher says about the columns. Past it, each note keeps only its first sentence. */
 const mostNotes = 24_000;
 
+const columnLine = (column: DatasetView['columns'][number], whole: boolean) => {
+  const says = whole ? column.says : column.says && firstSentence(column.says);
+  const kind = column.type ? ` (${typeWords(column.type).toLowerCase()})` : '';
+  const also = column.also?.length ? ` Also called ${column.also.join(', ')}.` : '';
+  return `${column.name}${kind}${says || also ? `:${says ? ` ${says}` : ''}${also}` : ''}`;
+};
+
+/** Every column with its kind and the publisher's note, and whether the notes are whole. */
+export function columnNotes(columns: DatasetView['columns'], room: number) {
+  const lines = columns.map((column) => columnLine(column, true));
+  const whole = lines.reduce((sum, line) => sum + line.length, 0) <= room;
+  return { whole, lines: whole ? lines : columns.map((column) => columnLine(column, false)) };
+}
+
 /** One page of the columns, with where the next ones are. */
 function columnLines(view: DatasetView, origin: string, from = 0) {
   const listed = view.columns.slice(from, from + mostColumns);
   const whole = listed.reduce((sum, { says = '' }) => sum + says.length, 0) <= mostNotes;
-  const columns = listed.map((column) => {
-    const says = whole ? column.says : column.says && firstSentence(column.says);
-    const kind = column.type ? ` (${typeWords(column.type).toLowerCase()})` : '';
-    const also = column.also?.length ? ` Also called ${column.also.join(', ')}.` : '';
-    return `${column.name}${kind}${says || also ? `:${says ? ` ${says}` : ''}${also}` : ''}`;
-  });
+  const columns = listed.map((column) => columnLine(column, whole));
   const next = from + listed.length;
   const rest = view.columns.length - next;
   if (rest > 0)
@@ -462,7 +482,7 @@ export function searchText(
       : []),
     ...(elsewhere.length
       ? [
-          `${elsewhere[0]!.person ? 'These tables may hold it. Each address looks for the last name, or for the words in their titles' : 'These tables cover every subject. Each address looks for the words in their titles'}:\n${elsewhere
+          `${elsewhere[0]!.person ? 'These tables may hold it. Each address looks for the last name, or for the words in their titles' : 'These tables cover many subjects. Each address looks for the words in the titles they list'}:\n${elsewhere
             .map(
               (item) =>
                 `- ${item.holds}: ${textHref(origin, { catalog: placeOf(item.entry.id).catalog }, { sql: lookoutSql(item) })}`,

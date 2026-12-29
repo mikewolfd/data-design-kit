@@ -62,6 +62,8 @@ const opening = view.about ?? view.lead;
 const start = opening && openingOf(opening, 130);
 const more = opening && start ? withoutSaid(opening, start) : '';
 const unit = view.row && view.about && firstSentence(view.row) !== opening ? eachRow(firstSentence(view.row) || view.row) : undefined;
+/* Every count depends on it, so its absence is said, after what is known. */
+const unsaid = !view.row && !view.joins && columns.length > 0 && 'The publisher doesn’t say what one row is.';
 const asks = questionsOf(snapshot, place.dataset).length > 0 || plainQuestions(snapshot, view) !== undefined;
 const choices = view.versions.length > 1 || view.resources.length > 1;
 ---
@@ -73,7 +75,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
     <div class="front-side">
       {start ? <><p class="lead">{start}</p>{more && <p>{more}</p>}</> : <p class="lead">The publisher has not described this data. {columns.length ? 'Its column names are the best guide.' : 'Only its title is given here, so ask the publisher what it holds.'}</p>}
       {view.joins && <p>{joinsWords(view.joins.map(({ title }) => title)) || 'A linking table. The publisher has not stated what it joins'}.{' '}<a href={screenHref('connections', place)}>See the connections</a></p>}
-      {(unit || view.size) && <p>{[unit, view.size && `${view.size}.`].filter(Boolean).join(' ')}</p>}
+      {(unit || view.size || unsaid) && <p>{[unit, view.size && `${view.size}.`, unsaid].filter(Boolean).join(' ')}</p>}
       <Made data={view.made} />
       <p class="quiet">From <a href={`/find?${new URLSearchParams({ catalog: place.catalog })}`}>{view.publisher}</a>{snapshot.website && <> (<a href={snapshot.website.url}>{siteName(snapshot.website)}</a>)</>}. {view.facts.source.short}. {view.facts.updated.short}.{view.empty ? ' The catalog says it has no rows yet.' : !view.read && !view.rows && (columns.length ? ' Number of rows not stated.' : ' Size not stated.')}</p>
       <div class="actions">{main && besides && main !== besides ? <FirstStep client:load rows={main} besides={besides} /> : main && <a class="main" href={main.href}>{main.says}</a>}<a class="link" href="#use">Use this data</a><a class="link" href="#covers">See where it came from</a></div>
@@ -114,7 +116,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
   <section class="wrap section" id="columns">
     {columns.length > 0 && <div class="head"><h2>What each column holds</h2></div>}
     {columns.length > 0 && <ColumnFinder client:visible={{ rootMargin: '600px' }} columns={columns} />}
-    {view.madeFrom && <p class="quiet" style="margin-top:24px">The publisher gave no title. This one comes from its name, <code>{view.madeFrom}</code>.</p>}
+    {view.madeFrom && <p class="quiet" style="margin-top:24px">The publisher gave no title. This one is made from its stored name, <code>{view.madeFrom}</code>.</p>}
     {view.otherNames.length > 0 && <p class="quiet" style="margin-top:12px">{view.otherNames.join('. ')}.</p>}
   </section>
 
@@ -123,8 +125,8 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
     {(view.read || file || view.downloads.length > 1 || asks || view.original) && <ul class="rules begin use-list">
       {view.read && !none && <li><div><b>Browse and filter the rows</b><br /><span class="quiet">{view.opens ? 'Download only the rows you need' : 'Download the rows you open as a spreadsheet'}</span></div><a class="link strong" href={table}>Browse the rows</a></li>}
       {view.opens && !none && <li><div><b>Download a spreadsheet</b><br /><span class="quiet">A CSV file for Excel, Google Sheets or Numbers</span></div><TableSheet client:visible read={view.read!} name={place.dataset!} total={view.rows} file={wholeFile(view)} /></li>}
-      {file && <li><div><b>Download everything</b><br /><span class="quiet">{file.says}</span></div><div class="actions"><a class="link strong" href={file.url}>Download</a><FileFingerprint sha256={file.sha256} /></div></li>}
-      {view.downloads.length > 1 && <li><div><b>Download everything</b><br /><span class="quiet">It comes in {view.downloads.length} files</span></div><details class="more cite"><summary>Show the files</summary><ul>{view.downloads.map((item, at) => <li class="actions"><span><a href={item.url}>File {at + 1}</a>, <span class="quiet">{item.says}</span></span><FileFingerprint sha256={item.sha256} /></li>)}</ul></details></li>}
+      {file && <li><div><b>Download the publisher’s file</b><br /><span class="quiet">{file.says}</span></div><div class="actions"><a class="link strong" href={file.url}>Download</a><FileFingerprint sha256={file.sha256} /></div></li>}
+      {view.downloads.length > 1 && <li><div><b>Download the publisher’s files</b><br /><span class="quiet">It comes in {view.downloads.length} files</span></div><details class="more cite"><summary>Show the files</summary><ul>{view.downloads.map((item, at) => <li class="actions"><span><a href={item.url}>File {at + 1}</a>, <span class="quiet">{item.says}</span></span><FileFingerprint sha256={item.sha256} /></li>)}</ul></details></li>}
       {asks && <li><div><b>Ask it a question</b><br /><span class="quiet">Fill in a sentence, read the answer, then change the SQL behind it</span></div><a class="link strong" href={screenHref('ask', place)}>Ask</a></li>}
       {view.original && <li><div><b>Go to the original</b><br /><span class="quiet">{new URL(view.original).hostname}</span></div><a class="link strong" href={view.original}>Open</a></li>}
     </ul>}

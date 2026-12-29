@@ -58,7 +58,7 @@ const shape = data.columns.slice(0, 10);
   <section class="wrap section last" id="columns">
     {data.columns.length > 0 && <div class="head"><h2>What each column holds</h2></div>}
     {data.columns.length > 0 && <ColumnFinder client:load columns={data.columns} grouped={picture !== 'names'} />}
-    {data.madeFrom && <p class="quiet" style="margin-top:24px">The publisher gave no title. This one comes from its name, <code>{data.madeFrom}</code>.</p>}
+    {data.madeFrom && <p class="quiet" style="margin-top:24px">The publisher gave no title. This one is made from its stored name, <code>{data.madeFrom}</code>.</p>}
     {data.about && data.about !== lead && <details class="more" style="margin-top:24px"><summary>The publisher’s full note</summary><p class="read" style="white-space:pre-line">{data.about}</p></details>}
   </section>
 </Page>

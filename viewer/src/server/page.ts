@@ -32,8 +32,8 @@ export async function datasetPage(locals: unknown, url: URL): Promise<DatasetPag
   if (!dataset)
     return {
       status: 404,
-      title: 'This catalog has no dataset by that name',
-      says: `${opened.snapshot.title} may have renamed or removed it.`,
+      title: `${opened.snapshot.title} has no dataset by that name`,
+      says: 'It may have been renamed or removed.',
       again: false,
     };
   const asked: Asked = { catalog, dataset: name };

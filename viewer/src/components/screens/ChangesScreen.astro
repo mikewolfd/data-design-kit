@@ -56,7 +56,7 @@ const unknown = ['Which rows changed. This page doesn’t compare the rows thems
     <h1 class={columns ? undefined : 'long'} style="max-width:20ch">{heading}</h1>
     <p class="lead" style="margin-top:16px;max-width:54ch">{columns
       ? <>{moved > 0 && `${number(columns.same.length)} stayed the same. `}This compares the columns of two versions: {lower(before)} and {lower(now)}.</>
-      : facts?.length ? <>The catalog lists the same columns for every version, so this compares only what it says about each one.</> : <>At least one of them lists no columns.</>}</p>
+      : facts?.length ? <>The catalog keeps one list of columns for all versions, so this compares only what it says about each one.</> : <>At least one of them lists no columns.</>}</p>
     {view.example && <p class="note" style="margin-top:12px"><b>{view.example}</b></p>}
     {choices.length > 1 && <form action="/changes" class="versions" style="margin-top:24px">
       {Object.entries(view.place).map(([key, value]) => <input type="hidden" name={key} value={value} />)}

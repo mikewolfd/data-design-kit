@@ -63,9 +63,10 @@ export function SideScroll({ label, children }: { label: string; children: React
       {wide && (
         <div className="side-says">
           <p role="status">
-            Column 1, and{' '}
-            {seen.from === seen.to ? `column ${seen.to}` : `columns ${seen.from} to ${seen.to}`} of{' '}
-            {seen.of}
+            {seen.from === 2
+              ? `Columns 1 ${seen.to === 2 ? 'and' : 'to'} ${seen.to}`
+              : `Column 1, and ${seen.from === seen.to ? `column ${seen.to}` : `columns ${seen.from} to ${seen.to}`}`}{' '}
+            of {seen.of}
           </p>
           <span>
             {/* An arrow with nowhere left to go is only marked so. Disabling it would drop the keyboard. */}

@@ -394,14 +394,14 @@ export function TableExplorer({
     const named = rowAsked(asked.get('row'));
     if (named) {
       if (structured) lookupRow(named);
-      else setMisfit('This catalog can’t look up one row across a whole table.');
+      else setMisfit('This site can’t look up one row across a whole table.');
       return;
     }
     const part = !asked.has('is') && asked.has('has');
     const [column, text] = [asked.get('find'), asked.get(part ? 'has' : 'is')];
     if (!column || text === null) return;
     if (!structured) {
-      setMisfit('This catalog can’t look up one value across a whole table.');
+      setMisfit('This site can’t look up one value across a whole table.');
       return;
     }
     /* A catalog may list no columns at all, so a name it doesn't know is still asked for. */
@@ -510,7 +510,7 @@ export function TableExplorer({
         <h2>
           {whole
             ? failed === 'refused'
-              ? 'This catalog can’t look that up'
+              ? 'This site can’t look that up'
               : 'We couldn’t finish looking'
             : failed === 'large'
               ? 'These rows are too large to show here'
@@ -519,7 +519,7 @@ export function TableExplorer({
         <p>
           {whole
             ? failed === 'refused'
-              ? `This site can’t search this table that way, so no rows were checked. Rows where ${whole.says} may still be there.`
+              ? `It can’t search this table that way, so no rows were checked. Rows where ${whole.says} may still be there.`
               : whole.part && failed === 'large'
                 ? `${labelOf(whole.column!).label} holds too much text to look through in one go, so not every row was checked. Rows where ${whole.says} may still be there. Try the whole value.`
                 : `Rows where ${whole.says} may still be there. This site could not get a clear answer.`
@@ -568,7 +568,7 @@ export function TableExplorer({
         <p>
           {loaded.end === 'whole'
             ? 'This table opened and has no rows in it'
-            : 'No rows came back, and the source did not say whether there are any'}
+            : 'No rows came back, and we couldn’t tell whether there are any'}
         </p>
       </div>
     );
@@ -642,9 +642,7 @@ export function TableExplorer({
     if (canAskWhole) return askWhole();
     if (filtered) {
       setPicks(new Map());
-      setProblem(
-        'The bar you chose was cleared. A sort covers the whole table, and this site can’t look up a range there.',
-      );
+      setProblem('Sorting covers the whole table, so the bar you chose was cleared.');
     }
     void load(whole?.read ?? read, { order, inOrder: whole ? false : inOrder(), keep: loaded });
   };
@@ -690,7 +688,7 @@ export function TableExplorer({
       ? `${loaded.newest ? 'newest' : 'first'} ${count(rows.length, whole ? 'match' : 'row', whole ? 'matches' : 'rows')}`
       : whole
         ? count(rows.length, 'match', 'matches')
-        : `${count(rows.length, 'row')}, which is the whole table`;
+        : count(rows.length, 'row');
   /* Rows of a whole small table say all there is to say without an order. */
   const dated = loaded.newest ?? (whole ? loaded.later : newestColumn(columns, rows));
   /** A search that has a date, but couldn't be sorted by it in time. */
@@ -811,8 +809,8 @@ export function TableExplorer({
       )}
       {!structured && !ended && (
         <p className="quiet">
-          This catalog can’t look up one value across the whole table. The charts filter only the
-          rows opened here.
+          This site can’t look up one value across the whole table. The charts filter only the rows
+          opened here.
         </p>
       )}
       <ColumnPicker
@@ -842,14 +840,29 @@ export function TableExplorer({
             {whole && <>Where {whole.says}: </>}
             {filtered ? (
               <>
-                <b>{count(found.length, 'row')}</b> in the {loadedWords}
+                {ended && !whole ? (
+                  <>
+                    <b>{found.length}</b> of the {loadedWords}
+                  </>
+                ) : (
+                  <>
+                    <b>{count(found.length, 'row')}</b> in the {loadedWords}
+                  </>
+                )}
                 {of}
               </>
             ) : !rows.length ? (
               <b>{ended ? 'nothing found' : 'nothing found yet'}</b>
             ) : (
               <>
-                Showing the <b>{loadedWords}</b>
+                Showing{' '}
+                {ended && !whole && !loaded.stopped ? (
+                  <b>{rows.length === 1 ? 'the only row' : `all ${count(rows.length, 'row')}`}</b>
+                ) : (
+                  <>
+                    the <b>{loadedWords}</b>
+                  </>
+                )}
                 {of}
               </>
             )}
@@ -878,16 +891,16 @@ export function TableExplorer({
               <p>
                 {sorting
                   ? `Sorting by ${orderWords(sorting)}`
-                  : `Sorted by ${orderWords(by!)}.${ended ? '' : whole ? ' That covers every match, not only the ones opened.' : ' That covers the whole table, not only these rows.'}${!ended && !loaded.next ? ' This is as far as sorted rows open here.' : ''}`}
+                  : `Sorted by ${orderWords(by!)}.${ended ? '' : whole ? ' That covers every match, not only the ones opened.' : ' That covers the whole table, not only these rows.'}${!ended && !loaded.next ? ' This page can’t open more rows while they’re sorted.' : ''}`}
               </p>
             )}
             {!canSort && (
               <p>
                 {!structured
-                  ? 'This catalog can’t sort a table that isn’t all on this page.'
+                  ? 'This site can’t sort a table that isn’t all on this page.'
                   : canSortFound
                     ? 'This table is too large to sort as a whole. Look up a value first, then sort the rows that match.'
-                    : 'This table is too large to sort here. Look up a value first. If this page can hold every match, you can sort them.'}
+                    : 'This table is too large to sort here. Look up a value first. If few enough rows match, you can sort them.'}
               </p>
             )}
             {!by && !sorting && dated && (loaded.newest || unordered || !ended) && (
@@ -906,7 +919,7 @@ export function TableExplorer({
                 {loaded.stopped
                   ? 'We couldn’t look through the whole table in time, so there may be more matches.'
                   : loaded.end === 'unknown'
-                    ? `The source did not say whether there are more ${whole ? 'matches' : 'rows'}.${total && !whole ? ` The publisher says the whole table has ${total}.` : ''}`
+                    ? `We couldn’t tell whether there are more ${whole ? 'matches' : 'rows'}.${total && !whole ? ` The publisher says the whole table has ${total}.` : ''}`
                     : whole
                       ? `We searched the whole table. More matches haven’t been opened yet${filters.length ? ', and the charts count only the ones that have' : ''}.`
                       : of
@@ -1025,10 +1038,10 @@ export function TableExplorer({
           {!ended && (
             <p>
               {whole
-                ? 'No match has turned up so far, but the source did not say it reached the end.'
+                ? 'No match has turned up so far, but we couldn’t tell whether every row was looked at.'
                 : loaded.end === 'more'
                   ? 'The other rows have not been looked at, so a match may be there.'
-                  : 'The source did not say whether there are more rows, so a match may still be there.'}
+                  : 'We couldn’t tell whether there are more rows, so a match may still be there.'}
             </p>
           )}
           {whole?.typed && ended && !filtered && (

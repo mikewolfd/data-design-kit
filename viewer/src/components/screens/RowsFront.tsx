@@ -5,7 +5,15 @@ import { request } from '../../lib/client';
 import { roundsNumbers } from '../../lib/screens/easy';
 import { count } from '../../lib/screens/names';
 import { codeWords, isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
-import { cell, lower, rowsToShow, type Front, type Told } from '../../lib/screens/rows';
+import {
+  cell,
+  endedEmpty,
+  expectsRows,
+  lower,
+  rowsToShow,
+  type Front,
+  type Told,
+} from '../../lib/screens/rows';
 import type { Linked } from '../../lib/screens/named';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
@@ -76,7 +84,7 @@ export function RowsFront({
   }, [turn]);
 
   /* An empty answer for a table that has rows by its own catalog is a read that went wrong, not an empty table. */
-  const expected = rows !== undefined && rows !== '0';
+  const expected = expectsRows(rows);
   const again = () => {
     setFront(undefined);
     setTurn(turn + 1);
@@ -87,7 +95,7 @@ export function RowsFront({
     ? 'failed'
     : !front || front.rows.length
       ? undefined
-      : front.end === 'whole' && !expected
+      : endedEmpty(front, rows)
         ? 'empty'
         : 'unknown';
   useEffect(() => {
@@ -153,7 +161,7 @@ export function RowsFront({
             ? `No rows came back, but the catalog lists ${rows} ${rows === '1' ? 'row' : 'rows'}`
             : front.end === 'whole'
               ? 'This table opened and has no rows in it'
-              : 'No rows came back, and the source did not say whether there are any'}
+              : 'No rows came back, and we couldn’t tell whether there are any'}
         </p>
         {expected && (
           <p style={{ marginTop: 12 }}>

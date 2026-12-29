@@ -25,7 +25,7 @@ export const byHand: [title: string, says: string][] = [
   ],
   [
     'See what it holds',
-    'The first page of a table is called About. It says what one row is, and any sources and warnings the publisher gave.',
+    'The first page of a table is called About. It says what one row is, if the publisher did, and gives any sources and warnings.',
   ],
   [
     'Look at the rows',
@@ -57,13 +57,13 @@ export const example = {
     ['Xarelto', 6.2],
   ] as [name: string, billions: number][],
   limit:
-    'These totals are from before drug makers’ rebates, so they aren’t what the drugs cost in the end.',
+    'These totals are before drug makers’ rebates, so they aren’t what the drugs cost in the end.',
 };
 
 /** Questions to try. One that ends in a colon is finished by the person who asks it. */
 export const tries: [question: string, needs: string][] = [
-  [example.question, 'Ready to send'],
-  ['Which bills in Congress are about insulin, and what has happened to each?', 'Ready to send'],
+  [example.question, 'Ready to copy'],
+  ['Which bills in Congress are about insulin, and what has happened to each?', 'Ready to copy'],
   [
     'Who represents my ZIP Code in Congress, and what is the typical household income in that district? My ZIP Code:',
     'Add your ZIP Code',
