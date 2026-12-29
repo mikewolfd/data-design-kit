@@ -13,7 +13,7 @@ import {
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
 import {
-  sampleOf,
+  firstAsked,
   typedColumns,
   typedPart,
   typedValue,
@@ -469,15 +469,8 @@ export function TableExplorer({
   const samples = front.length ? front : rows;
   /* A search that found nothing can come back without columns, and its value still has to be changed. */
   const askable = structured ? typedColumns(all.length ? all : known, samples) : [];
-  /* A key is what people most often have in hand, then the column that names a row. */
-  const usual =
-    [...keys, name?.name].find(
-      (item) =>
-        item && askable.some((column) => column.name === item) && sampleOf(item, samples) !== '',
-    ) ??
-    askable.find((column) => sampleOf(column.name, samples) !== '')?.name ??
-    askable[0]?.name;
-  const looking = look ?? (usual ? { column: usual, text: sampleOf(usual, samples) } : undefined);
+  const usual = firstAsked(askable, samples, { name: name?.name, keys, inside: sortsAll });
+  const looking: Look | undefined = look ?? (usual ? { column: usual, text: '' } : undefined);
   /* The look-up line waits behind its button so the rows come first, except where a value has to be changed. */
   const mustChange =
     Boolean(misfit) || (whole !== undefined && (loaded ? !rows.length : failed !== undefined));
