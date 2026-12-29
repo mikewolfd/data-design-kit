@@ -19,7 +19,7 @@ The first line needs no background. The second says what to count and gives a fi
 
 Simple words are not the same as vague ones. "Some votes may be missing" is simple and useless. "208 of the Senate's 340 votes in 2026 are missing from this sample" is just as easy to read, and a reporter can act on it.
 
-## Describe a dataset in six answers
+## Describe a table in six answers
 
 Answer them in this order. If you don't know one, say so and name who would. The examples use the Senate vote sample in the style guide.
 
@@ -99,7 +99,7 @@ If the dataset's `role` is `evidence`, add "This shows how other data was collec
 | --- | --- | --- |
 | row | record, observation, occurrence, entity | One name for one thing |
 | what one row is | grain, row meaning | People can answer it |
-| dataset | asset, resource | Use "table" for the grid on the page, and on the front page, where a table is what people came to open |
+| table | dataset, asset, resource | It is what people see and open. Keep "dataset" in addresses, in code, on Add your data and in text written for AI assistants, where it is the technical name |
 | publisher | owner, provider | Whoever put the catalog out |
 | original source | upstream, provenance | Whoever first recorded the fact |
 | connects to, by bill | joins, carries, relationship | It says what is shared |
@@ -140,8 +140,8 @@ When something goes wrong, say what happened, what it means for the reader's que
 
 | What happened | Write |
 | --- | --- |
-| We looked everywhere and found none | No dataset matches "bridge inspections". We checked all 246. Try fewer words. |
-| A publisher didn't answer | We couldn't finish looking. Spicy Regs didn't answer, so its datasets weren't checked. Try Spicy Regs again. |
+| We looked everywhere and found none | No table matches "bridge inspections". We checked all 246. Try fewer words. |
+| A publisher didn't answer | We couldn't finish looking. Spicy Regs didn't answer, so its tables weren't checked. Try Spicy Regs again. |
 | It can't be done here | This publisher doesn't share the rows. Ask them for a copy. |
 
 Never let the second look like the first. A reporter could print "there is no record of it" when all that happened was a slow server. The [list of states](../style-guide/src/data/states.ts) covers the rest.
@@ -158,11 +158,11 @@ An audit on December 23, 2026 found 90 lines to change on the nine pages, and 23
 | Dataset, coverage | 30,738 votes: the House from 1990, and the Senate, up to 2026. | 30,738 votes up to 2026. House votes start in 1990. The Senate's start date isn't stated here. | It hid a gap that a "first since" claim depends on |
 | Dataset, date | Updated December 1, 2026 | Published December 1, 2026 | Three different dates shared one label |
 | Rows, count | The whole table has 30,738 rows. The rest are not counted here. | These counts cover only the rows opened here. The whole table has 30,738. | The reader had to work out what the counts covered |
-| Connections | 2 datasets carry a program code | 2 datasets include a program code | Datasets don't carry things |
+| Connections | 2 datasets carry a program code | 2 tables include a program code | Tables don't carry things |
 | Connections, shared things | State. Changes to Denali Commission awards | State | The second line came from one of the 26 tables that use the list |
-| Connections, none | Nobody has written down a link from this data to any other. That does not mean none exists. | No publisher here lists a link to this dataset. There may be links they haven't listed. | We can't speak for everybody |
+| Connections, none | Nobody has written down a link from this data to any other. That does not mean none exists. | No publisher here lists a link to this table. There may be links they haven't listed. | We can't speak for everybody |
 | Changes | Four columns left, two arrived | Four columns removed, two added | "Four columns left" can mean four remain |
-| Sources, inputs | Used to build this dataset | Listed for the whole group this dataset belongs to, so this one may not have used it. | The catalog often lists inputs for the whole group |
+| Sources, inputs | Used to build this dataset | Listed for the whole group this table belongs to, so this one may not have used it. | The catalog often lists inputs for the whole group |
 | Sources, checks | Its one check has no clear result | One check is listed, but it wasn't run | A check that never ran read like one that did |
 | Catalog won't open | The data itself is with its publisher and has not changed. | This tells you nothing about the data itself, so try again before you draw a conclusion. | We can't know that |
 | Rows, end not known | The source did not say whether there are more rows. | We couldn’t tell whether there are more rows. | "The source" can be the publisher, the agency or this site. We are the ones who don't know |

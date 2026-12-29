@@ -42,8 +42,8 @@ const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.fil
           <h3>Same {thing}{repeats(thing) && <span class="quiet">, by {branch.hubColumns.map((column) => columnWords(column).replace(/^[A-Z](?=[a-z])/, (letter) => letter.toLowerCase())).join(', ')}</span>}</h3>
           <p class="web-hub">
             {mine
-              ? <>{count(others.length, 'other dataset')} {others.length === 1 ? 'links' : 'link'} to this one.</>
-              : <><a href={datasetHref(hub.id)}><b>{hub.title}</b></a> is the main list{from(hub)}.{others.length > 0 && ` ${count(others.length, 'more dataset')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
+              ? <>{count(others.length, 'other table')} {others.length === 1 ? 'links' : 'link'} to this one.</>
+              : <><a href={datasetHref(hub.id)}><b>{hub.title}</b></a> is the main list{from(hub)}.{others.length > 0 && ` ${count(others.length, 'more table')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
           </p>
           {others.length > 0 && <ul class="web-list">{others.slice(0, first).map((other) => <li><a href={datasetHref(other.id)}>{other.title}</a><span class="quiet small">{from(other)}</span></li>)}</ul>}
           {others.length > first && <details class="more"><summary>Show {others.length - first} more</summary><ul class="web-list">{others.slice(first).map((other) => <li><a href={datasetHref(other.id)}>{other.title}</a><span class="quiet small">{from(other)}</span></li>)}</ul></details>}
@@ -52,8 +52,8 @@ const measured = (hub: string, columns: string[]) => [...new Set(atlas.joins.fil
       );
     })}
     {sources.map(({ source, others }) => (
-      loose ? <li class="loose"><h3>Same listed source</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. Listed for the whole group this dataset belongs to, so this one may not have used it. {others > 0 ? `The same is true of ${count(others, 'more dataset')}.` : 'No other dataset here is in that group.'}</p></li>
-      : <li><h3>Built from</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. {others > 0 ? `${count(others, 'more dataset')} ${others === 1 ? 'was' : 'were'} built from it.` : 'Nothing else here was built from it.'}</p></li>
+      loose ? <li class="loose"><h3>Same listed source</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. Listed for the whole group this table belongs to, so this one may not have used it. {others > 0 ? `The same is true of ${count(others, 'more table')}.` : 'No other table here is in that group.'}</p></li>
+      : <li><h3>Built from</h3><p class="web-hub"><a href={datasetHref(source.id)}><b>{source.title}</b></a>{from(source)}. {others > 0 ? `${count(others, 'more table')} ${others === 1 ? 'was' : 'were'} built from it.` : 'Nothing else here was built from it.'}</p></li>
     ))}
   </ul>
 </div>

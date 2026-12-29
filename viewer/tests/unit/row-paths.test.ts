@@ -405,7 +405,7 @@ test('scoreInsightPath and selectDiverseInsightPaths rank rare cross-dataset bri
     sBridge3.weight > sEcho.weight * 5,
     `expected bridge (${sBridge3.weight}) >> echo (${sEcho.weight})`,
   );
-  assert.match(sBridge3.reason, /goes through 4 datasets/);
+  assert.match(sBridge3.reason, /goes through 4 tables/);
 
   const top = selectDiverseInsightPaths('videos', all, fanout, 3);
   assert.equal(top.length, 3);

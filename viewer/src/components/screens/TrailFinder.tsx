@@ -88,7 +88,7 @@ export function TrailFinder({ names, joins, from: startFrom, to: startTo, silent
       </div>
       <p role="status" style={{ fontSize: 'var(--size-lead)', marginBottom: 20 }}>
         {from === to ? (
-          'These are the same dataset.'
+          'These are the same table.'
         ) : stops ? (
           <>
             You can get there in <b>{joined === 1 ? 'one step' : `${joined} steps`}</b>.
@@ -99,7 +99,7 @@ export function TrailFinder({ names, joins, from: startFrom, to: startTo, silent
           'No publisher has stated a way between these two.'
         )}
       </p>
-      <Strand nodes={nodes} label="Steps between the two datasets" />
+      <Strand nodes={nodes} label="Steps between the two tables" />
       {stops && joined > 0 && (
         <details className="more" style={{ marginTop: 12 }}>
           <summary>Columns to match at each step</summary>

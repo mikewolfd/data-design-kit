@@ -140,7 +140,7 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
         ) : (
           entry.total && <p>{entry.total === '1' ? '1 row' : `${entry.total} rows`}</p>
         )}
-        {entry.joins > 0 && <p>Connects to {count(entry.joins, 'dataset')}</p>}
+        {entry.joins > 0 && <p>Connects to {count(entry.joins, 'table')}</p>}
         {made.stated && !made.warn && entry.origin !== 'publisher' && <p>{made.says}</p>}
         {made.also && <p>{made.also}</p>}
         {match.why && <p>{match.why}</p>}
@@ -445,23 +445,23 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             <>Looking{said}</>
           ) : inState.length > 0 && !matches.length && !asksMore ? (
             <>
-              No dataset{from} is only about {state}, but{' '}
+              No table{from} is only about {state}, but{' '}
               {inState.length === 1 ? '1 can' : `${inState.length} can`} be narrowed to it
               {looking || missing.length > 0 ? ' so far' : ''}
             </>
           ) : every.length > 0 ? (
             <>
-              {count(offered.length || matches.length || inState.length, 'dataset')}
+              {count(offered.length || matches.length || inState.length, 'table')}
               {said}
               {looking || missing.length > 0 ? ' so far' : ''}
             </>
           ) : missing.length > 0 ? (
             <>We couldn’t finish looking{said}</>
           ) : rowsOnly && total ? (
-            <>No dataset{said || ' here'} has rows you can open</>
+            <>No table{said || ' here'} has rows you can open</>
           ) : hits > 0 ? (
             <>
-              No dataset{from} is about “{query}”, but{' '}
+              No table{from} is about “{query}”, but{' '}
               {hits === 1 ? 'a row mentions' : 'rows mention'} it
             </>
           ) : query && inRows('looking') ? (
@@ -470,7 +470,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             <>We couldn’t finish looking{said}</>
           ) : (
             <>
-              No dataset{from} {query ? `matches “${query}”` : 'is listed here yet'}
+              No table{from} {query ? `matches “${query}”` : 'is listed here yet'}
             </>
           )}
         </h1>
@@ -483,7 +483,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
               checked={rowsOnly}
               onChange={(event) => setRowsOnly(event.target.checked)}
             />
-            <span>Only datasets with rows you can open here</span>
+            <span>Only tables with rows you can open here</span>
           </label>
         )}
       </div>
@@ -503,7 +503,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       {!looking && missing.length > 0 && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
           <p>
-            {names} did not answer, so {missing.length === 1 ? 'its datasets' : 'their datasets'}{' '}
+            {names} did not answer, so {missing.length === 1 ? 'its tables' : 'their tables'}{' '}
             weren’t checked. {every.length === 0 && 'What you want may be there.'}
           </p>
           <div className="actions">
@@ -523,8 +523,8 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
           <p>
             {total === 0
-              ? 'There was no dataset to check'
-              : `We checked the title, description and column names of ${total === 1 ? 'the one dataset' : `all ${total} datasets`}`}
+              ? 'There was no table to check'
+              : `We checked the title, description and column names of ${total === 1 ? 'the one table' : `all ${total} tables`}`}
             {inRows('failed') ? ', but the search inside their rows did not finish' : ''}.{' '}
             {near.length > 0 &&
               nowhere.length > 0 &&
@@ -555,7 +555,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
       )}
       {close && close.matches.length > 0 && (
         <section style={{ marginTop: 24 }}>
-          <h2 style={{ fontSize: 'var(--size-record)' }}>The closest datasets</h2>
+          <h2 style={{ fontSize: 'var(--size-record)' }}>The closest tables</h2>
           <p className="quiet read">{closestSays[close.by]}</p>
           <List key={`close|${query}|${only}|${rowsOnly}`} matches={close.matches} query={query} />
         </section>
@@ -567,7 +567,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
         <section style={{ marginTop: matches.length ? 40 : 12 }}>
           {matches.length > 0 && (
             <h2 style={{ fontSize: 'var(--size-record)' }}>
-              {count(inState.length, 'more dataset')} can be narrowed to {state}
+              {count(inState.length, 'more table')} can be narrowed to {state}
             </h2>
           )}
           <p className="quiet read">
@@ -599,7 +599,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             {linking.length === 1 ? '1 linking table' : `${linking.length} linking tables`}
           </summary>
           <p className="quiet read">
-            Each row only says that one thing goes with another. The Connections page of a dataset
+            Each row only says that one thing goes with another. The Connections page of a table
             shows what they link.
           </p>
           <List key={`linking|${query}|${only}|${rowsOnly}`} matches={linking} query={query} />
@@ -610,7 +610,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
           <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
         ) : (
           <details className="more" style={{ marginTop: 24 }}>
-            <summary>{count(older.length, 'earlier or supporting dataset')}</summary>
+            <summary>{count(older.length, 'earlier or supporting table')}</summary>
             <p className="quiet read">The publisher lists these, but not as its main data.</p>
             <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
           </details>

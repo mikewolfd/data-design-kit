@@ -46,7 +46,7 @@ function Answer({ match, query, href, others }: { match: Match; query: string; h
         {made.stated && !made.warn && match.entry.origin !== 'publisher' && <p>{made.says}</p>}
         {made.also && <p>{made.also}</p>}
         <p>From {entry.publisher}</p>
-        <p>{entry.columns.length ? count(entry.columns.length, 'column') : 'Columns not listed'}{entry.joins > 0 && `, connects to ${count(entry.joins, 'dataset')}`}</p>
+        <p>{entry.columns.length ? count(entry.columns.length, 'column') : 'Columns not listed'}{entry.joins > 0 && `, connects to ${count(entry.joins, 'table')}`}</p>
         {match.why && <p>{match.why}</p>}
       </div>
     </li>
@@ -122,22 +122,22 @@ export function SearchScreen({ places, start, links, rows, fixed = false, sample
       <Looked looks={looks} />
       <div role="status" style={{ marginTop: 24 }}>
         {looking ? <h1 className="long">Looking for “{query}”</h1>
-          : matches.length > 0 ? <h1 className="long">{count(matches.length, 'dataset')} for “{query}”{missing.length > 0 && ' so far'}</h1>
+          : matches.length > 0 ? <h1 className="long">{count(matches.length, 'table')} for “{query}”{missing.length > 0 && ' so far'}</h1>
             : missing.length > 0 ? <h1 className="long">We couldn’t finish looking for “{query}”</h1>
-              : named?.bill ? <h1 className="long">{named.bill} is a bill, not a dataset</h1>
-              : inside.length ? <h1 className="long">No dataset is about “{query}”, but {count(inside.length, 'row')} {inside.length === 1 ? 'mentions' : 'mention'} it</h1>
-              : query ? <h1 className="long">No dataset matches “{query}”</h1> : <h1 className="long">What are you looking for?</h1>}
+              : named?.bill ? <h1 className="long">{named.bill} is a bill, not a table</h1>
+              : inside.length ? <h1 className="long">No table is about “{query}”, but {count(inside.length, 'row')} {inside.length === 1 ? 'mentions' : 'mention'} it</h1>
+              : query ? <h1 className="long">No table matches “{query}”</h1> : <h1 className="long">What are you looking for?</h1>}
       </div>
 
       {!looking && missing.length > 0 && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12, paddingBottom: 24 }}>
-          <p>{names} did not answer, so {count(missing.reduce((sum, look) => sum + (look.datasets ?? 0), 0), 'dataset')} weren’t checked. {matches.length === 0 && 'What you want may be there.'}</p>
+          <p>{names} did not answer, so {count(missing.reduce((sum, look) => sum + (look.datasets ?? 0), 0), 'table')} weren’t checked. {matches.length === 0 && 'What you want may be there.'}</p>
           <div className="actions"><button type="button" className="main" onClick={retry}>Try {names} again</button></div>
         </div>
       )}
       {!looking && missing.length === 0 && matches.length === 0 && query && !inside.length && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
-          <p>We checked the title, description and column names of all {total} datasets. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention, such as a bill or an agency.'}</p>
+          <p>We checked the title, description and column names of all {total} tables. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention, such as a bill or an agency.'}</p>
           {near.length > 0 && <div className="actions">{near.map((item) => <button key={item.word} type="button" className="link strong" onClick={() => setQuery(item.word)}>{item.word} ({item.n})</button>)}</div>}
         </div>
       )}

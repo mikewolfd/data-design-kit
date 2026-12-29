@@ -188,7 +188,7 @@ function importsOf(path: string): string[] {
 const names: Record<string, string> = {
   index: 'Home (`/`)',
   find: 'Find data (`/find`)',
-  dataset: 'About a dataset (`/dataset`)',
+  dataset: 'About a table (`/dataset`)',
   table: 'Rows (`/table`)',
   ask: 'Ask (`/ask`)',
   connections: 'Connections (`/connections`)',

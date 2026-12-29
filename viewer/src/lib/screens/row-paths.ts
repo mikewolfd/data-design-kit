@@ -428,9 +428,9 @@ export function scoreInsightPath(
     depthFactor;
 
   const tags: string[] = [];
-  if (uniqueDatasets >= 3) tags.push(`goes through ${uniqueDatasets} datasets`);
-  else if (!isEcho) tags.push('reaches another dataset');
-  else tags.push('back to the same dataset');
+  if (uniqueDatasets >= 3) tags.push(`goes through ${uniqueDatasets} tables`);
+  else if (!isEcho) tags.push('reaches another table');
+  else tags.push('back to the same table');
   if (hasExternal) tags.push('reaches another catalog');
   if (hasConflict) tags.push('sources disagree');
   if (hasTimeSpan) tags.push('dated link');

@@ -29,7 +29,7 @@ const names = [...new Set(everydayThings(shared).filter(({ datasets }) => datase
       <div><p class="read">{connecting.ai}</p><button type="button" class="link strong" data-explore-ai data-question={question} aria-label={`Explore with AI: what ${start.title} connects to`}>Explore with AI</button></div>
     </div>
     <p class="read" style="margin:24px 0">Here is one table and what it connects to: <a href={datasetHref(start.id)}>{start.title}</a>.</p>
-    <Map atlas={atlas} id={start.id} word="table" />
+    <Map atlas={atlas} id={start.id} />
     <p style="margin-top:12px;display:flex;flex-wrap:wrap;gap:0 24px"><a class="link strong" href={screenHref('connections', placeOf(start.id))}>See every connection to this table</a><a class="link strong" href="/connections">See how all the data connects</a></p>
   </section>
 )}

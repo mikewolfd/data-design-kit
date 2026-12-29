@@ -324,7 +324,7 @@ export function datasetView(
     ...(status && status !== 'active'
       ? [
           {
-            says: `The publisher marks this dataset “${status}”.`,
+            says: `The publisher marks this table “${status}”.`,
             ...(['deprecated', 'retired'].includes(status)
               ? {
                   href: `/find?${new URLSearchParams({ q: names.title })}`,
@@ -641,7 +641,7 @@ export function sourcesView(
   const definition = dataset.definition;
   const fills = fillsOf(snapshot, view.columns, version);
   const facts: [string, string | undefined][] = [
-    ['Dataset name', dataset.id],
+    ['Table name', dataset.id],
     ['Short name', dataset.alias],
     ['Full supplied title', view.titleNote || view.madeFrom ? dataset.title : undefined],
     ['Definition version', definition.version],

@@ -479,7 +479,7 @@ function Pane({
         )}
         {row && !links && (
           <p className="pane-says" role="status">
-            Looking for datasets this row leads to
+            Looking for tables this row leads to
           </p>
         )}
         {links === 'failed' && (
@@ -641,7 +641,7 @@ export function Follow() {
       {closed.length > 0 && (
         <section className="section">
           <div className="head">
-            <h2>{count(closed.length, 'more dataset')} may mention this</h2>
+            <h2>{count(closed.length, 'more table')} may mention this</h2>
           </div>
           <p className="read" style={{ marginBottom: 20 }}>
             {closed.length === 1 ? 'It is' : 'They are'} linked to this data, but this site can’t

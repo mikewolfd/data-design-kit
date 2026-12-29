@@ -9,7 +9,7 @@ export function Looked({ looks, brief = false }: { looks: Look[]; /** One line a
   const also = (n = 0) => (n ? ` and ${n} linking ${n === 1 ? 'table' : 'tables'}` : '');
   return (
     <>
-    {!failed && <p className={`looked-all${brief ? '' : ' phone'}${looking ? ' stop' : ''}`}>{looking ? 'Checking' : 'Checked'} the titles, descriptions and columns of {looking && !total ? 'every dataset' : `${total} ${total === 1 ? 'dataset' : 'datasets'}${also(linking)}`}</p>}
+    {!failed && <p className={`looked-all${brief ? '' : ' phone'}${looking ? ' stop' : ''}`}>{looking ? 'Checking' : 'Checked'} the titles, descriptions and columns of {looking && !total ? 'every table' : `${total} ${total === 1 ? 'table' : 'tables'}${also(linking)}`}</p>}
     {(failed || !brief) && <ul className={failed ? 'looked' : 'looked wide'} aria-label="Where we looked">
       {looks.map((look) => (
         <li key={look.publisher} className={look.state === 'done' ? undefined : 'stop'}>

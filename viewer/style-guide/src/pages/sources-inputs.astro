@@ -18,26 +18,26 @@ const outcomes = [
   ['cant', 'A word we don’t know', 'Show the publisher’s word in quotation marks, and don’t guess'],
 ];
 ---
-<Page title="Sources of USPS county exposure" says="Sources page of a public data catalog. Says when a list of sources belongs to a whole group of datasets, and when a build record names the sources of this one.">
+<Page title="Sources of USPS county exposure" says="Sources page of a public data catalog. Says when a list of sources belongs to a whole group of tables, and when a build record names the sources of this one.">
   <section class="wrap" style="padding-top:clamp(16px,2vw,32px)">
     <h1 class="long" style="margin:8px 0 16px;max-width:24ch">USPS county exposure, 2026: which sources it used isn’t stated</h1>
     <div class="read"><Made data={{ origin: 'rule', role: 'derived' }} /></div>
-    <p class="read" style="margin-top:12px">It belongs to a group of 6 datasets, Mail Voting Lifecycle &amp; USPS Delivery. The publisher lists {inputs.length} sources for the group. Nothing says which of them this dataset used.</p>
+    <p class="read" style="margin-top:12px">It belongs to a group of 6 tables, Mail Voting Lifecycle &amp; USPS Delivery. The publisher lists {inputs.length} sources for the group. Nothing says which of them this table used.</p>
   </section>
   <section class="wrap section">
-    <div class="head"><h2>What the group lists as its sources</h2><p class="quiet">This dataset may not use them all</p></div>
+    <div class="head"><h2>What the group lists as its sources</h2><p class="quiet">This table may not use them all</p></div>
     <div class="two">
       <div><h3 class="begin">The original source’s own values</h3><ul class="rules">{own.map(([title]) => <li>{title}</li>)}</ul></div>
       <div><h3 class="begin">From another organization</h3><ul class="rules">{others.map(([title]) => <li>{title}</li>)}</ul></div>
     </div>
   </section>
   <section class="wrap section">
-    <div class="head"><h2>When a build record names this dataset</h2><p class="quiet">Made-up example, from the shop in DDK’s examples</p></div>
+    <div class="head"><h2>When a build record names this table</h2><p class="quiet">Made-up example, from the shop in DDK’s examples</p></div>
     <Strand label="A build record that names its inputs" nodes={[
-      { kind: 'Used to build this dataset', title: 'Orders and customers', says: 'Both named in the build record' },
-      { tie: 'built by “summarize”', here: true, kind: 'This dataset', title: 'Daily revenue', says: 'Worked out from other data by fixed rules' },
+      { kind: 'Used to build this table', title: 'Orders and customers', says: 'Both named in the build record' },
+      { tie: 'built by “summarize”', here: true, kind: 'This table', title: 'Daily revenue', says: 'Worked out from other data by fixed rules' },
     ]} />
-    <p class="read" style="margin-top:24px">Only this record earns the words “used to build this dataset” and a solid line. A saved question that returns the dataset doesn’t count, because it reads the finished table.</p>
+    <p class="read" style="margin-top:24px">Only this record earns the words “used to build this dataset” and a solid line. A saved question that returns the table doesn’t count, because it reads the finished table.</p>
   </section>
   <section class="wrap section last">
     <div class="head"><h2>How collecting each source went</h2><p class="quiet">Every answer DDK can record</p></div>

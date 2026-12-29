@@ -110,7 +110,7 @@ test('what the catalog says about a copy is said before it is used', () => {
     [],
   );
   const old = shopWith({ status: 'retired' }).view.before[0]!;
-  assert.equal(old.says, 'The publisher marks this dataset “retired”.');
+  assert.equal(old.says, 'The publisher marks this table “retired”.');
   assert.equal(old.go, 'Search for a newer one');
   assert.equal(shopWith({ status: 'draft' }).view.before[0]!.go, undefined);
 

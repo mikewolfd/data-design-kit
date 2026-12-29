@@ -52,13 +52,13 @@ LIMIT 10;`,
       name: 'AI assistant',
       prose: true,
       says: 'Paste this before your question, and attach the file. It tells the assistant what each column means and what the data can’t say.',
-      text: `You are helping me read one dataset: ${data.title}, published by ${data.publisher}.
+      text: `You are helping me read one table: ${data.title}, published by ${data.publisher}.
 
 One row: ${firstSentence(data.row ?? '')}
 
 Before you count:
 - Elections for Speaker have no yes or no count. Leave out rows where tally_kind is "candidates", or use tallies.
-- This data does not say how each member voted. That is in a separate dataset, member_votes, joined on vote_id.
+- This data does not say how each member voted. That is in a separate table, member_votes, joined on vote_id.
 - The Senate's files do not state totals by party.
 
 When you answer, name the columns you used and show the rows behind any number. If these columns cannot answer my question, say so and stop. Do not fill gaps from memory.
