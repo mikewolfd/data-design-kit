@@ -113,8 +113,8 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | table | Keep |
 | tables | Keep |
 | … , read in … | Keep |
-| See the rows: … | Keep |
-| … See the rows | Keep |
+| See the row | Keep |
+| See the rows | Keep |
 | Ask your AI about your own | Keep |
 
 ## Find data (`/find`)

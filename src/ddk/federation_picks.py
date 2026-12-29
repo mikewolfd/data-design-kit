@@ -9,6 +9,7 @@ from .documents import CodedError
 
 _MOST = 24
 _LONGEST = 200
+_MOST_VALUES = 12
 _PLACE = {"catalog", "dataset"}
 
 
@@ -37,20 +38,37 @@ def _place(pick, where):
     return _text(pick["catalog"], where), _text(pick["dataset"], where)
 
 
+def _row(value, where):
+    """The columns of the values that name one row. The viewer's address for a row takes at most twelve."""
+    _require(isinstance(value, Mapping) and 0 < len(value) <= _MOST_VALUES,
+             f"{where} must name a row by at most {_MOST_VALUES} columns")
+    for held in value.values():
+        if type(held) is not int:
+            _text(held, where)
+    return {_text(column, where) for column in value}
+
+
 def _question(pick, where):
     """A question answered from several tables. It stands or falls as a whole, because part of an answer misleads."""
-    _shape(pick, {"asks", "own", "read", "steps"}, {"tryLabel"}, where)
+    _shape(pick, {"asks", "own", "read", "steps"}, {"tryLabel", "note"}, where)
     for name in ("asks", "own", "read"):
         _text(pick[name], f"{where}.{name}")
-    if "tryLabel" in pick:
-        _text(pick["tryLabel"], f"{where}.tryLabel")
+    for name in ("tryLabel", "note"):
+        if name in pick:
+            _text(pick[name], f"{where}.{name}")
     uses = []
     for at, step in enumerate(_list(pick["steps"], f"{where}.steps")):
         here = f"{where}.steps[{at}]"
-        _shape(step, _PLACE | {"column", "value", "link", "finds", "source"}, set(), here)
+        _shape(step, _PLACE | {"column", "value", "link", "finds", "source"}, {"row", "mark"}, here)
         for name in ("value", "link", "finds", "source"):
             _text(step[name], f"{here}.{name}")
-        uses.append((_place(step, here), {_text(step["column"], f"{here}.column")}))
+        columns = {_text(step["column"], f"{here}.column")}
+        if "row" in step:
+            columns |= _row(step["row"], f"{here}.row")
+        if "mark" in step:
+            _require("row" in step, f"{here}.mark needs a row to point into")
+            _text(step["mark"], f"{here}.mark")
+        uses.append((_place(step, here), columns))
     _require(len({place for place, _ in uses}) > 1, f"{where} needs steps in at least two tables")
     return uses
 
@@ -59,6 +77,12 @@ def _table(pick, where):
     _shape(pick, _PLACE | {"holds"}, set(), where)
     _text(pick["holds"], f"{where}.holds")
     return set()
+
+
+def _followed(pick, where):
+    _shape(pick, _PLACE | {"row", "says"}, set(), where)
+    _text(pick["says"], f"{where}.says")
+    return _row(pick["row"], f"{where}.row")
 
 
 def _subject(pick, where):
@@ -100,7 +124,7 @@ def _chart(pick, where):
     return columns
 
 
-_KINDS = {"openingCharts": _chart, "tablesToOpen": _table, "everySubject": _subject}
+_KINDS = {"openingCharts": _chart, "tablesToOpen": _table, "everySubject": _subject, "rowsToFollow": _followed}
 
 
 def pick_name(pick: Mapping[str, Any]) -> str:
