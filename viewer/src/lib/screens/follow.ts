@@ -47,6 +47,12 @@ export function whereOf(row: Row, keys: string[]): Row | undefined {
 export const holds = (row: Row, where: Row): boolean =>
   exactObjectEntries(where).every(([name, value]) => exactEqual(cell(row, name), value));
 
+/** The row a stop names. A table without a key can have several that read the same, and then nothing says which it was. */
+export function theOne(rows: Row[], where: Row): Row | undefined {
+  const [row, another] = rows.filter((item) => holds(item, where));
+  return another ? undefined : row;
+}
+
 /** The lists of records from two catalogs that this row starts, each with the group the row names. */
 export const listsFrom = (views: ViewOffer[] | undefined, row: Row) =>
   (views ?? []).flatMap((view) => {
