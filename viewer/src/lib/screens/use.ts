@@ -100,8 +100,8 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
       ]
     : [];
   return [
-    ...code,
     ...assistant,
+    ...code,
     {
       name: 'Citation',
       prose: true,

@@ -2114,7 +2114,9 @@ test('linking tables fold below the rest and are left out of the count, but turn
   await expect(link).toBeVisible();
   await page.goto('/find?catalog=grants&q=grant+programs');
   await expect(link).toBeVisible();
-  await expect(page.getByText('1 linking table')).toHaveCount(0);
+  await expect(page.locator('summary', { hasText: '1 linking table' })).toHaveCount(0);
+  /* It was searched, so the line that says what was checked has to include it. */
+  await expect(page.getByText(/columns of 1 dataset and 1 linking table$/).first()).toBeAttached();
 });
 
 test('a shared link shows its own title and a picture that opens', async ({ page, request }) => {

@@ -174,7 +174,7 @@ export function ColumnFinder({ columns }: { columns: Column[] }) {
         {found.length > shown && (
           <button type="button" className="link strong" onClick={() => setShown(shown + page)}>
             {found.length - shown > page
-              ? `Show ${page} more of ${found.length}`
+              ? `Show ${page} more`
               : `Show the other ${found.length - shown}`}
           </button>
         )}

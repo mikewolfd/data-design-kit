@@ -8,14 +8,14 @@ import type {
 } from '../../domain/types';
 import { exactEqual } from '../../domain/exact';
 import { publisherMetadata } from '../../features/publisher-metadata';
-import { isRecordResource } from '../content';
+import { datasetRecordAccess, isRecordResource } from '../content';
 import { jsonInput, objectOf, releaseFor, selectedVersion, versionsOf } from '../display';
 import { findDataset, type DatasetView } from './dataset-view';
 import { keyOf } from './links';
 import { filesOf } from './open-files';
 import { easyTexts } from './easy';
 import { isHash, traceName } from './hashes';
-import { columnWords, count, firstSentence, plainTitle, type Column } from './names';
+import { columnsOf, columnWords, count, firstSentence, plainTitle, type Column } from './names';
 import { blankWords, cell, drawnNumber, shownText, type Row } from './rows';
 import { mentions } from './mentions';
 
@@ -28,6 +28,8 @@ export type Blank = {
   /** What the publisher suggests, so the question opens with an answer. */
   start: string;
   options?: string[];
+  /** The table to look an ID up in, where the publisher suggests none and says nothing about it. */
+  find?: { key: string; title: string };
   required: boolean;
 };
 export type Input = {
@@ -85,6 +87,31 @@ function blanksOf(recipe: CatalogRecipe, given: Record<string, string>): Blank[]
     };
   });
   return blanks.every((blank) => blank !== undefined) ? blanks : undefined;
+}
+
+/** Nobody knows an ID by heart, so an empty box for one names a table this question reads that lists it by name. */
+function listing(
+  snapshot: CatalogSnapshot,
+  recipe: CatalogRecipe,
+  { name, start, says, options }: Blank,
+): Blank['find'] {
+  if (start || says || options || !/(^|_)id$/i.test(name)) return undefined;
+  const lists = Object.values(recipe.inputs).flatMap((input) => {
+    const dataset = typeof input === 'string' ? findDataset(snapshot, input) : undefined;
+    const columns = columnsOf(dataset && snapshot.definitions?.[dataset.alias]?.properties).map(
+      (column) => column.name,
+    );
+    return dataset &&
+      datasetRecordAccess(snapshot, dataset).state === 'available' &&
+      columns.includes(name) &&
+      columns.some((column) => naming.test(column))
+      ? [dataset]
+      : [];
+  });
+  /* The table the answer comes from has an ID many times over. */
+  const about = findDataset(snapshot, recipe.resultDataset ?? '');
+  const list = lists.find((dataset) => dataset !== about) ?? lists[0];
+  return list && { key: keyOf(snapshot.id, list.alias), title: plainTitle(snapshot, list).title };
 }
 
 type Bound = { bindings: Record<string, ExactBinding>; releaseId?: string };
@@ -199,7 +226,10 @@ export function questionsOf(snapshot: CatalogSnapshot, alias?: string): Question
         ...(workflow?.summary ? { says: workflow.summary } : {}),
         ...(recipe.resultGrain ? { row: recipe.resultGrain } : {}),
         notes: recipe.notes ?? [],
-        blanks: blanks ?? [],
+        blanks: (blanks ?? []).map((blank) => {
+          const find = listing(snapshot, recipe, blank);
+          return find ? { ...blank, find } : blank;
+        }),
         inputs: inputs.map((input) => {
           const version = run?.bindings[input.name]?.versionId;
           const release =
@@ -249,6 +279,8 @@ const forComputers = (name: string) => /(^|[_\s])json$/i.test(name) || traceName
 const grouping =
   /(^|_)(type|kind|status|state|category|party|agency|chamber|result|outcome|class|group|level|country|region|year|source|language|gender|sector)s?$/i;
 const naming = /(^|_)(title|name|subject|headline|description|summary|text|question|label)s?$/i;
+/** Amounts that mean something when one row has more than another. */
+const summed = /(^|_)(total|amount|usd|dollars|cost|days)(_|$)/i;
 const first = (columns: Column[], test: RegExp) =>
   [...columns].sort((a, b) => Number(test.test(b.name)) - Number(test.test(a.name)));
 
@@ -272,8 +304,11 @@ export function plainQuestions(snapshot: CatalogSnapshot, view: DatasetView): Pl
       grouping,
     ).slice(0, 100),
     amounts: first(
-      plain.filter(
-        (column) => /^(integer|number)$/.test(column.type) && !/year/i.test(column.name),
+      first(
+        plain.filter(
+          (column) => /^(integer|number)$/.test(column.type) && !/year/i.test(column.name),
+        ),
+        summed,
       ),
       /total|amount/i,
     ).slice(0, 100),
@@ -303,6 +338,15 @@ export const plainIds = (plain: Plain | undefined): PlainId[] =>
       ]
     : [];
 
+/** A name and an amount make a ranking someone would ask for, such as the drug that cost the most. */
+const ranks = (plain: Plain): boolean =>
+  plain.texts.some((column) => naming.test(column.name)) &&
+  plain.amounts.some((column) => summed.test(column.name));
+
+/** The plain question a table opens on. */
+export const openingPlain = (plain: Plain | undefined): PlainId | undefined =>
+  plain && ranks(plain) ? 'most' : plainIds(plain)[0];
+
 const named = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const quoted = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
@@ -325,8 +369,6 @@ export function plainSql(plain: Plain, id: PlainId, pick: Choices): string {
     return `SELECT ${shown}\nFROM ${table}\nWHERE ${column} IS NOT NULL\nORDER BY ${column} ${pick.way === 'lowest' ? 'ASC' : 'DESC'}`;
   return `SELECT ${shown}\nFROM ${table}\nWHERE ${mentions(column, pick.text ?? '')}`;
 }
-
-const summed = /(^|_)(total|amount|usd|dollars|cost|days)(_|$)/i;
 
 /** Short SQL that counts and ranks one table, for an address that an assistant opens as it is. */
 export function readyMade(plain: Plain): { says: string; sql: string }[] {

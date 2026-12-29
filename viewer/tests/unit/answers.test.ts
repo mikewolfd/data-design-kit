@@ -267,11 +267,11 @@ test('the text people copy carries the publisher’s cautions, and code only com
   const ways = waysToUse(view, 'https://site.test/dataset');
   assert.deepEqual(
     ways.map((way) => way.name),
-    ['Python', 'R', 'SQL', 'AI assistant', 'Citation'],
+    ['AI assistant', 'Python', 'R', 'SQL', 'Citation'],
   );
   for (const way of ways.slice(0, 4)) assert.match(way.text, /Speaker elections have no count\./);
   for (const way of ways.slice(0, 4)) assert.match(way.text, /Sampled, and still growing\./);
-  assert.match(ways[3]!.text, /- yea \(whole number\): Votes for\./);
+  assert.match(ways[0]!.text, /- yea \(whole number\): Votes for\./);
   const without = waysToUse({ ...view, downloads: [], columns: [] }, 'https://site.test');
   assert.deepEqual(
     without.map((way) => way.name),
