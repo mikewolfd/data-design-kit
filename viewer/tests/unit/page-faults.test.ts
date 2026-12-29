@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { createElement } from 'react';
+import { Answer } from '../../src/components/screens/Answer';
 import { Ask, openingQuestion } from '../../src/components/screens/Ask';
 import { openingPlain, questionsOf, type Plain, type Question } from '../../src/lib/screens/ask';
 import { bestFirst, measuredLine, measuredNote, type Entry } from '../../src/lib/screens/compact';
@@ -218,4 +219,89 @@ test('Ask opens on the server for a table that starts with a ranking', () => {
   );
   assert.match(page, /Which rows have the/);
   assert.match(page, /ORDER BY &quot;total_spending_usd&quot; DESC/);
+});
+
+test('a ranking’s sentence names its top row as the table below it does', () => {
+  const cols = (names: string[]) =>
+    names.map((name) => ({
+      ...column(name, name === 'spending' ? 'number' : name === 'day' ? 'date' : 'string'),
+      label: name,
+    }));
+  const render = (data: Record<string, unknown>[], order: ReturnType<typeof cols>) =>
+    renderToStaticMarkup(
+      createElement(Answer, {
+        rows: data as never,
+        columns: order,
+        more: false,
+        labels: {},
+        end: { column: 'spending', way: 'highest' },
+        none: 'No rows match',
+        file: 'ranking',
+        filter: [],
+      }),
+    );
+
+  // 1. brand_name leads (distinct rows so <= 50% repeat guard keeps it; generic_name still wins nameColumn via spacing).
+  const brandColumns = cols(['brand_name', 'spending', 'generic_name']);
+  const brandRows = [
+    { brand_name: 'Eliquis', spending: 90, generic_name: 'Apixaban' },
+    { brand_name: 'Ozempic', spending: 80, generic_name: 'Semaglutide injection' },
+    { brand_name: 'Keytruda', spending: 70, generic_name: 'Insulin glargine' },
+  ];
+  assert.match(render(brandRows, brandColumns), /Eliquis has the highest, 90/);
+
+  // 2. Numeric or date column first falls back cleanly to the best name column.
+  assert.match(
+    render(brandRows, [brandColumns[1]!, brandColumns[2]!, brandColumns[0]!]),
+    /Apixaban has the highest, 90/,
+  );
+  const dateRows = brandRows.map((row, at) => ({ ...row, day: `2026-0${at + 1}-01` }));
+  assert.match(
+    render(dateRows, cols(['day', 'spending', 'generic_name', 'brand_name'])),
+    /Apixaban has the highest, 90/,
+  );
+
+  // 3. Short code/ID first falls back to agency_name.
+  const codeRows = [
+    { agency_code: 'HHS', spending: 90, agency_name: 'Health and Human Services' },
+    { agency_code: 'DOT', spending: 80, agency_name: 'Department of Transportation' },
+    { agency_code: 'EPA', spending: 70, agency_name: 'Environmental Protection Agency' },
+  ];
+  assert.match(
+    render(codeRows, cols(['agency_code', 'spending', 'agency_name'])),
+    /Health and Human Services has the highest, 90/,
+  );
+
+  // 4. first_name before last_name falls back to last_name.
+  const peopleRows = [
+    { first_name: 'Ada', spending: 90, last_name: 'Lovelace' },
+    { first_name: 'Grace', spending: 80, last_name: 'Hopper' },
+    { first_name: 'Alan', spending: 70, last_name: 'Turing' },
+  ];
+  assert.match(
+    render(peopleRows, cols(['first_name', 'spending', 'last_name'])),
+    /Lovelace has the highest, 90/,
+  );
+
+  // 5. Mostly-constant first column ("Overall" on 90% of rows) falls back to brand_name.
+  const overallRows = Array.from({ length: 10 }, (_, at) => ({
+    manufacturer_name: at === 9 ? 'Other Corp' : 'Overall',
+    spending: 100 - at,
+    brand_name: `Drug ${at}`,
+  }));
+  assert.match(
+    render(overallRows, cols(['manufacturer_name', 'spending', 'brand_name'])),
+    /Drug 0 has the highest, 100/,
+  );
+
+  // 6. Null on rows[0] (populated on other rows) falls back to generic_name.
+  const nullTopRows = [
+    { brand_name: null, spending: 90, generic_name: 'Apixaban' },
+    { brand_name: 'Ozempic', spending: 80, generic_name: 'Semaglutide' },
+    { brand_name: 'Keytruda', spending: 70, generic_name: 'Pembrolizumab' },
+  ];
+  assert.match(render(nullTopRows, brandColumns), /Apixaban has the highest, 90/);
+
+  // 7. Empty columns array never crashes.
+  assert.match(render(brandRows, []), /The highest is 90/);
 });
