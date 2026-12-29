@@ -1118,3 +1118,12 @@ export function columnSays(rows: Row[], column: string): string {
         : `${kinds} different`;
   return blank ? `${says}, ${blank} blank` : says;
 }
+
+/** Whether a table's catalog says it has rows, so an empty read is a problem rather than an empty table. */
+export const expectsRows = (rows: string | undefined): boolean => Boolean(rows) && rows !== '0';
+
+/** Whether a table ended with zero rows while its catalog does not claim rows exist. */
+export const endedEmpty = (
+  front: Pick<Front, 'end' | 'rows'> | undefined,
+  rows: string | undefined,
+): boolean => front?.end === 'whole' && !front.rows.length && !expectsRows(rows);
