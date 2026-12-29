@@ -162,11 +162,11 @@ An audit on December 23, 2026 found 90 lines to change on the nine pages, and 23
 | Connections, shared things | State. Changes to Denali Commission awards | State | The second line came from one of the 26 tables that use the list |
 | Connections, none | Nobody has written down a link from this data to any other. That does not mean none exists. | No publisher here lists a link to this table. There may be links they haven't listed. | We can't speak for everybody |
 | Changes | Four columns left, two arrived | Four columns removed, two added | "Four columns left" can mean four remain |
-| Sources, inputs | Used to build this dataset | Listed for the whole group this table belongs to, so this one may not have used it. | The catalog often lists inputs for the whole group |
+| Sources, inputs | Used to build this dataset | Sources listed for its group. The publisher lists these for a whole group, so this table may not have used all of them. | The catalog often lists inputs for the whole group |
 | Sources, checks | Its one check has no clear result | One check is listed, but it wasn't run | A check that never ran read like one that did |
 | Catalog won't open | The data itself is with its publisher and has not changed. | This tells you nothing about the data itself, so try again before you draw a conclusion. | We can't know that |
 | Rows, end not known | The source did not say whether there are more rows. | We couldn’t tell whether there are more rows. | "The source" can be the publisher, the agency or this site. We are the ones who don't know |
-| Anywhere a fact is blank | The publisher doesn’t say which dates it covers. | The catalog has no entry for the dates or places covered. The publisher’s notes on this page may say more. | The note above it gave the dates |
+| Anywhere a fact is blank | The publisher doesn’t say which dates it covers. | Not filled in: dates or places covered. | The note above it gave the dates. Naming the blank is enough, because "may say more" sends people to look for what may not be there |
 | Sources, no source named | To confirm a value, check the sources named above. | To confirm a value, ask Spicy Regs where it came from. | Nobody can check a source that isn't named |
 | Linking tables | Links Bills and Votes | Links “Bills” and “Votes” | A title can hold "and" or a comma |
 | Rows, small table | 14 rows, which is the whole table | Showing all 14 rows | Shorter, and nothing to work out |
