@@ -152,7 +152,7 @@ A site can answer full-text or hybrid row searches, exact-key resolutions, and b
 - `POST /:catalog/graph/neighbors` — bounded one-hop neighbor traversal (`out`, `in`, or `both`)
 - `POST /:catalog/graph/paths` — bounded path traversal (`maxHops <= 6`). Without a `target`, `minHops` leaves out shorter paths; an engine from before it ignores it
 
-Both `/api/graph` actions and their MCP tools accept up to 64 `edgeIds` and an optional `fsgxPolicy` object. When the selected graph offer or its pinned manifest reports `hasExtMeta: true` or a positive `fsgxHeaderBytes`, omitting the policy lets a path end at a conduit but blocks travel through it and excludes sentinel edges. Graphs without that signal keep their previous behavior.
+Both `/api/graph` actions and their MCP tools accept up to 64 `edgeIds` and an optional `fsgxPolicy` object. When the selected graph offer or its pinned manifest reports `hasExtMeta: true` or a positive `fsgxHeaderBytes`, omitting the policy lets a path end at a conduit, blocks travel through it, and leaves `excludeSentinels` unset so the engine excludes sentinel edges when present without rejecting conduit-only sidecars that lack sentinel metadata. Graphs without that signal keep their previous behavior.
 
 An explicit policy replaces those defaults. For example, send `"fsgxPolicy": {"blockConduitTransit": true, "allowConduitEndpoints": false, "excludeSentinels": true}` to exclude conduit endpoints too. Unknown fields or invalid values return HTTP 400. The viewer keeps the engine's `edgeState` and hub classes on disclosed hops and reports supplied conduit skip counts. A missing `assumedOpen` flag leaves that state unknown.
 

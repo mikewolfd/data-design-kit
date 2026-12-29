@@ -66,10 +66,11 @@ export function isFsgxPolicy(value: unknown): value is FsgxPolicy {
   return !policy.useFsgxWeights || exclude;
 }
 
+// Omit excludeSentinels: the engine still excludes sentinels when present,
+// while explicit excludeSentinels: true rejects conduit-only sidecars with HTTP 501.
 export const defaultGraphPolicy = Object.freeze({
   blockConduitTransit: true,
   allowConduitEndpoints: true,
-  excludeSentinels: true,
 });
 
 export const isGraphHeaderSize = (value: unknown): value is number =>
