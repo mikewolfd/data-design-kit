@@ -11,7 +11,7 @@ import {
   type SearchGraphWorkerEngine,
 } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
-import { readOffers } from '../../src/lib/offers';
+import { CATALOG_INDEX_OFFERS_EXT, readOffers } from '../../src/lib/offers';
 import { POST as graphPost } from '../../src/pages/api/graph';
 import { GET as mcpGet, POST as mcpPost, handleMcpRequest } from '../../src/pages/api/mcp';
 import { POST as resolvePost } from '../../src/pages/api/resolve';
@@ -162,6 +162,7 @@ const noFallbackSearch = {
 function createV2Harness(overrides: Partial<SearchGraphWorkerEngine> = {}) {
   let manifestReads = 0;
   let lastSearchReq: Record<string, unknown> | undefined;
+  const graphRequests: Record<string, unknown>[] = [];
   const manifest = structuredClone(contract.bucket_manifest) as SearchGraphManifestV2;
   const engine: SearchGraphWorkerEngine = {
     capabilities: [...manifest.capabilities],
@@ -171,8 +172,14 @@ function createV2Harness(overrides: Partial<SearchGraphWorkerEngine> = {}) {
     },
     facets: async () => contract.wire_examples.facets_response,
     resolve: async () => contract.wire_examples.resolve_response,
-    graphNeighbors: async () => contract.wire_examples.graph_neighbors_response,
-    graphPaths: async () => contract.wire_examples.graph_paths_response,
+    graphNeighbors: async (_bucket, _manifest, request) => {
+      graphRequests.push(request);
+      return contract.wire_examples.graph_neighbors_response;
+    },
+    graphPaths: async (_bucket, _manifest, request) => {
+      graphRequests.push(request);
+      return contract.wire_examples.graph_paths_response;
+    },
     ...overrides,
   };
   const worker = searchGraphWorker(engine);
@@ -191,12 +198,249 @@ function createV2Harness(overrides: Partial<SearchGraphWorkerEngine> = {}) {
   };
   return {
     fetcher,
+    manifest,
+    graphRequests,
     worker,
     bucket,
     getManifestReads: () => manifestReads,
     getLastSearchReq: () => lastSearchReq,
   };
 }
+
+async function askGraph(
+  action: 'neighbors' | 'paths',
+  args: Record<string, unknown>,
+  fetchImpl: typeof fetch,
+  snapshot = async () => harborSnapshot(),
+) {
+  setTestPlatformContainer(
+    createPlatformContainer({
+      provider: 'cloudflare',
+      env: { DDK_ROW_SEARCH_URL: 'https://index.example' },
+      catalogService: { snapshot } as never,
+      fetchImpl,
+    }),
+  );
+  try {
+    return await graphPost({
+      request: new Request('https://viewer.example/api/graph', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ catalogId: 'harbor', action, ...args }),
+      }),
+      locals: {},
+    } as never);
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+}
+
+const safePolicy = {
+  blockConduitTransit: true,
+  allowConduitEndpoints: true,
+  excludeSentinels: true,
+};
+const vessel = { dataset: 'vessels', key: ['V-1042'] };
+
+test('/api/graph forwards explicit policies and edge IDs unchanged on both routes', async () => {
+  const h = createV2Harness();
+  h.manifest.planes.graph!.fsgxHeaderBytes = 256;
+  const edgeIds = ['urn:example:harbor:rel:voyages:vessels'];
+  const neighbors = {
+    blockConduitTransit: false,
+    allowConduitEndpoints: false,
+    excludeSentinels: false,
+    minSentinelCode: -99,
+    maxSentinelCode: -66,
+    rejectPositiveSentinels: true,
+    excludeConduitMask: 4,
+    asOfDay: 0,
+  };
+  const paths = {
+    requiredFlagsMask: 0,
+    forbiddenFlagsMask: 255,
+    neverTraverseMask: 2,
+    queryStartDay: -1,
+    queryEndDay: 1,
+    includePossibleOverlap: false,
+    useFsgxWeights: true,
+  };
+  const near = await askGraph(
+    'neighbors',
+    { node: vessel, edgeIds, fsgxPolicy: neighbors },
+    h.fetcher,
+  );
+  const far = await askGraph('paths', { start: vessel, edgeIds: [], fsgxPolicy: paths }, h.fetcher);
+  assert.equal(near.status, 200);
+  assert.equal(far.status, 200);
+  assert.deepEqual(
+    h.graphRequests.map(({ fsgxPolicy, edgeIds }) => ({ fsgxPolicy, edgeIds })),
+    [
+      { fsgxPolicy: neighbors, edgeIds },
+      { fsgxPolicy: paths, edgeIds: [] },
+    ],
+  );
+});
+
+test('/api/graph and the worker reject malformed policies before any catalog or index read', async () => {
+  const h = createV2Harness();
+  let snapshots = 0;
+  const invalid = [
+    null,
+    false,
+    'true',
+    [],
+    { blockConduitTransit: 1 },
+    { excludeSentinels: 'false' },
+    { allowConduitEndpoints: null },
+    { ...safePolicy, blockConduitTransits: true },
+    { requireConduitMask: 256 },
+    { neverTraverseMask: -1 },
+    { minSentinelCode: -129 },
+    { maxSentinelCode: 1 },
+    { minSentinelCode: -77, maxSentinelCode: -88 },
+    { requiredFlagsMask: 1, requireConduitMask: 1 },
+    { forbiddenFlagsMask: 0, excludeConduitMask: 0 },
+    { queryStartDay: 1 },
+    { queryStartDay: 2, queryEndDay: 2 },
+    { asOfDay: 1, queryStartDay: 1, queryEndDay: 2 },
+    { asOfDay: 1.5 },
+    { useFsgxWeights: true, excludeSentinels: false },
+    { rejectPositiveSentinels: false },
+  ];
+  for (const action of ['neighbors', 'paths'] as const) {
+    const node = action === 'neighbors' ? { node: vessel } : { start: vessel };
+    for (const extra of [
+      ...invalid.map((fsgxPolicy) => ({ fsgxPolicy })),
+      { blockConduitTransit: true },
+      { fsgxPolcy: safePolicy },
+      { edgeIds: [1] },
+      { edgeIds: [''] },
+      { edgeIds: Array(65).fill('e') },
+    ]) {
+      const args = { ...node, ...extra };
+      const response = await askGraph(action, args, h.fetcher, async () => {
+        snapshots++;
+        return harborSnapshot();
+      });
+      assert.equal(response.status, 400, JSON.stringify(extra));
+      assert.equal((await response.json()).error.code, 'invalid_search_request');
+      const direct = await h.fetcher('https://index.example/harbor/graph/' + action, {
+        method: 'POST',
+        body: JSON.stringify(args),
+      });
+      assert.equal(direct.status, 400, JSON.stringify(extra));
+      assert.deepEqual(await direct.json(), { problem: 'question' });
+    }
+  }
+  const client = new GraphQueryClient({ fetchImpl: h.fetcher });
+  await assert.rejects(
+    client.paths(
+      { catalogId: 'harbor', start: vessel, fsgxPolicy: [] as never },
+      { snapshot: harborSnapshot() },
+    ),
+    { status: 400, code: 'invalid_search_request' },
+  );
+  assert.equal(snapshots, 0);
+  assert.equal(h.getManifestReads(), 0);
+});
+
+test('only a graph with extended metadata defaults to blocking transit and excluding sentinels', async () => {
+  for (const [metadata, expected] of [
+    [{ fsgxHeaderBytes: 256 }, safePolicy],
+    [{ hasExtMeta: true }, safePolicy],
+    [{ fsgxHeaderBytes: 0, hasExtMeta: false }, undefined],
+    [{ fsgxHeaderBytes: '256', hasExtMeta: 'true' }, undefined],
+    [{}, undefined],
+  ] as const) {
+    const h = createV2Harness();
+    Object.assign(h.manifest.planes.graph!, metadata);
+    for (const action of ['neighbors', 'paths'] as const) {
+      const args = action === 'neighbors' ? { node: vessel } : { start: vessel };
+      assert.equal((await askGraph(action, args, h.fetcher)).status, 200);
+    }
+    assert.deepEqual(
+      h.graphRequests.map((request) => request.fsgxPolicy),
+      [expected, expected],
+    );
+    assert.equal(h.getManifestReads(), 1);
+  }
+});
+
+test('a catalog graph offer only sets defaults for its own endpoint', async () => {
+  const h = createV2Harness();
+  const graphIndex = { ...contract.federation_offers.graphIndex[0], fsgxHeaderBytes: 512 };
+  const snap = harborSnapshot();
+  snap.catalog.extensions = {
+    ...snap.catalog.extensions,
+    [CATALOG_INDEX_OFFERS_EXT]: { graphIndex },
+  };
+  const client = new GraphQueryClient({ fetchImpl: h.fetcher });
+  const args = { catalogId: 'harbor', start: vessel };
+  await client.paths(args, { snapshot: snap });
+  await client.paths({ ...args, fsgxPolicy: { blockConduitTransit: false } }, { snapshot: snap });
+  await client.paths(args, {
+    snapshot: { ...snap, graphIndexUrl: 'https://other.example/harbor' },
+  });
+  assert.deepEqual(
+    h.graphRequests.map((request) => request.fsgxPolicy),
+    [safePolicy, { blockConduitTransit: false }, undefined],
+  );
+});
+
+test('/api/graph keeps assumed-open state, hub classes and skip counts only on disclosed hops', async () => {
+  const state = {
+    current: false,
+    assumedOpen: true,
+    asserted: false,
+    conflict: true,
+    quarantined: false,
+  };
+  const hop = {
+    ...contract.wire_examples.graph_neighbors_response.neighbors[0],
+    edgeState: state,
+    hubClass: 'conduit',
+    target: {
+      dataset: 'berths',
+      key: ['OSL', 14],
+      external: false,
+      hubClass: 2,
+      privateNote: 'hidden',
+    },
+  };
+  const catalog = contract.bucket_manifest.catalog;
+  const h = createV2Harness({
+    graphNeighbors: async () => ({ catalog, neighbors: [hop], conduitSkips: 0 }),
+    graphPaths: async () => ({
+      catalog,
+      paths: [{ hops: [hop] }],
+      telemetry: { skippedConduits: 12, privateNote: 'hidden' },
+      rangeGets: { fsgx: 2, total: 4 },
+    }),
+  });
+  const near = await askGraph('neighbors', { node: vessel }, h.fetcher);
+  const far = await askGraph('paths', { start: vessel }, h.fetcher);
+  assert.equal(near.status, 200);
+  assert.equal(far.status, 200);
+  const neighbors = await near.json();
+  const paths = await far.json();
+  for (const result of [neighbors.neighbors[0], paths.paths[0].hops[0]]) {
+    assert.deepEqual(result.edgeState, state);
+    assert.equal(result.hubClass, 'conduit');
+    assert.equal(result.target.hubClass, 2);
+    assert.equal(result.target.privateNote, undefined);
+  }
+  assert.equal(neighbors.conduitSkips, 0);
+  assert.deepEqual(paths.telemetry, { skippedConduits: 12 });
+  assert.deepEqual(paths.rangeGets, { fsgx: 2, total: 4 });
+  const hidden = await askGraph('paths', { start: vessel }, h.fetcher, async () =>
+    harborSnapshot({ withholdDatasets: ['berths'] }),
+  );
+  const filtered = await hidden.json();
+  assert.deepEqual(filtered.paths, []);
+  assert.equal(filtered.filteredWithheld, 1);
+  assert.doesNotMatch(JSON.stringify(filtered), /assumedOpen|hubClass|privateNote/);
+});
 
 test('searchGraphWorker serves all 7 normative routes with no-store, <=30s TTL, and SHA pin checks', async () => {
   const realNow = Date.now;
@@ -824,6 +1068,7 @@ test('/api/resolve, /api/graph, MCP discovery fix, and node-local container pari
           arguments: {
             catalogId: 'harbor',
             ...contract.wire_examples.graph_neighbors_request,
+            fsgxPolicy: { requireConduitMask: 1 },
           },
         },
       },
@@ -836,6 +1081,7 @@ test('/api/resolve, /api/graph, MCP discovery fix, and node-local container pari
       },
     )) as { result?: { structuredContent?: { neighbors?: unknown[] } } };
     assert.equal(callNbr.result?.structuredContent?.neighbors?.length, 2);
+    assert.deepEqual(h.graphRequests.at(-1)?.fsgxPolicy, { requireConduitMask: 1 });
 
     const callPaths = (await handleMcpRequest(
       {
@@ -847,6 +1093,7 @@ test('/api/resolve, /api/graph, MCP discovery fix, and node-local container pari
           arguments: {
             catalogId: 'harbor',
             ...contract.wire_examples.graph_paths_request,
+            fsgxPolicy: safePolicy,
           },
         },
       },
@@ -859,6 +1106,7 @@ test('/api/resolve, /api/graph, MCP discovery fix, and node-local container pari
       },
     )) as { result?: { structuredContent?: { paths?: unknown[] } } };
     assert.equal(callPaths.result?.structuredContent?.paths?.length, 1);
+    assert.deepEqual(h.graphRequests.at(-1)?.fsgxPolicy, safePolicy);
   } finally {
     setTestPlatformContainer(undefined);
   }

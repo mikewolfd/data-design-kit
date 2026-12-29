@@ -474,6 +474,7 @@ export type GraphIndexOffer = {
   catalog: string;
   url: string;
   schemaVersion: 'ddk-graph-index-v1';
+  hasExtMeta?: boolean;
   nodeTables: GraphNodeTableOffer[];
   edgeTypes: GraphEdgeTypeOffer[];
 };
@@ -593,6 +594,8 @@ export type CatalogSnapshot = CatalogSummary & {
   exactKeyUrl?: string;
   /** The address of the catalog's graph traversal index. */
   graphIndexUrl?: string;
+  /** Whether the selected federation offer advertises extended graph metadata. */
+  graphIndexHasExtMeta?: boolean;
   /** Optional HTTPS-only downloadable browser graph descriptor. */
   browserGraph?: BrowserGraphOffer;
   sourceGaps?: SourceGapRecord[];

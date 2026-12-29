@@ -18,6 +18,8 @@ import type {
 import { datasetKeyColumns, IndexPins, linkIsHidden } from './index-match';
 import { findDatasetByAliasOrId } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
+import { defaultGraphPolicy, isFsgxPolicy, isGraphEdgeIds } from '../lib/graph-policy';
+import { readCatalogIndexOffers } from '../lib/offers';
 import { plainTitle } from '../lib/screens/names';
 import type { RowGraphMetadata } from '../lib/screens/row-source';
 import { resolveWorkerCatalogUrl, WORKER_ERROR_REASONS, workerErrorFromStatus } from './row-search';
@@ -173,19 +175,21 @@ function validateNodeRef(
   return { dataset: dataset.alias, key: node.key };
 }
 
-function validateGraphOptions(options: {
-  direction?: GraphDirection;
-  edgeIds?: string[];
-  currentOnly?: boolean;
-  asOfYear?: number | null;
-  limit?: number;
-}) {
+function validateGraphOptions(
+  options: GraphNeighborsRequestInput | GraphPathsRequestInput,
+  snapshot: CatalogSnapshot,
+  targetBase: string,
+) {
   const direction: GraphDirection = options.direction ?? 'both';
   if (!GRAPH_DIRECTIONS.has(direction)) {
     fail('invalid_search_request', 'direction must be "out", "in", or "both".');
   }
-  if (options.edgeIds !== undefined && !isStringArray(options.edgeIds, 64)) {
+  if (options.edgeIds !== undefined && !isGraphEdgeIds(options.edgeIds)) {
     fail('invalid_search_request', 'edgeIds must be an array of up to 64 non-empty strings.');
+  }
+  let { fsgxPolicy } = options;
+  if (fsgxPolicy !== undefined && !isFsgxPolicy(fsgxPolicy)) {
+    fail('invalid_search_request', 'Check the fields and values in fsgxPolicy.');
   }
   if (options.currentOnly !== undefined && typeof options.currentOnly !== 'boolean') {
     fail('invalid_search_request', 'currentOnly must be a boolean.');
@@ -204,7 +208,20 @@ function validateGraphOptions(options: {
       `limit must be an integer from 1 to ${LIMITS.graphMaxNeighbors}.`,
     );
   }
-  return { direction, limit };
+  if (fsgxPolicy === undefined) {
+    const offer = readCatalogIndexOffers(snapshot.catalog, snapshot.id).graphIndex;
+    if (snapshot.graphIndexHasExtMeta || (offer?.hasExtMeta && offer.url === targetBase)) {
+      fsgxPolicy = defaultGraphPolicy;
+    }
+  }
+  return {
+    direction,
+    limit,
+    ...(options.edgeIds !== undefined ? { edgeIds: options.edgeIds } : {}),
+    ...(fsgxPolicy !== undefined ? { fsgxPolicy } : {}),
+    ...(options.currentOnly !== undefined ? { currentOnly: options.currentOnly } : {}),
+    ...(options.asOfYear !== undefined ? { asOfYear: options.asOfYear } : {}),
+  };
 }
 
 /* Said in words, because an assistant reads an empty list as "not connected", whatever `unread` says. */
@@ -535,6 +552,42 @@ export class ExactResolveClient implements ExactResolvePort {
   }
 }
 
+/** Public hub labels or byte codes only. Never spread a worker node or its private fields. */
+function hubClasses(record: Record<string, unknown>) {
+  const result: Record<string, string | number> = {};
+  for (const key of ['hubClass', 'sourceHubClass', 'targetHubClass']) {
+    const value = record[key];
+    if (
+      (typeof value === 'string' && value.length > 0) ||
+      (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 255)
+    ) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+function graphTelemetry(raw: Record<string, unknown>) {
+  const counts = (record: Record<string, unknown>) => {
+    const result: Record<string, number> = {};
+    for (const key of ['conduitSkips', 'skippedConduits', 'conduitsSkipped']) {
+      const count = record[key];
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0)
+        result[key] = count;
+    }
+    return result;
+  };
+  const telemetry = isObject(raw.telemetry)
+    ? { ...hubClasses(raw.telemetry), ...counts(raw.telemetry) }
+    : {};
+  return {
+    ...hubClasses(raw),
+    ...counts(raw),
+    ...(Object.keys(telemetry).length ? { telemetry } : {}),
+    ...(isObject(raw.rangeGets) ? { rangeGets: raw.rangeGets } : {}),
+  };
+}
+
 export class GraphQueryClient implements GraphQueryPort {
   private readonly service?: CloudflareServiceFetcherLike;
   private readonly baseUrl?: string;
@@ -576,6 +629,7 @@ export class GraphQueryClient implements GraphQueryPort {
         dataset: target.dataset,
         key: target.key,
         external: true,
+        ...hubClasses(target),
         ...(typeof target.externalCatalog === 'string'
           ? { externalCatalog: target.externalCatalog }
           : {}),
@@ -587,6 +641,7 @@ export class GraphQueryClient implements GraphQueryPort {
       dataset: disclosed.alias,
       key: target.key,
       external: false,
+      ...hubClasses(target),
     };
   }
 
@@ -605,6 +660,7 @@ export class GraphQueryClient implements GraphQueryPort {
       edgeId: hop.edgeId,
       direction: hop.direction,
       target: safeTarget,
+      ...hubClasses(hop),
       ...(isObject(hop.edgeState) ? { edgeState: hop.edgeState } : {}),
       /* The index writes year 0 for a link with no known start. */
       ...(hop.startYear === null || Number.isInteger(hop.startYear)
@@ -628,7 +684,7 @@ export class GraphQueryClient implements GraphQueryPort {
       fail('search_not_supported', 'Graph index is not configured for this catalog.', 501);
     }
     const node = validateNodeRef(snapshot, request.node, 'node');
-    const { direction, limit } = validateGraphOptions(request);
+    const common = validateGraphOptions(request, snapshot, targetBase);
     if (
       request.cursor !== undefined &&
       request.cursor !== null &&
@@ -647,11 +703,7 @@ export class GraphQueryClient implements GraphQueryPort {
           `${targetBase}/graph/neighbors`,
           {
             node,
-            direction,
-            ...(request.edgeIds ? { edgeIds: request.edgeIds } : {}),
-            ...(request.currentOnly !== undefined ? { currentOnly: request.currentOnly } : {}),
-            ...(request.asOfYear !== undefined ? { asOfYear: request.asOfYear } : {}),
-            limit,
+            ...common,
             cursor: request.cursor ?? null,
           },
           LIMITS.graphQueryMs,
@@ -672,7 +724,7 @@ export class GraphQueryClient implements GraphQueryPort {
         filteredCount++;
         continue;
       }
-      if (neighbors.length < limit) neighbors.push(checked);
+      if (neighbors.length < common.limit) neighbors.push(checked);
     }
 
     return {
@@ -686,7 +738,7 @@ export class GraphQueryClient implements GraphQueryPort {
       ...(raw.unread ? { note: moreLinksMayExist } : {}),
       nextCursor: typeof raw.nextCursor === 'string' ? raw.nextCursor : null,
       ...(filteredCount > 0 ? { filteredWithheld: filteredCount } : {}),
-      ...(isObject(raw.rangeGets) ? { rangeGets: raw.rangeGets } : {}),
+      ...graphTelemetry(raw),
     };
   }
 
@@ -705,7 +757,11 @@ export class GraphQueryClient implements GraphQueryPort {
       request.target !== undefined && request.target !== null
         ? validateNodeRef(snapshot, request.target, 'target')
         : undefined;
-    const { direction, limit } = validateGraphOptions({ ...request, limit: request.limit ?? 10 });
+    const common = validateGraphOptions(
+      { ...request, limit: request.limit ?? 10 },
+      snapshot,
+      targetBase,
+    );
     const defaultMaxHops = target ? LIMITS.graphMaxHops : 2;
     const maxHops = request.maxHops ?? defaultMaxHops;
     if (!Number.isInteger(maxHops) || maxHops < 1 || maxHops > LIMITS.graphMaxHops) {
@@ -754,13 +810,9 @@ export class GraphQueryClient implements GraphQueryPort {
             start,
             ...(target ? { target } : {}),
             ...(targetDataset ? { targetDataset } : {}),
-            direction,
-            ...(request.edgeIds ? { edgeIds: request.edgeIds } : {}),
+            ...common,
             maxHops,
             ...(minHops !== undefined ? { minHops } : {}),
-            ...(request.currentOnly !== undefined ? { currentOnly: request.currentOnly } : {}),
-            ...(request.asOfYear !== undefined ? { asOfYear: request.asOfYear } : {}),
-            limit,
           },
           LIMITS.graphQueryMs,
           options?.signal,
@@ -792,7 +844,7 @@ export class GraphQueryClient implements GraphQueryPort {
         filteredCount++;
         continue;
       }
-      if (paths.length < limit) {
+      if (paths.length < common.limit) {
         paths.push({
           hops: safeHops,
           ...(typeof rawPath.score === 'number' && Number.isFinite(rawPath.score)
@@ -816,7 +868,7 @@ export class GraphQueryClient implements GraphQueryPort {
         ? { truncationReason: raw.truncationReason }
         : {}),
       ...(filteredCount > 0 ? { filteredWithheld: filteredCount } : {}),
-      ...(isObject(raw.rangeGets) ? { rangeGets: raw.rangeGets } : {}),
+      ...graphTelemetry(raw),
     };
   }
 }

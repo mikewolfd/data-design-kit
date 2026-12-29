@@ -176,7 +176,7 @@
                   "scheme",
                   "external_code"
                 ],
-                "keyEncoding": "colon",
+                "keyEncoding": "at",
                 "cardinality": "one-to-many"
               }
             ],
@@ -362,7 +362,7 @@
                 "scheme",
                 "external_code"
               ],
-              "keyEncoding": "colon",
+              "keyEncoding": "at",
               "cardinality": "one-to-many"
             }
           ],
@@ -927,7 +927,7 @@
         "IMO",
         "IMO-9876543"
       ],
-      "keyEncoding": "colon",
+      "keyEncoding": "at",
       "limit": 10
     },
     "resolve_response": {
@@ -964,7 +964,7 @@
                 "scheme",
                 "external_code"
               ],
-              "keyEncoding": "colon",
+              "keyEncoding": "at",
               "cardinality": "one-to-many"
             }
           ],

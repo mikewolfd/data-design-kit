@@ -67,6 +67,8 @@ export type ExactKeyTableMeta = {
 export type GraphManifestMeta = {
   index: string;
   source?: string;
+  fsgxHeaderBytes?: number;
+  hasExtMeta?: boolean;
   nodes: number;
   edges: number;
   pinnedDirBytes?: number;

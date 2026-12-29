@@ -1,5 +1,6 @@
 /** What a published list offers beyond links: views that combine two catalogs, tables another site may read, and search/graph endpoints. */
 import { isExactNumber, isObject } from '../domain/exact';
+import { hasGraphExtMeta } from './graph-policy';
 import type {
   BrowserGraphOffer,
   ExactKeyLookupIndexOffer,
@@ -491,6 +492,7 @@ function graphIndex(raw: unknown): GraphIndexOffer | undefined {
     catalog: own.catalog,
     url: own.url,
     schemaVersion: 'ddk-graph-index-v1',
+    ...(hasGraphExtMeta(raw) ? { hasExtMeta: true } : {}),
     nodeTables,
     edgeTypes,
   };

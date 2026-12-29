@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import type { GraphDirection, GraphNodeRefInput } from '../../domain/types';
+import { graphRequestFields, isFsgxPolicy, isGraphEdgeIds } from '../../lib/graph-policy';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { GraphNeighborsRequestInput, GraphPathsRequestInput } from '../../server/ports';
@@ -11,6 +12,7 @@ const GRAPH_DIRECTIONS = new Set<GraphDirection>(['out', 'in', 'both']);
 function parseNodeRef(value: unknown, label: string): GraphNodeRefInput {
   if (
     !isObject(value) ||
+    Object.keys(value).some((key) => key !== 'dataset' && key !== 'key') ||
     typeof value.dataset !== 'string' ||
     !value.dataset.trim() ||
     !Array.isArray(value.key) ||
@@ -39,11 +41,12 @@ function parseCommonGraphArgs(payload: Record<string, unknown>) {
     fail('invalid_search_request', 'direction must be "out", "in", or "both".', 400);
   }
   const edgeIds = payload.edgeIds;
-  if (
-    edgeIds !== undefined &&
-    (!Array.isArray(edgeIds) || !edgeIds.every((id) => typeof id === 'string' && id.length > 0))
-  ) {
-    fail('invalid_search_request', 'edgeIds must be an array of non-empty strings.', 400);
+  if (edgeIds !== undefined && !isGraphEdgeIds(edgeIds)) {
+    fail('invalid_search_request', 'edgeIds must be an array of up to 64 non-empty strings.', 400);
+  }
+  const { fsgxPolicy } = payload;
+  if (fsgxPolicy !== undefined && !isFsgxPolicy(fsgxPolicy)) {
+    fail('invalid_search_request', 'Check the fields and values in fsgxPolicy.', 400);
   }
   if (payload.currentOnly !== undefined && typeof payload.currentOnly !== 'boolean') {
     fail('invalid_search_request', 'currentOnly must be a boolean.', 400);
@@ -63,7 +66,8 @@ function parseCommonGraphArgs(payload: Record<string, unknown>) {
   }
   return {
     ...(direction !== undefined ? { direction: direction as GraphDirection } : {}),
-    ...(edgeIds !== undefined ? { edgeIds: edgeIds as string[] } : {}),
+    ...(edgeIds !== undefined ? { edgeIds } : {}),
+    ...(fsgxPolicy !== undefined ? { fsgxPolicy } : {}),
     ...(payload.currentOnly !== undefined ? { currentOnly: payload.currentOnly } : {}),
     ...(payload.asOfYear !== undefined ? { asOfYear: payload.asOfYear as number | null } : {}),
     ...(payload.limit !== undefined ? { limit: payload.limit as number } : {}),
@@ -84,9 +88,20 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (!catalogId) {
       fail('invalid_search_request', 'Graph request requires catalogId.', 400);
     }
-    const action = payload.action;
+    const action: unknown = payload.action;
     if (action !== 'neighbors' && action !== 'paths') {
       fail('invalid_search_request', 'action must be "neighbors" or "paths".', 400);
+    }
+    if (
+      Object.keys(payload).some(
+        (key) => key !== 'catalogId' && key !== 'action' && !graphRequestFields[action].has(key),
+      )
+    ) {
+      fail(
+        'invalid_search_request',
+        'Unknown graph field. Put traversal filters inside fsgxPolicy.',
+        400,
+      );
     }
     const common = parseCommonGraphArgs(payload);
 

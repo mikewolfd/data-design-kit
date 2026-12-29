@@ -37,6 +37,7 @@ import { answerPages, tablesOf } from '../../server/answer-page';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
+import { fsgxPolicySchema, graphEdgeIdsSchema } from '../../lib/graph-policy';
 export { resolveCatalogDatasetBinding } from '../../server/read-binding';
 import type { APIRoute } from 'astro';
 import { Server } from '@modelcontextprotocol/sdk/server';
@@ -1179,7 +1180,8 @@ export const MCP_GRAPH_TOOLS = [
           additionalProperties: false,
         },
         direction: { type: 'string', enum: ['out', 'in', 'both'] },
-        edgeIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+        edgeIds: graphEdgeIdsSchema,
+        fsgxPolicy: fsgxPolicySchema,
         currentOnly: { type: 'boolean' },
         asOfYear: { type: ['integer', 'null'], minimum: 0, maximum: 9999 },
         limit: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxNeighbors },
@@ -1228,7 +1230,8 @@ export const MCP_GRAPH_TOOLS = [
         },
         targetDataset: { type: 'string', pattern: '\\S' },
         direction: { type: 'string', enum: ['out', 'in', 'both'] },
-        edgeIds: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+        edgeIds: graphEdgeIdsSchema,
+        fsgxPolicy: fsgxPolicySchema,
         maxHops: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxHops },
         currentOnly: { type: 'boolean' },
         asOfYear: { type: ['integer', 'null'], minimum: 0, maximum: 9999 },

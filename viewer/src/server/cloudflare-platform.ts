@@ -1081,6 +1081,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         links: this.selection.links,
         list: this.selection.list,
       };
+      const offer = this.selection.offers.graphIndex.find(({ catalog }) => catalog === reg.id);
+      if (offer?.hasExtMeta && offer.url === effectiveGraphIndexUrl) {
+        snapshot.graphIndexHasExtMeta = true;
+      }
     }
     const bundle: CachedCloudflareBundle = {
       sourceBytes: lockBytes + catalogBytes + reportBytes,

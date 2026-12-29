@@ -6,6 +6,7 @@ import type {
   KeyEncoding,
   PublishedList,
 } from '../domain/types';
+import type { FsgxPolicy } from '../lib/graph-policy';
 import type { Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
 import type { FederationOntologyLoader } from './selected-federation';
@@ -198,30 +199,28 @@ export interface ExactResolvePort {
   ): Promise<Record<string, unknown>>;
 }
 
-export interface GraphNeighborsRequestInput {
+interface GraphRequestInput {
   catalogId: string;
-  node: GraphNodeRefInput;
   direction?: GraphDirection;
   edgeIds?: string[];
+  fsgxPolicy?: FsgxPolicy;
   currentOnly?: boolean;
   asOfYear?: number | null;
   limit?: number;
+}
+
+export interface GraphNeighborsRequestInput extends GraphRequestInput {
+  node: GraphNodeRefInput;
   cursor?: string | null;
 }
 
-export interface GraphPathsRequestInput {
-  catalogId: string;
+export interface GraphPathsRequestInput extends GraphRequestInput {
   start: GraphNodeRefInput;
   target?: GraphNodeRefInput;
   targetDataset?: string;
-  direction?: GraphDirection;
-  edgeIds?: string[];
   maxHops?: number;
   /** Leaves out shorter paths, but not with `target`. A search server from before it ignores it. */
   minHops?: number;
-  currentOnly?: boolean;
-  asOfYear?: number | null;
-  limit?: number;
 }
 
 export interface GraphQueryPort {

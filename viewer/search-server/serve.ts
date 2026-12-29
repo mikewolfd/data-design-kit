@@ -10,6 +10,13 @@ import {
   type RowTable,
   type SearchGraphManifestV2,
 } from './rows';
+import {
+  defaultGraphPolicy,
+  graphRequestFields,
+  hasGraphExtMeta,
+  isFsgxPolicy,
+  isGraphEdgeIds,
+} from '../src/lib/graph-policy';
 
 export type Bucket = {
   get(
@@ -398,14 +405,19 @@ function isValidResolveRequest(value: unknown): value is Record<string, unknown>
   return true;
 }
 
-function isValidNeighborsRequest(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value) || !isNodeRef(value.node)) return false;
+function isValidGraphRequest(
+  value: unknown,
+  action: 'neighbors' | 'paths',
+): value is Record<string, unknown> {
+  if (!isRecord(value) || Object.keys(value).some((key) => !graphRequestFields[action].has(key)))
+    return false;
+  if (value.fsgxPolicy !== undefined && !isFsgxPolicy(value.fsgxPolicy)) return false;
   if (
     value.direction !== undefined &&
     (typeof value.direction !== 'string' || !graphDirections.has(value.direction))
   )
     return false;
-  if (value.edgeIds !== undefined && !isStringList(value.edgeIds, 64)) return false;
+  if (value.edgeIds !== undefined && !isGraphEdgeIds(value.edgeIds)) return false;
   if (value.currentOnly !== undefined && typeof value.currentOnly !== 'boolean') return false;
   if (
     value.asOfYear !== undefined &&
@@ -424,13 +436,19 @@ function isValidNeighborsRequest(value: unknown): value is Record<string, unknow
       value.limit > limits.maxNeighbors)
   )
     return false;
-  if (value.cursor !== undefined && value.cursor !== null && typeof value.cursor !== 'string')
-    return false;
   return true;
 }
 
+function isValidNeighborsRequest(value: unknown): value is Record<string, unknown> {
+  return (
+    isValidGraphRequest(value, 'neighbors') &&
+    isNodeRef(value.node) &&
+    (value.cursor === undefined || value.cursor === null || typeof value.cursor === 'string')
+  );
+}
+
 function isValidPathsRequest(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value) || !isNodeRef(value.start)) return false;
+  if (!isValidGraphRequest(value, 'paths') || !isNodeRef(value.start)) return false;
   if (
     value.targetDataset !== undefined &&
     (typeof value.targetDataset !== 'string' || !value.targetDataset)
@@ -443,12 +461,6 @@ function isValidPathsRequest(value: unknown): value is Record<string, unknown> {
     value.target.dataset !== value.targetDataset
   )
     return false;
-  if (
-    value.direction !== undefined &&
-    (typeof value.direction !== 'string' || !graphDirections.has(value.direction))
-  )
-    return false;
-  if (value.edgeIds !== undefined && !isStringList(value.edgeIds, 64)) return false;
   if (
     value.maxHops !== undefined &&
     (typeof value.maxHops !== 'number' ||
@@ -464,24 +476,6 @@ function isValidPathsRequest(value: unknown): value is Record<string, unknown> {
       value.minHops < 1 ||
       value.minHops > ((value.maxHops as number | undefined) ?? 2) ||
       (value.minHops > 1 && isNodeRef(value.target)))
-  )
-    return false;
-  if (value.currentOnly !== undefined && typeof value.currentOnly !== 'boolean') return false;
-  if (
-    value.asOfYear !== undefined &&
-    value.asOfYear !== null &&
-    (typeof value.asOfYear !== 'number' ||
-      !Number.isInteger(value.asOfYear) ||
-      value.asOfYear < 0 ||
-      value.asOfYear > 9999)
-  )
-    return false;
-  if (
-    value.limit !== undefined &&
-    (typeof value.limit !== 'number' ||
-      !Number.isInteger(value.limit) ||
-      value.limit < 1 ||
-      value.limit > limits.maxNeighbors)
   )
     return false;
   return true;
@@ -870,29 +864,19 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           );
         }
 
-        if (route === 'graph_neighbors') {
+        if (route === 'graph_neighbors' || route === 'graph_paths') {
           const body = parsedBody as Record<string, unknown>;
-          if (!engine.graphNeighbors) return problem('unsupported', 501);
+          const query = route === 'graph_neighbors' ? engine.graphNeighbors : engine.graphPaths;
+          if (!query) return problem('unsupported', 501);
           if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
             return problem('missing', 404);
           }
-          return sayWithinBudget(
-            await engine.graphNeighbors(counted.bucket, manifest, body, workerCtx),
-            route,
-            body,
-            subrequestBudget,
-            counted.count(),
-          );
-        }
-
-        if (route === 'graph_paths') {
-          const body = parsedBody as Record<string, unknown>;
-          if (!engine.graphPaths) return problem('unsupported', 501);
-          if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
-            return problem('missing', 404);
+          // Only the worker sees the pinned manifest when a site registers just a URL.
+          if (body.fsgxPolicy === undefined && hasGraphExtMeta(manifest.planes.graph)) {
+            body.fsgxPolicy = defaultGraphPolicy;
           }
           return sayWithinBudget(
-            await engine.graphPaths(counted.bucket, manifest, body, workerCtx),
+            await query.call(engine, counted.bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,

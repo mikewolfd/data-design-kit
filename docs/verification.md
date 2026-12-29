@@ -2,6 +2,21 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 28, 2026 graph traversal and composite keys
+
+The viewer and search worker ran locally against a synthetic eight-node graph and a three-row lookup index. The installed engine packed and read both indexes. At `2fc9089`, five new viewer tests and the composite-key check failed. That revision already forwarded `edgeIds` and retained the supplied `edgeState` object.
+
+| Check | Result |
+| --- | --- |
+| Five `/api/graph` requests | The default kept the conduit as a neighbor and blocked the only two-hop route through it. Explicit policies excluded the endpoint or reopened the route. Allowing sentinels restored exactly the four edges marked `-66`, `-77`, `-88` and `-99`. |
+| Two `/api/resolve` requests | The `at` example matched only the row with both requested key parts. Substituting `colon` returned HTTP 400 and `invalid_search_request`. |
+| Provenance and disclosure | An injected engine supplied `assumedOpen`, hub classes and conduit skip counts. Both routes kept them on disclosed results and withheld the hidden path. The installed engine did not supply those fields in this run. |
+| Python | 7 naming and wire checks and 90 conformance, provenance, index and code checks passed. Ruff passed on the changed test. |
+| Viewer unit and smoke tests | The two-worker run and 18 groups of `npm test` matched by test name and count. Each full run passed 987 tests and skipped 2 that require external Commerce fixtures. At default concurrency, 986 passed, 2 skipped and the ontology test exceeded its 150 ms deadline. All runs used the same deadline. |
+| Viewer builds and browser | Type checking reported 0 errors, 0 warnings and 8 hints. Cloudflare and Node builds passed. All 4 focused Chrome tests passed with the hard-cases catalog enabled. Prettier passed on the changed TypeScript files. |
+| Document checks | Verified 8 schemas, 12 upstream digests and 22 local links. The 337 registered cases cover all 85 requirements. |
+| Production catalogs and deployments | `not_run` |
+
 ## December 28, 2026 search metadata and record facets
 
 Both clients read a two-row test archive through local Python and Rust servers. All 226 filters had `expansionColumn: null`. At `f1e955d`, both clients rejected the metadata. Removing just those null keys exposed a second problem. Both clients returned empty lists for the 43 facets stored as scalar table columns.

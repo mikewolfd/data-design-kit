@@ -152,6 +152,10 @@ A site can answer full-text or hybrid row searches, exact-key resolutions, and b
 - `POST /:catalog/graph/neighbors` — bounded one-hop neighbor traversal (`out`, `in`, or `both`)
 - `POST /:catalog/graph/paths` — bounded path traversal (`maxHops <= 6`). Without a `target`, `minHops` leaves out shorter paths; an engine from before it ignores it
 
+Both `/api/graph` actions and their MCP tools accept up to 64 `edgeIds` and an optional `fsgxPolicy` object. When the selected graph offer or its pinned manifest reports `hasExtMeta: true` or a positive `fsgxHeaderBytes`, omitting the policy lets a path end at a conduit but blocks travel through it and excludes sentinel edges. Graphs without that signal keep their previous behavior.
+
+An explicit policy replaces those defaults. For example, send `"fsgxPolicy": {"blockConduitTransit": true, "allowConduitEndpoints": false, "excludeSentinels": true}` to exclude conduit endpoints too. Unknown fields or invalid values return HTTP 400. The viewer keeps the engine's `edgeState` and hub classes on disclosed hops and reports supplied conduit skip counts. A missing `assumedOpen` flag leaves that state unknown.
+
 Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached in memory before revalidation; values are strictly capped at `30_000` ms (30 seconds). When a caller sends `x-ddk-catalog-sha256`, the Worker verifies it against the manifest, performs at most one TTL bypass refresh on a mismatch, and returns HTTP `409` if the live manifest still differs.
 
 **Subrequest budgets (`45` single-table / Free vs `180` fanout / Paid).** `searchGraphWorker` enforces explicit integer env vars via `resolveSubrequestBudgets`:

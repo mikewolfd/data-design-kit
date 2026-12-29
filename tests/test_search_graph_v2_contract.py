@@ -228,6 +228,22 @@ def test_frozen_v2_contract_has_zero_published_catalog_or_engine_names():
         assert forbidden not in lower, f"Engine-specific identifier leaked: {forbidden}"
 
 
+def test_composite_lookup_uses_at_in_offer_manifest_request_and_response() -> None:
+    contract = _load_contract()
+    wire = contract["wire_examples"]
+    request = wire["resolve_composite_request"]
+    assert request["keyEncoding"] == "at"
+    for tables in (
+        contract["federation_offers"]["exactKeyIndex"][0]["tables"],
+        contract["bucket_manifest"]["planes"]["exactKeys"],
+        wire["resolve_response"]["tables"],
+    ):
+        table, = (table for table in tables if table["dataset"] == request["dataset"])
+        index, = (idx for idx in table["lookupIndexes"] if idx["name"] == request["indexName"])
+        assert index["fields"] == request["fields"] == ["scheme", "external_code"]
+        assert index["keyEncoding"] == "at"
+
+
 def test_subrequest_budget_contract_and_negative_controls():
     assert validate_subrequest_budgets(45, 180) == (45, 180)
     assert validate_subrequest_budgets(1, 45) == (1, 45)
