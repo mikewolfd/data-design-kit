@@ -84,6 +84,7 @@ class ProjectInventory:
         self.root = None
         self.projects = {}
         self.artifacts = {}
+        self.concept_fields: dict[str, dict[str, str]] = {}
         self.registrations = {}
         self.required_groups = list(CORE_GROUPS)
         self.dependencies = defaultdict(set)

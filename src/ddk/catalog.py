@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 from types import MappingProxyType
 from typing import Any, TYPE_CHECKING
-from urllib.parse import unquote, urlsplit
 
 from .catalog_access import (
     CatalogError, compare_equal, endpoint_when_predicates, field_at, field_type, relationship_keys,
@@ -244,8 +243,6 @@ class Assembly:
         self.managed_schema_profiles = {}
         self.relationship_assessments = []
         self.unknown_sla = set()
-        self.concept_fields = {}
-        self.registered_definitions = None
         self.concept_rules = {}
         self.recipe_sources = {}
         self.recipe_parser = None
@@ -669,37 +666,9 @@ class Assembly:
         root = self.inventory.root.value
         return root.get("catalog", {}).get("id", stable_id("catalog", root["id"]))
 
-    def field_definitions(self, alias: str) -> dict[str, Any]:
-        """Fields of one dataset that reference a registered shared definition: {path as JSON: definition alias}."""
-        if alias not in self.concept_fields:
-            if self.registered_definitions is None:
-                self.registered_definitions = {}
-                for item in self.inventory.artifacts.values():
-                    if item.kind == "definition":
-                        self.registered_definitions.setdefault(item.path, item.alias)
-            artifact, registered, found = self.inventory.artifacts[alias], self.registered_definitions, {}
-
-            def walk(prop, path):
-                for link in prop.get("authoritativeDefinitions", ()):
-                    if link.get("type") != "definition" or not link.get("url") or "#" in link["url"]:
-                        continue
-                    try:  # properties and items are never inherited, so links resolve from the dataset file
-                        target = resolve_path(artifact.path, unquote(urlsplit(link["url"]).path),
-                                              self.inventory.permitted_roots)
-                    except DocumentError:
-                        continue
-                    if target in registered:
-                        found[json_dumps(path)] = registered[target]
-                        break
-                for child in prop.get("properties", ()):
-                    walk(child, [*path, {"field": child["name"]}])
-                if isinstance(prop.get("items"), dict):
-                    walk(prop["items"], [*path, {"each": True}])
-
-            for prop in self.dataset_schemas[alias].get("properties", ()):
-                walk(prop, [{"field": prop["name"]}])
-            self.concept_fields[alias] = found
-        return self.concept_fields[alias]
+    def field_definitions(self, alias: str) -> dict[str, str]:
+        """Use the same registered field links that the offline checker inspected."""
+        return self.inventory.concept_fields[alias]
 
     def concept_iri(self, definition: str) -> str:
         value = self.inventory.artifacts[definition].value

@@ -5,8 +5,8 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
-from ddk.arrow_mapping import SCALAR_PROFILE, map_declaration, pyarrow_schema
-from ddk.definitions import enum_values
+from ddk.arrow_mapping import SCALAR_PROFILE, MappingUnavailable, map_declaration, pyarrow_schema
+from ddk.definitions import enum_values, field_label
 from ddk.documents import CodedError
 from .native import file_sha256
 
@@ -72,6 +72,12 @@ def fixture_files(request: Mapping[str, Any], folder: Path) -> dict[str, Any]:
         mapping = map_declaration(item["dataset"], profile=profile)
         # One captured declaration supplies both values and schema. This is
         # exact fixture materialization, not execution of ODCS data rules.
+        for entry in mapping.coverage:
+            dtype = entry.get("mapping")
+            if isinstance(dtype, dict) and "Timestamp" in dtype and dtype["Timestamp"][0] == "Second":
+                raise MappingUnavailable(
+                    f"Field {field_label(entry['path'])}, physicalType 'timestamp[s]': Parquet stores seconds "
+                    "as timestamp[ms]. Declare milliseconds explicitly if that change is acceptable.")
         rows = mapping.rows(item["rows"])
         table = pa.Table.from_pylist(rows, schema=pyarrow_schema(mapping.schema, pa))
         path = folder / (name + ".parquet")

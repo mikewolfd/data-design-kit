@@ -308,6 +308,38 @@
       }
     },
     {
+      "id": "CASE-CATALOG-004-INLINE-CONCEPT",
+      "requirements": [
+        "DDK-CATALOG-004",
+        "DDK-REF-004"
+      ],
+      "profile": "catalog",
+      "runtimeStatus": "planned",
+      "scenario": "A selected property declares ddk.concept without a link to a registered definition. Check and assembly warn at the tag and leave the concept list empty. Adding a valid local definition link yields one concept and no warnings.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "unknown",
+        "exitCode": 0,
+        "diagnostic": "CATALOG-CONCEPT-UNLINKED"
+      }
+    },
+    {
+      "id": "CASE-CATALOG-005-EXACT-ARROW",
+      "requirements": [
+        "DDK-CATALOG-005",
+        "DDK-ADAPTER-002"
+      ],
+      "profile": "catalog",
+      "runtimeStatus": "planned",
+      "scenario": "Compare a retained LargeList of structs containing LargeUtf8, Null and a millisecond timestamp under the explicit version 3 profile. Verify all four Arrow timestamp units independently. Redundant physicalType labels leave interpretation unknown and block required qualification.",
+      "expected": {
+        "decision": "passed",
+        "checkStatus": "passed",
+        "exitCode": 0,
+        "diagnostic": null
+      }
+    },
+    {
       "id": "CASE-CATALOG-004-CONCEPT-JOINS",
       "requirements": [
         "DDK-CATALOG-004",

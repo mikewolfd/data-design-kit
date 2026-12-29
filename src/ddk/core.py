@@ -8,7 +8,8 @@ from typing import Any
 from .capabilities import discover_capabilities
 from .catalog_descriptions import stated_layers
 from .column_semantics import declares_semantics, semantics_problems
-from .documents import DocumentError, RegistryError, ResourceLimit, json_pointer, resolve_path, schema_registry
+from .definitions import definition_target, field_label
+from .documents import DocumentError, RegistryError, ResourceLimit, json_dumps, json_pointer, resolve_path, schema_registry
 from .inventory import Artifact, ProjectInventory
 from .policies import check_policy, record_definition_uses
 from .results import CORE_GROUPS, diagnostic, location
@@ -248,6 +249,49 @@ def _check_semantics(inventory: ProjectInventory, alias: str, artifact: Artifact
                          diagnostics=problems)
 
 
+def _check_concept_links(inventory: ProjectInventory, artifact: Artifact, registered: Mapping[Path, str]) -> None:
+    """Index the links assembly uses. Only tags authored on the selected field need a warning."""
+    found = {}
+
+    def linked_definition(prop):
+        for link in prop.get("authoritativeDefinitions", ()):
+            if link.get("type") != "definition" or not link.get("url"):
+                continue
+            try:
+                target, fragment = definition_target(artifact.path, link["url"], inventory.permitted_roots)
+            except DocumentError:
+                # Required reference errors are already reported by the definition resolver.
+                continue
+            if not fragment and target in registered:
+                return registered[target]
+        return None
+
+    def walk(prop, path, pointer):
+        if definition := linked_definition(prop):
+            found[json_dumps(path)] = definition
+        else:
+            for index, tag in enumerate(prop.get("customProperties", ())):
+                if tag.get("vendor") != "ddk" or tag.get("property") != "concept":
+                    continue
+                site = f"{pointer}/customProperties/{index}"
+                reason = (f"{artifact.alias}{field_label(path)} has an inline ddk.concept tag. "
+                          "The catalog omits this field from concepts. Register the shared definition and "
+                          "link it in authoritativeDefinitions with type 'definition' and a relative path in url.")
+                inventory.report.add("DDK-CATALOG-004", "core.datasets", f"{artifact.alias}{site}", "unknown",
+                                     required=False, reason=reason, diagnostics=[diagnostic(
+                                         "CATALOG-CONCEPT-UNLINKED", reason, severity="warning",
+                                         path=inventory.display_path(artifact.path), pointer=site)])
+        for index, child in enumerate(prop.get("properties", ())):
+            walk(child, [*path, {"field": child["name"]}], f"{pointer}/properties/{index}")
+        if isinstance(prop.get("items"), dict):
+            walk(prop["items"], [*path, {"each": True}], f"{pointer}/items")
+
+    # Inherited customProperties belong to the definition, never to the referring field.
+    for index, prop in enumerate(artifact.selected.get("properties", ())):
+        walk(prop, [{"field": prop["name"]}], f"{artifact.pointer}/properties/{index}")
+    inventory.concept_fields[artifact.alias] = found
+
+
 def check_inventory(
     inventory: ProjectInventory,
     required_groups: Iterable[str] = (),
@@ -282,6 +326,10 @@ def check_inventory(
         if locked or lock is not None:
             from .locks import verify_lock
             verify_lock(inventory, lock, locked=locked)
+        registered = {}
+        for item in inventory.artifacts.values():
+            if item.kind == "definition" and item.definition_status == "passed":
+                registered.setdefault(item.path, item.alias)
         for alias in sorted(inventory.selected_aliases):
             artifact = inventory.artifacts.get(alias)
             if artifact and artifact.kind == "policy":
@@ -289,6 +337,7 @@ def check_inventory(
             elif artifact and artifact.kind == "dataset":
                 _check_role_and_layer(inventory, alias, artifact)
                 _check_semantics(inventory, alias, artifact)
+                _check_concept_links(inventory, artifact, registered)
         record_definition_uses(inventory, inventory.selected_aliases)
     except ResourceLimit as exc:
         _resource_error(inventory, exc)

@@ -96,8 +96,8 @@ def observe_declaration(
                 findings.append(("failed", "A retained field has a different nested shape."))
             else:
                 siblings(left, right, logical_path, native_path)
-        elif pa.types.is_list(left):
-            if not pa.types.is_list(right):
+        elif pa.types.is_list(left) or pa.types.is_large_list(left):
+            if left.id != right.id:
                 findings.append(("failed", "A retained array has a different physical list type."))
             elif left.value_field.name != right.value_field.name:
                 findings.append(("failed", "A retained list item differs from the explicit canonical field name."))
