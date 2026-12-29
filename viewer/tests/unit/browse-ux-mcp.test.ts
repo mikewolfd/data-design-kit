@@ -1,4 +1,5 @@
-import { ViewerError } from '../../src/server/shared';
+import { fail, ViewerError } from '../../src/server/shared';
+import { sqlTableNames } from '../../src/server/read-binding';
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
@@ -1264,7 +1265,7 @@ test('MCP catalog_browse offers the tables of every subject, and names what only
   assert.deepEqual(plain.matchedWords, ['jobs'], 'small words find nothing by themselves');
 
   const wrong = await ask({ catalogId: snap.id, dataset: 'job' });
-  assert.match(wrong.error.message, /was not found.*Close to it: jobs/);
+  assert.match(wrong.result.structuredContent.error.message, /was not found.*Close to it: jobs/);
 });
 
 test('MCP answers cut long texts only when the whole is too long for a chat', () => {
@@ -1297,4 +1298,68 @@ test('MCP catalog_read sends the rows that fit when those asked for are too larg
   assert.deepEqual(asked, [5, 2]);
   assert.equal(answer.result.structuredContent.rows.length, 2);
   assert.match(answer.result.structuredContent.fewerRows, /first 2/);
+});
+
+test('MCP reads the table names assistants write, and says which name to put right', async () => {
+  const sql = (text: string) => sqlTableNames(text);
+  assert.deepEqual(sql('SELECT * FROM "a-b" x, c_d AS y, e JOIN "f" ON 1=1'), ['a-b', 'c_d', 'e', 'f']);
+  assert.deepEqual(sql('WITH n AS (SELECT 1 FROM a), m AS (SELECT 2 FROM b) SELECT * FROM n, m'), ['a', 'b']);
+  assert.deepEqual(sql('SELECT x FROM a ORDER BY b, c'), ['a']);
+  assert.deepEqual(sql("SELECT 'FROM z, y' FROM a -- FROM c"), ['a']);
+
+  const snap = await baseSnapshot();
+  const dataset = snap.catalog.datasets[0]!;
+  for (const version of snap.catalog.versions)
+    if (version.dataset === dataset.alias) version.dataset = dataset.id;
+  dataset.alias = 'court-cases';
+  let ran: { sql: string; bindings: Record<string, { datasetId: string }> } | undefined;
+  let problem = '';
+  const deps = {
+    store: {
+      list: async () => ({ catalogs: [{ id: snap.id }] as any, unavailable: [] }),
+      snapshot: async (id: string) =>
+        id === snap.id ? snap : fail('unknown_catalog', `Unknown catalog ${id}`, 404),
+    },
+    access: {
+      sql: async (request: typeof ran) => {
+        ran = request;
+        if (problem) fail('invalid_sql', problem, 400);
+        return { status: 'ok', rows: [], columns: [] };
+      },
+    },
+  } as unknown as McpDeps;
+  const ask = async (text: string, catalogId = snap.id) =>
+    ((await handleMcpRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_query', arguments: { catalogId, sql: text } } },
+      deps,
+    )) as any).result;
+
+  assert.equal((await ask('SELECT 1 FROM court_cases')).isError, undefined);
+  assert.equal(ran?.bindings.court_cases?.datasetId, dataset.id, 'an underscore stands for a hyphen');
+
+  ran = undefined;
+  const wrong = await ask('SELECT 1 FROM "court"');
+  assert.equal(wrong.isError, true);
+  assert.equal(ran, undefined, 'nothing runs without a table');
+  assert.equal(wrong.structuredContent.error.code, 'unknown_table');
+  assert.match(wrong.content[0].text, /no table named court\..*Close to it: court-cases/);
+
+  problem = 'The SQL did not run. DuckDB says: Catalog Error: Table with name other does not exist!\nDid you mean "pg_collation"?';
+  const other = await ask('SELECT 1 FROM "court-cases" JOIN other USING (id)');
+  assert.match(other.content[0].text, /no table named other/);
+  assert.equal(other.structuredContent.error.code, 'unknown_table');
+  assert.doesNotMatch(other.content[0].text, /pg_collation/);
+
+  problem = 'The SQL did not run. DuckDB says: Parser Error: syntax error at or near "-"';
+  assert.match((await ask('SELECT 1 FROM court-cases')).content[0].text, /double quotes: \\"court-cases\\"/);
+
+  const nowhere = await ask('SELECT 1 FROM "court-cases"', 'Nope');
+  assert.equal(nowhere.structuredContent.error.code, 'unknown_catalog');
+  assert.match(nowhere.content[0].text, new RegExp(`no catalog named Nope.*${snap.id}`));
+
+  const late = (await handleMcpRequest(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_browse', arguments: { query: 'court' } } },
+    { ...deps, store: { ...deps.store, list: async () => { throw new DOMException('Too slow', 'TimeoutError'); } } } as McpDeps,
+  )) as any;
+  assert.equal(late.result.isError, true, 'a wait that ran out is told to the assistant too');
 });

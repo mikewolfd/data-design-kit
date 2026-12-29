@@ -29,7 +29,11 @@ export function findDatasetByAliasOrId(
   const suffixMatches = snapshot.catalog.datasets.filter(
     (d) => d.id.endsWith(`:${ref}`) || d.id.endsWith(`/${ref}`) || d.alias.endsWith(`/${ref}`),
   );
-  return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
+  if (suffixMatches.length > 0) return suffixMatches.length === 1 ? suffixMatches[0] : undefined;
+  /* SQL can't take a hyphen without quotes, so people and assistants write "congress_bills" for "congress-bills". */
+  const written = (name: string) => name.toLowerCase().replaceAll('-', '_');
+  const sameWords = snapshot.catalog.datasets.filter((d) => written(d.alias) === written(ref));
+  return sameWords.length === 1 ? sameWords[0] : undefined;
 }
 
 function activeReleaseForDataset(
@@ -216,36 +220,49 @@ export function resolveCatalogDatasetBinding(
   };
 }
 
-/** The datasets of one catalog that SQL names after FROM or JOIN, each at the version it is read at. */
-export function inferSqlDatasetBindings(
-  snapshot: CatalogSnapshot,
-  sql: string,
-  defaultReleaseId?: string,
-): Record<string, ExactBinding> {
+/** The tables SQL names after FROM or JOIN, and after a comma in such a list, without the ones it makes itself. */
+export function sqlTableNames(sql: string): string[] {
   const stripped = sql
     .replace(/'(?:''|[^'])*'/g, "''")
     .replace(/--[^\n]*/g, ' ')
     .replace(/\/\*[\s\S]*?\*\//g, ' ');
   const cteNames = new Set<string>();
-  const cteRegex = /\b(?:WITH(?:\s+RECURSIVE)?|,)\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+AS\s*\(/gi;
+  const cteRegex = /(?:\bWITH(?:\s+RECURSIVE)?|,)\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))\s+AS\s*\(/gi;
   let match: RegExpExecArray | null;
   while ((match = cteRegex.exec(stripped)) !== null) {
     cteNames.add((match[1] ?? match[2]!).toLowerCase());
   }
-  const out: Record<string, ExactBinding> = {};
+  const names = new Set<string>();
   const tableRegex = /\b(?:FROM|JOIN)\s+(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_/-]*))/gi;
+  const nextInList =
+    /(?:\s+(?:AS\s+)?(?:"[^"]+"|[A-Za-z_]\w*))?\s*,\s*(?:"([^"]+)"|([A-Za-z_][A-Za-z0-9_/-]*))/iy;
   while ((match = tableRegex.exec(stripped)) !== null) {
-    const rawIdent = (match[1] ?? match[2]!).trim();
-    if (!rawIdent || cteNames.has(rawIdent.toLowerCase())) continue;
-    const ds = findDatasetByAliasOrId(snapshot, rawIdent);
-    if (!ds) continue;
-    const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(rawIdent) ? rawIdent : ds.alias;
-    if (!out[key]) {
-      out[key] = resolveCatalogDatasetBinding(snapshot, {
-        datasetRef: ds.id,
-        releaseId: defaultReleaseId,
-      });
+    let end = tableRegex.lastIndex;
+    for (let one: RegExpExecArray | null = match; one; one = nextInList.exec(stripped)) {
+      const name = (one[1] ?? one[2]!).trim();
+      if (name && !cteNames.has(name.toLowerCase())) names.add(name);
+      if (one !== match) end = nextInList.lastIndex;
+      nextInList.lastIndex = end;
     }
+  }
+  return [...names];
+}
+
+/** The datasets of one catalog that SQL names, each at the version it is read at. */
+export function inferSqlDatasetBindings(
+  snapshot: CatalogSnapshot,
+  sql: string,
+  defaultReleaseId?: string,
+): Record<string, ExactBinding> {
+  const out: Record<string, ExactBinding> = {};
+  for (const name of sqlTableNames(sql)) {
+    const ds = findDatasetByAliasOrId(snapshot, name);
+    if (!ds) continue;
+    const key = /^[A-Za-z_][A-Za-z0-9_-]*$/.test(name) ? name : ds.alias;
+    out[key] ??= resolveCatalogDatasetBinding(snapshot, {
+      datasetRef: ds.id,
+      releaseId: defaultReleaseId,
+    });
   }
   return out;
 }
