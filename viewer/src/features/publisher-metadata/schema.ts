@@ -109,6 +109,7 @@ export type PublisherRecord = {
   readableFields?: string[];
   unknowns?: { fact: string; reason?: string }[];
 };
+export type PublisherDefaults = Pick<PublisherRecord, 'publishers' | 'terms' | 'support'>;
 export type PublisherGuide = {
   id: string;
   title: string;
@@ -123,6 +124,7 @@ export type PublisherGuide = {
 };
 type PublisherExtension = {
   schemaVersion: 1;
+  defaults?: PublisherDefaults;
   records?: PublisherRecord[];
   guides?: PublisherGuide[];
   workflows?: PublisherWorkflow[];
@@ -241,6 +243,23 @@ const evidence = list({
   ],
 });
 const person = object({ name: short, url }, ['name']);
+const attribution = {
+  publishers: list(person),
+  terms: list(
+    object({ label: short, scope: choice('data', 'portalText', 'derivedView'), url }, [
+      'label',
+      'scope',
+    ]),
+  ),
+  support: list(
+    object({ label: short, url: { ...identity, format: 'support-url' } }, ['label', 'url']),
+  ),
+};
+const distinctAttribution = {
+  publishers: { ...attribution.publishers, uniqueItems: true },
+  terms: { ...attribution.terms, uniqueItems: true },
+  support: { ...attribution.support, uniqueItems: true },
+};
 const coverage = object({
   period: { ...object({ start: calendar, end: calendar }), minProperties: 1 },
   geography: detail,
@@ -396,16 +415,7 @@ const record = object(
     ),
     updateFrequency: short,
     cautions: list(object({ summary: short, details: detail, evidence }, ['summary'])),
-    publishers: list(person),
-    terms: list(
-      object({ label: short, scope: choice('data', 'portalText', 'derivedView'), url }, [
-        'label',
-        'scope',
-      ]),
-    ),
-    support: list(
-      object({ label: short, url: { ...identity, format: 'support-url' } }, ['label', 'url']),
-    ),
+    ...attribution,
     citation: object({ text: detail, originalIdentifier: identity }, ['text']),
     history: list(
       object(
@@ -476,16 +486,29 @@ const guide = object(
   ['id', 'title', 'question', 'summary', 'author', 'reviewedOn', 'links', 'evidence'],
 );
 
-const publisherExtensionSchema: JsonSchemaObject = object(
-  {
-    schemaVersion: { type: 'integer', const: 1 },
-    records: list(record, 1024),
-    guides: list(guide, 32),
-    workflows: list(workflow, 16),
-  },
-  ['schemaVersion'],
-);
+// Existing v1 records can repeat an entry. Opting into defaults requires distinct lists throughout.
+function extensionSchema(useDefaults: boolean) {
+  const exact = useDefaults
+    ? { ...record, properties: { ...record.properties, ...distinctAttribution } }
+    : record;
+  return object(
+    {
+      schemaVersion: { type: 'integer', const: 1 },
+      ...(useDefaults ? { defaults: { ...object(distinctAttribution), minProperties: 1 } } : {}),
+      records: list(exact, 1024),
+      guides: list(guide, 32),
+      workflows: list(workflow, 16),
+    },
+    ['schemaVersion'],
+  );
+}
+const withDefaults = extensionSchema(true);
+const withoutDefaults = extensionSchema(false);
 
 export function validatePublisherExtension(value: unknown): value is PublisherExtension {
-  return validateJsonSchema(publisherExtensionSchema, value, publisherFormats);
+  const schema =
+    value && typeof value === 'object' && Object.hasOwn(value, 'defaults')
+      ? withDefaults
+      : withoutDefaults;
+  return validateJsonSchema(schema, value, publisherFormats);
 }

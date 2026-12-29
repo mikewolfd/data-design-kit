@@ -38,6 +38,113 @@ function datasetTarget(dataset: Catalog['datasets'][number]): PublisherTarget {
   };
 }
 
+const publicTerms = { label: 'Public domain', scope: 'data' };
+const defaults = {
+  publishers: [{ name: 'Harbor Office', url: 'https://harbor.example/' }],
+  terms: [publicTerms],
+  support: [{ label: 'Ask the office', url: 'mailto:help@harbor.example' }],
+};
+
+test('v1 accepts root defaults without inventing exact dataset records or changing the snapshot', () => {
+  const snap = snapshot('grants');
+  addExtension(snap, { schemaVersion: 1, defaults });
+  const before = structuredClone(snap.catalog);
+  const result = publisherMetadata(snap);
+  assert.deepEqual(result.refusals, []);
+  assert.deepEqual(result.defaults, defaults);
+  assert.equal(result.datasets.size, 0);
+  assert.deepEqual(snap.catalog, before);
+  const imported = snapshot('grants');
+  addExtension(imported, { schemaVersion: 1, defaults }, 'imported');
+  assert.equal(publisherMetadata(imported).defaults, undefined);
+});
+
+for (const [name, invalid] of Object.entries({
+  'invalid scope': { terms: [{ label: 'No resale', scope: 'all' }] },
+  'unsafe terms URL': { terms: [{ ...publicTerms, url: 'javascript:alert(1)' }] },
+  'unknown defaults key': { ...defaults, coverage: {} },
+  'empty label': { terms: [{ ...publicTerms, label: '' }] },
+  'empty defaults': {},
+  'overlong label': { terms: [{ ...publicTerms, label: 'x'.repeat(257) }] },
+  'blank publisher': { publishers: [{ name: '  ' }] },
+  'unsafe publisher URL': { publishers: [{ name: 'Office', url: 'file:///test' }] },
+  'support URL with headers': { support: [{ label: 'Help', url: 'mailto:a@example.org?cc=b' }] },
+  'missing support URL': { support: [{ label: 'Help' }] },
+  'extra term property': { terms: [{ ...publicTerms, appliesTo: 'all' }] },
+  'duplicate terms': { terms: [publicTerms, { scope: 'data', label: 'Public domain' }] },
+  'duplicate publishers': { publishers: [...defaults.publishers, ...defaults.publishers] },
+  'duplicate contacts': { support: [...defaults.support, ...defaults.support] },
+  'oversized list': { publishers: Array.from({ length: 21 }, (_, i) => ({ name: String(i) })) },
+  'wrong list shape': { terms: publicTerms },
+  'null defaults': null,
+})) {
+  test(`v1 refuses the whole discovery extension for ${name} and keeps the catalog`, () => {
+    const snap = snapshot('grants');
+    const target = datasetTarget(snap.catalog.datasets[0]);
+    addExtension(snap, {
+      schemaVersion: 1,
+      defaults: invalid,
+      records: [{ target, terms: [publicTerms] }],
+    });
+    const result = publisherMetadata(snap);
+    assert.deepEqual(
+      result.refusals.map(({ extension, code }) => [extension, code]),
+      [[PUBLISHER_DISCOVERY, 'malformed']],
+    );
+    assert.equal(result.defaults, undefined);
+    assert.equal(result.datasets.size, 0);
+    assert.deepEqual(
+      snap.catalog.datasets.map(({ alias }) => alias),
+      ['awards', 'programs'],
+    );
+  });
+}
+
+test('an invalid, duplicate or stale exception cannot expose a permissive default', () => {
+  const snap = snapshot('grants');
+  const target = datasetTarget(snap.catalog.datasets[0]);
+  assert.equal(target.kind, 'dataset');
+  const restricted = { target, terms: [{ label: 'No solicitation', scope: 'data' }] };
+  const stale = { ...target, definition: { ...target.definition, sourceSha256: '0'.repeat(64) } };
+  for (const exceptions of [
+    [{ ...restricted, target: stale }],
+    [restricted, restricted],
+    [{ target, terms: [...restricted.terms, ...restricted.terms] }],
+    [{ target, terms: [{ label: 'No solicitation', scope: 'invalid' }] }],
+  ]) {
+    const candidate = snapshot('grants');
+    addExtension(candidate, {
+      schemaVersion: 1,
+      defaults,
+      records: [{ target: datasetTarget(snap.catalog.datasets[1]) }, ...exceptions],
+    });
+    const result = publisherMetadata(candidate);
+    assert.equal(result.refusals[0]?.code, 'malformed');
+    assert.equal(result.defaults, undefined);
+    assert.equal(result.datasets.size, 0);
+    assert.equal(candidate.catalog.datasets.length, 2);
+  }
+});
+
+test('v1 without defaults still accepts repeated entries and isolates a bad record', () => {
+  const snap = snapshot('grants');
+  const target = datasetTarget(snap.catalog.datasets[0]);
+  addExtension(snap, {
+    schemaVersion: 1,
+    records: [
+      { target, terms: [publicTerms, publicTerms] },
+      { target: datasetTarget(snap.catalog.datasets[1]), bad: true },
+    ],
+  });
+  const result = publisherMetadata(snap);
+  assert.equal(result.defaults, undefined);
+  assert.equal(result.refusals[0]?.code, 'malformed');
+  assert.deepEqual(result.datasets.get(snap.catalog.datasets[0].id)?.terms, [
+    publicTerms,
+    publicTerms,
+  ]);
+});
+
 test('retained public Spicy discovery resolves topics, publisher attribution and exact code occurrences', () => {
   const snap = snapshot('applications/spicy-regs');
   const result = publisherMetadata(snap);

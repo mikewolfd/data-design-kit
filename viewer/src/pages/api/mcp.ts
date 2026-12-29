@@ -18,7 +18,7 @@ import {
   extractLookupKeys,
   extractReadPresets,
 } from '../../domain/read-presets';
-import { publisherMetadata } from '../../features/publisher-metadata';
+import { publisherAttribution, publisherMetadata } from '../../features/publisher-metadata';
 import { publishedList } from '../../lib/catalog-pin';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
@@ -1688,12 +1688,20 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 ? { meaning: singleDataset ? k.meaning : excerptText(k.meaning, 140) }
                 : {}),
             }));
-            const pubMeta =
-              snapshot.catalog.project && snapshot.catalog.extensions
-                ? publisherMetadata(snapshot).datasets.get(d.id)
-                : undefined;
-            const publishers = pubMeta?.publishers?.length ? pubMeta.publishers : undefined;
-            const terms = pubMeta?.terms?.length ? pubMeta.terms : undefined;
+            const publisher =
+              catalog.project && catalog.extensions ? publisherMetadata(snapshot) : undefined;
+            const pubMeta = publisher?.datasets.get(d.id);
+            const view = singleDataset
+              ? datasetView(
+                  snapshot,
+                  d,
+                  { catalog: snapshot.id, dataset: d.alias },
+                  'https://ddk.invalid',
+                )
+              : undefined;
+            const { publishers, terms } =
+              view?.facts.attribution ??
+              publisherAttribution(publisher?.defaults, pubMeta ? [pubMeta] : []);
             const cautions = pubMeta?.cautions?.length
               ? pubMeta.cautions.map((c) => ({
                   summary: c.summary,
@@ -1715,17 +1723,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               whoMadeTheValues: made.also ? `${made.says}. ${made.also}` : made.says,
               ...(isLinking(d)
                 ? {
-                    linkingTable: singleDataset
-                      ? {
-                          use: linkingUse,
-                          joins: datasetView(
-                            snapshot,
-                            d,
-                            { catalog: snapshot.id, dataset: d.alias },
-                            'https://ddk.invalid',
-                          ).joins,
-                        }
-                      : true,
+                    linkingTable: view ? { use: linkingUse, joins: view.joins } : true,
                   }
                 : {}),
               /* The table was found by its column for the state, not because it is about that state. */
@@ -1745,18 +1743,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(series ? { series } : {}),
               ...(description ? { description } : {}),
               /* The same facts, in the same words, as the pages and /api/ai. A blank one says so. */
-              ...(singleDataset
-                ? {
-                    tableFacts: factsText(
-                      datasetView(
-                        snapshot,
-                        d,
-                        { catalog: snapshot.id, dataset: d.alias },
-                        'https://ddk.invalid',
-                      ).facts,
-                    ),
-                  }
-                : {}),
+              ...(view ? { tableFacts: factsText(view.facts) } : {}),
               ...(singleDataset && origin
                 ? {
                     pageForPeople: `${origin}${screenHref('dataset', { catalog: snapshot.id, dataset: d.alias })}`,
@@ -1765,8 +1752,10 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(singleDataset && intro.usage ? { usage: intro.usage } : {}),
               ...(limitations ? { limitations } : {}),
               ...(singleDataset && intro.rowMeaning ? { rowMeaning: intro.rowMeaning } : {}),
-              ...(publishers ? { publishers } : {}),
-              ...(terms ? { terms } : {}),
+              ...(publishers?.length ? { publishers } : {}),
+              ...(terms?.length && (view || !publisher?.datasetsWithScopedTerms.has(d.id))
+                ? { terms }
+                : {}),
               ...(cautions ? { cautions } : {}),
               ...(citation ? { citation } : {}),
               ...(lookupKeys.length > 0 ? { lookupKeys } : {}),

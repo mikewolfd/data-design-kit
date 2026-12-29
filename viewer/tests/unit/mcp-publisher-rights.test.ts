@@ -115,6 +115,53 @@ async function callBrowse(deps: McpDeps, args: Record<string, unknown>) {
   return JSON.parse(result.content?.[0]?.text ?? '{}') as Record<string, unknown>;
 }
 
+test('catalog_browse never pairs a file restriction with blanket catalog terms', async () => {
+  const catalog = JSON.parse(
+    readFileSync(new URL('../../fixtures/grants/catalog.ddk.json', import.meta.url), 'utf8'),
+  );
+  const assembly = catalog.extensions[ASSEMBLY];
+  const defaults = {
+    terms: [{ label: 'Public domain', scope: 'data' }],
+    publishers: [{ name: 'Records Office' }],
+  };
+  const terms = [{ label: 'Research only', scope: 'data' }];
+  const target = {
+    kind: 'representation',
+    datasetId: 'urn:ddk-viewer:fixture:grants:dataset:programs',
+    versionId: 'urn:ddk-viewer:fixture:grants:programs:v1',
+    representationId: 'urn:ddk-viewer:fixture:grants:programs:v1:json',
+  };
+  assembly.projectExtensions = [
+    {
+      project: catalog.project,
+      namespace: '',
+      extensions: { [PUBLISHER_DISCOVERY]: { schemaVersion: 1, defaults, records: [{ target, terms }] } },
+    },
+  ];
+  const snapshot = {
+    id: 'grants',
+    title: 'Grants',
+    identity: { catalogSha256: 'a'.repeat(64), lockSha256: 'b'.repeat(64) },
+    catalog,
+    definitions: assembly.datasetDefinitions,
+    capabilities: { read: false },
+  } as unknown as CatalogSnapshot;
+  const deps = makeDeps(snapshot);
+  const browse = async (dataset?: string) => {
+    const result = await callBrowse(deps, { catalogId: 'grants', ...(dataset ? { dataset } : {}) });
+    return result.datasets as Record<string, unknown>[];
+  };
+  const list = await browse();
+  assert.deepEqual(list.find((d) => d.alias === 'awards')?.terms, defaults.terms);
+  assert.equal(list.find((d) => d.alias === 'programs')?.terms, undefined);
+  const [programs] = await browse('programs');
+  assert.deepEqual(programs.terms, terms);
+  assert.deepEqual(programs.publishers, defaults.publishers);
+  const text = (programs.tableFacts as string[]).join('\n');
+  assert.match(text, /Research only \(for the data\)/);
+  assert.doesNotMatch(text, /Public domain/);
+});
+
 test('catalog_browse exposes urn:ddk:publisher:discovery terms, cautions, publishers, and citation without fabricating missing terms', async () => {
   const { snapshot, targetAlias, plainAlias } = buildFixtureSnapshot();
   const deps = makeDeps(snapshot);

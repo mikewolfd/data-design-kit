@@ -2,6 +2,18 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 29, 2026 catalog defaults for publisher terms
+
+The viewer read the same six pinned public catalogs as `42e9c94`. Both readers accepted 53 of 69 existing terms records. The other 16 had labels longer than 256 characters. Adding defaults to the unchanged metadata caused two catalogs to refuse the discovery extension. The standard catalogs remained available.
+
+| Check | Result |
+| --- | --- |
+| Candidate publisher metadata | All 18 variants passed validation. With compact metadata, the dataset page code returned the same terms as the explicit records for all 623 datasets. Of these, 247 inherited terms and 376 supplied exceptions. These checks used local copies of metadata only. |
+| Viewer tests | 44 focused tests passed, including 17 invalid defaults and checks for stale and duplicate exceptions. The full run with the pinned DocSpec executable passed 1,031 and skipped 2 that need external Commerce fixtures. An initial run with a different executable on the search path failed 9 tests. |
+| Viewer builds and Chrome | Type checking found 0 errors, 0 warnings and 8 hints. Cloudflare and Node builds passed. Five browser tests and six synthetic page checks passed. Chrome showed the inherited link, kept the other three missing facts visible, and withheld default terms for a restricted file, an unsafe link and a stale exception. |
+| Python and documents | 159 tests passed, including both catalog-name checks. Verified 8 schemas, 12 upstream digests and 23 local links. The 337 registered cases reference all 85 requirements. |
+| Production row reads, publication and deployment | `not_run` |
+
 ## December 28, 2026 graph traversal and composite keys
 
 The viewer and search worker ran locally against a synthetic eight-node graph and a three-row lookup index. The installed engine packed and read both indexes. At `2fc9089`, five new viewer tests and the composite-key check failed. That revision already forwarded `edgeIds` and retained the supplied `edgeState` object.

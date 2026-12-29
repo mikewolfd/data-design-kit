@@ -5,7 +5,12 @@
  * left blank is said to be blank. Nothing is read out of a publisher's prose.
  */
 import type { CatalogDataset, CatalogSnapshot, CatalogVersion } from '../../domain/types';
-import type { PublisherDatasetMetadata } from '../../features/publisher-metadata';
+import {
+  publisherAttribution,
+  publisherMetadata,
+  type PublisherDatasetMetadata,
+  type PublisherDefaults,
+} from '../../features/publisher-metadata';
 import { isWithheldDataset } from '../dataset-products';
 import { safeLink } from '../display';
 import { builtFromOf } from './built';
@@ -42,6 +47,8 @@ export type TableFacts = {
   note: string[];
   /** Who the catalog names as publishing the data. */
   makers: FactLine[];
+  /** The same selected lists for Sources and structured catalog answers. */
+  attribution: PublisherDefaults;
 };
 
 export const listOf = (facts: TableFacts): Fact[] => [
@@ -69,7 +76,9 @@ const unsaid = (title: string): FactLine => ({ title, blank: true });
 const once = (lines: FactLine[]) =>
   lines.filter(
     (item, at) =>
-      lines.findIndex((other) => other.title === item.title && other.url === item.url) === at,
+      lines.findIndex(
+        (other) => other.title === item.title && other.url === item.url && other.says === item.says,
+      ) === at,
   );
 
 /* Dates mean different things, so each keeps its own name wherever it is shown. */
@@ -223,12 +232,13 @@ export function factsOf(
 ): TableFacts {
   const { version, metadata, size } = about;
   const publisher = snapshot.title;
-  const makers = once(
-    metadata.flatMap((item) => [
-      ...(item.publishers ?? []).map(({ name, url }) => line(name, url)),
-      ...(item.declaredPublishers ?? []).map(({ name, url, note }) => line(name, url, note)),
-    ]),
-  );
+  const attribution = publisherAttribution(publisherMetadata(snapshot).defaults, metadata);
+  const makers = once([
+    ...(attribution.publishers ?? []).map(({ name, url }) => line(name, url)),
+    ...metadata.flatMap((item) =>
+      (item.declaredPublishers ?? []).map(({ name, url, note }) => line(name, url, note)),
+    ),
+  ]);
   const bound = (value: string | number | { $number: string }) =>
     String(typeof value === 'object' ? value.$number : value);
 
@@ -265,15 +275,13 @@ export function factsOf(
     ),
     ...(about.missing ? [about.missing] : []),
   ];
-  const terms: Record<string, string> = {
+  const terms = {
     data: 'for the data',
     portalText: 'for the descriptions',
     derivedView: 'for derived tables',
   };
   const termLines = once(
-    metadata.flatMap((item) =>
-      (item.terms ?? []).map(({ label, scope, url }) => line(label, url, terms[scope])),
-    ),
+    (attribution.terms ?? []).map(({ label, scope, url }) => line(label, url, terms[scope])),
   );
   /* Sentences for people and for computers part ways here, so that a page can fold the second kind. */
   const said = (lines: string[], warning = false) =>
@@ -285,6 +293,7 @@ export function factsOf(
       ];
     });
   return {
+    attribution,
     source: sourceOf(snapshot, dataset, version, makers),
     updated: updatedOf(snapshot, version, metadata, about.live),
     covers: {
