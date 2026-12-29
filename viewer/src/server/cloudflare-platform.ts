@@ -44,8 +44,9 @@ import type {
   ReadResult,
   SearchSourceMapTarget,
 } from '../domain/types';
-import type { RemoteParquetShardInput } from './hyparquet-shards';
+import type { RemoteFilterSpec, RemoteParquetShardInput } from './hyparquet-shards';
 import { askRecipe, askSql } from './query-server';
+import { rowsSql } from '../lib/engine/sql';
 import { datasetKeyIndexes, queryRemoteRows } from './key-index';
 import type {
   CatalogReadOptions,
@@ -1386,7 +1387,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
 
     // A followed link has to tell one match from several, so it needs every file.
     const findFirst = !options?.link && !isPointLookup && reqFilters.length > 0 && !reqSort?.length;
-    const out = await queryRemoteRows({
+    const readHere = queryRemoteRows({
       findFirst,
       refuseLarge: req.refuseLarge === true,
       keyIndexes: datasetKeyIndexes(snapshot.catalog, binding.datasetId),
@@ -1406,9 +1407,72 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       trace,
       allowInsecureHttp: reg.allowInsecureRemoteHttp === true,
     });
+    const shownRow = (row: ExactObject): ExactObject =>
+      allowedPaths !== undefined
+        ? projectExactRowByFieldPaths(row, allowedPaths, datasetDefinition)
+        : !disclosedCols && withheldSet.size > 0
+          ? omitExactColumns(row, withheldSet)
+          : row;
+    const shownColumns = (columns: string[]) =>
+      !disclosedCols && withheldSet.size > 0
+        ? columns.filter((name) => !withheldSet.has(name))
+        : columns;
+    const askServer = async (): Promise<ReadResult | undefined> => {
+      if (
+        !this.queryServer ||
+        !options?.askServer ||
+        options?.signal?.aborted ||
+        reqSort?.length ||
+        isPointLookup
+      )
+        return;
+      const wanted = {
+        filters: reqFilters,
+        limit,
+        offset,
+        ...(reqColumns && { columns: reqColumns }),
+      };
+      const found = await this.lookInside(snapshot, binding, wanted, options?.signal);
+      if (!found) return;
+      const rows = fittingSorted(found.rows.map(shownRow));
+      const hasMore = found.more || rows.length < found.rows.length;
+      const next = offset + rows.length;
+      return rowsBudget({
+        status: 'ok' as const,
+        outcome: hasMore ? ('more' as const) : ('complete' as const),
+        binding,
+        rows,
+        rowOrder: 'query-result' as const,
+        columns: shownColumns(found.columns),
+        returned: rows.length,
+        ...(hasMore
+          ? { nextCursor: this.encodeCursor(scopeDigest ?? (await cursorScope()), next) }
+          : offset === 0 || rows.length > 0
+            ? { total: next }
+            : {}),
+        hasMore,
+        continuation: hasMore ? ('more' as const) : ('complete' as const),
+        transport: TRANSPORT,
+        sourceMode,
+        ...(checked.release ? { release: checked.release } : {}),
+      });
+    };
+    let out: Awaited<typeof readHere>;
+    try {
+      out = await readHere;
+    } catch (error) {
+      const found =
+        !options?.signal?.aborted && isHttpErrorLike(error) && error.code === 'remote_budget'
+          ? await askServer()
+          : undefined;
+      if (found) return found;
+      throw error;
+    }
 
     const unfinished = out.outcome === 'incomplete' || out.outcome === 'interrupted';
     if (unfinished && !out.rows.length) {
+      const found = options?.signal?.aborted ? undefined : await askServer();
+      if (found) return found;
       const errorCode =
         out.errorCode ?? (out.outcome === 'interrupted' ? 'read_interrupted' : 'remote_budget');
       const reason = out.reason ?? 'The bounded read did not complete.';
@@ -1437,12 +1501,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         },
       };
     }
-    const readRows =
-      allowedPaths !== undefined
-        ? out.rows.map((row) => projectExactRowByFieldPaths(row, allowedPaths, datasetDefinition))
-        : !disclosedCols && withheldSet.size > 0
-          ? out.rows.map((r) => omitExactColumns(r, withheldSet))
-          : out.rows;
+    const readRows = out.rows.map(shownRow);
     // Looking for part of a text a second time, for a smaller page, takes as long as the first time.
     const inside = reqFilters.some(({ op }) => op === 'contains');
     const finalRows = options?.link
@@ -1452,10 +1511,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         : readRows;
     const cut = finalRows.length < readRows.length;
     const hasMore = out.hasMore || cut;
-    const finalColumns =
-      !disclosedCols && withheldSet.size > 0
-        ? out.columns.filter((c) => !withheldSet.has(c))
-        : out.columns;
+    const finalColumns = shownColumns(out.columns);
     if (out.outcome === 'ambiguous') {
       return resultBudget({
         status: 'ok' as const,
@@ -1603,6 +1659,55 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       }
     }
     return read;
+  }
+
+  /**
+   * Rows whose text holds part of a value, found by the query server. The reader here must take in a whole column of
+   * text to find them, and a large one doesn't fit. Nothing when the server can't say either.
+   */
+  private async lookInside(
+    snapshot: CatalogSnapshot,
+    binding: ExactBinding,
+    wanted: { filters: RemoteFilterSpec[]; columns?: string[]; limit: number; offset: number },
+    signal?: AbortSignal,
+  ): Promise<{ rows: ExactObject[]; columns: string[]; more: boolean } | undefined> {
+    const { filters, columns, limit, offset } = wanted;
+    if (
+      !filters.length ||
+      !filters.every(({ op, value }) => op === 'contains' && typeof value === 'string')
+    )
+      return undefined;
+    const matching = rowsSql(
+      'searched',
+      filters.map(({ column, value }) => ({ column, value: String(value), part: true })),
+    );
+    const names = columns?.map((name) => `"${name.replaceAll('"', '""')}"`).join(', ') ?? '*';
+    const sql = `SELECT ${names} FROM (${matching})${offset ? ` OFFSET ${offset}` : ''}`;
+    /* Rows with long texts may be too large together, so fewer are asked for next. */
+    for (const most of new Set([limit, Math.min(limit, 10), Math.min(limit, 3)])) {
+      if (signal?.aborted) return undefined;
+      try {
+        const answer = await askSql(
+          this,
+          this.queryServer!,
+          {
+            catalogId: snapshot.id,
+            catalogSha256: snapshot.identity.catalogSha256,
+            bindings: { searched: binding },
+            sql,
+            limit: most,
+          },
+          signal,
+        );
+        if (answer.status !== 'ok' || signal?.aborted) return undefined;
+        return { rows: answer.rows, columns: answer.columns, more: answer.hasMore === true };
+      } catch (error) {
+        if (signal?.aborted) return undefined;
+        if (!isHttpErrorLike(error)) throw error;
+        if (error.code !== 'result_budget') return undefined;
+      }
+    }
+    return undefined;
   }
 
   async query(body: unknown): Promise<unknown> {

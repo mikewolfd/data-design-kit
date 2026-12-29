@@ -249,6 +249,8 @@ export interface CatalogReadOptions {
    * of large rows ends early instead of being refused.
    */
   link?: readonly string[];
+  /** Ask the query server for rows that hold part of a text when the reader here can't look through all of it. */
+  askServer?: boolean;
 }
 
 export interface CatalogServicePort {
