@@ -155,3 +155,32 @@ def test_project_key_cannot_hide_malformed_or_repeated_row_identity(tmp_path, pr
     project, _ = row_identity_project(tmp_path, properties)
     result = assemble_catalog(project, managed_schema_profiles=PROFILES)
     assert result.report["decision"] == "failed" and not result.artifacts
+
+
+@pytest.mark.parametrize("physical,decision,status", [
+    ("large_list", "passed", "passed"), ("List", "incomplete", "unknown"),
+])
+def test_managed_exact_nested_output_reports_the_offending_declaration(request, tmp_path, physical, decision, status):
+    project = authored(tmp_path)
+    path = project.parent / "definitions.json"
+    document = deepcopy(read_json(path).value)
+    document["schema"][1]["properties"].append({
+        "name": "notes", "logicalType": "array", "physicalType": physical,
+        "items": {"logicalType": "object", "properties": [
+            {"name": "text", "logicalType": "string", "physicalType": "large_string"},
+            {"name": "blank", "physicalType": "null"},
+            {"name": "at", "logicalType": "timestamp", "physicalType": "timestamp[ms]",
+             "logicalTypeOptions": {"format": "yyyy-MM-dd HH:mm:ss.SSS", "timezone": False}}]}})
+    path.write_bytes(_raw(document))
+    profiles = {"daily-revenue": MANAGED_SCHEMA_V3}
+    definition = managed_job_definition(assemble_catalog(project, managed_schema_profiles=profiles), **_mapping_kwargs())
+    item = pa.struct([("text", pa.large_string()), ("blank", pa.null()), ("at", pa.timestamp("ms"))])
+    retained = pa.schema([pa.field("id", pa.int64(), nullable=False), ("notes", pa.large_list(pa.field("element", item)))])
+    job = request.getfixturevalue("native_job")
+    metadata, _, _ = _metadata(tmp_path, _with_output_schema(job, retained, definition=definition))
+    result = assemble_catalog(project, metadata=metadata.document.path, metadata_adapter="local", managed_schema_profiles=profiles)
+    assert (result.report["decision"], trace(result)["status"]) == (decision, status)
+    if status == "unknown":
+        assert not result.artifacts
+        check, = [c for c in result.catalog["checks"] if c["rule"]["id"] == "urn:ddk:check:managed-output-interpretation:3"]
+        assert all(s in check["reason"] for s in ("notes", "physicalType", "large_list"))

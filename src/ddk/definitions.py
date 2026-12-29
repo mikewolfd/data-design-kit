@@ -50,6 +50,11 @@ def inline_references(document: Document) -> bool:
                for entry in document.value.get("customProperties", ()))
 
 
+def field_label(path: Iterable[dict[str, Any]]) -> str:
+    """Quote literal names so a field named 'a.b' differs from two nested fields."""
+    return "".join(f"[{part['field']!r}]" if "field" in part else "[]" for part in path)
+
+
 def select_named(
     values: Iterable[dict[str, Any]],
     wanted: str,
@@ -163,6 +168,23 @@ class RemoteDefinition(DocumentError):
     pass
 
 
+def definition_target(
+    source: Path, reference: str, permitted_roots: Iterable[Path], pointer: str = "",
+) -> tuple[Path, str]:
+    """Apply the same local path rules to inheritance and registered concept links."""
+    try:
+        url = urlsplit(reference)
+    except ValueError as exc:
+        raise DocumentError("REF-DEFINITION-FRAGMENT", "Invalid shared definition reference.", pointer) from exc
+    if remote_reference(reference):
+        raise RemoteDefinition("REF-DEFINITION-REMOTE", "Remote shared definition resolution is unavailable offline.", pointer)
+    if url.scheme or url.query:
+        raise DocumentError("REF-PATH-SCHEME", "Shared definitions must use a local path without a file scheme or query.", pointer)
+    if not url.path or ("#" in reference and not url.fragment):
+        raise DocumentError("REF-DEFINITION-FRAGMENT", "A named fragment must include both its file and property.", pointer)
+    return resolve_path(source, unquote(url.path), permitted_roots), url.fragment
+
+
 class DefinitionResolver:
     def __init__(self, read, permitted_roots, max_depth):
         self.read = read
@@ -252,26 +274,16 @@ class DefinitionResolver:
 
     def _follow(self, document, reference, parts):
         pointer = json_pointer((*parts, "authoritativeDefinitions"))
-        try:
-            url = urlsplit(reference)
-        except ValueError as exc:
-            raise DocumentError("REF-DEFINITION-FRAGMENT", "Invalid shared definition reference.", pointer) from exc
-        if remote_reference(reference):
-            raise RemoteDefinition("REF-DEFINITION-REMOTE", "Remote shared definition resolution is unavailable offline.", pointer)
-        if url.scheme or url.query:
-            raise DocumentError("REF-PATH-SCHEME", "Shared definitions must use a local path without a file scheme or query.", pointer)
-        if not url.path or ("#" in reference and not url.fragment):
-            raise DocumentError("REF-DEFINITION-FRAGMENT", "A named fragment must include both its file and property.", pointer)
-        target = resolve_path(document.path, unquote(url.path), self.permitted_roots)
+        target, fragment = definition_target(document.path, reference, self.permitted_roots, pointer)
         try:
             target_doc = self.read(target)
         except FileNotFoundError as exc:
             raise DocumentError("REF-DEFINITION-MISSING", "The local shared definition file does not exist.", pointer) from exc
-        issues = validate_document(target_doc.value, "dataset" if url.fragment else "definition")
+        issues = validate_document(target_doc.value, "dataset" if fragment else "definition")
         if issues:
             raise DocumentError("REF-DEFINITION-INVALID", f"The referenced definition is invalid at {issues[0].pointer or '/'}.", pointer)
-        if url.fragment:
-            target_prop, target_parts = fragment_property(target_doc.value, url.fragment)
+        if fragment:
+            target_prop, target_parts = fragment_property(target_doc.value, fragment)
         else:
             target_prop, target_parts = target_doc.value, ()
-        return target_doc, target_prop, target_parts, url.fragment
+        return target_doc, target_prop, target_parts, fragment

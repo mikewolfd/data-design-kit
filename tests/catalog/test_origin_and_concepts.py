@@ -410,3 +410,95 @@ def test_project_recipes_may_carry_a_title_notes_and_parameter_order(tmp_path):
     _edit(layered / "product/project.ddk.json", describe)
     assert check_project(layered / "project.ddk.json")["decision"] == "passed"
     assert assemble_catalog(layered / "project.ddk.json").report["decision"] == "passed"
+
+
+_CONCEPT = {"vendor": "ddk", "property": "concept", "value": "urn:example:station-code"}
+
+
+def _inline_project(tmp_path, links=(), *, register=False):
+    layered = _copy(LAYERED, tmp_path)
+    project = layered / "project.ddk.json"
+    if register:
+        _edit(project, lambda doc: doc["artifacts"].update(station={"kind": "definition", "path": "station.json"}))
+    (layered / "station.json").write_text(json.dumps({"customProperties": [
+        _CONCEPT, {"vendor": "ddk", "property": "conceptKind", "value": "identifier"}]}), encoding="utf-8")
+
+    def annotate(doc):
+        prop = doc["schema"][0]["properties"][0]
+        prop["customProperties"] = [{"vendor": "other", "property": "concept", "value": "ignored"}, _CONCEPT]
+        if links:
+            prop["authoritativeDefinitions"] = links
+
+    _edit(layered / "product/summary.odcs.json", annotate)
+    return project
+
+
+def _warnings(report):
+    return [d for check in report["checks"] for d in check["diagnostics"] if d["severity"] == "warning"]
+
+
+@pytest.mark.parametrize("links", [
+    [],
+    [{"type": "definition", "url": "../station.json"}],  # Valid local file, absent from the registry.
+    [{"type": "definition", "url": "https://example.org/station.json"}],
+    [{"type": "businessDefinition", "url": "../station.json"}],
+    [{"type": "definition", "url": "summary.odcs.json#/schema/station-summary/properties/reading_count"}],
+])
+def test_unlinked_inline_concept_warns_once_in_check_and_assembly(tmp_path, links):
+    project = _inline_project(tmp_path, links)
+    result = assemble_catalog(project)
+    assert result.catalog["concepts"] == []
+    for report in (check_project(project), result.report):
+        assert report["decision"] == "passed"
+        warning, = _warnings(report)
+        assert warning["code"] == "CATALOG-CONCEPT-UNLINKED"
+        assert warning["location"] == {"path": "product/summary.odcs.json",
+                                       "pointer": "/schema/0/properties/0/customProperties/1"}
+        assert all(text in warning["message"] for text in (
+            "product/station-summary", "station_code", "ddk.concept", "authoritativeDefinitions", "definition"))
+        check, = [c for c in report["checks"] if warning in c["diagnostics"]]
+        assert (check["status"], check["required"]) == ("unknown", False)
+
+
+def test_inline_concept_linked_to_registered_definition_is_clean(tmp_path):
+    project = _inline_project(tmp_path, [{"type": "definition", "url": "https://example.org/docs"},
+                                         {"type": "definition", "url": "../stat%69on.json"}], register=True)
+    result = assemble_catalog(project)
+    for report in (check_project(project), result.report):
+        assert (report["decision"], _warnings(report)) == ("passed", [])
+    concept, = result.catalog["concepts"]
+    assert (concept["definition"], concept["concept"], concept["fields"]) == (
+        "station", "urn:example:station-code", [{"dataset": "product/station-summary", "path": [{"field": "station_code"}]}])
+
+
+def test_inline_concepts_are_field_local_and_include_items_and_nested_properties(tmp_path):
+    project = _inline_project(tmp_path, [{"type": "definition", "url": "../station.json"}], register=True)
+
+    def add_nested(doc):
+        doc["schema"][0]["properties"].append({
+            "name": "history", "logicalType": "array",
+            "customProperties": [{"vendor": "other", "property": "concept", "value": "ignored"}],
+            "items": {"logicalType": "object", "customProperties": [_CONCEPT], "properties": [
+                {"name": "code", "logicalType": "string", "customProperties": [_CONCEPT]},
+                {"name": "linked", "logicalType": "string", "customProperties": [_CONCEPT],
+                 "authoritativeDefinitions": [{"type": "definition", "url": "../station.json"}]}]}})
+
+    _edit(project.parent / "product/summary.odcs.json", add_nested)
+    restricted = check_project(project, selection="capture/capture-product")
+    assert "product/station-summary" in restricted["scope"]["excludedConsumers"]
+    assert (restricted["decision"], _warnings(restricted)) == ("passed", [])
+    result = assemble_catalog(project)
+    assert result.report["decision"] == "passed"
+    assert [(w["code"], w["location"]["pointer"]) for w in _warnings(result.report)] == [
+        ("CATALOG-CONCEPT-UNLINKED", "/schema/0/properties/2/items/customProperties/0"),
+        ("CATALOG-CONCEPT-UNLINKED", "/schema/0/properties/2/items/properties/0/customProperties/0")]
+    assert {"dataset": "product/station-summary", "path": [
+        {"field": "history"}, {"each": True}, {"field": "linked"}]} in result.catalog["concepts"][0]["fields"]
+
+
+def test_missing_definition_still_fails_and_warns_about_the_inline_tag(tmp_path):
+    project = _inline_project(tmp_path, [{"type": "definition", "url": "../missing.json"}])
+    for report in (check_project(project), assemble_catalog(project).report):
+        assert report["decision"] == "failed"
+        assert "REF-DEFINITION-MISSING" in {d["code"] for c in report["checks"] for d in c["diagnostics"]}
+        assert [d["code"] for d in _warnings(report)] == ["CATALOG-CONCEPT-UNLINKED"]

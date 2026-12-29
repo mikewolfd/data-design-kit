@@ -17,6 +17,7 @@ import math
 import re
 import struct
 
+from .definitions import field_label
 from .documents import CodedError
 
 
@@ -26,7 +27,7 @@ EXACT_PROFILE = "urn:ddk:odcs:arrow-declaration:3"
 SCALAR_TYPES = {"string": "Utf8", "integer": "Int64", "boolean": "Boolean", "date": "Date32", "number": "Float64"}
 _INTEGER_TYPES = {f"{prefix}{bits}": f"{native}{bits}" for prefix, native in (("i", "Int"), ("u", "UInt"))
                   for bits in (8, 16, 32, 64)}
-_ARROW_ALIASES = {"Utf8": "string", "LargeUtf8": "large_string", "Boolean": "bool", "Date32": "date32",
+_ARROW_ALIASES = {"Utf8": "string", "LargeUtf8": "large_string", "Null": "null", "Boolean": "bool", "Date32": "date32",
                   "Binary": "binary", "LargeBinary": "large_binary",
                   "Float32": "float32", "Float64": "float64",
                   **{value: value.lower() for value in _INTEGER_TYPES.values()}}
@@ -45,12 +46,19 @@ _TIME_FORMATS = {"HH:mm:ss" + suffix: digits for suffix, digits in
                  (("", 0), (".SSS", 3), (".SSSSSS", 6), (".SSSSSSSSS", 9))}
 _TIMESTAMP_FORMATS = {"yyyy-MM-dd" + separator + clock: (separator, digits)
                       for separator in (" ", "'T'") for clock, digits in _TIME_FORMATS.items()}
+_UNITS = {"Second": ("s", 0), "Millisecond": ("ms", 3), "Microsecond": ("us", 6), "Nanosecond": ("ns", 9)}
+_LITERAL_TYPES = {"Utf8": str, "LargeUtf8": str, "Boolean": bool, "Null": type(None)}
+_NULL_HINT = ("For a null-only field use physicalType 'null', omit logicalType, options and children, "
+              "and leave required false.")
 _UTC_ZONES = {"UTC", "Etc/UTC", "+00:00"}
 _MAX_DEPTH, _MAX_FIELDS = 16, 4096
 
 
-class MappingUnavailable(ValueError):
+class MappingUnavailable(CodedError):
     """The selected profile cannot preserve a declaration or fixture value."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("DATA-ARROW-UNSUPPORTED", message)
 
 
 def _field(name, dtype, nullable):
@@ -82,7 +90,7 @@ def _temporal_type(logical, options):
     return {"Timestamp": ["Nanosecond" if _TIMESTAMP_FORMATS[base][1] == 9 else "Microsecond", zone]}
 
 
-def _validate_declaration(dataset):
+def _validate_declaration(dataset, profile):
     # The exact pinned upstream shape owns conditional option sets. JSON Schema
     # defaults remain annotations: this validator inserts no values.
     from .documents import schema_registry, schema_validator
@@ -90,15 +98,34 @@ def _validate_declaration(dataset):
     odcs = schemas["dataset"]
     schema = {"$schema": odcs["$schema"], "$defs": odcs["$defs"], "$ref": "#/$defs/SchemaObject"}
     if error := next(schema_validator(schema, resource_registry=registry).iter_errors(dataset), None):
+        if (profile == EXACT_PROFILE and error.path and error.path[-1] == "logicalType"
+                and (error.instance is None or str(error.instance).lower() == "null")):
+            node = dataset
+            for key in list(error.path)[:-1]:
+                node = node[key]
+            raise MappingUnavailable(
+                f"Invalid pinned ODCS field {node.get('name', 'element')!r} at {error.json_path}. {_NULL_HINT}")
         raise MappingUnavailable(f"Invalid pinned ODCS dataset declaration at {error.json_path}: {error.message}")
 
 
-def _exact_type(prop):
+def _exact_type(prop, dtype):
     """Finite canonical physical spellings, never an engine SQL type parser."""
     physical, logical = prop.get("physicalType"), prop.get("logicalType")
     options = prop.get("logicalTypeOptions", {})
     if not isinstance(physical, str):
         return None
+    if (physical == "null" and logical is None and not options and not prop.get("required")
+            and "properties" not in prop and "items" not in prop):
+        return "Null"
+    if physical == "large_string" and dtype == "Utf8":
+        return "LargeUtf8"
+    if physical == "large_list" and logical == "array" and dtype is not None:
+        return {"LargeList": dtype["List"]}
+    if logical == "timestamp" and dtype is not None:
+        digits = _TIMESTAMP_FORMATS[options["format"].removesuffix("XXX")][1]
+        for unit, (suffix, scale) in _UNITS.items():
+            if physical == f"timestamp[{suffix}]" and digits <= scale:
+                return {"Timestamp": [unit, dtype["Timestamp"][1]]}
     if logical == "number" and "format" not in options:
         match = re.fullmatch(r"decimal(128|256)\(([1-9][0-9]*),(0|[1-9][0-9]*)\)", physical)
         if match and len(match[2]) <= 2 and len(match[3]) <= 2:
@@ -114,11 +141,37 @@ def _exact_type(prop):
     return None
 
 
+def _physical_hint(prop, dtype):
+    logical = prop.get("logicalType")
+    if prop.get("physicalType", "").lower() == "null":
+        return _NULL_HINT
+    if logical == "array":
+        return "Declare items and omit physicalType for List, or use 'large_list' for LargeList."
+    if logical == "object":
+        return "Declare the Struct children in properties and omit physicalType."
+    if logical == "time":
+        return "For Time64 omit physicalType and set logicalTypeOptions.format (e.g. 'HH:mm:ss') and timezone false."
+    if logical == "timestamp":
+        if dtype is None:
+            return ("Declare logicalTypeOptions.format (e.g. 'yyyy-MM-dd HH:mm:ss') and timezone explicitly. "
+                    "For UTC append XXX and set defaultTimezone 'UTC'.")
+        suffix = _UNITS[dtype["Timestamp"][0]][0]
+        return f"Use 'timestamp[{suffix}]' or omit physicalType for the declared format and timezone."
+    if dtype == "Utf8":
+        return "Use 'Utf8' for string or 'large_string' for LargeUtf8."
+    if isinstance(dtype, str):
+        return f"Use {dtype!r} or omit physicalType."
+    return "Use a canonical physical type compatible with the declared logicalType and options."
+
+
 def _recursive_schema(dataset, profile):
-    _validate_declaration(dataset)
+    _validate_declaration(dataset, profile)
     coverage, count = [], 0
 
     def record(path, facet, status, meaning, **details):
+        if profile == EXACT_PROFILE and status == "unsupported":
+            details["code"] = "DATA-ARROW-UNSUPPORTED"
+            details["reason"] = f"Field {field_label(path) or dataset['name']}, {facet}: {details['reason']}"
         coverage.append({"path": deepcopy(path), "facet": facet, "status": status,
                          "meaning": meaning, "profile": profile, **details})
 
@@ -157,7 +210,6 @@ def _recursive_schema(dataset, profile):
         if count > _MAX_FIELDS or depth > _MAX_DEPTH:
             raise MappingUnavailable("Declaration exceeds the recursive field/depth bound")
         logical, options = prop.get("logicalType"), prop.get("logicalTypeOptions", {})
-        exact = _exact_type(prop) if profile == EXACT_PROFILE else None
         dtype = None
         if logical == "integer":
             dtype = _INTEGER_TYPES.get(options.get("format"))
@@ -175,10 +227,14 @@ def _recursive_schema(dataset, profile):
         elif logical == "array":
             if "items" in prop:
                 dtype = {"List": field(prop["items"], "element", [*path, {"each": True}], depth + 1)}
+        exact = _exact_type(prop, dtype) if profile == EXACT_PROFILE else None
         if exact is not None:
             dtype = exact
+        reason = "Explicit profile; no inferred numeric format or timezone"
+        if profile == EXACT_PROFILE and dtype is None and logical in {"time", "timestamp", "array"}:
+            reason = _physical_hint(prop, dtype)
         record(path, "logicalType", "exact" if dtype is not None else "unsupported", "physical-mapping",
-               value=logical, mapping=deepcopy(dtype), reason="Explicit profile; no inferred numeric format or timezone")
+               value=logical, mapping=deepcopy(dtype), reason=reason)
         record(path, "required", "exact", "physical-mapping", nullable=not prop.get("required", False),
                declared="required" in prop)
         if "name" in prop and prop["name"] != name:
@@ -211,8 +267,11 @@ def _recursive_schema(dataset, profile):
         physical = prop.get("physicalType") if exact is not None else dtype if isinstance(dtype, str) else None
         for key, expected in (("physicalName", name), ("physicalType", physical)):
             if key in prop:
-                record(path, key, "exact" if prop[key] == expected else "unsupported", "physical-mapping",
-                       value=prop[key], reason="Only identical names and this profile's explicit canonical Arrow spellings are supported")
+                valid = prop[key] == expected
+                reason = "Only identical names and this profile's explicit canonical Arrow spellings are supported"
+                if not valid and profile == EXACT_PROFILE:
+                    reason = _physical_hint(prop, dtype) if key == "physicalType" else f"Use the modeled name {name!r}."
+                record(path, key, "exact" if valid else "unsupported", "physical-mapping", value=prop[key], reason=reason)
         return _field(name, dtype, not prop.get("required", False))
 
     fields = siblings(dataset.get("properties"), [], 1)
@@ -246,17 +305,16 @@ def pyarrow_schema(schema: dict[str, Any], pa: ModuleType) -> Any:
         kind, detail = next(iter(value.items()))
         if kind == "Struct":
             return pa.struct([field(child) for child in detail])
-        if kind == "List":
-            return pa.list_(field(detail))
+        if kind in {"List", "LargeList"}:
+            return (pa.large_list if kind == "LargeList" else pa.list_)(field(detail))
         if kind == "FixedSizeBinary":
             return pa.binary(detail)
         if kind in {"Decimal128", "Decimal256"}:
             return (pa.decimal128 if kind == "Decimal128" else pa.decimal256)(*detail)
-        units = {"Microsecond": "us", "Nanosecond": "ns"}
         if kind == "Time64":
-            return pa.time64(units[detail])
+            return pa.time64(_UNITS[detail][0])
         if kind == "Timestamp":
-            return pa.timestamp(units[detail[0]], detail[1])
+            return pa.timestamp(_UNITS[detail[0]][0], detail[1])
         raise MappingUnavailable("Unsupported declared Arrow type")
 
     def field(value):
@@ -290,7 +348,8 @@ def _temporal_value(value, prop, dtype):
     hour, minute, second = (int(parts[key]) for key in ("h", "m", "s"))
     time(hour, minute, second)  # Reject invalid clock fields and leap seconds.
     days = (date.fromisoformat(parts["d"]) - date(1970, 1, 1)).days if "d" in parts else 0
-    scale = 9 if digits == 9 else 6
+    unit = dtype["Time64"] if logical == "time" else dtype["Timestamp"][0]
+    scale = _UNITS[unit][1]
     result = ((days * 24 + hour) * 3600 + minute * 60 + second) * 10**scale
     result += int(parts.get("f") or 0) * 10**(scale - digits)
     if not -(1 << 63) <= result < (1 << 63):
@@ -337,7 +396,7 @@ def _value(value, prop, field, recursive):
         kind, detail = next(iter(dtype.items()))
         if kind == "Struct":
             return _row(value, prop["properties"], detail, recursive)
-        if kind == "List":
+        if kind in {"List", "LargeList"}:
             if type(value) is not list:
                 raise CodedError("DATA-FIXTURE-INVALID", "Array fixtures require a list")
             return [_value(item, prop["items"], detail, recursive) for item in value]
@@ -367,7 +426,7 @@ def _value(value, prop, field, recursive):
         if not math.isfinite(converted) or Decimal.from_float(converted) != Decimal(value):
             raise MappingUnavailable(f"Fixture value is not exactly representable as {dtype}")
         return converted
-    elif (dtype == "Utf8" and type(value) is not str) or (dtype == "Boolean" and type(value) is not bool):
+    elif dtype in _LITERAL_TYPES and type(value) is not _LITERAL_TYPES[dtype]:
         raise CodedError("DATA-FIXTURE-INVALID", f"Fixture {field['name']} requires {dtype}")
     return value
 
@@ -394,8 +453,13 @@ class DeclarationMapping:
     coverage: list
 
     def require_physical(self) -> None:
-        if any(item["status"] != "exact" and item.get("meaning") != "validation-needed" for item in self.coverage):
-            raise MappingUnavailable("Unsupported Arrow declaration mapping; inspect mappingCoverage")
+        problems = [item for item in self.coverage
+                    if item["status"] != "exact" and item.get("meaning") != "validation-needed"]
+        if problems:
+            if self.profile != EXACT_PROFILE:
+                raise MappingUnavailable("Unsupported Arrow declaration mapping; inspect mappingCoverage")
+            first = next((item for item in problems if item["facet"] == "physicalType"), problems[0])
+            raise MappingUnavailable(first["reason"])
 
     def rows(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         self.require_physical()

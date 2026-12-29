@@ -2,6 +2,19 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 29, 2026 exact Arrow types and inline concept links
+
+The offline checker and catalog assembly each warned once for an unlinked inline concept. The saved catalog had no concepts. Registering and linking the definition produced one concept with the expected field and no warnings.
+
+| Check | Result |
+| --- | --- |
+| Arrow and Parquet | Nested LargeList, LargeUtf8 and Null values survived a Parquet round trip. Arrow preserved all four timestamp units. The fixture writer refused seconds because Parquet would change the unit to milliseconds. Unsupported declarations reported `unknown`, and mismatched widths or units failed. |
+| Focused Python suites | 342 passed with the pinned DocSpec executable and PyArrow for external file inspection. 11 skipped for unavailable native environments or builds. |
+| Broader Python run | 1,252 passed, 23 skipped and 8 failed. The pinned DocSpec executable cleared 6 publication failures. With DocSpec on the search path, 2 external inspection tests also failed on the unchanged `a941c7dd` base. The executable returned `footer_sha256` and the adapter expected `footerSha256`. |
+| Ruff | 353 findings across the repository, down from 355 at `a941c7dd`. No findings on added or replaced lines. |
+| Documents | Verified 8 schema shapes, 12 upstream digests and 116 local links and anchors. The 339 cases cover all 85 requirements. |
+| Production data, publication and deployment | `not_run` |
+
 ## December 29, 2026 catalog defaults for publisher terms
 
 The viewer read the same six pinned public catalogs as `42e9c94`. Both readers accepted 53 of 69 existing terms records. The other 16 had labels longer than 256 characters. Adding defaults to the unchanged metadata caused two catalogs to refuse the discovery extension. The standard catalogs remained available.

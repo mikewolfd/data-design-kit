@@ -1570,6 +1570,38 @@
       "evidence": "Collects shared definitions with conceptKind validation and duplicate-IRI refusal, propagates them to SKOS concepts and RML subPropertyOf triples, and verifies public concept disclosure and paired delivery."
     },
     {
+      "id": "CASE-CATALOG-004-INLINE-CONCEPT",
+      "profile": "catalog",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": "CATALOG-CONCEPT-UNLINKED",
+      "tests": [
+        "tests/catalog/test_origin_and_concepts.py::test_unlinked_inline_concept_warns_once_in_check_and_assembly",
+        "tests/catalog/test_origin_and_concepts.py::test_inline_concept_linked_to_registered_definition_is_clean",
+        "tests/catalog/test_origin_and_concepts.py::test_inline_concepts_are_field_local_and_include_items_and_nested_properties",
+        "tests/catalog/test_origin_and_concepts.py::test_missing_definition_still_fails_and_warns_about_the_inline_tag"
+      ],
+      "evidence": "Checks exact tag pointers, nested and selected scope, an empty catalog glossary, and the field listed after linking. Missing local files still fail reference checks."
+    },
+    {
+      "id": "CASE-CATALOG-005-EXACT-ARROW",
+      "profile": "catalog",
+      "status": "verified",
+      "expectedDecision": "passed",
+      "expectedDiagnostic": null,
+      "tests": [
+        "tests/catalog/test_managed_schema_profiles.py::test_managed_exact_nested_output_reports_the_offending_declaration",
+        "tests/test_exact_arrow_types.py::test_exact_large_offsets_and_null_survive_nested_parquet",
+        "tests/test_exact_arrow_types.py::test_explicit_timestamp_units_preserve_pre_epoch_values_and_utc",
+        "tests/test_exact_arrow_types.py::test_unsupported_physical_type_names_the_nested_field_and_remedy",
+        "tests/test_exact_arrow_types.py::test_exact_temporal_defaults_stay_explicit_and_do_not_guess_zones",
+        "tests/test_exact_arrow_types.py::test_exact_fixtures_refuse_wrong_literal_types",
+        "tests/test_exact_arrow_types.py::test_null_does_not_erase_declared_children",
+        "tests/test_exact_arrow_types.py::test_null_is_a_physical_spelling_only"
+      ],
+      "evidence": "Independent schemas and literals check offset width, child nullability, null-only fields, pre-epoch units and Parquet limits. Synthetic managed metadata preserves unknown interpretation and blocks output for unsupported declarations."
+    },
+    {
       "id": "CASE-CATALOG-004-CONCEPT-JOINS",
       "profile": "catalog",
       "status": "verified",
