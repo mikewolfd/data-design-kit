@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import test from 'node:test';
 import { renderToStaticMarkup, renderToString } from 'react-dom/server';
 import { createElement } from 'react';
+import { Answer } from '../../src/components/screens/Answer';
 import { Ask, openingQuestion } from '../../src/components/screens/Ask';
 import { openingPlain, questionsOf, type Plain, type Question } from '../../src/lib/screens/ask';
 import { bestFirst, measuredLine, measuredNote, type Entry } from '../../src/lib/screens/compact';
@@ -218,4 +219,32 @@ test('Ask opens on the server for a table that starts with a ranking', () => {
   );
   assert.match(page, /Which rows have the/);
   assert.match(page, /ORDER BY &quot;total_spending_usd&quot; DESC/);
+});
+
+test('a ranking’s sentence names its top row as the table below it does', () => {
+  const columns = ['brand_name', 'spending', 'generic_name'].map((name) => ({
+    ...column(name, name === 'spending' ? 'number' : 'string'),
+    label: name,
+  }));
+  const rows = [
+    { brand_name: 'Eliquis', spending: 90, generic_name: 'Apixaban' },
+    { brand_name: 'Ozempic', spending: 80, generic_name: 'Semaglutide injection' },
+    { brand_name: 'Ozempic', spending: 70, generic_name: 'Insulin glargine' },
+  ];
+  const says = (order: typeof columns) =>
+    renderToStaticMarkup(
+      createElement(Answer, {
+        rows,
+        columns: order,
+        more: false,
+        labels: {},
+        end: { column: 'spending', way: 'highest' },
+        none: 'No rows match',
+        file: 'ranking',
+        filter: [],
+      }),
+    );
+  assert.match(says(columns), /Eliquis has the highest, 90/);
+  /* A table that starts with the amount itself still names the row. */
+  assert.match(says([columns[1]!, columns[2]!, columns[0]!]), /Apixaban has the highest, 90/);
 });

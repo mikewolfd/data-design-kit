@@ -83,7 +83,10 @@ export function Answer({
       ? columns
       : first.flatMap((name) => columns.find((column) => column.name === name) ?? []);
   const top = bars ? Math.max(1, ...rows.map((row) => drawnNumber(cell(row, bars)) ?? 0)) : 1;
-  const names = nameColumn(rows, columns);
+  /* A ranking puts the name of each row first, so the sentence above it uses that same name. */
+  const names =
+    (end && columns[0]!.name !== end.column ? nameColumn(rows, columns.slice(0, 1)) : undefined) ??
+    nameColumn(rows, columns);
   const opened = open === undefined ? undefined : rows[open];
   const save = () =>
     saveFile(
