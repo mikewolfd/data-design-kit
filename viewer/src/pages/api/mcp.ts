@@ -1337,7 +1337,10 @@ const plainJson = (value: unknown) =>
 /** Writes the values as SQL answers do, once nothing needs them in their exact form. */
 function withPlainRows(result: unknown): unknown {
   const read = plainJson(result);
-  return Array.isArray(read?.rows) ? { ...read, rows: read.rows.map(plainValue) } : result;
+  if (Array.isArray(read?.rows)) return { ...read, rows: read.rows.map(plainValue) };
+  /* A row action gives the rows it found as records. */
+  if (Array.isArray(read?.records)) return { ...read, records: read.records.map(plainValue) };
+  return result;
 }
 
 /** Adds the page that shows each row to a person, so an assistant links to it and not to the table's first page. */
@@ -1868,10 +1871,11 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         const actionReq = await resolveRowActionArguments(args, deps);
         const outcome = await deps.access.rowAction(actionReq);
-        toolOutput =
+        toolOutput = withPlainRows(
           outcome.status === 'missing' && actionReq.action?.kind === 'follow_relationship'
             ? { ...outcome.toJSON(), note: noMatchWords }
-            : outcome;
+            : outcome,
+        );
       } else if (toolName === 'catalog_ontology') {
         if (
           args.concept !== undefined &&
