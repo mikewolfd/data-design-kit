@@ -53,7 +53,7 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { CatalogRecipe, CatalogSnapshot, ExactBinding } from '../../domain/types';
 import type { CatalogAccess } from '../../server/access';
-import { disclosedDatasetColumns } from '../../server/read-disclosure';
+import { disclosedDatasetColumns, withheldDatasetColumns } from '../../server/read-disclosure';
 import type { CatalogStore } from '../../server/catalog-store';
 import {
   resolveExactResolveConfigured,
@@ -551,8 +551,9 @@ function columnsTold(
   const place = { catalog: snapshot.id, dataset: dataset.alias };
   const view = datasetView(snapshot, dataset, place, origin ?? 'https://ddk.invalid');
   const shown = disclosedDatasetColumns(snapshot, dataset.id);
+  const withheld = shown ? undefined : withheldDatasetColumns(snapshot, dataset.id);
   const { lines, whole } = columnNotes(
-    view.columns.filter(({ name }) => shown?.has(name)),
+    view.columns.filter(({ name }) => (shown ? shown.has(name) : !withheld!.has(name))),
     mostNotes,
   );
   if (!lines.length) return {};

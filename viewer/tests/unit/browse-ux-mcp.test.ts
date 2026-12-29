@@ -1360,6 +1360,40 @@ test('MCP says what the columns of one table hold, and gives dates and numbers a
   const twice = { $object: [['a', 1], ['a', 2]] };
   assert.deepEqual(plainValue(twice), twice, 'a key held twice keeps both values');
   assert.deepEqual(plainValue({ $object: [['type', 'date'], ['days', 'Monday']] }), { type: 'date', days: 'Monday' });
+
+  /* Local/unrestricted catalogs without disclosedDefinitionPaths or withheldColumns return undefined from disclosedDatasetColumns; columnNotes still populate and withheldColumns stay excluded. */
+  const localSnap = await baseSnapshot();
+  localSnap.audience = 'local';
+  delete localSnap.catalog.extensions;
+  const localDs = localSnap.catalog.datasets[0]!;
+  const localDef = localSnap.definitions![localDs.alias]!;
+  const [keepCol, hideCol] = localDef.properties!;
+  keepCol!.description = 'Visible on local catalog.';
+  hideCol!.description = 'Must stay hidden.';
+  (localDef as Record<string, unknown>).withheldColumns = [hideCol!.name];
+  const localDeps = {
+    store: {
+      list: async () => ({ catalogs: [{ id: localSnap.id }], unavailable: [] }),
+      snapshot: async () => localSnap,
+    },
+    access: { read: async () => ({ status: 'ok', rows: [], columns: [] }) },
+  } as unknown as McpDeps;
+  const localOne = ((await handleMcpRequest(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_browse', arguments: { catalogId: localSnap.id, dataset: localDs.alias } } },
+    localDeps,
+  )) as any).result.structuredContent.datasets[0];
+  assert.ok(localOne.columnNotes.some((line: string) => line.startsWith(`${keepCol!.name} (`) && line.includes('Visible on local catalog.')));
+  assert.ok(localOne.columnNotes.every((line: string) => !line.startsWith(`${hideCol!.name} (`) && !line.includes('Must stay hidden.')));
+
+  /* With no disclosedDefinitionPaths and no withheldColumns, disclosedDatasetColumns returns undefined and every column note is still included. */
+  delete (localDef as Record<string, unknown>).withheldColumns;
+  assert.equal(disclosedDatasetColumns(localSnap, localDs.id), undefined);
+  const localAll = ((await handleMcpRequest(
+    { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'catalog_browse', arguments: { catalogId: localSnap.id, dataset: localDs.alias } } },
+    localDeps,
+  )) as any).result.structuredContent.datasets[0];
+  assert.equal(localAll.columnNotes.length, localDef.properties!.length);
+  assert.ok(localAll.columnNotes.some((line: string) => line.startsWith(`${hideCol!.name} (`)));
 });
 
 test('MCP reads the table names assistants write, and says which name to put right', async () => {
