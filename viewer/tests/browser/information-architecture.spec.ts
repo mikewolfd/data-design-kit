@@ -177,5 +177,5 @@ test('I26: search finds a dataset by its title, its row, its publisher and its c
 
 test('I29: a count says what was counted', async ({ page }) => {
   await page.goto(`/table?${observations}`);
-  await expect(page.getByText('14 rows, which is the whole table')).toBeVisible();
+  await expect(page.getByText('Showing all 14 rows')).toBeVisible();
 });

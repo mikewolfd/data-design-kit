@@ -137,7 +137,7 @@ export function SearchScreen({ places, start, links, rows, fixed = false, sample
       )}
       {!looking && missing.length === 0 && matches.length === 0 && query && !inside.length && (
         <div className="outcome" style={{ borderTop: 0, paddingTop: 12 }}>
-          <p>We checked the title, stored name, description and column names of all {total} datasets. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention, such as a bill or an agency.'}</p>
+          <p>We checked the title, description and column names of all {total} datasets. {near.length > 0 ? 'Fewer words find more:' : 'Try a broader word, or start from something the data would mention, such as a bill or an agency.'}</p>
           {near.length > 0 && <div className="actions">{near.map((item) => <button key={item.word} type="button" className="link strong" onClick={() => setQuery(item.word)}>{item.word} ({item.n})</button>)}</div>}
         </div>
       )}

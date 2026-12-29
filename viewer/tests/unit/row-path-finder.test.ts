@@ -79,7 +79,7 @@ test('only a search that followed every link says there is no path', async () =>
 test('paths found before the search stopped are not called the shortest there are', async () => {
   const paths = [{ hops: [hop('B'), hop('Z')] }];
   const early = await said({ paths, more: true, unread: true });
-  assert.match(early, /The shortest one here has 2 steps/);
+  assert.match(early, /It has 2 steps/);
   assert.match(early, /other paths may exist, even shorter ones/);
   const whole = await said({ paths, more: false, unread: false });
   assert.doesNotMatch(whole, /may exist|More paths/);
@@ -96,14 +96,17 @@ test('a link that sources disagree on says so, and one read backwards does not',
 test('a path through a withheld table is counted but not shown', async () => {
   const through = { ...hop('S'), target: { dataset: 'secret', key: ['S'] } };
   const page = await said({ paths: [{ hops: [through, hop('Z')] }], more: false, unread: false });
-  assert.match(page, /Some paths pass through withheld records and were left out/);
+  assert.match(
+    page,
+    /Some paths go through rows the publisher keeps private, so they were left out/,
+  );
   assert.doesNotMatch(page, /No path found|secret/);
 });
 
 test('each result offers its own table and receipt, and an empty result offers neither', async () => {
   const page = await said({ paths: [{ hops: [hop('Z')] }, { hops: [hop('B'), hop('Z')] }] });
   assert.equal(page.match(/Show as table/g)?.length, 2);
-  assert.equal(page.match(/Copy path receipt \(Markdown\)/g)?.length, 2);
+  assert.equal(page.match(/Copy these steps as text/g)?.length, 2);
   assert.equal(page.match(/<ol class="strand"/g)?.length, 2);
-  assert.doesNotMatch(await said({ paths: [] }), /Show as table|Copy path receipt/);
+  assert.doesNotMatch(await said({ paths: [] }), /Show as table|Copy these steps as text/);
 });

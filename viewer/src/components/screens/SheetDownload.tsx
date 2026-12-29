@@ -206,8 +206,8 @@ export function SheetDownload({ source, says, name, filter = [], first, file }: 
                 <b>
                   Saved {state.rows === 1 ? 'the only row' : `all ${count(state.rows, 'row')}`}.
                 </b>{' '}
-                The file opens in Excel, Google Sheets or Numbers. Text that they would run as a
-                formula starts with an apostrophe.
+                The file opens in Excel, Google Sheets or Numbers. Text that looks like a formula
+                gets an apostrophe in front.
               </>
             )}
           </p>

@@ -36,7 +36,17 @@ export type Entry = Omit<Dataset, 'columns'> & {
 export type CatalogFile = { publisher: string; entries: Entry[] };
 
 /** One published join: rows in `from` point at rows in `to`. */
-export type Join = { from: string; to: string; fromColumns: string[]; toColumns: string[] };
+export type Join = {
+  from: string;
+  to: string;
+  fromColumns: string[];
+  toColumns: string[];
+  only?: JoinRows[];
+};
+/** A value a row must have for a join to be about it. */
+export type Holds = { field: string; equals: string };
+/** The rows a join is about, at each end. Several of them are alternatives. A join without any is about every row. */
+export type JoinRows = { from: Holds[]; to: Holds[] };
 
 export type Vote = {
   n: number;

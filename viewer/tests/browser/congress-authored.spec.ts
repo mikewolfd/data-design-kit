@@ -70,7 +70,7 @@ test('the only version opens by itself, with its seven rows and where they came 
   expect(details.ownerModule.entry).toBeTruthy();
 
   await expect(page.locator('tbody tr')).toHaveCount(7);
-  await expect(page.getByText('7 rows, which is the whole table')).toBeVisible();
+  await expect(page.getByText('Showing all 7 rows')).toBeVisible();
   expect(errors).toEqual([]);
 });
 

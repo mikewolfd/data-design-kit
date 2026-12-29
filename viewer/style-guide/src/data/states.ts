@@ -102,7 +102,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'Everyone answered',
         ending: 'none',
         says: 'No dataset matches “bridge inspection bills”',
-        more: 'We checked the title, stored name, description and column names of all 246 datasets.',
+        more: 'We checked the title, description and column names of all 246 datasets.',
         offers: 'Use fewer words',
       },
       {
@@ -229,7 +229,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'Only a sample',
         ending: 'part',
         says: 'The catalog calls this a sample',
-        more: 'Don’t treat its totals as the whole, or a missing row as proof of nothing.',
+        more: 'Don’t treat its totals as the whole, or a missing row as proof that none exists.',
       },
       {
         where: 'Only a set period',
@@ -266,7 +266,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'Nothing came, and nobody says why',
         ending: 'stopped',
         says: 'No rows came back',
-        more: 'The source did not say whether there are any.',
+        more: 'We couldn’t tell whether there are any.',
         offers: 'Try again',
       },
       {
@@ -285,13 +285,13 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'No lookup here',
         ending: 'cant',
-        says: 'This catalog can’t look up one value across the whole table',
+        says: 'This site can’t look up one value across the whole table',
         offers: 'Filter the rows that are open',
       },
       {
         where: 'A lookup is turned down',
         ending: 'cant',
-        says: 'This catalog can’t look that up',
+        says: 'This site can’t look that up',
         more: 'No rows were looked at, so “rare” may still be there.',
         offers: 'Go back to the first rows',
       },
@@ -319,7 +319,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'The end isn’t stated',
         ending: 'part',
         says: 'No match so far',
-        more: 'The source did not say whether there are more rows.',
+        more: 'We couldn’t tell whether there are more rows.',
         offers: 'Open more rows',
       },
     ],
@@ -437,8 +437,8 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'No links',
         ending: 'none',
-        says: 'No publisher here has linked this data to any other',
-        more: 'There may be links the publishers haven’t listed.',
+        says: 'No publisher here lists a link to this dataset',
+        more: 'There may be links they haven’t listed.',
       },
       {
         where: 'No way across',
@@ -473,7 +473,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'Only facts differ',
         ending: 'part',
         says: 'What the publisher recorded about each version',
-        more: 'The catalog lists the same columns for every version, so whether they changed is not known.',
+        more: 'The catalog keeps one list of columns for all versions, so whether they changed is not known.',
       },
     ],
   },
@@ -484,7 +484,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'No check reports',
         ending: 'cant',
-        says: 'The publisher has not released any check reports',
+        says: 'The catalog lists no check reports',
         more: 'That is not a sign of a problem.',
         offers: 'Compare with the original',
       },
@@ -492,12 +492,12 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         where: 'Only the group’s sources are listed',
         ending: 'part',
         says: 'Which sources this dataset used isn’t stated',
-        more: 'The publisher lists them for a group of datasets. Any of them may not have been used for this one.',
+        more: 'The publisher lists them for a group of datasets. This dataset may not use them all.',
       },
       {
         where: 'A build used only some inputs',
         ending: 'part',
-        says: 'The last build read only some of its inputs',
+        says: 'The last build read only some of its sources',
         more: 'The dataset may be missing rows that it normally has.',
       },
       {
@@ -533,15 +533,15 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'A catalog that isn’t here',
         ending: 'cant',
-        says: 'This site has no catalog by that name',
-        more: 'The link may be old, or the catalog may have moved.',
+        says: 'This site has no publisher by that name',
+        more: 'The link may be old, or the publisher’s data may have moved.',
         offers: 'Search everything that is here',
       },
       {
         where: 'A renamed dataset',
         ending: 'cant',
-        says: 'This catalog has no dataset by that name',
-        more: 'Spicy Regs may have renamed or removed it.',
+        says: 'Spicy Regs has no dataset by that name',
+        more: 'It may have been renamed or removed.',
         offers: 'Search for the data you want',
       },
       {

@@ -99,11 +99,14 @@ test('every fact a publisher left blank says that it is blank', () => {
     ],
   );
   const text = factsText(facts).join('\n');
-  assert.match(text, /Corner Shop doesn’t name the original source\./);
-  assert.match(text, /Corner Shop doesn’t say when this data was last updated\./);
-  assert.match(text, /Corner Shop doesn’t say which dates or places it covers\./);
-  assert.match(text, /Corner Shop doesn’t say\. Something may still be missing\./);
-  assert.match(text, /Corner Shop states none\. Check with it before you republish the data\./);
+  assert.match(text, /The catalog has no entry for the original source\./);
+  assert.match(text, /The catalog has no entry for this\./);
+  assert.match(text, /The catalog has no entry for dates or places\./);
+  assert.match(text, /The catalog has no entry for this\. Something may still be missing\./);
+  assert.match(
+    text,
+    /The catalog has no entry for this\. Ask Corner Shop before you republish the data\./,
+  );
   assert.match(citation, /^Corner Shop\. /);
   assert.match(citationNote, /add the original source if you know it/);
 });
@@ -132,7 +135,7 @@ test('a stated fact reads the same in the prompt, the plain text, copied code an
     python,
   ];
   for (const said of [
-    'Harbor Office (named as a publisher). https://harbor.example/',
+    'Harbor Office (named as a source). https://harbor.example/',
     'Data updated March 9, 2026.',
     'The north quay.',
     'Boats under five meters.',
@@ -208,7 +211,7 @@ test('the steps a publisher writes down between its datasets are used on every p
   assert.equal(source.stated, true);
   assert.match(source.short, /^Built from “/);
   /* Knowing the step before is not knowing who first recorded it. */
-  assert.match(source.lines.map(lineText).join(' '), /doesn’t name the original source/);
+  assert.match(source.lines.map(lineText).join(' '), /no entry for the original source/);
 });
 
 test('the publisher’s note goes with the facts in full, to people and to assistants', () => {
