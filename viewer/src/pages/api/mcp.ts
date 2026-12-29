@@ -5,8 +5,10 @@ import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catal
 import {
   findDatasetByAliasOrId,
   inferSqlDatasetBindings,
+  maskFunctionFromKeywords,
   resolveCatalogDatasetBinding,
   sqlTableNames,
+  stripSqlLiteralsAndComments,
 } from '../../server/read-binding';
 import { isBinaryField } from '../../domain/exact';
 import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
@@ -349,12 +351,34 @@ function closeTo(snapshot: CatalogSnapshot, name: string): string {
 const noSuchTable = (snapshot: CatalogSnapshot, name: string) =>
   `The catalog ${snapshot.id} has no table named ${name}. One SQL query reads the tables of one catalog, each by its dataset name in double quotes, with no catalog or schema in front.${closeTo(snapshot, name)}`;
 
+function findBareHyphenatedTable(sql: string): string | undefined {
+  const stripped = maskFunctionFromKeywords(stripSqlLiteralsAndComments(sql));
+  const head = /\b(?:FROM|JOIN)\s+([A-Za-z_]\w*(?:-\w+)+)/i;
+  const clause = /\b(?:FROM|JOIN)\s+(?:"(?:""|[^"])*"|[A-Za-z_]\w*(?:-\w+)*)/gi;
+  const next =
+    /(?:\s+(?:AS\s+)?(?:"(?:""|[^"])*"|[A-Za-z_]\w*))?\s*,\s*(?:"(?:""|[^"])*"|([A-Za-z_]\w*(?:-\w+)+)|[A-Za-z_]\w*)/iy;
+  let match: RegExpExecArray | null;
+  while ((match = clause.exec(stripped)) !== null) {
+    const first = head.exec(match[0])?.[1];
+    if (first) return first;
+    let end = clause.lastIndex;
+    next.lastIndex = end;
+    let one: RegExpExecArray | null;
+    while ((one = next.exec(stripped)) !== null) {
+      if (one[1]) return one[1];
+      end = next.lastIndex;
+    }
+    if (end > clause.lastIndex) clause.lastIndex = end;
+  }
+  return undefined;
+}
+
 /** Says which name to correct. DuckDB doesn't know the catalog, so it offers tables of its own instead. */
 function namesPutRight(error: unknown, snapshot: CatalogSnapshot, sql: string): unknown {
   if (!isHttpErrorLike(error) || error.code !== 'invalid_sql') return error;
-  const missing = /Table with name (\S+) does not exist/.exec(error.message)?.[1];
-  const bare = /\b(?:FROM|JOIN)\s+([A-Za-z_]\w*(?:-\w+)+)/i.exec(sql)?.[1];
+  const missing = /Table with name (.+?) does not exist/.exec(error.message)?.[1];
   if (missing) return new ViewerError('unknown_table', noSuchTable(snapshot, missing), 404);
+  const bare = findBareHyphenatedTable(sql);
   return bare && error.message.includes('Parser Error')
     ? new ViewerError(
         error.code,
@@ -699,8 +723,8 @@ async function resolveQueryArguments(
   args: Record<string, unknown>,
   deps: McpDeps,
 ): Promise<
-  | { mode: 'sql'; req: Parameters<CatalogAccess['sql']>[0] }
-  | { mode: 'recipe'; req: Parameters<CatalogAccess['query']>[0] }
+  | { mode: 'sql'; req: Parameters<CatalogAccess['sql']>[0]; snapshot?: CatalogSnapshot }
+  | { mode: 'recipe'; req: Parameters<CatalogAccess['query']>[0]; snapshot?: CatalogSnapshot }
 > {
   const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId : '';
   if (!rawCatalogId) {
@@ -751,6 +775,7 @@ async function resolveQueryArguments(
     const { dataset: _omitDataset, recipe: _omitRecipe, releaseId: _omitRel, ...rest } = args;
     return {
       mode: 'sql',
+      snapshot,
       req: {
         ...(rest as any),
         catalogId,
@@ -839,6 +864,7 @@ async function resolveQueryArguments(
   const { dataset: _omitDataset, recipe: _omitRecipe, ...rest } = args;
   return {
     mode: 'recipe',
+    snapshot,
     req: {
       ...(rest as any),
       catalogId,
@@ -1813,7 +1839,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
       } else if (toolName === 'catalog_query') {
         const resolved = await resolveQueryArguments(args, deps);
         if (resolved.mode === 'sql') {
-          const { snapshot } = await resolveCatalogSnapshot(deps, resolved.req.catalogId);
+          const { snapshot } = resolved;
           const answer = await deps.access.sql(resolved.req).catch((error: unknown) => {
             throw snapshot ? namesPutRight(error, snapshot, resolved.req.sql) : error;
           });
@@ -2182,11 +2208,28 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           message: error.message,
           status: error.status,
         });
+      if (
+        error &&
+        typeof error === 'object' &&
+        'name' in error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError')
+      )
+        return failed({
+          code: 'deadline',
+          message: 'The request timed out before it finished. Try again with a narrower query.',
+          status: 504,
+        });
       /* A wait that ran out has a number too, but above zero. */
-      if (error && typeof error === 'object' && (error as any).code < 0) throw error;
+      if (
+        error &&
+        typeof error === 'object' &&
+        typeof (error as { code?: unknown }).code === 'number' &&
+        (error as { code: number }).code < 0
+      )
+        throw error;
       return failed({
         code: 'internal_error',
-        message: error instanceof Error ? error.message : String(error),
+        message: 'The request could not be completed safely.',
         status: 500,
       });
     }
