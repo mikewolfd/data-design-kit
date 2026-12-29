@@ -145,7 +145,7 @@ test('catalog defaults reach a table with no record, leaving the other missing f
     listOf(view.facts)
       .filter((fact) => !fact.stated)
       .map((fact) => fact.blank),
-    ['when the data was last updated', 'which dates or places it covers', 'what it leaves out'],
+    ['the last update', 'the dates or places covered', 'what is left out'],
   );
   assert.match(view.citation, /^Public Records Office\./);
   const dataset = snapshot.catalog.datasets.find(({ alias }) => alias === 'customers')!;
@@ -193,7 +193,7 @@ test('the narrowest terms replace the whole list, independently of publishers an
     assert.doesNotMatch(datasetPrompt(view, site).text, /Public domain|Open text/);
   }
   const snapshot = withRecords({ own, defaults });
-  assert.equal(open(snapshot).facts.source.short, 'Published by Public Records Office');
+  assert.equal(open(snapshot).facts.source.short, 'Source: Public Records Office');
   assert.equal(open(snapshot, 'customers').facts.terms.lines[0]?.title, 'Public domain');
 });
 

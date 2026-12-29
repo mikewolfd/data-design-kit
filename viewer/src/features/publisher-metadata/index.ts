@@ -29,7 +29,11 @@ export type {
   PublisherWorkflow,
   PublisherRowAction,
 } from './schema';
-export type { ContextualRelation, DeclaredPublisher, PublisherDatasetMetadata } from './legacy-extensions';
+export type {
+  ContextualRelation,
+  DeclaredPublisher,
+  PublisherDatasetMetadata,
+} from './legacy-extensions';
 export { PUBLISHER_DISCOVERY } from './schema';
 
 const ASSEMBLY = 'urn:ddk:catalog:assembly';
@@ -56,6 +60,10 @@ const cache = new WeakMap<CatalogSnapshot, PublisherMetadata>();
 
 function mentions(row: PublisherDatasetMetadata, key: keyof PublisherDefaults) {
   return row[key] !== undefined || row.unknowns?.some(({ fact }) => fact === key);
+}
+
+export function mentionsTerms(row: PublisherDatasetMetadata | undefined): boolean {
+  return row !== undefined && Boolean(mentions(row, 'terms'));
 }
 
 /** Pass only the selected records, in order from dataset to version to representation. */
@@ -367,9 +375,11 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
       throw new Error('Publisher metadata has an unsupported top-level property.');
     }
     if (
-      (value.records !== undefined && (!Array.isArray(value.records) || value.records.length > 1024)) ||
+      (value.records !== undefined &&
+        (!Array.isArray(value.records) || value.records.length > 1024)) ||
       (value.guides !== undefined && (!Array.isArray(value.guides) || value.guides.length > 32)) ||
-      (value.workflows !== undefined && (!Array.isArray(value.workflows) || value.workflows.length > 16))
+      (value.workflows !== undefined &&
+        (!Array.isArray(value.workflows) || value.workflows.length > 16))
     ) {
       throw new Error('Publisher metadata has an invalid collection or exceeds size limits.');
     }
@@ -394,7 +404,9 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
 
     // Dropping a stale or malformed exception could silently grant the catalog's wider terms.
     if (Object.hasOwn(value, 'defaults')) {
-      throw new Error('Check the catalog defaults and all publisher records, guides and workflows.');
+      throw new Error(
+        'Check the catalog defaults and all publisher records, guides and workflows.',
+      );
     }
 
     // Per-item tolerant isolation:
@@ -428,7 +440,9 @@ export function publisherMetadata(snapshot: CatalogSnapshot): PublisherMetadata 
     // 2. Isolate plain dataset/version/representation/recipe records individually.
     const targetKeysInPlain = new Map<string, number>();
     const actionTargetKeys = new Set(
-      workflowsBoundValid ? typedActionRecords.map((r) => JSON.stringify([r.target.kind, targetKey(r.target)])) : [],
+      workflowsBoundValid
+        ? typedActionRecords.map((r) => JSON.stringify([r.target.kind, targetKey(r.target)]))
+        : [],
     );
     const validPlainCandidates: { key: string; record: PublisherRecord }[] = [];
     for (let i = 0; i < plainRecords.length; i++) {

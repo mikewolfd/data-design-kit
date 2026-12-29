@@ -18,7 +18,11 @@ import {
   extractLookupKeys,
   extractReadPresets,
 } from '../../domain/read-presets';
-import { publisherAttribution, publisherMetadata } from '../../features/publisher-metadata';
+import {
+  mentionsTerms,
+  publisherAttribution,
+  publisherMetadata,
+} from '../../features/publisher-metadata';
 import { publishedList } from '../../lib/catalog-pin';
 import { datasetLayer } from '../../lib/dataset-layer';
 import { madeBy } from '../../../style-guide/src/data/made';
@@ -1674,6 +1678,13 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }),
               )
             : catalog.recipes;
+          const publisher =
+            catalog.project && catalog.extensions ? publisherMetadata(snapshot) : undefined;
+          const datasetByRef = new Map<string, (typeof catalog.datasets)[number]>();
+          for (const ds of catalog.datasets) {
+            datasetByRef.set(ds.id, ds);
+            datasetByRef.set(ds.alias, ds);
+          }
           const describeDataset = (d: (typeof catalog.datasets)[number]) => {
             const intro = datasetBriefSummary(snapshot, d);
             const rawDesc = intro.purpose ?? d.description;
@@ -1688,8 +1699,6 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 ? { meaning: singleDataset ? k.meaning : excerptText(k.meaning, 140) }
                 : {}),
             }));
-            const publisher =
-              catalog.project && catalog.extensions ? publisherMetadata(snapshot) : undefined;
             const pubMeta = publisher?.datasets.get(d.id);
             const view = singleDataset
               ? datasetView(
@@ -1702,6 +1711,25 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
             const { publishers, terms } =
               view?.facts.attribution ??
               publisherAttribution(publisher?.defaults, pubMeta ? [pubMeta] : []);
+            const datasetVersions = filteredVersions.filter(
+              (v) => v.dataset === d.id || v.dataset === d.alias,
+            );
+            const datasetVersionIds = new Set(datasetVersions.map((v) => v.id));
+            const datasetReps = filteredRepresentations.filter((r) =>
+              datasetVersionIds.has(r.version),
+            );
+            const hasScopedSiblingTerms = Boolean(
+              publisher?.datasetsWithScopedTerms.has(d.id) &&
+              (datasetVersions.length > 1 ||
+                datasetReps.length > 1 ||
+                datasetVersions.some(
+                  (v) => v.id !== view?.version && mentionsTerms(publisher.versions.get(v.id)),
+                ) ||
+                datasetReps.some(
+                  (r) =>
+                    r.id !== view?.resource && mentionsTerms(publisher.representations.get(r.id)),
+                )),
+            );
             const cautions = pubMeta?.cautions?.length
               ? pubMeta.cautions.map((c) => ({
                   summary: c.summary,
@@ -1753,7 +1781,8 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               ...(limitations ? { limitations } : {}),
               ...(singleDataset && intro.rowMeaning ? { rowMeaning: intro.rowMeaning } : {}),
               ...(publishers?.length ? { publishers } : {}),
-              ...(terms?.length && (view || !publisher?.datasetsWithScopedTerms.has(d.id))
+              ...(terms?.length &&
+              (view ? !hasScopedSiblingTerms : !publisher?.datasetsWithScopedTerms.has(d.id))
                 ? { terms }
                 : {}),
               ...(cautions ? { cautions } : {}),
@@ -1822,18 +1851,41 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 }
               : {}),
             ...(singleReadPresets.length > 0 ? { readPresets: singleReadPresets } : {}),
-            versions: filteredVersions.map((v) => ({
-              id: v.id,
-              dataset: v.dataset,
-              retention: v.retention,
-              withheld: v.referenceDisclosure === 'withheld' || !v.reference,
-            })),
+            versions: filteredVersions.map((v) => {
+              const verMeta = publisher?.versions.get(v.id);
+              const ds = datasetByRef.get(v.dataset);
+              const dsMeta = ds ? publisher?.datasets.get(ds.id) : undefined;
+              const verTerms = mentionsTerms(verMeta)
+                ? (publisherAttribution(publisher?.defaults, [
+                    ...(dsMeta ? [dsMeta] : []),
+                    verMeta!,
+                  ]).terms ?? [])
+                : undefined;
+              return {
+                id: v.id,
+                dataset: v.dataset,
+                retention: v.retention,
+                withheld: v.referenceDisclosure === 'withheld' || !v.reference,
+                ...(verTerms !== undefined ? { terms: verTerms } : {}),
+              };
+            }),
             representations: filteredRepresentations.map((r) => {
               const ver = catalog.versions.find((v) => v.id === r.version);
               const withheld = !ver || ver.referenceDisclosure === 'withheld';
               const isRemote =
                 typeof r.location === 'string' &&
                 (r.location.startsWith('http://') || r.location.startsWith('https://'));
+              const repMeta = publisher?.representations.get(r.id);
+              const ds = ver ? datasetByRef.get(ver.dataset) : undefined;
+              const dsMeta = ds ? publisher?.datasets.get(ds.id) : undefined;
+              const verMeta = ver ? publisher?.versions.get(ver.id) : undefined;
+              const repTerms = mentionsTerms(repMeta)
+                ? (publisherAttribution(publisher?.defaults, [
+                    ...(dsMeta ? [dsMeta] : []),
+                    ...(verMeta ? [verMeta] : []),
+                    repMeta!,
+                  ]).terms ?? [])
+                : undefined;
               return {
                 id: r.id,
                 version: r.version,
@@ -1843,6 +1895,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
                 ...(!withheld && (!isPublic || isRemote) && r.location
                   ? { location: r.location }
                   : {}),
+                ...(repTerms !== undefined ? { terms: repTerms } : {}),
               };
             }),
             recipes: filteredRecipes.map((rec) => ({
