@@ -88,7 +88,7 @@ const unknown = ['Which rows changed. This page doesn’t compare the rows thems
     {columns && <div><h2 class="lesser">What else uses it</h2>
       {once.length ? <><ul class="rules begin">{once.slice(0, 8).map((item) => <li><b><a href={datasetHref(item.id)}>{item.title}</a></b><br />{item.broken.length ? `It connects by ${item.broken.map(columnWords).join(' and ')}, which changed. Matching rows may no longer be found.` : `Its link still works. ${item.by.map(columnWords).join(' and ')} did not change.`}</li>)}</ul>
         {once.length > 8 && <p class="quiet" style="margin-top:12px"><a href={screenHref('connections', view.place)}>See all {once.length}</a></p>}</>
-      : <p class="read">No other dataset in this catalog has a stated link to it.</p>}
+      : <p class="read">No other table in this catalog has a stated link to it.</p>}
       {asks > 0 && <p class="quiet" style="margin-top:12px"><a href={screenHref('ask', view.place)}>{count(asks, 'question')}</a> written by the publisher {asks === 1 ? 'reads' : 'read'} it.</p>}
     </div>}
     <div><h2 class="lesser">What we don’t know</h2><ul class="rules begin">{unknown.map((line) => <li>{line}</li>)}</ul></div>

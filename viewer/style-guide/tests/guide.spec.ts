@@ -46,16 +46,16 @@ test('every link between pages leads to a page and a section that exist', async 
 
 test('nothing found and not finished never look alike', async ({ page }) => {
   await page.goto('/search-none.html');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('No dataset matches “bridge inspection bills”');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('No table matches “bridge inspection bills”');
   await expect(page.locator('.looked .stop')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /again/ })).toHaveCount(0);
 
   await page.goto('/search-unfinished.html');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('We couldn’t finish looking for “bridge inspection bills”');
   await expect(page.locator('.looked .stop')).toHaveCount(1);
-  await expect(page.getByText('No dataset matches')).toHaveCount(0);
+  await expect(page.getByText('No table matches')).toHaveCount(0);
   await page.getByRole('button', { name: 'Try Spicy Regs again' }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('No dataset matches “bridge inspection bills”');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('No table matches “bridge inspection bills”');
 });
 
 test('search from home finds datasets and results stay partial when a publisher is silent', async ({ page }) => {
@@ -88,7 +88,7 @@ test('the chart, its words and the table move together', async ({ page }) => {
 });
 
 test('a dataset without rows leads with the best picture its metadata allows', async ({ page }) => {
-  for (const [name, words] of [['bills', /Connects directly to \d+ other datasets/], ['generators', /Connects directly to/], ['wide', 'What the 700 column names begin with'], ['plain', 'What one row holds'], ['undescribed', 'The publisher has not listed the columns']] as const) {
+  for (const [name, words] of [['bills', /Connects directly to \d+ other tables/], ['generators', /Connects directly to/], ['wide', 'What the 700 column names begin with'], ['plain', 'What one row holds'], ['undescribed', 'The publisher has not listed the columns']] as const) {
     await page.goto(`/dataset-${name}.html`);
     await expect(page.locator('.picture')).toContainText(words);
     await expect(page.locator('.plot')).toHaveCount(0);
@@ -265,21 +265,21 @@ test('pasted code is checked against the columns that left', async ({ page }) =>
   await box.fill('SELECT organization_norm FROM links');
   await expect(page.locator('.break-says')).toContainText('This may stop working');
   await box.fill('SELECT unrelated FROM elsewhere');
-  await expect(page.locator('.break-says')).toContainText('None of this dataset’s column names appear');
+  await expect(page.locator('.break-says')).toContainText('None of this table’s column names appear');
 });
 
 test('each thing ticked leaves only datasets that carry them all', async ({ page }) => {
   await page.goto('/connections.html#both');
   const box = page.getByRole('checkbox', { name: /^Meeting/ });
   await box.scrollIntoViewIfNeeded();
-  await expect(page.locator('.both-says')).toContainText('5 datasets');
+  await expect(page.locator('.both-says')).toContainText('5 tables');
   await box.check();
-  await expect(page.locator('.both-says')).toContainText('1 dataset ');
+  await expect(page.locator('.both-says')).toContainText('1 table ');
   const address = page.url();
   await page.goto('/home.html');
   await page.goto(address);
   await expect(page.getByRole('checkbox', { name: /^Meeting/ })).toBeChecked();
-  await expect(page.locator('.both-says')).toContainText('1 dataset ');
+  await expect(page.locator('.both-says')).toContainText('1 table ');
 });
 
 test('adding a table writes its join, and edited SQL is left alone', async ({ page }) => {
@@ -404,7 +404,7 @@ test('a dataset that uses a model says so before anything else', async ({ page }
   await page.goto('/dataset-model.html');
   await expect(page.locator('.front .caution')).toContainText('Some or all values come from a computer model, not the original source');
   await page.goto('/search-made.html');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('3 datasets for “bill summaries”');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('3 tables for “bill summaries”');
   const answers = page.locator('.answer');
   await expect(answers.filter({ hasText: 'CRS bill summaries (publisher)' })).toContainText('The original source’s own values');
   await expect(answers.filter({ hasText: 'CRS bill summaries (publisher)' }).locator('.made-warn')).toHaveCount(0);
@@ -415,7 +415,7 @@ test('a dataset that uses a model says so before anything else', async ({ page }
 
 test('records about other data wait below the results, and still count', async ({ page }) => {
   await page.goto('/search-supporting.html');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('3 datasets for “witness matches”');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('3 tables for “witness matches”');
   await expect(page.locator('.answer:visible')).toHaveCount(2);
   await expect(page.locator('.answer', { hasText: 'Reviewed witness and lobbyist matches' })).toBeVisible();
   await page.getByText('1 of the 3 shows how other data was collected or matched').click();

@@ -91,7 +91,7 @@ Answers on Ask follow About for numbers and JSON, which is a working choice. Dow
 | U27 | Draw only links a publisher has stated. Say when nobody has measured how many rows match. A line runs from one named thing to another and stops there. "3 more" gets a line only when a single dataset leads to all of them. |
 | U28 | **Decided.** Fold away tables whose rows only say that one thing goes with another, and show what they link inside Connections. The publisher marks them, as the [data standard](../../docs/standards/data.md) says. Never guess from a name. |
 | U29 | List a shared thing once, by its everyday name, such as "State". Never borrow a line from one of the tables that use it. |
-| U30 | "Used to build this dataset" needs a build record that names the dataset. A list of sources that belongs to a whole group says that, and its lines are dotted. A saved question that returns the dataset is not a build record. |
+| U30 | "Used to build this table" needs a build record that names the dataset. A list of sources that belongs to a whole group says that, and its lines are dotted. A saved question that returns the dataset is not a build record. |
 
 ### Finding and asking
 

@@ -22,7 +22,7 @@ export async function datasetPage(locals: unknown, url: URL): Promise<DatasetPag
   if (!catalog || !name)
     return {
       status: 404,
-      title: 'This link doesn’t say which dataset',
+      title: 'This link doesn’t say which table',
       says: 'Search for the data you want instead.',
       again: false,
     };
@@ -32,7 +32,7 @@ export async function datasetPage(locals: unknown, url: URL): Promise<DatasetPag
   if (!dataset)
     return {
       status: 404,
-      title: `${opened.snapshot.title} has no dataset by that name`,
+      title: `${opened.snapshot.title} has no table by that name`,
       says: 'It may have been renamed or removed.',
       again: false,
     };

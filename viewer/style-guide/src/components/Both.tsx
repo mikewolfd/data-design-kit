@@ -59,7 +59,7 @@ export function Both({ things, names, joins, links, start }: Props) {
   return (
     <div className="both">
       <fieldset>
-        <legend>Find datasets that include</legend>
+        <legend>Find tables that include</legend>
         {things.map((thing) => {
           const on = picked.includes(key(thing));
           const left = on ? found.length : has([...chosen, thing]).length;
@@ -90,11 +90,11 @@ export function Both({ things, names, joins, links, start }: Props) {
             'Choose one or more on the list'
           ) : found.length ? (
             <>
-              <b className="yes">{count(found.length, 'dataset')}</b>{' '}
+              <b className="yes">{count(found.length, 'table')}</b>{' '}
               {found.length === 1 ? 'includes' : 'include'} {said}
             </>
           ) : (
-            <>No publisher lists a dataset with {said}</>
+            <>No publisher lists a table with {said}</>
           )}
         </p>
         {found.length > 0 && (

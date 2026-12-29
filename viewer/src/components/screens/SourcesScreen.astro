@@ -32,7 +32,7 @@ const beside = (id: string) => { const says = madeShort(entries.get(id)!); retur
 /* Who made it and who lists it here. A stop is only drawn when the catalog names it, and one stop alone is no picture. */
 const makers = said.publishers.slice(0, 2).map((item) => item.title);
 const others = said.publishers.length - makers.length;
-const inputs = made.length ? { kind: 'Built from', title: made.length === 1 ? entries.get(made[0]!)!.title : count(made.length, 'dataset'), says: made.length > 1 ? 'Listed below' : 'Also in this catalog' }
+const inputs = made.length ? { kind: 'Built from', title: made.length === 1 ? entries.get(made[0]!)!.title : count(made.length, 'table'), says: made.length > 1 ? 'Listed below' : 'Also in this catalog' }
   : said.sources.length ? { kind: 'Taken from', title: said.sources.length === 1 ? said.sources[0]!.title : count(said.sources.length, 'source'), says: said.sources.length > 1 ? 'Listed below' : said.sources[0]!.says ?? '' } : undefined;
 const nodes: Node[] = [
   ...(inputs ? [inputs] : []),
@@ -83,15 +83,15 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
   {(made.length > 0 || said.sources.length > 0 || said.publishers.some((item) => item.says)) && <section class="wrap section">
     <div class="head"><h2>Every source named</h2></div>
     <ul class="rules begin">
-      {made.map((id) => <li><b><a href={datasetHref(id)}>{entries.get(id)!.title}</a></b><br /><span class="quiet">Used to build this dataset{beside(id)}</span></li>)}
+      {made.map((id) => <li><b><a href={datasetHref(id)}>{entries.get(id)!.title}</a></b><br /><span class="quiet">Used to build this table{beside(id)}</span></li>)}
       {said.sources.map((item) => <li><b>{item.title}</b>{item.says && <><br /><span class="quiet">{item.says}</span></>}</li>)}
       {said.publishers.map((item) => <li><b>{item.url ? <a href={item.url}>{item.title}</a> : item.title}</b>{item.says && <><br /><span class="quiet">{item.says}</span></>}</li>)}
     </ul>
   </section>}
 
   {listed.length > 0 && <section class="wrap section">
-    <div class="head"><h2>What its group lists as sources</h2><p class="quiet">This dataset may not use them all</p></div>
-    <p class="read">{said.groups.map((group) => `It belongs to a group of ${count(group.size, 'dataset')}${group.name ? `, ${group.name}` : ''}. The publisher lists ${count(group.inputs, 'source')} for the group.`).join(' ')} Nothing says which of them this dataset used.</p>
+    <div class="head"><h2>What its group lists as sources</h2><p class="quiet">This table may not use them all</p></div>
+    <p class="read">{said.groups.map((group) => `It belongs to a group of ${count(group.size, 'table')}${group.name ? `, ${group.name}` : ''}. The publisher lists ${count(group.inputs, 'source')} for the group.`).join(' ')} Nothing says which of them this table used.</p>
     {[listed.slice(0, 20), listed.slice(20)].filter((part) => part.length).map((part, at) => {
       const items = <Fragment>{part.map((id) => <li><b><a href={datasetHref(id)}>{entries.get(id)!.title}</a></b>{madeShort(entries.get(id)!) && <span class="quiet">{beside(id)}</span>}</li>)}</Fragment>;
       return at ? <details class="more"><summary>{count(part.length, 'more source')}</summary><ul class="rules begin">{items}</ul></details> : <ul class="rules begin" style="margin-top:16px">{items}</ul>;

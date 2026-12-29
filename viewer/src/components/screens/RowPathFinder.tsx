@@ -339,7 +339,7 @@ export function RowPathFinder({
       const message =
         error instanceof RequestError
           ? error.message
-          : 'Search didn’t finish. You can try again or enter a dataset and key directly below.';
+          : 'Search didn’t finish. You can try again or enter a table and key directly below.';
       setSearchState({ kind: 'failed', query: trimmed, message });
     }
   };
@@ -349,7 +349,7 @@ export function RowPathFinder({
     setDirectError('');
     const info = graph.datasets[directDataset];
     if (!info) {
-      setDirectError('Choose a dataset from this catalog.');
+      setDirectError('Choose a table from this catalog.');
       return;
     }
     const parsed = parseDirectKey(directKey, info.keys.length);
@@ -441,7 +441,7 @@ export function RowPathFinder({
           {searchState.candidates.length === 0 ? (
             <p role="status" className="quiet">
               We found no row for “{searchState.query}” that a path can lead to. You can also enter
-              a dataset and key directly below.
+              a table and key directly below.
             </p>
           ) : (
             <>
@@ -473,10 +473,10 @@ export function RowPathFinder({
 
       {datasetOptions.length > 0 && (
         <details className="more" style={{ marginTop: 12 }}>
-          <summary>Or enter a dataset and key directly</summary>
+          <summary>Or enter a table and key directly</summary>
           <form className="find-value" style={{ marginTop: 12 }} onSubmit={handleDirectSubmit}>
             <label>
-              <span>Dataset</span>
+              <span>Table</span>
               <select
                 className="pick"
                 value={directDataset}
@@ -599,7 +599,7 @@ export function RowPathFinder({
             <>
               <h3>Notable connections</h3>
               <p className="quiet">
-                Paths that reach other datasets through less common links come first.
+                Paths that reach other tables through less common links come first.
               </p>
               <p role="status" className="small quiet" style={{ marginBottom: 16 }}>
                 {autoState.kind === 'loading'

@@ -27,7 +27,7 @@ test('typed words name the tab, and a publisher keeps the keyboard on its tag', 
 }) => {
   await page.goto('/find');
   await expect(page).toHaveTitle(`Find data${site}`);
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('datasets');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('tables');
   await page.getByRole('searchbox', { name: 'Find data' }).fill('water');
   await page.keyboard.press('Enter');
   await expect(page).toHaveTitle(`water: search${site}`);

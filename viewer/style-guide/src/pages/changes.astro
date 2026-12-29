@@ -15,7 +15,7 @@ const example = `SELECT organization_norm, committee_name, comment_count
 FROM org_committee_links
 WHERE last_comment_date > '2025'`;
 ---
-<Page title={`What changed in ${data.title.toLowerCase()}`} says="Changes page of a public data catalog. Shows which columns were removed, added or changed type between two versions of a dataset, and checks pasted code against them.">
+<Page title={`What changed in ${data.title.toLowerCase()}`} says="Changes page of a public data catalog. Shows which columns were removed, added or changed type between two versions of a table, and checks pasted code against them.">
   <DatasetNav name="Organizations and committees" home="dataset-matches.html" here="Changes" places={[['About', 'dataset-matches.html'], ['Changes', 'changes.html']]} />
   <section class="wrap" style="padding-top:clamp(20px,3vw,44px)">
     <h1 style="max-width:16ch">{number(gone.length)} columns removed, {number(arrived.length).toLowerCase()} added</h1>
