@@ -21,7 +21,7 @@ import {
   theOne,
 } from '../../src/lib/screens/follow';
 import { firstSentence } from '../../src/lib/screens/names';
-import { csvOf, type Row } from '../../src/lib/screens/rows';
+import { csvOf, endedEmpty, expectsRows, type Row } from '../../src/lib/screens/rows';
 import { waysToUse } from '../../src/lib/screens/use';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { firstPart, sheetFile, sheetOf, wholeWords } from '../../src/lib/screens/sheet';
@@ -344,4 +344,23 @@ test('the row someone came from is named only when one row can be it', () => {
   assert.equal(theOne(rows, { code: 'A' }), undefined);
   assert.equal(theOne(rows, { code: 'A', year: 2024 }), rows[1]);
   assert.equal(theOne(rows, { code: 'C' }), undefined);
+});
+
+test('an empty whole read is only treated as empty when the catalog does not list rows', () => {
+  const emptyWhole = { end: 'whole' as const, rows: [] };
+  const unknownEmpty = { end: 'unknown' as const, rows: [] };
+  const oneRow = { end: 'whole' as const, rows: [{ id: 1 }] };
+  assert.equal(expectsRows('14'), true);
+  assert.equal(expectsRows('1'), true);
+  assert.equal(expectsRows('0'), false);
+  assert.equal(expectsRows(''), false);
+  assert.equal(expectsRows(undefined), false);
+  assert.equal(endedEmpty(emptyWhole, '14'), false);
+  assert.equal(endedEmpty(emptyWhole, '1'), false);
+  assert.equal(endedEmpty(emptyWhole, '0'), true);
+  assert.equal(endedEmpty(emptyWhole, ''), true);
+  assert.equal(endedEmpty(emptyWhole, undefined), true);
+  assert.equal(endedEmpty(unknownEmpty, '0'), false);
+  assert.equal(endedEmpty(oneRow, '0'), false);
+  assert.equal(endedEmpty(undefined, '0'), false);
 });

@@ -8,6 +8,7 @@ import { screenHref } from '../../lib/screens/links';
 import { eachRow, openingOf, withoutSaid } from '../../lib/screens/plainly';
 import { columnWords, count, firstSentence, typeWords } from '../../lib/screens/names';
 import { plainQuestions, questionsOf } from '../../lib/screens/ask';
+import { endedEmpty } from '../../lib/screens/rows';
 import { joinsWords } from '../../lib/linking';
 import { waysToUse, wholeFile } from '../../lib/screens/use';
 import type { DatasetPage } from '../../server/page';
@@ -49,7 +50,7 @@ const sources = screenHref('sources', place);
 const file = view.downloads.length === 1 ? view.downloads[0] : undefined;
 /* Where to go first when there are no rows to open. */
 const besides = columns.length ? { href: '#columns', says: `See ${columns.length === 1 ? 'the column' : `all ${columns.length} columns`}` } : view.original ? { href: view.original, says: 'Open it at the publisher' } : undefined;
-const none = front?.end === 'whole' && !front.rows.length;
+const none = endedEmpty(front, view.rows);
 const main = view.read && !none ? { href: table, says: 'Browse the rows' } : besides;
 /* A warning about stored names and files waits below the ones about the data. */
 const forPeople = view.before.filter((item) => !item.technical);
