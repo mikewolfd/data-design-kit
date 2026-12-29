@@ -289,6 +289,39 @@ def test_catalog_index_offers_reuse_validators_and_fail_closed():
     assert "rowSearch" not in kept_w and any("secret" in msg for msg in missing_w)
 
 
+def test_graph_offer_metadata_is_checked_for_federation_and_catalog_offers() -> None:
+    tables = {("north", "stations"): ({"alias": "stations"}, {"code": None})}
+    graph = {
+        "url": "https://index.example/north",
+        "schemaVersion": "ddk-graph-index-v1",
+        "nodeTables": [{"nodeIndex": 0, "external": False, "dataset": "stations", "key": ["code"]}],
+        "edgeTypes": [],
+    }
+    for metadata in (
+        {}, {"hasExtMeta": False}, {"hasExtMeta": True}, {"fsgxHeaderBytes": 256},
+        {"hasExtMeta": True, "fsgxHeaderBytes": 256},
+    ):
+        offer = {**graph, **metadata}
+        expected = {"catalog": "north", **offer}
+        catalog = {"extensions": {INDEX_OFFERS_EXT: {"graphIndex": offer}}}
+        assert resolve_graph_index([{"catalog": "north", **offer}], tables) == ([expected], [])
+        assert resolve_catalog_index_offers(catalog, tables, catalog_name="north") == ({"graphIndex": [expected]}, [])
+
+    for invalid in (
+        {"hasExtMeta": "true"}, {"hasExtMeta": 1}, {"hasExtMeta": None},
+        {"hasExtMeta": False, "fsgxHeaderBytes": 256},
+        {"hasExtMeta": True, "fsgxHeaderBytes": 0},
+        *({"fsgxHeaderBytes": value} for value in (None, True, "256", 0, -5, 1.5, 2**53)),
+    ):
+        offer = {**graph, **invalid}
+        catalog = {"extensions": {INDEX_OFFERS_EXT: {"graphIndex": offer}}}
+        with pytest.raises(CodedError) as federation_error:
+            resolve_graph_index([{"catalog": "north", **offer}], tables)
+        with pytest.raises(CodedError) as catalog_error:
+            resolve_catalog_index_offers(catalog, tables, catalog_name="north")
+        assert federation_error.value.code == catalog_error.value.code == "CATALOG-FEDERATION"
+
+
 @pytest.mark.parametrize("federation", [("works",)], indirect=True)
 def test_build_federation_inherits_catalog_index_offers_and_honors_profile_override(federation):
     profile, peers, _ = federation

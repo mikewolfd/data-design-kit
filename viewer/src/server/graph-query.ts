@@ -18,7 +18,12 @@ import type {
 import { datasetKeyColumns, IndexPins, linkIsHidden } from './index-match';
 import { findDatasetByAliasOrId } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
-import { defaultGraphPolicy, isFsgxPolicy, isGraphEdgeIds } from '../lib/graph-policy';
+import {
+  defaultGraphPolicy,
+  graphRequestFields,
+  isFsgxPolicy,
+  isGraphEdgeIds,
+} from '../lib/graph-policy';
 import { readCatalogIndexOffers } from '../lib/offers';
 import { plainTitle } from '../lib/screens/names';
 import type { RowGraphMetadata } from '../lib/screens/row-source';
@@ -176,10 +181,16 @@ function validateNodeRef(
 }
 
 function validateGraphOptions(
+  action: keyof typeof graphRequestFields,
   options: GraphNeighborsRequestInput | GraphPathsRequestInput,
   snapshot: CatalogSnapshot,
   targetBase: string,
 ) {
+  if (
+    Object.keys(options).some((key) => key !== 'catalogId' && !graphRequestFields[action].has(key))
+  ) {
+    fail('invalid_search_request', 'Unknown graph field. Put traversal filters inside fsgxPolicy.');
+  }
   const direction: GraphDirection = options.direction ?? 'both';
   if (!GRAPH_DIRECTIONS.has(direction)) {
     fail('invalid_search_request', 'direction must be "out", "in", or "both".');
@@ -201,7 +212,7 @@ function validateGraphOptions(
   ) {
     fail('invalid_search_request', 'asOfYear must be a year integer from 0 to 9999 or null.');
   }
-  const limit = options.limit ?? 20;
+  const limit = options.limit ?? (action === 'paths' ? 10 : 20);
   if (!Number.isInteger(limit) || limit < 1 || limit > LIMITS.graphMaxNeighbors) {
     fail(
       'invalid_search_request',
@@ -684,7 +695,7 @@ export class GraphQueryClient implements GraphQueryPort {
       fail('search_not_supported', 'Graph index is not configured for this catalog.', 501);
     }
     const node = validateNodeRef(snapshot, request.node, 'node');
-    const common = validateGraphOptions(request, snapshot, targetBase);
+    const common = validateGraphOptions('neighbors', request, snapshot, targetBase);
     if (
       request.cursor !== undefined &&
       request.cursor !== null &&
@@ -757,11 +768,7 @@ export class GraphQueryClient implements GraphQueryPort {
       request.target !== undefined && request.target !== null
         ? validateNodeRef(snapshot, request.target, 'target')
         : undefined;
-    const common = validateGraphOptions(
-      { ...request, limit: request.limit ?? 10 },
-      snapshot,
-      targetBase,
-    );
+    const common = validateGraphOptions('paths', request, snapshot, targetBase);
     const defaultMaxHops = target ? LIMITS.graphMaxHops : 2;
     const maxHops = request.maxHops ?? defaultMaxHops;
     if (!Number.isInteger(maxHops) || maxHops < 1 || maxHops > LIMITS.graphMaxHops) {

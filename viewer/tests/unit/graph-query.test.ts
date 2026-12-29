@@ -11,7 +11,7 @@ import {
   type SearchGraphWorkerEngine,
 } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
-import { CATALOG_INDEX_OFFERS_EXT, readOffers } from '../../src/lib/offers';
+import { CATALOG_INDEX_OFFERS_EXT, readCatalogIndexOffers, readOffers } from '../../src/lib/offers';
 import { POST as graphPost } from '../../src/pages/api/graph';
 import { GET as mcpGet, POST as mcpPost, handleMcpRequest } from '../../src/pages/api/mcp';
 import { POST as resolvePost } from '../../src/pages/api/resolve';
@@ -345,6 +345,83 @@ test('/api/graph and the worker reject malformed policies before any catalog or 
   assert.equal(h.getManifestReads(), 0);
 });
 
+test('MCP graph tools reject misplaced or invalid filters before reading a snapshot', async () => {
+  const h = createV2Harness();
+  h.manifest.planes.graph!.hasExtMeta = true;
+  let snapshots = 0;
+  const unexpected = async () => assert.fail('Unexpected catalog access');
+  const deps = {
+    access: { read: unexpected, query: unexpected, sql: unexpected },
+    store: {
+      list: unexpected,
+      snapshot: async () => {
+        snapshots++;
+        return harborSnapshot();
+      },
+    },
+    graphQuery: new GraphQueryClient({ fetchImpl: h.fetcher }),
+  };
+  for (const action of ['neighbors', 'paths'] as const) {
+    const node = action === 'neighbors' ? { node: vessel } : { start: vessel };
+    const call = (extra: Record<string, unknown>) =>
+      handleMcpRequest(
+        {
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: `catalog_graph_${action}`,
+            arguments: { catalogId: 'harbor', ...node, ...extra },
+          },
+        },
+        deps,
+      );
+    const misplaced = { ...vessel, blockConduitTransit: false };
+    for (const extra of [
+      { blockConduitTransit: false },
+      { fsgxPolcy: { excludeSentinels: false } },
+      { fsgxPolicy: { badField: true } },
+      { fsgxPolicy: { excludeSentinels: 'false' } },
+      { fsgxPolicy: { queryStartDay: 2, queryEndDay: 1 } },
+      { edgeIds: [' '] },
+      action === 'neighbors' ? { node: misplaced } : { start: misplaced },
+      action === 'neighbors' ? { start: vessel } : { target: misplaced },
+      action === 'neighbors'
+        ? { node: { ...vessel, key: [''] } }
+        : { target: { ...vessel, key: [2 ** 53] } },
+    ]) {
+      const reply = await call(extra);
+      assert.deepEqual(
+        (reply.error as { data?: unknown })?.data,
+        { viewerCode: 'invalid_search_request', status: 400 },
+        JSON.stringify({ action, extra }),
+      );
+      assert.equal(reply.result, undefined);
+    }
+    assert.equal(snapshots, 0);
+    assert.equal(h.getManifestReads(), 0);
+    assert.deepEqual(h.graphRequests, []);
+  }
+});
+
+test('direct graph calls refuse unknown and wrong-action fields before applying defaults', async () => {
+  const h = createV2Harness();
+  const client = new GraphQueryClient({ fetchImpl: h.fetcher });
+  const snapshot = { ...harborSnapshot(), graphIndexHasExtMeta: true };
+  const rejected = { code: 'invalid_search_request', status: 400 };
+  const misplaced = [{ blockConduitTransit: false }, { fsgxPolcy: safePolicy }];
+  for (const extra of [...misplaced, { start: vessel }]) {
+    const args = { catalogId: 'harbor', node: vessel, ...extra };
+    await assert.rejects(client.neighbors(args, { snapshot }), rejected);
+  }
+  for (const extra of [...misplaced, { node: vessel }]) {
+    const args = { catalogId: 'harbor', start: vessel, ...extra };
+    await assert.rejects(client.paths(args, { snapshot }), rejected);
+  }
+  assert.equal(h.getManifestReads(), 0);
+  assert.deepEqual(h.graphRequests, []);
+});
+
 test('only a graph with extended metadata defaults to blocking transit and excluding sentinels', async () => {
   for (const [metadata, expected] of [
     [{ fsgxHeaderBytes: 256 }, safePolicy],
@@ -364,6 +441,38 @@ test('only a graph with extended metadata defaults to blocking transit and exclu
       [expected, expected],
     );
     assert.equal(h.getManifestReads(), 1);
+  }
+});
+
+test('federation and catalog graph offers reject malformed or contradictory metadata', () => {
+  const readBoth = (metadata: Record<string, unknown>) => {
+    const graphIndex = { ...contract.federation_offers.graphIndex[0], ...metadata };
+    const catalog = { extensions: { [CATALOG_INDEX_OFFERS_EXT]: { graphIndex } } };
+    return [
+      readOffers({ graphIndex: [graphIndex] }).graphIndex[0],
+      readCatalogIndexOffers(catalog, 'harbor').graphIndex,
+    ];
+  };
+  for (const metadata of [
+    { hasExtMeta: 'true' },
+    { hasExtMeta: 1 },
+    { hasExtMeta: null },
+    { hasExtMeta: false, fsgxHeaderBytes: 256 },
+    { hasExtMeta: true, fsgxHeaderBytes: 0 },
+    ...[null, true, '256', 0, -5, 1.5, 2 ** 53].map((fsgxHeaderBytes) => ({ fsgxHeaderBytes })),
+  ]) {
+    assert.deepEqual(readBoth(metadata), [undefined, undefined], JSON.stringify(metadata));
+  }
+  for (const metadata of [
+    { hasExtMeta: true },
+    { fsgxHeaderBytes: 256 },
+    { hasExtMeta: true, fsgxHeaderBytes: 256 },
+  ]) {
+    for (const offer of readBoth(metadata)) assert.equal(offer?.hasExtMeta, true);
+  }
+  for (const offer of readBoth({ hasExtMeta: false })) {
+    assert.ok(offer);
+    assert.notEqual(offer.hasExtMeta, true);
   }
 });
 

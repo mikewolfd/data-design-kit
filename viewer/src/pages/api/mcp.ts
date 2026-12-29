@@ -36,8 +36,8 @@ import type { Row } from '../../lib/screens/rows';
 import { answerPages, tablesOf } from '../../server/answer-page';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
-import { createNoEvalJsonSchemaValidator } from '../../lib/json-schema';
-import { fsgxPolicySchema, graphEdgeIdsSchema } from '../../lib/graph-policy';
+import { createNoEvalJsonSchemaValidator, validateJsonSchema } from '../../lib/json-schema';
+import { fsgxPolicySchema, graphEdgeIdsSchema, isFsgxPolicy } from '../../lib/graph-policy';
 export { resolveCatalogDatasetBinding } from '../../server/read-binding';
 import type { APIRoute } from 'astro';
 import { Server } from '@modelcontextprotocol/sdk/server';
@@ -1154,6 +1154,26 @@ export const MCP_EXACT_RESOLVE_TOOLS = [
   },
 ] as const;
 
+const graphNodeSchema = {
+  type: 'object',
+  required: ['dataset', 'key'],
+  properties: {
+    dataset: { type: 'string', pattern: '\\S' },
+    key: {
+      type: 'array',
+      items: {
+        type: ['string', 'integer'],
+        minLength: 1,
+        minimum: Number.MIN_SAFE_INTEGER,
+        maximum: Number.MAX_SAFE_INTEGER,
+      },
+      minItems: 1,
+      maxItems: 16,
+    },
+  },
+  additionalProperties: false,
+} as const;
+
 export const MCP_GRAPH_TOOLS = [
   {
     name: 'catalog_graph_neighbors',
@@ -1165,20 +1185,7 @@ export const MCP_GRAPH_TOOLS = [
       required: ['catalogId', 'node'],
       properties: {
         catalogId: { type: 'string', pattern: '\\S' },
-        node: {
-          type: 'object' as const,
-          required: ['dataset', 'key'],
-          properties: {
-            dataset: { type: 'string', pattern: '\\S' },
-            key: {
-              type: 'array',
-              items: { type: ['string', 'integer'] },
-              minItems: 1,
-              maxItems: 16,
-            },
-          },
-          additionalProperties: false,
-        },
+        node: graphNodeSchema,
         direction: { type: 'string', enum: ['out', 'in', 'both'] },
         edgeIds: graphEdgeIdsSchema,
         fsgxPolicy: fsgxPolicySchema,
@@ -1200,38 +1207,13 @@ export const MCP_GRAPH_TOOLS = [
       required: ['catalogId', 'start'],
       properties: {
         catalogId: { type: 'string', pattern: '\\S' },
-        start: {
-          type: 'object' as const,
-          required: ['dataset', 'key'],
-          properties: {
-            dataset: { type: 'string', pattern: '\\S' },
-            key: {
-              type: 'array',
-              items: { type: ['string', 'integer'] },
-              minItems: 1,
-              maxItems: 16,
-            },
-          },
-          additionalProperties: false,
-        },
-        target: {
-          type: 'object' as const,
-          required: ['dataset', 'key'],
-          properties: {
-            dataset: { type: 'string', pattern: '\\S' },
-            key: {
-              type: 'array',
-              items: { type: ['string', 'integer'] },
-              minItems: 1,
-              maxItems: 16,
-            },
-          },
-          additionalProperties: false,
-        },
+        start: graphNodeSchema,
+        target: graphNodeSchema,
         targetDataset: { type: 'string', pattern: '\\S' },
         direction: { type: 'string', enum: ['out', 'in', 'both'] },
         edgeIds: graphEdgeIdsSchema,
         fsgxPolicy: fsgxPolicySchema,
+        minHops: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxHops },
         maxHops: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxHops },
         currentOnly: { type: 'boolean' },
         asOfYear: { type: ['integer', 'null'], minimum: 0, maximum: 9999 },
@@ -2101,41 +2083,36 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           audience: targetSnap.audience,
           signal: deps.signal,
         });
-      } else if (toolName === 'catalog_graph_neighbors') {
+      } else if (toolName === 'catalog_graph_neighbors' || toolName === 'catalog_graph_paths') {
         if (!deps.graphQuery) {
           fail('search_not_supported', 'Graph query is not configured on this instance.', 501);
         }
-        const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
-        if (!rawCatalogId) {
-          fail('invalid_search_request', 'catalogId is required for catalog_graph_neighbors.', 400);
+        // The SDK checks the call structure. Check the tool's arguments before reading a catalog.
+        const tool = MCP_GRAPH_TOOLS.find(({ name }) => name === toolName);
+        if (
+          !tool ||
+          typeof args.catalogId !== 'string' ||
+          !validateJsonSchema(tool.inputSchema, args) ||
+          (args.fsgxPolicy !== undefined && !isFsgxPolicy(args.fsgxPolicy))
+        ) {
+          fail(
+            'invalid_search_request',
+            'Check the graph arguments. Put traversal filters inside fsgxPolicy.',
+            400,
+          );
         }
+        const rawCatalogId = args.catalogId.trim();
         const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
-        const targetSnap =
+        const snapshot =
           resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId, deps.signal));
-        toolOutput = await deps.graphQuery.neighbors(
-          args as unknown as GraphNeighborsRequestInput,
-          {
-            snapshot: targetSnap,
-            audience: targetSnap.audience,
-            signal: deps.signal,
-          },
-        );
-      } else if (toolName === 'catalog_graph_paths') {
-        if (!deps.graphQuery) {
-          fail('search_not_supported', 'Graph query is not configured on this instance.', 501);
-        }
-        const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
-        if (!rawCatalogId) {
-          fail('invalid_search_request', 'catalogId is required for catalog_graph_paths.', 400);
-        }
-        const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
-        const targetSnap =
-          resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId, deps.signal));
-        toolOutput = await deps.graphQuery.paths(args as unknown as GraphPathsRequestInput, {
-          snapshot: targetSnap,
-          audience: targetSnap.audience,
-          signal: deps.signal,
-        });
+        const options = { snapshot, audience: snapshot.audience, signal: deps.signal };
+        toolOutput =
+          toolName === 'catalog_graph_neighbors'
+            ? await deps.graphQuery.neighbors(
+                args as unknown as GraphNeighborsRequestInput,
+                options,
+              )
+            : await deps.graphQuery.paths(args as unknown as GraphPathsRequestInput, options);
       } else {
         throw rpcError(ErrorCode.MethodNotFound, `Unknown MCP tool: ${String(toolName)}`);
       }

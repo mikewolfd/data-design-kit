@@ -72,16 +72,14 @@ export const defaultGraphPolicy = Object.freeze({
   excludeSentinels: true,
 });
 
+export const isGraphHeaderSize = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+
 export function hasGraphExtMeta(graph: {
   hasExtMeta?: unknown;
   fsgxHeaderBytes?: unknown;
 }): boolean {
-  return (
-    graph.hasExtMeta === true ||
-    (typeof graph.fsgxHeaderBytes === 'number' &&
-      Number.isSafeInteger(graph.fsgxHeaderBytes) &&
-      graph.fsgxHeaderBytes > 0)
-  );
+  return graph.hasExtMeta === true || isGraphHeaderSize(graph.fsgxHeaderBytes);
 }
 
 export const graphEdgeIdsSchema = {

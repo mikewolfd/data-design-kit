@@ -319,7 +319,7 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
     kept: list[Any] = []
     missing: list[str] = []
     seen: set[str] = set()
-    allowed_keys = {"catalog", "url", "schemaVersion", "nodeTables", "edgeTypes"}
+    allowed_keys = {"catalog", "url", "schemaVersion", "nodeTables", "edgeTypes", "hasExtMeta", "fsgxHeaderBytes"}
     allowed_node_keys = {"nodeIndex", "external", "dataset", "datasetId", "versionId", "catalog", "key"}
     allowed_edge_keys = {
         "edgeTypeId",
@@ -345,6 +345,15 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
         )
         schema_ver = entry.get("schemaVersion", V1_GRAPH_OFFER_SCHEMA)
         _require(schema_ver == V1_GRAPH_OFFER_SCHEMA, f"graphIndex schemaVersion must be {V1_GRAPH_OFFER_SCHEMA!r}")
+        if "hasExtMeta" in entry:
+            _require(isinstance(entry["hasExtMeta"], bool), "graphIndex hasExtMeta must be a boolean")
+        if "fsgxHeaderBytes" in entry:
+            size = entry["fsgxHeaderBytes"]
+            _require(
+                isinstance(size, int) and not isinstance(size, bool) and 0 < size < 2**53,
+                "graphIndex fsgxHeaderBytes must be a positive integer the viewer can represent exactly",
+            )
+            _require(entry.get("hasExtMeta") is not False, "Omit fsgxHeaderBytes when hasExtMeta is false")
         _require(entry["catalog"] not in seen, f"Repeated graphIndex for {entry['catalog']}")
         seen.add(entry["catalog"])
 
