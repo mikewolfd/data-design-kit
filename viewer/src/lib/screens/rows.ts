@@ -240,7 +240,7 @@ export function drawnTime(value: unknown): number | undefined {
 }
 
 /** Codes, positions and years are numbers nobody measures, so they are never drawn as amounts. */
-const notMeasured =
+export const notMeasured =
   /(^|[_\s.-])(since[_\s]1970|epoch|unix|unix[_\s]time|timestamp|date|(sub)?category|id|ids|key|code|number|num|no|year|yr|month|day|zip|fips|lat|lon|lng|latitude|longitude|index|idx|rank|row|page|version|district|congress|session|roll|roll[_\s]?call|phone|cik|ein|uei|duns|sha256|hash|ordinal|order|position|sequence|seq|offset|bytes|(identifier|id|code|key|source|record|version|conflict)s?[_\s]count)$/i;
 
 /** Seconds or smaller units since 1970, under a name that says it is a time. */
