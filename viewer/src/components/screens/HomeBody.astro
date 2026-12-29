@@ -50,8 +50,8 @@ const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
 )}
 {everydayThings(shared).length > 0 && (
   <section class="wrap section">
-    <div class="head"><h2>Start from something you know</h2><p class="quiet">Choose one to see the datasets that mention it</p></div>
-    <Things atlas={atlas} show={8} everyday />
+    <div class="head"><h2>Start from something you know</h2><p class="quiet">Choose one to see the tables that mention it</p></div>
+    <Things atlas={atlas} show={8} everyday word="table" />
   </section>
 )}
 <HomeFront atlas={atlas} />

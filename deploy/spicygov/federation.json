@@ -1654,7 +1654,7 @@
     ],
     "questions": [
       {
-        "asks": "Who represents ZIP Code 78704 in Congress, and what is the typical household income in that district?",
+        "asks": "Who represented ZIP Code 78704 in Congress in 2026, and what is the typical household income in that district?",
         "own": "Who represents my ZIP Code in Congress, and what is the typical household income in that district? My ZIP Code:",
         "read": "December 2026",
         "steps": [
@@ -1673,7 +1673,7 @@
             "column": "district_geoid",
             "value": "4837",
             "link": "The district leads to its member",
-            "finds": "Lloyd Doggett, for the Congress of January 2025 to January 2027.",
+            "finds": "Lloyd Doggett, whose term runs from January 2025 to January 2027.",
             "source": "From a public list of members of Congress"
           },
           {

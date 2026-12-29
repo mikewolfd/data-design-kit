@@ -134,7 +134,7 @@ Keep a specialist term when readers will meet it elsewhere, and explain it where
 | The order of the rows | "Newest first, by vote date" | People assume an order when none is stated |
 | Something too large to do | What to do instead: "Look up a value first, then sort the rows that match" | A limit alone is a dead end |
 | A search with a near miss | "None has every word you typed. These have some of them" | A close match must not pass for an exact one |
-| The AI button | "Explore with AI", then what it does: "Copies a prompt" | It opens nothing and sends nothing, so say what happens |
+| The AI button | "Explore with AI", then what it does: "Copies a message, called a prompt" | It opens nothing and sends nothing, so say what happens |
 
 When something goes wrong, say what happened, what it means for the reader's question, and what to do next.
 

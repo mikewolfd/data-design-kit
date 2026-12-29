@@ -3,8 +3,8 @@
 import { everydayThings, sharedThings, type Atlas } from '../../lib/screens/compact';
 import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
-interface Props { atlas: Atlas; show: number; everyday?: boolean }
-const { atlas, show, everyday = false } = Astro.props;
+interface Props { atlas: Atlas; show: number; everyday?: boolean; /** What this page calls a dataset. */ word?: string }
+const { atlas, show, everyday = false, word = 'dataset' } = Astro.props;
 const shared = sharedThings(atlas);
 const things = (everyday ? everydayThings(shared) : shared).slice(0, show);
 const most = things[0]?.datasets.length ?? 1;
@@ -13,7 +13,7 @@ const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 <ul class="things">
   {things.map((thing) => (
     <li><details>
-      <summary class="thing"><span class="thing-name"><b>{upper(thing.name)}</b>{thing.whose && <small>{thing.whose}</small>}</span><i aria-hidden="true" style={`--w:${(thing.datasets.length / most) * 100}%`}></i><span>{count(thing.datasets.length, 'dataset')}</span></summary>
+      <summary class="thing"><span class="thing-name"><b>{upper(thing.name)}</b>{thing.whose && <small>{thing.whose}</small>}</span><i aria-hidden="true" style={`--w:${(thing.datasets.length / most) * 100}%`}></i><span>{count(thing.datasets.length, word)}</span></summary>
       <ul class="web-list">{thing.datasets.map((id) => atlas.entries.get(id)!).sort((a, b) => a.title.localeCompare(b.title)).map((item) => <li><a href={datasetHref(item.id)}>{item.title}</a><span class="quiet small">, from {item.publisher}</span></li>)}</ul>
     </details></li>
   ))}

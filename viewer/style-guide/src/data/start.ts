@@ -6,7 +6,7 @@ export const startPage = '/how-it-works';
 export const people: [who: string, does: string][] = [
   [
     'You have a question',
-    'Look up a drug, a bill or your own county. You don’t need to know anything about data or write any code.',
+    'Look up a drug, a bill or your own county. You don’t need to know anything about data.',
   ],
   [
     'You need a number you can stand behind',
@@ -14,7 +14,7 @@ export const people: [who: string, does: string][] = [
   ],
   [
     'You work with data',
-    'Download any answer as a spreadsheet, write SQL, or copy code for Python and R.',
+    'Download rows as a spreadsheet, write SQL, or copy code for Python and R.',
   ],
 ];
 
@@ -25,11 +25,15 @@ export const byHand: [title: string, says: string][] = [
   ],
   [
     'See what it holds',
-    'The first page of a table is called About. It says what one row is, where the facts came from and what to watch out for.',
+    'The first page of a table is called About. It says what one row is, and any sources and warnings the publisher gave.',
   ],
   [
     'Look at the rows',
     'Choose Rows. Press a column’s name to sort by it, or “Look up a value” to find a name. You can download what you see and open it in Excel or Google Sheets.',
+  ],
+  [
+    'Follow a connection',
+    'Choose Connections to see which other tables mention the same thing, such as the same bill or county. Open one to find out more than a single table can tell you.',
   ],
 ];
 
@@ -43,7 +47,7 @@ export const example = {
   search: 'medicare prescription drugs',
   read: 'December 2026',
   answer:
-    'Eliquis, by a wide margin. Medicare’s prescription drug plans recorded about $20.8 billion of spending on it, for 4.4 million people.',
+    'Eliquis, by a wide margin. In 2024, Medicare’s prescription drug plans recorded about $20.8 billion of spending on it, for 4.4 million people.',
   /** In billions of dollars. */
   amounts: [
     ['Eliquis', 20.8],
@@ -67,13 +71,9 @@ export const tries: [question: string, needs: string][] = [
   ['What voting equipment did my county use in 2024? My county and state:', 'Add your county'],
 ];
 
-/** What to do once one table isn't enough. */
-export const further =
-  'One table may not be enough. Its Connections page shows which others mention the same thing, such as the same bill or county, so you can go from one to the next.';
-
 /** Who is behind the site, and what they did. */
 export const maker = (name: string) =>
-  `This isn’t a government website. ${name} built it to put public data from different publishers in one place and show how it connects.`;
+  `${name} built this site to put public data from different publishers in one place and show how it connects. It isn’t a government website.`;
 
 export const withAi: [title: string, says: string][] = [
   [
@@ -106,7 +106,7 @@ export const next = [
 export const connecting: [assistant: string, does: string][] = [
   [
     'Claude',
-    'Works on the free plan, which allows one. On the website, choose Customize, then Connectors, then “Add custom connector”. Paste the address and press Add.',
+    'Works on the free plan, which allows one custom connector. On the website, choose Customize, then Connectors, then “Add custom connector”. Paste the address and press Add.',
   ],
   [
     'Gemini',
@@ -125,7 +125,7 @@ export const troubles: [problem: string, does: string][] = [
   ],
   [
     'It asks you to sign in',
-    'Some won’t start, or won’t take a long page, until you do. Use your own account, or paste only the first part of the page. This site never asks you to sign in.',
+    'Some won’t start, or won’t take a long paste, until you do. Use your own account, or paste less. This site never asks you to sign in.',
   ],
   [
     'It answers without naming a table',
@@ -133,10 +133,10 @@ export const troubles: [problem: string, does: string][] = [
   ],
   [
     'It says the data can’t answer',
-    'That is a good sign, because it isn’t guessing. Ask what the tables do have on the subject.',
+    'It may be right, or it may have missed a table. Ask which tables it checked, and what they do have on the subject.',
   ],
   [
     'You would have to share something private',
-    'Leave it out. What you type goes to the company that runs your assistant, not to this site.',
+    'Leave it out. What you type goes to the company that runs your assistant, and what it looks up here reaches this site.',
   ],
 ];
