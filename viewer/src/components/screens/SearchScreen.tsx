@@ -263,12 +263,14 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   };
 
   const asked = shelves.filter((shelf) => !only || shelf.id === only);
+  const allAnswered = asked.every((shelf) => found[shelf.id] !== undefined);
   const things = useMemo(() => {
+    if (query === '' || !allAnswered) return false;
     const listed = Object.entries(found).flatMap(([id, answer]) =>
       answer !== 'failed' && (!only || id === only) ? answer.entries : [],
     );
-    return query !== '' && namesTables(query, listed, subjects).length > 0;
-  }, [found, only, query, subjects]);
+    return namesTables(query, listed, subjects).length > 0;
+  }, [allAnswered, found, only, query, subjects]);
   const having = usePeople(query, things);
   const held = patient && (!having || asked.some((shelf) => found[shelf.id] === undefined));
   const answers = asked.flatMap((shelf) => {

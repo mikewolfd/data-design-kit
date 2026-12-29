@@ -51,6 +51,20 @@ function requestFor(
   };
 }
 
+const wordsIn = (value: string) =>
+  ` ${withoutAccents(value)
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .join(' ')} `;
+
+/** Whether `haystack` contains `wanted` as whole normalized words; punctuation-only queries match nothing. */
+export function matchesWholeWords(haystack: string, wanted: string): boolean {
+  const needle = wordsIn(wanted);
+  if (!needle.trim()) return false;
+  return wordsIn(haystack).includes(needle);
+}
+
 /** Whether a row names it in whole words: "iron" is in "Iron sucrose", and not in "Spironolactone". */
 async function hasThing(
   { entry, column, text: wanted }: Lookout,
@@ -58,15 +72,11 @@ async function hasThing(
   read: Reader['read'],
   signal: AbortSignal,
 ): Promise<boolean> {
+  if (!wordsIn(wanted).trim()) return false;
   const { rows } = (await read(requestFor(entry.id, snapshot, [column], column, wanted), {
     signal,
   })) as ReadResult;
-  const wordsIn = (value: string) =>
-    ` ${withoutAccents(value)
-      .toLowerCase()
-      .split(/[^\p{L}\p{N}]+/u)
-      .join(' ')} `;
-  return Boolean(rows?.some((row) => wordsIn(text(row, column)).includes(wordsIn(wanted))));
+  return Boolean(rows?.some((row) => matchesWholeWords(text(row, column), wanted)));
 }
 
 async function hasPerson(

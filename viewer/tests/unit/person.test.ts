@@ -2,8 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { textContains } from '../../src/domain/order';
 import type { ReadRequest } from '../../src/domain/types';
-import { lookoutHref, lookouts, lookoutSays, lookoutSql } from '../../src/lib/screens/subjects';
-import { tablesWithPerson } from '../../src/server/people';
+import {
+  lookoutHref,
+  lookouts,
+  lookoutSays,
+  lookoutSql,
+  namesTables,
+} from '../../src/lib/screens/subjects';
+import { matchesWholeWords, tablesWithPerson } from '../../src/server/people';
 
 const table = (id: string, title: string, row: string, more: object = {}) => ({
   id: `c/${id}`,
@@ -241,4 +247,32 @@ test('a drug that no table is about leads to the spending rows that name it', as
   /* Part of a longer word is another drug, and other subjects are never offered here. */
   for (const query of ['lactone', 'gun laws', 'prescription drugs', 'medicare'])
     assert.ok(!(await look(query)).some(({ thing }) => thing), query);
+});
+
+test('whole-word matching handles trailing punctuation and rejects empty punctuation queries', () => {
+  assert.equal(matchesWholeWords('U.S. Pharmacopeia', 'U.S.'), true);
+  assert.equal(matchesWholeWords('Solution, I.V.', 'I.V.'), true);
+  assert.equal(matchesWholeWords('Iron sucrose', 'iron'), true);
+  assert.equal(matchesWholeWords('Spironolactone', 'iron'), false);
+  assert.equal(matchesWholeWords('Something ending in dot.', '...'), false);
+  assert.equal(matchesWholeWords('Dash-terminated-', '---'), false);
+});
+
+test('namesTables and lookouts skip kept (archived) tables', () => {
+  const archivedDrugs = {
+    ...table('archived-drugs', 'Old drug spending', 'One drug in one year.', { kept: true }),
+    columns: ['generic_name'],
+  };
+  const archivedBills = {
+    ...table('archived-bills', 'Old bills', 'One bill.', { kept: true }),
+    columns: ['title'],
+  };
+  const list = [...entries, archivedDrugs, archivedBills] as typeof entries;
+  const picks = [
+    { id: 'c/archived-drugs', column: 'generic_name', holds: 'Old drug spending' },
+    { id: 'c/archived-bills', column: 'title', holds: 'Old bills' },
+  ];
+  assert.deepEqual(namesTables('insulin', list, picks), []);
+  assert.deepEqual(lookouts('insulin', list, picks, ['c/archived-drugs|generic_name']), []);
+  assert.deepEqual(lookouts('solar storms', list, picks, []), []);
 });

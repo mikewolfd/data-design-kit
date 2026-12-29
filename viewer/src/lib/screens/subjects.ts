@@ -74,7 +74,7 @@ export function namesTables(query: string, entries: Entry[], subjects: SubjectPi
   );
   return picks.flatMap(({ id, column, holds }) => {
     const entry = entries.find((item) => item.id === id);
-    if (!entry?.rows || !entry.columns.includes(column)) return [];
+    if (!entry?.rows || entry.kept || !entry.columns.includes(column)) return [];
     const text = words.filter((word) => search([entry], word).length === 0).join(' ');
     if (!text) return [];
     /* A drug has a generic name, a brand name and a maker, and people search for any of them. */
@@ -119,7 +119,7 @@ export function lookouts(
     .filter(({ column }) => !isNames(column))
     .flatMap(({ id, column, holds }) => {
       const entry = here.get(id);
-      return entry?.rows && entry.columns.includes(column)
+      return entry?.rows && !entry.kept && entry.columns.includes(column)
         ? [{ entry, holds, column, text: singular(topic) }]
         : [];
     });
