@@ -166,7 +166,7 @@ An audit on December 23, 2026 found 90 lines to change on the nine pages, and 23
 | Sources, checks | Its one check has no clear result | One check is listed, but it wasn't run | A check that never ran read like one that did |
 | Catalog won't open | The data itself is with its publisher and has not changed. | This tells you nothing about the data itself, so try again before you draw a conclusion. | We can't know that |
 | Rows, end not known | The source did not say whether there are more rows. | We couldn’t tell whether there are more rows. | "The source" can be the publisher, the agency or this site. We are the ones who don't know |
-| Anywhere a fact is blank | The publisher doesn’t say which dates it covers. | The catalog has no entry for the dates or places covered. The publisher’s notes on this page may say more. | The note above it gave the dates |
+| Anywhere a fact is blank | The publisher doesn’t say which dates it covers. | Not filled in: dates or places covered. | The note above it gave the dates. Naming the blank is enough, because "may say more" sends people to look for what may not be there |
 | Sources, no source named | To confirm a value, check the sources named above. | To confirm a value, ask Spicy Regs where it came from. | Nobody can check a source that isn't named |
 | Linking tables | Links Bills and Votes | Links “Bills” and “Votes” | A title can hold "and" or a comma |
 | Rows, small table | 14 rows, which is the whole table | Showing all 14 rows | Shorter, and nothing to work out |
