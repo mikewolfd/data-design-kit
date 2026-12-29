@@ -9,7 +9,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Not found (any other address) | 2 | 34 |
 | Home (`/`) | 52 | 44 |
 | Find data (`/find`) | 90 | 36 |
-| About a dataset (`/dataset`) | 106 | 50 |
+| About a table (`/dataset`) | 106 | 50 |
 | Rows (`/table`) | 165 | 47 |
 | Ask (`/ask`) | 190 | 47 |
 | Connections (`/connections`) | 81 | 45 |
@@ -58,7 +58,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Find another table… | Keep |
 | Questions this data can answer | Keep |
 | Pick one and fill in your own words | Keep |
-| Which datasets mention both … and …?Uses the links publishers have listed | Keep |
+| Which tables mention both … and …?Uses the links publishers have listed | Keep |
 | See all … questions | Keep |
 | Start from something you know | Keep |
 | Choose one to see the tables that mention it | Keep |
@@ -127,7 +127,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | The list of catalogs did not open. Nothing was searched. | Keep |
 | This site has no publisher by that name | Keep |
 | You can search everything that is here instead. | Keep |
-| Search public datasets by title, by what one row holds, or by column name. | Keep |
+| Search public tables by title, by what one row holds, or by column name. | Keep |
 | Search needs JavaScript. You can still browse from the front page. | Keep |
 
 ### `src/components/screens/SearchScreen.tsx`
@@ -152,34 +152,34 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Looking… | Keep |
 | 1 can | Keep |
 | so far | Keep |
-| No dataset… is only about …, but … be narrowed to it … | Keep |
+| No table… is only about …, but … be narrowed to it … | Keep |
 | We couldn’t finish looking… | Keep |
-| No dataset… has rows you can open | Keep |
+| No table… has rows you can open | Keep |
 | a row mentions | Keep |
 | rows mention | Keep |
-| No dataset… is about “…”, but … it | Keep |
+| No table… is about “…”, but … it | Keep |
 | matches “…” | Keep |
 | is listed here yet | Keep |
-| No dataset… | Keep |
-| Only datasets with rows you can open here | Keep |
+| No table… | Keep |
+| Only tables with rows you can open here | Keep |
 | If you mean a person | Keep |
 | Tables with rows for it | Keep |
-| its datasets | Keep |
-| their datasets | Keep |
+| its tables | Keep |
+| their tables | Keep |
 | What you want may be there. | Keep |
 | … did not answer, so … weren’t checked. … | Keep |
 | Try … again | Keep |
-| There was no dataset to check | Keep |
+| There was no table to check | Keep |
 | We checked the title, description and column names of … | Keep |
-| the one dataset | Keep |
-| all … datasets | Keep |
+| the one table | Keep |
+| all … tables | Keep |
 | , but the search inside their rows did not finish | Keep |
 | None of them mentions …. | Keep |
 | Fewer words find more: | Keep |
 | You can try that part again below. | Keep |
 | Try a broader word, or start from something the data would mention. | Keep |
-| The closest datasets | Keep |
-| more dataset | Keep |
+| The closest tables | Keep |
+| more table | Keep |
 | … can be narrowed to … | Keep |
 | Each has a column for the state. We have not checked which of them have rows for … . | Keep |
 | These tables cover many subjects | Keep |
@@ -189,8 +189,8 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | … of the … how other data was collected or matched | Keep |
 | 1 linking table | Keep |
 | … linking tables | Keep |
-| Each row only says that one thing goes with another. The Connections page of a dataset shows what they link. | Keep |
-| earlier or supporting dataset | Keep |
+| Each row only says that one thing goes with another. The Connections page of a table shows what they link. | Keep |
+| earlier or supporting table | Keep |
 | The publisher lists these, but not as its main data. | Keep |
 
 ### `style-guide/src/components/Looked.tsx`
@@ -200,9 +200,9 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | and … linking … | Keep |
 | Checking | Keep |
 | Checked | Keep |
-| every dataset | Keep |
-| dataset | Keep |
-| datasets | Keep |
+| every table | Keep |
+| table | Keep |
+| tables | Keep |
 | … the titles, descriptions and columns of … | Keep |
 | Where we looked | Keep |
 | Checked all … descriptions… | Keep |
@@ -234,7 +234,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | We couldn’t look inside the rows of …, so a row there may still mention this. | Keep |
 | The rows of … can’t be searched here, so a row there may still mention this. | Keep |
 
-## About a dataset (`/dataset`)
+## About a table (`/dataset`)
 
 ### `src/components/screens/DatasetScreen.astro`
 
@@ -336,18 +336,18 @@ Every line of text the public pages can show, taken from the source. Do not edit
 
 | Text | Verdict |
 | --- | --- |
-| dataset | Keep |
-| datasets | Keep |
+| table | Keep |
+| tables | Keep |
 | Connects directly to … other … | Keep |
 | Built from … | Keep |
 | source | Keep |
 | sources | Keep |
-| Its group of datasets lists … | Keep |
+| Its group of tables lists … | Keep |
 | See every connection | Keep |
 | What it connects to | Keep |
 | We couldn’t open the list of catalogs just now, so links from this data can’t be shown. | Keep |
 | We found no stated link so far. | Keep |
-| No publisher here lists a link to this dataset. There may be links they haven’t listed. | Keep |
+| No publisher here lists a link to this table. There may be links they haven’t listed. | Keep |
 | their | Keep |
 | … did not answer, so links to … data may be missing. | Keep |
 
@@ -563,12 +563,12 @@ Every line of text the public pages can show, taken from the source. Do not edit
 
 | Text | Verdict |
 | --- | --- |
-| We couldn’t look for matching rows in other datasets. | Keep |
-| Looking for datasets this row leads to | Keep |
+| We couldn’t look for matching rows in other tables. | Keep |
+| Looking for tables this row leads to | Keep |
 | Some catalogs did not answer, so there may be links this page can’t show. | Keep |
 | We couldn’t check every link, because some of this row’s values didn’t arrive. | Keep |
-| No stated link leads from this row to another dataset. | Keep |
-| Find matching rows in other datasets | Keep |
+| No stated link leads from this row to another table. | Keep |
+| Find matching rows in other tables | Keep |
 | same … | Keep |
 | Show fewer | Keep |
 | Show … more | Keep |
@@ -579,7 +579,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | At least … | Keep |
 | matching row | Keep |
 | . This is the first. | Keep |
-| Follow this row from dataset to dataset | Keep |
+| Follow this row from table to table | Keep |
 
 ### `style-guide/src/components/HeadingChart.tsx`
 
@@ -641,7 +641,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Choose from the ready-made questions | Keep |
 | …Look in every table | Keep |
 | How the publisher uses this data | Keep |
-| This publisher has no questions for this dataset yet | Keep |
+| This publisher has no questions for this table yet | Keep |
 | This site can’t run questions on it. You can still filter its rows. | Keep |
 | … You can still see what its columns hold. | Keep |
 | Browse the rows | Keep |
@@ -834,41 +834,41 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | --- | --- |
 | How … connects | Keep |
 | How the data connects | Keep |
-| What … shares with other datasets, and the steps between any two. | Keep |
-| See which datasets mention the same things, and find the steps from one to another. | Keep |
+| What … shares with other tables, and the steps between any two. | Keep |
+| See which tables mention the same things, and find the steps from one to another. | Keep |
 | … directly to this one | Keep |
 | connects | Keep |
 | connect | Keep |
 | Built from other data here | Keep |
-| Its group of datasets lists … | Keep |
+| Its group of tables lists … | Keep |
 | No stated links yet | Keep |
 | We couldn’t open the list of catalogs | Keep |
 | The same things turn up across the data | Keep |
-| The links between datasets can’t be shown just now. Try again | Keep |
-| … through other datasets. | Keep |
-| more dataset | Keep |
-| No other datasets connect through these. | Keep |
-| No publisher has linked its rows to another dataset. | Keep |
-| No publisher here lists a link to this dataset. There may be links they haven’t listed. | Keep |
-| … of … are linked to another by something they both mention. Choose one of these to see which datasets mention it. | Keep |
+| The links between tables can’t be shown just now. Try again | Keep |
+| … through other tables. | Keep |
+| more table | Keep |
+| No other tables connect through these. | Keep |
+| No publisher has linked its rows to another table. | Keep |
+| No publisher here lists a link to this table. There may be links they haven’t listed. | Keep |
+| … of … are linked to another by something they both mention. Choose one of these to see which tables mention it. | Keep |
 | None of the … here has a stated link to another. | Keep |
-| No dataset could be read just now. | Keep |
+| No table could be read just now. | Keep |
 | … did not answer, so some links may be missing. Try again | Keep |
-| Get from one dataset to another | Keep |
+| Get from one table to another | Keep |
 | Uses the links listed in the catalogs | Keep |
 | Find data that has both | Keep |
-| The numbers show how many datasets would be left | Keep |
-| … of the … datasets have no listed links. There may be links the publishers haven’t listed. | Keep |
+| The numbers show how many tables would be left | Keep |
+| … of the … tables have no listed links. There may be links the publishers haven’t listed. | Keep |
 
 ### `style-guide/src/components/Both.tsx`
 
 | Text | Verdict |
 | --- | --- |
-| Find datasets that include | Keep |
+| Find tables that include | Keep |
 | Choose one or more on the list | Keep |
 | includes | Keep |
 | include | Keep |
-| No publisher lists a dataset with … | Keep |
+| No publisher lists a table with … | Keep |
 | Show the other … | Keep |
 | one step | Keep |
 | … steps | Keep |
@@ -894,13 +894,13 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | nothing shared | Keep |
 | From | Keep |
 | To | Keep |
-| These are the same dataset. | Keep |
+| These are the same table. | Keep |
 | one step | Keep |
 | … steps | Keep |
 | You can get there in …. | Keep |
 | We couldn’t finish looking. … did not answer, and a way may run through there. | Keep |
 | No publisher has stated a way between these two. | Keep |
-| Steps between the two datasets | Keep |
+| Steps between the two tables | Keep |
 | Columns to match at each step | Keep |
 
 ### `src/components/screens/Web.astro`
@@ -911,11 +911,11 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | From … | Keep |
 | , by … | Keep |
 | Same … | Keep |
-| other dataset | Keep |
+| other table | Keep |
 | links | Keep |
 | link | Keep |
 | … to this one. | Keep |
-| more dataset | Keep |
+| more table | Keep |
 | … is the main list….… | Keep |
 | Show … more | Keep |
 | Columns to match | Keep |
@@ -928,7 +928,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | … listed for its group | Keep |
 | these | Keep |
 | all of them | Keep |
-| The publisher lists … for a whole group, so this dataset may not have used …. | Keep |
+| The publisher lists … for a whole group, so this table may not have used …. | Keep |
 | Built from | Keep |
 | … built from it. | Keep |
 | were | Keep |
@@ -940,13 +940,13 @@ Every line of text the public pages can show, taken from the source. Do not edit
 
 | Text | Verdict |
 | --- | --- |
-| Start from one row, choose a row it leads to in another dataset, and keep going. Each list opens beside the last. | Keep |
+| Start from one row, choose a row it leads to in another table, and keep going. Each list opens beside the last. | Keep |
 | Following a row needs JavaScript. You can still read about this data. | Keep |
 | There are no rows to follow here | Keep |
 | Choose a row to follow | Keep |
-| … You can still see which datasets it connects to. | Keep |
-| Choose a row in “…” to see the rows in other datasets that mention the same thing. | Keep |
-| Open a table and choose a row. You will see the rows in other datasets that mention the same thing. | Keep |
+| … You can still see which tables it connects to. | Keep |
+| Choose a row in “…” to see the rows in other tables that mention the same thing. | Keep |
+| Open a table and choose a row. You will see the rows in other tables that mention the same thing. | Keep |
 | Browse the rows | Keep |
 | See its connections | Keep |
 | Find data | Keep |
@@ -981,7 +981,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | More than one row fits this link, because the publisher states no key for them. This is the first. | Keep |
 | We couldn’t look through the whole table in time, so more rows may fit this link. | Keep |
 | Read the whole row | Keep |
-| Looking for datasets this row leads to | Keep |
+| Looking for tables this row leads to | Keep |
 | We couldn’t find out what this row leads to. | Keep |
 | No stated link leads on from this row. That doesn’t mean nothing else mentions it. | Keep |
 | and … more | Keep |
@@ -996,7 +996,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | The path you are following | Keep |
 | The row you choose opens here, beside this one. | Keep |
 | This row | Keep |
-| more dataset | Keep |
+| more table | Keep |
 | … may mention this | Keep |
 | It is | Keep |
 | They are | Keep |
@@ -1011,8 +1011,8 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | We couldn’t load notable connections just now. | Keep |
 | This data has changed since its links were last read, so paths can’t be checked until they are read again. | Keep |
 | We couldn’t check for paths just now. A connection may still exist. | Keep |
-| Search didn’t finish. You can try again or enter a dataset and key directly below. | Keep |
-| Choose a dataset from this catalog. | Keep |
+| Search didn’t finish. You can try again or enter a table and key directly below. | Keep |
+| Choose a table from this catalog. | Keep |
 | Enter a value for …. | Keep |
 | Enter … comma-separated values (…). | Keep |
 | That is the row you started from. Choose a different row. | Keep |
@@ -1025,10 +1025,10 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Up to … | Keep |
 | Searching… | Keep |
 | Find rows | Keep |
-| We found no row for “…” that a path can lead to. You can also enter a dataset and key directly below. | Keep |
+| We found no row for “…” that a path can lead to. You can also enter a table and key directly below. | Keep |
 | Choose a row to look for paths up to … steps away: | Keep |
-| Or enter a dataset and key directly | Keep |
-| Dataset | Keep |
+| Or enter a table and key directly | Keep |
+| Table | Keep |
 | Keys (…) | Keep |
 | Key (…) | Keep |
 | Exact value | Keep |
@@ -1038,7 +1038,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Try again | Keep |
 | Finding notable multi-step connections from this row… | Keep |
 | Notable connections | Keep |
-| Paths that reach other datasets through less common links come first. | Keep |
+| Paths that reach other tables through less common links come first. | Keep |
 | Showing … so far. Looking further, up to … steps… | Keep |
 | …, from … checked. | Keep |
 | Notable connection …: … | Keep |
@@ -1080,9 +1080,9 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | sources disagree | Keep |
 | no end date given | Keep |
 | External record | Keep |
-| goes through … datasets | Keep |
-| reaches another dataset | Keep |
-| back to the same dataset | Keep |
+| goes through … tables | Keep |
+| reaches another table | Keep |
+| back to the same table | Keep |
 | reaches another catalog | Keep |
 | dated link | Keep |
 | uncommon among the paths checked | Keep |
@@ -1142,7 +1142,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | It connects by …, which changed. Matching rows may no longer be found. | Keep |
 | Its link still works. … did not change. | Keep |
 | See all … | Keep |
-| No other dataset in this catalog has a stated link to it. | Keep |
+| No other table in this catalog has a stated link to it. | Keep |
 | reads | Keep |
 | read | Keep |
 | … written by the publisher … it. | Keep |
@@ -1157,7 +1157,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Clear | Keep |
 | … Checked in your browser. Nothing is sent. | Keep |
 | Your result appears here. | Keep |
-| None of this dataset’s column names appear in that text | Keep |
+| None of this table’s column names appear in that text | Keep |
 | This may stop working | Keep |
 | This may need a small change | Keep |
 | These columns have not changed | Keep |
@@ -1206,11 +1206,11 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | The publisher’s website | Keep |
 | What the catalog says about it | Keep |
 | Every source named | Keep |
-| … Used to build this dataset… | Keep |
+| … Used to build this table… | Keep |
 | What its group lists as sources | Keep |
-| This dataset may not use them all | Keep |
+| This table may not use them all | Keep |
 | It belongs to a group of … . The publisher lists … for the group. | Keep |
-| … Nothing says which of them this dataset used. | Keep |
+| … Nothing says which of them this table used. | Keep |
 | more source | Keep |
 | Checks and known gaps | Keep |
 | The catalog lists no check reports for this data and no separate list of gaps. That is not a sign of a problem, or proof that nothing is missing. … | Keep |
@@ -2127,7 +2127,7 @@ Used by: every page.
 | The catalog says this version can no longer be opened. | Keep |
 | The catalog does not say whether this version can be opened. | Keep |
 | Choose a version to see its rows. | Keep |
-| The publisher marks this dataset “…”. | Keep |
+| The publisher marks this table “…”. | Keep |
 | Search for a newer one | Keep |
 | The catalog calls this a sample. | Keep |
 | Don’t treat its totals as the whole, or a missing row as proof that none exists. | Keep |
@@ -2153,7 +2153,7 @@ Used by: every page.
 | The publisher recorded that the source has no such file | Keep |
 | It couldn’t be collected, so records may be missing here | Keep |
 | Nothing says whether it was collected | Keep |
-| Dataset name | Keep |
+| Table name | Keep |
 | Short name | Keep |
 | Full supplied title | Keep |
 | Definition version | Keep |
@@ -2241,11 +2241,11 @@ Used by: index, dataset.
 | through … | Keep |
 | Its group’s sources | Keep |
 | Built from | Keep |
-| This … | Keep |
+| This table | Keep |
 | published by … | Keep |
 | Connects directly to | Keep |
-| Through another … | Keep |
-| … connected datasets | Keep |
+| Through another table | Keep |
+| … connected tables | Keep |
 
 ### `src/components/screens/RowsFront.tsx`
 
@@ -2406,9 +2406,9 @@ Used by: dataset, table, ask, connections, follow, changes, sources.
 
 | Text | Verdict |
 | --- | --- |
-| This link doesn’t say which dataset | Keep |
+| This link doesn’t say which table | Keep |
 | Search for the data you want instead. | Keep |
-| … has no dataset by that name | Keep |
+| … has no table by that name | Keep |
 | It may have been renamed or removed. | Keep |
 | About | Keep |
 | Rows | Keep |

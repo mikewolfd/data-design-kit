@@ -72,7 +72,7 @@ const h1 = (page: Page) => page.getByRole('heading', { level: 1 });
 
 test('nothing found and not finished never look alike', async ({ page }) => {
   await page.goto('/find?q=zebra+crossings');
-  await expect(h1(page)).toHaveText('No dataset matches “zebra crossings”');
+  await expect(h1(page)).toHaveText('No table matches “zebra crossings”');
   await expect(page.getByRole('button', { name: /again/ })).toHaveCount(0);
 
   let down = true;
@@ -81,10 +81,10 @@ test('nothing found and not finished never look alike', async ({ page }) => {
   );
   await page.goto('/find?q=zebra+crossings');
   await expect(h1(page)).toHaveText('We couldn’t finish looking for “zebra crossings”');
-  await expect(page.getByText('No dataset matches')).toHaveCount(0);
+  await expect(page.getByText('No table matches')).toHaveCount(0);
   down = false;
   await page.getByRole('button', { name: 'Try Watershed observatory again' }).click();
-  await expect(h1(page)).toHaveText('No dataset matches “zebra crossings”');
+  await expect(h1(page)).toHaveText('No table matches “zebra crossings”');
 });
 
 test('search starts from home, and Back returns to the last search', async ({ page }) => {
@@ -122,7 +122,7 @@ test('publisher tags take the typed words along, and filter the search in place'
     .getByRole('link', { name: 'Public-service grants' })
     .click();
   await expect(page).toHaveURL(/\/find\?catalog=grants&q=watershed/);
-  await expect(h1(page)).toHaveText('No dataset from Public-service grants matches “watershed”');
+  await expect(h1(page)).toHaveText('No table from Public-service grants matches “watershed”');
   const tags = page.getByRole('group', { name: 'Whose tables to show' });
   await expect(tags.getByRole('button', { name: /^Public-service grants/ })).toHaveAttribute(
     'aria-pressed',
@@ -890,7 +890,7 @@ test('a question that got no answer is never shown as one with no rows', async (
 test('one row opens the rows it leads to, and the address keeps the trail', async ({ page }) => {
   await page.goto(`/table?${observations}`);
   await page.locator('tbody').getByRole('button', { name: 'ALDER' }).first().click();
-  await page.getByRole('link', { name: 'Follow this row from dataset to dataset' }).click();
+  await page.getByRole('link', { name: 'Follow this row from table to table' }).click();
   await expect(page).toHaveURL(/\/follow\?/);
   await page.locator('.pane').first().getByRole('listitem').getByRole('button').first().click();
   await expect(page.locator('.pane')).toHaveCount(2);
@@ -974,7 +974,7 @@ test('a model is marked in the results, and records of collecting wait below the
     }),
   );
   await page.goto('/find?q=river');
-  await expect(h1(page)).toHaveText('3 datasets for “river”');
+  await expect(h1(page)).toHaveText('3 tables for “river”');
   await expect(page.locator('.made-warn')).toHaveCount(1);
   await expect(page.locator('.made-warn')).toContainText('come from a computer model');
   await expect(page.getByRole('link', { name: 'Download log' })).toBeHidden();
@@ -1019,7 +1019,7 @@ test('a state leads to tables that can be narrowed to it, and a subject no table
   );
   await page.goto('/find?q=new+mexico');
   await expect(h1(page)).toHaveText(
-    'No dataset is only about New Mexico, but 1 can be narrowed to it',
+    'No table is only about New Mexico, but 1 can be narrowed to it',
   );
   await expect(page.getByText('We have not checked which of them have rows')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Look for New Mexico rows' })).toHaveAttribute(
@@ -1028,17 +1028,17 @@ test('a state leads to tables that can be narrowed to it, and a subject no table
   );
 
   await page.goto('/find?q=rents+in+new+mexico');
-  await expect(h1(page)).toHaveText('1 dataset for “rents in new mexico”');
+  await expect(h1(page)).toHaveText('1 table for “rents in new mexico”');
   await expect(page.getByRole('link', { name: 'Look for New Mexico rows' })).toBeVisible();
 
   await page.goto('/find?q=evictions');
-  await expect(h1(page)).toHaveText('No dataset matches “evictions”');
+  await expect(h1(page)).toHaveText('No table matches “evictions”');
   await expect(
     page.getByRole('link', { name: 'Bills in Congress with “eviction” in the title' }),
   ).toHaveAttribute('href', /^\/ask\?.*dataset=congress-bills.*q=mention.*with\.text=eviction/);
 
   await page.goto('/find?q=housing');
-  await expect(h1(page)).toHaveText('No dataset matches “housing”');
+  await expect(h1(page)).toHaveText('No table matches “housing”');
   await expect(page.getByRole('link', { name: /roll-call votes/ })).toHaveCount(0);
 });
 
@@ -1073,10 +1073,10 @@ test('a search that finds nothing offers the closest datasets, and says that is 
     return route.fulfill(answer);
   });
   const closest = page.locator('section', {
-    has: page.getByRole('heading', { name: 'The closest datasets' }),
+    has: page.getByRole('heading', { name: 'The closest tables' }),
   });
   await page.goto('/find?q=overseas+travel+of+judges');
-  await expect(h1(page)).toHaveText('No dataset matches “overseas travel of judges”');
+  await expect(h1(page)).toHaveText('No table matches “overseas travel of judges”');
   await expect(closest.getByText('These have some of them.')).toBeVisible();
   await expect(closest.getByRole('listitem')).toHaveText([/Travel paid for judges/]);
 
@@ -1084,7 +1084,7 @@ test('a search that finds nothing offers the closest datasets, and says that is 
   await page.reload();
   await expect(closest.getByText('closest in meaning, so check')).toBeVisible();
   await expect(closest.getByRole('listitem')).toHaveText([/Schools/, /Travel/]);
-  await expect(h1(page)).toHaveText('No dataset matches “overseas travel of judges”');
+  await expect(h1(page)).toHaveText('No table matches “overseas travel of judges”');
 
   /* A model that doesn't answer costs the reader nothing but its own suggestions. */
   answer = { status: 503, json: { error: { code: 'meaning_unavailable', message: '' } } };
@@ -1094,7 +1094,7 @@ test('a search that finds nothing offers the closest datasets, and says that is 
   /* A search that finds something never asks. */
   asked.length = 0;
   await page.goto('/find?q=votes');
-  await expect(h1(page)).toHaveText('1 dataset for “votes”');
+  await expect(h1(page)).toHaveText('1 table for “votes”');
   await expect(closest).toHaveCount(0);
   expect(asked).toEqual([]);
 });
@@ -1104,7 +1104,7 @@ test('sources a whole group shares are never said to have built one dataset', as
   await expect(
     page.getByRole('heading', { name: 'What its group lists as sources' }),
   ).toBeVisible();
-  await expect(page.getByText('Used to build this dataset')).toHaveCount(0);
+  await expect(page.getByText('Used to build this table')).toHaveCount(0);
   await page.goto('/dataset?catalog=hard-cases&dataset=core-eia860-scd-generators');
   await expect(page.locator('.map path.loose')).toHaveCount(2);
 });
@@ -1134,14 +1134,14 @@ test('each catalog’s rows are searched once, however late the other catalogs o
     await route.fulfill({ json: { status: 'ok', results: [], hasMore: false } }).catch(() => {});
   });
   await page.goto('/find?q=zebra');
-  await expect(h1(page)).toHaveText('No dataset matches “zebra”');
+  await expect(h1(page)).toHaveText('No table matches “zebra”');
   expect(opened.length).toBeGreaterThan(1);
   expect([...asked].sort()).toEqual(opened.map((id) => `zebra in ${id}`).sort());
   /* Another question is a new search in every catalog. */
   asked.length = 0;
   await page.getByRole('searchbox', { name: 'Find data' }).fill('heron');
   await page.getByRole('button', { name: 'Find data' }).click();
-  await expect(h1(page)).toHaveText('No dataset matches “heron”');
+  await expect(h1(page)).toHaveText('No table matches “heron”');
   expect([...asked].sort()).toEqual(opened.map((id) => `heron in ${id}`).sort());
 });
 
@@ -2107,7 +2107,7 @@ test('linking tables fold below the rest and are left out of the count, but turn
     await route.fulfill({ json: answer });
   });
   await page.goto('/find?catalog=grants');
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^1 dataset/);
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText(/^1 table/);
   const link = page.getByRole('link', { name: 'Synthetic grant programs' });
   await expect(link).toBeHidden();
   await page.getByText('1 linking table').click();
@@ -2116,7 +2116,7 @@ test('linking tables fold below the rest and are left out of the count, but turn
   await expect(link).toBeVisible();
   await expect(page.locator('summary', { hasText: '1 linking table' })).toHaveCount(0);
   /* It was searched, so the line that says what was checked has to include it. */
-  await expect(page.getByText(/columns of 1 dataset and 1 linking table$/).first()).toBeAttached();
+  await expect(page.getByText(/columns of 1 table and 1 linking table$/).first()).toBeAttached();
 });
 
 test('a shared link shows its own title and a picture that opens', async ({ page, request }) => {
@@ -2172,9 +2172,9 @@ test('search engines get a list of every page, and connections add up', async ({
     tables: [],
   });
   await page.goto('/connections');
-  const said = (await page.locator('.lead').first().innerText()).match(/(\d+) of (\d+) datasets/)!;
+  const said = (await page.locator('.lead').first().innerText()).match(/(\d+) of (\d+) tables/)!;
   const rest = await page.getByText('have no listed links').innerText();
-  expect(rest).toContain(`${Number(said[2]) - Number(said[1])} of the ${said[2]} datasets`);
+  expect(rest).toContain(`${Number(said[2]) - Number(said[1])} of the ${said[2]} tables`);
 });
 
 test('a search for something named in a table’s rows leads to those rows', async ({ page }) => {
@@ -2204,6 +2204,6 @@ test('a search for something named in a table’s rows leads to those rows', asy
   ).toHaveAttribute('href', /dataset=stations&find=station_name&has=zanzibar$/);
   tables = [];
   await page.goto('/find?q=zanzibar');
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('No dataset');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('No table');
   await expect(page.getByText('Station visits')).toHaveCount(0);
 });

@@ -35,7 +35,7 @@ const shape = data.columns.slice(0, 10);
   </div>
   <section class="wrap picture">
     {picture === 'map' && <>
-      <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">{linked > 0 ? <>Connects directly to <b class="yes">{count(linked, 'other dataset')}</b></> : <>Its group of datasets lists <b class="yes">{count(listed, 'source')}</b></>}</h2>{web && <a class="link" href={web}>See every connection</a>}</div>
+      <div class="picture-says"><h2 class="lead" style="font-family:var(--sans);letter-spacing:0;max-width:none">{linked > 0 ? <>Connects directly to <b class="yes">{count(linked, 'other table')}</b></> : <>Its group of tables lists <b class="yes">{count(listed, 'source')}</b></>}</h2>{web && <a class="link" href={web}>See every connection</a>}</div>
       <Map id={id} />
     </>}
     {picture === 'names' && <>

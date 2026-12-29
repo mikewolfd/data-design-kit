@@ -130,8 +130,8 @@ test('notable and searched paths copy their own provenance and switch views by k
   expect(first).toMatch(/1\. .*stations.*ALDER.*asserted=true.*current=true.*assumedOpen=false/);
   expect(first).toMatch(/2\. .*basins.*LOWER.*asserted=false.*current=true.*assumedOpen=true/);
   expect(first).not.toContain('do not copy');
-  await page.getByText('Or enter a dataset and key directly').click();
-  await page.getByRole('combobox', { name: 'Dataset', exact: true }).selectOption('basins');
+  await page.getByText('Or enter a table and key directly').click();
+  await page.getByRole('combobox', { name: 'Table', exact: true }).selectOption('basins');
   await page.getByRole('textbox', { name: 'Key (code)' }).fill('UPPER');
   await page.getByRole('button', { name: 'Find paths' }).click();
   await expect(path.getByRole('list', { name: /Path 1/ })).toContainText('UPPER');

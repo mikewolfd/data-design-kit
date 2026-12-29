@@ -48,7 +48,7 @@ const all = more > 0 ? { href: `/ask?${new URLSearchParams({ catalog: snapshot.i
     {!typed && <div style={linked ? undefined : 'margin-top:clamp(40px,4vw,56px)'}>{questions.length || plain
       ? <Ask client:load dataset={view.title} catalog={snapshot.id} sha256={snapshot.identity.catalogSha256} questions={questions} {...(plain ? { plain } : {})} sql={sql === true} inBrowser={inBrowser === true} assistant={assistantSql === true} {...(linked ? { linked } : {})} labels={labels} counted={counted} guides={guides} near={near} about={view.key} {...(all ? { all } : {})} />
       : <>
-        <h1 class="long">{guides.length ? 'How the publisher uses this data' : 'This publisher has no questions for this dataset yet'}</h1>
+        <h1 class="long">{guides.length ? 'How the publisher uses this data' : 'This publisher has no questions for this table yet'}</h1>
         <p class="lead" style="margin:16px 0 24px;max-width:54ch">{view.read ? 'This site can’t run questions on it. You can still filter its rows.' : `${view.noRows} You can still see what its columns hold.`}</p>
         <p class="actions"><a class="main" href={screenHref(view.read ? 'table' : 'dataset', view.place)}>{view.read ? 'Browse the rows' : 'See what is known about it'}</a>{all && <a class="link" href={all.href}>{all.says}</a>}</p>
         {guides.length > 0 && <div class="section">{guides.map((guide) => <GuideNote guide={guide} />)}</div>}

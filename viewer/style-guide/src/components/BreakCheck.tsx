@@ -54,7 +54,7 @@ export function BreakCheck({ changes, example }: Props) {
         {!text.trim() ? (
           <p className="quiet">Your result appears here.</p>
         ) : !any ? (
-          <p className="both-says">None of this dataset’s column names appear in that text</p>
+          <p className="both-says">None of this table’s column names appear in that text</p>
         ) : (
           <>
             <p className="both-says">

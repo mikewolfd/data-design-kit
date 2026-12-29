@@ -19,7 +19,7 @@ type Props = {
   catalog: string;
   sha256: string;
   binding: ExactBinding;
-  /** Where this one row can be followed from dataset to dataset. */
+  /** Where this one row can be followed from table to table. */
   onward?: string | undefined;
 };
 type Links = {
@@ -86,11 +86,11 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
   }
 
   if (links === 'failed')
-    return <p className="follow quiet">We couldn’t look for matching rows in other datasets.</p>;
+    return <p className="follow quiet">We couldn’t look for matching rows in other tables.</p>;
   if (!links)
     return (
       <p className="follow quiet" role="status">
-        Looking for datasets this row leads to
+        Looking for tables this row leads to
       </p>
     );
   const open = links.links.filter((link) => available(row, link));
@@ -116,7 +116,7 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
             ? 'Some catalogs did not answer, so there may be links this page can’t show.'
             : unread
               ? 'We couldn’t check every link, because some of this row’s values didn’t arrive.'
-              : 'No stated link leads from this row to another dataset.'}
+              : 'No stated link leads from this row to another table.'}
         </p>
       </div>
     );
@@ -124,7 +124,7 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
   return (
     <div className="follow">
       {lists}
-      <h3>Find matching rows in other datasets</h3>
+      <h3>Find matching rows in other tables</h3>
       <ul className="web-list" style={{ marginTop: 12 }}>
         {(all ? open : open.slice(0, room)).map((link) => (
           <li key={keyOf(link)}>
@@ -188,7 +188,7 @@ export function FollowRow({ row, title, catalog, sha256, binding, onward }: Prop
       {onward && (
         <p>
           <a className="link strong" href={onward}>
-            Follow this row from dataset to dataset
+            Follow this row from table to table
           </a>
         </p>
       )}

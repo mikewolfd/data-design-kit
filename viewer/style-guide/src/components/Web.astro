@@ -29,8 +29,8 @@ const sources = (groupInputs.get(here.id) ?? []).map(find);
           <h3>Same {thing}</h3>
           <p class="web-hub">
             {mine
-              ? <>{count(others.length, 'other dataset')} {others.length === 1 ? 'links' : 'link'} to this one.</>
-              : <>{links[hub.id] ? <a href={links[hub.id]}><b>{hub.title}</b></a> : <b>{hub.title}</b>} is the main list{hub.publisher !== here.publisher && `, from ${hub.publisher}`}.{others.length > 0 && ` ${count(others.length, 'more dataset')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
+              ? <>{count(others.length, 'other table')} {others.length === 1 ? 'links' : 'link'} to this one.</>
+              : <>{links[hub.id] ? <a href={links[hub.id]}><b>{hub.title}</b></a> : <b>{hub.title}</b>} is the main list{hub.publisher !== here.publisher && `, from ${hub.publisher}`}.{others.length > 0 && ` ${count(others.length, 'more table')} ${others.length === 1 ? 'uses' : 'use'} it.`}</>}
           </p>
           {others.length > 0 && (
             <ul class="web-list">
@@ -45,7 +45,7 @@ const sources = (groupInputs.get(here.id) ?? []).map(find);
       );
     })}
     {sources.length > 0 && (
-      <li class="loose"><h3>{sources.length === 1 ? 'Source' : 'Sources'} listed for its group</h3><p class="web-hub">The publisher lists {sources.length === 1 ? 'it' : 'these'} for a whole group, so this dataset may not have used {sources.length === 1 ? 'it' : 'all of them'}.</p><ul class="web-list">{sources.map((source) => <li>{links[source.id] ? <a href={links[source.id]}>{source.title}</a> : source.title}<span class="quiet small">{note(source)}</span></li>)}</ul></li>
+      <li class="loose"><h3>{sources.length === 1 ? 'Source' : 'Sources'} listed for its group</h3><p class="web-hub">The publisher lists {sources.length === 1 ? 'it' : 'these'} for a whole group, so this table may not have used {sources.length === 1 ? 'it' : 'all of them'}.</p><ul class="web-list">{sources.map((source) => <li>{links[source.id] ? <a href={links[source.id]}>{source.title}</a> : source.title}<span class="quiet small">{note(source)}</span></li>)}</ul></li>
     )}
   </ul>
 </div>

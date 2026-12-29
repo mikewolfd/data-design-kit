@@ -132,8 +132,8 @@ test('linking tables that were searched are said, and still counted apart', () =
         looks: [{ publisher: 'A', state: 'done', datasets: 1, ...(linking ? { linking } : {}) }],
       }),
     );
-  assert.match(says(1), /columns of 1 dataset and 1 linking table</);
-  assert.match(says(), /columns of 1 dataset</);
+  assert.match(says(1), /columns of 1 table and 1 linking table</);
+  assert.match(says(), /columns of 1 table</);
 });
 
 test('a column that leads to another catalog’s table shows the title that table has there', async () => {

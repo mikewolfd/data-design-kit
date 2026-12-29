@@ -101,15 +101,15 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'Everyone answered',
         ending: 'none',
-        says: 'No dataset matches “bridge inspection bills”',
-        more: 'We checked the title, description and column names of all 246 datasets.',
+        says: 'No table matches “bridge inspection bills”',
+        more: 'We checked the title, description and column names of all 246 tables.',
         offers: 'Use fewer words',
       },
       {
         where: 'Someone is silent',
         ending: 'part',
-        says: '12 datasets so far',
-        more: 'Spicy Regs did not answer, so its datasets weren’t checked.',
+        says: '12 tables so far',
+        more: 'Spicy Regs did not answer, so its tables weren’t checked.',
         offers: 'Try Spicy Regs again',
       },
       {
@@ -122,20 +122,20 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'Only rows mention it',
         ending: 'found',
-        says: 'No dataset is about “H.R. 11270”, but rows mention it',
+        says: 'No table is about “H.R. 11270”, but rows mention it',
         offers: 'Open those rows',
       },
       {
         where: 'Rows can’t be searched',
         ending: 'cant',
-        says: '22 datasets don’t let this site search their rows',
+        says: '22 tables don’t let this site search their rows',
         more: 'They are named, so you can look in them yourself.',
         offers: 'See which',
       },
       {
         where: 'Only supporting data matches',
         ending: 'found',
-        says: '1 dataset for “recording matches”',
+        says: '1 table for “recording matches”',
         more: 'It shows how other data was collected or matched. With nothing else to show, it is not tucked away.',
       },
     ],
@@ -215,7 +215,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'It is no longer kept up',
         ending: 'found',
-        says: 'The publisher marks this dataset “deprecated”',
+        says: 'The publisher marks this table “deprecated”',
         more: 'The rows still open. Any status but “active” is shown, in the publisher’s word.',
         offers: 'Search for a newer one',
       },
@@ -240,7 +240,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'No rows yet',
         ending: 'none',
-        says: 'The catalog says this dataset has no rows yet',
+        says: 'The catalog says this table has no rows yet',
       },
     ],
   },
@@ -383,7 +383,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'No questions',
         ending: 'none',
-        says: 'This publisher has no questions for this dataset yet',
+        says: 'This publisher has no questions for this table yet',
         offers: 'Browse the rows',
       },
     ],
@@ -395,7 +395,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'Finding what is next',
         ending: 'busy',
-        says: 'Looking for datasets this row leads to',
+        says: 'Looking for tables this row leads to',
       },
       {
         where: 'A list is empty',
@@ -437,7 +437,7 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'No links',
         ending: 'none',
-        says: 'No publisher here lists a link to this dataset',
+        says: 'No publisher here lists a link to this table',
         more: 'There may be links they haven’t listed.',
       },
       {
@@ -491,14 +491,14 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
       {
         where: 'Only the group’s sources are listed',
         ending: 'part',
-        says: 'Which sources this dataset used isn’t stated',
-        more: 'The publisher lists them for a group of datasets. This dataset may not use them all.',
+        says: 'Which sources this table used isn’t stated',
+        more: 'The publisher lists them for a group of tables. This table may not use them all.',
       },
       {
         where: 'A build used only some inputs',
         ending: 'part',
         says: 'The last build read only some of its sources',
-        more: 'The dataset may be missing rows that it normally has.',
+        more: 'The table may be missing rows that it normally has.',
       },
       {
         where: 'No recorded gaps',
@@ -525,9 +525,9 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
     href: 'search.html',
     states: [
       {
-        where: 'A link with no dataset',
+        where: 'A link with no table',
         ending: 'cant',
-        says: 'This link doesn’t say which dataset',
+        says: 'This link doesn’t say which table',
         offers: 'Search for the data you want',
       },
       {
@@ -538,9 +538,9 @@ export const groups: { screen: string; href: string; states: State[] }[] = [
         offers: 'Search everything that is here',
       },
       {
-        where: 'A renamed dataset',
+        where: 'A renamed table',
         ending: 'cant',
-        says: 'Spicy Regs has no dataset by that name',
+        says: 'Spicy Regs has no table by that name',
         more: 'It may have been renamed or removed.',
         offers: 'Search for the data you want',
       },
