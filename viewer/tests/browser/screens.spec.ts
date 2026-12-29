@@ -1431,6 +1431,7 @@ test('the keyboard keeps its place while a value is looked up', async ({ page })
     await page.getByRole('button', { name: 'Look up a value' }).click();
     const find = page.getByRole('form', { name: 'Look up one value' });
     await find.getByRole('combobox', { name: 'Find rows where' }).selectOption({ label: 'State' });
+    await find.getByRole('textbox').fill('Open');
     const button = find.getByRole('button', { name: 'Find these rows' });
     await button.focus();
     await page.keyboard.press('Enter');
