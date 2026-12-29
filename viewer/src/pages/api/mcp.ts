@@ -5,7 +5,10 @@ import { catalogRouteMetadata, withSearchReadFallback } from '../../server/catal
 import {
   findDatasetByAliasOrId,
   inferSqlDatasetBindings,
+  maskFunctionFromKeywords,
   resolveCatalogDatasetBinding,
+  sqlTableNames,
+  stripSqlLiteralsAndComments,
 } from '../../server/read-binding';
 import { isBinaryField } from '../../domain/exact';
 import { SUPPORTED_PARAMETER_TYPES } from '../../domain/row-actions';
@@ -74,6 +77,7 @@ import {
   fail,
   isHttpErrorLike,
   FILTER_OPS,
+  ViewerError,
   loadCrossStackOntologyData,
   LIMITS,
   resultBudget,
@@ -299,6 +303,16 @@ function rpcError(code: number, message: string, data?: Record<string, unknown>)
   });
 }
 
+/**
+ * What went wrong, as a result of the call. MCP keeps protocol errors for calls that never reached a tool: an
+ * app may keep those from its assistant, which then can't put its question right and try again.
+ */
+const failed = (error: Record<string, unknown>) => ({
+  content: [{ type: 'text' as const, text: JSON.stringify({ error }) }],
+  structuredContent: { error },
+  isError: true,
+});
+
 function findRecipeByIdOrAlias(snapshot: CatalogSnapshot, ref: string): CatalogRecipe | undefined {
   const exact = snapshot.catalog.recipes.find((r) => r.id === ref);
   if (exact) return exact;
@@ -366,6 +380,46 @@ function closeTo(snapshot: CatalogSnapshot, name: string): string {
   return close.length > 0
     ? ` Close to it: ${close.map(({ entry }) => entry.id.slice(snapshot.id.length + 1)).join(', ')}.`
     : ' Call catalog_browse with query and no catalogId to find it.';
+}
+
+const noSuchTable = (snapshot: CatalogSnapshot, name: string) =>
+  `The catalog ${snapshot.id} has no table named ${name}. One SQL query reads the tables of one catalog, each by its dataset name in double quotes, with no catalog or schema in front.${closeTo(snapshot, name)}`;
+
+function findBareHyphenatedTable(sql: string): string | undefined {
+  const stripped = maskFunctionFromKeywords(stripSqlLiteralsAndComments(sql));
+  const head = /\b(?:FROM|JOIN)\s+([A-Za-z_]\w*(?:-\w+)+)/i;
+  const clause = /\b(?:FROM|JOIN)\s+(?:"(?:""|[^"])*"|[A-Za-z_]\w*(?:-\w+)*)/gi;
+  const next =
+    /(?:\s+(?:AS\s+)?(?:"(?:""|[^"])*"|[A-Za-z_]\w*))?\s*,\s*(?:"(?:""|[^"])*"|([A-Za-z_]\w*(?:-\w+)+)|[A-Za-z_]\w*)/iy;
+  let match: RegExpExecArray | null;
+  while ((match = clause.exec(stripped)) !== null) {
+    const first = head.exec(match[0])?.[1];
+    if (first) return first;
+    let end = clause.lastIndex;
+    next.lastIndex = end;
+    let one: RegExpExecArray | null;
+    while ((one = next.exec(stripped)) !== null) {
+      if (one[1]) return one[1];
+      end = next.lastIndex;
+    }
+    if (end > clause.lastIndex) clause.lastIndex = end;
+  }
+  return undefined;
+}
+
+/** Says which name to correct. DuckDB doesn't know the catalog, so it offers tables of its own instead. */
+function namesPutRight(error: unknown, snapshot: CatalogSnapshot, sql: string): unknown {
+  if (!isHttpErrorLike(error) || error.code !== 'invalid_sql') return error;
+  const missing = /Table with name (.+?) does not exist/.exec(error.message)?.[1];
+  if (missing) return new ViewerError('unknown_table', noSuchTable(snapshot, missing), 404);
+  const bare = findBareHyphenatedTable(sql);
+  return bare && error.message.includes('Parser Error')
+    ? new ViewerError(
+        error.code,
+        `${error.message}\n\nPut a name with a hyphen in double quotes: "${bare}".`,
+        error.status,
+      )
+    : error;
 }
 
 /**
@@ -600,6 +654,15 @@ async function resolveCatalogSnapshot(
             'A catalog snapshot could not be checked during canonical lookup.',
             503,
           );
+        if (catalogList.length > 0)
+          fail(
+            err.code,
+            `This site has no catalog named ${rawCatalogId}. Use one of these as catalogId: ${catalogList
+              .slice(0, mostListed)
+              .map(({ id }) => id)
+              .join(', ')}.`,
+            err.status,
+          );
       } catch (error) {
         deps.signal?.throwIfAborted();
         if (!timeout.aborted) throw error;
@@ -719,8 +782,8 @@ async function resolveQueryArguments(
   args: Record<string, unknown>,
   deps: McpDeps,
 ): Promise<
-  | { mode: 'sql'; req: Parameters<CatalogAccess['sql']>[0] }
-  | { mode: 'recipe'; req: Parameters<CatalogAccess['query']>[0] }
+  | { mode: 'sql'; req: Parameters<CatalogAccess['sql']>[0]; snapshot?: CatalogSnapshot }
+  | { mode: 'recipe'; req: Parameters<CatalogAccess['query']>[0]; snapshot?: CatalogSnapshot }
 > {
   const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId : '';
   if (!rawCatalogId) {
@@ -764,11 +827,14 @@ async function resolveQueryArguments(
       });
     } else {
       Object.assign(resolvedBindings, inferSqlDatasetBindings(snapshot, rawSql, defaultReleaseId));
+      const [unknown] = Object.keys(resolvedBindings).length ? [] : sqlTableNames(rawSql);
+      if (unknown) fail('unknown_table', noSuchTable(snapshot, unknown), 404);
     }
 
     const { dataset: _omitDataset, recipe: _omitRecipe, releaseId: _omitRel, ...rest } = args;
     return {
       mode: 'sql',
+      snapshot,
       req: {
         ...(rest as any),
         catalogId,
@@ -857,6 +923,7 @@ async function resolveQueryArguments(
   const { dataset: _omitDataset, recipe: _omitRecipe, ...rest } = args;
   return {
     mode: 'recipe',
+    snapshot,
     req: {
       ...(rest as any),
       catalogId,
@@ -1841,10 +1908,10 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
       } else if (toolName === 'catalog_query') {
         const resolved = await resolveQueryArguments(args, deps);
         if (resolved.mode === 'sql') {
-          const answer = await deps.access.sql(resolved.req);
-          const { snapshot } = origin
-            ? await resolveCatalogSnapshot(deps, resolved.req.catalogId)
-            : {};
+          const { snapshot } = resolved;
+          const answer = await deps.access.sql(resolved.req).catch((error: unknown) => {
+            throw snapshot ? namesPutRight(error, snapshot, resolved.req.sql) : error;
+          });
           toolOutput =
             origin && snapshot
               ? {
@@ -2204,18 +2271,37 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
       };
       return result;
     } catch (error) {
-      if (isHttpErrorLike(error)) {
-        throw rpcError(-32000, error.message, {
-          viewerCode: error.code,
-          status: error.status,
+      if (isHttpErrorLike(error))
+        return failed({
           ...error.data,
+          code: error.code,
+          message: error.message,
+          status: error.status,
         });
-      }
-      if (error && typeof error === 'object' && typeof (error as any).code === 'number') {
+      if (
+        error &&
+        typeof error === 'object' &&
+        'name' in error &&
+        (error.name === 'TimeoutError' || error.name === 'AbortError')
+      )
+        return failed({
+          code: 'deadline',
+          message: 'The request timed out before it finished. Try again with a narrower query.',
+          status: 504,
+        });
+      /* A wait that ran out has a number too, but above zero. */
+      if (
+        error &&
+        typeof error === 'object' &&
+        typeof (error as { code?: unknown }).code === 'number' &&
+        (error as { code: number }).code < 0
+      )
         throw error;
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      throw rpcError(-32000, message);
+      return failed({
+        code: 'internal_error',
+        message: 'The request could not be completed safely.',
+        status: 500,
+      });
     }
   });
 
