@@ -6,6 +6,7 @@ import { sizeWords } from '../../lib/screens/names';
 import {
   countName,
   filledSql,
+  openingPlain,
   plainIds,
   plainSql,
   valueOf,
@@ -16,7 +17,7 @@ import {
   type Question,
 } from '../../lib/screens/ask';
 import { guidesFor, type Guide } from '../../lib/screens/guides';
-import { datasetHref } from '../../lib/screens/links';
+import { datasetHref, placeOf, screenHref } from '../../lib/screens/links';
 import type { Column } from '../../lib/screens/names';
 import { visit } from '../../lib/screens/place';
 import { askTitle, linkedSql, ownSql } from '../../lib/screens/titles';
@@ -62,7 +63,7 @@ const plainNames: Record<PlainId, string> = {
   most: 'Which rows have the highest or lowest value?',
   mention: 'Which rows mention a word?',
 };
-/** The question a page opens on: the one its address names, or else the first that can be answered. */
+/** The question a page opens on: the one its address names, or else the first that can be answered as it stands. */
 export function openingQuestion(
   questions: Question[],
   plain: Plain | undefined,
@@ -72,7 +73,10 @@ export function openingQuestion(
     ...questions.map(({ id, title }) => ({ id, words: title })),
     ...plainIds(plain).map((id) => ({ id: id as string, words: plainNames[id] })),
   ];
-  const ready = questions.find((item) => item.run)?.id ?? plainIds(plain)[0];
+  const ready =
+    questions.find(
+      (item) => item.run && item.blanks.every((blank) => !blank.required || blank.start),
+    )?.id ?? openingPlain(plain);
   return all.find((item) => item.id === wanted) ?? all.find((item) => item.id === ready) ?? all[0];
 }
 const listFor = (plain: Plain, id: PlainId) =>
@@ -609,6 +613,14 @@ export function Ask({
                     {blank.says && (
                       <small id={says} className="quiet">
                         {blank.says}
+                      </small>
+                    )}
+                    {blank.find && (
+                      <small className="quiet">
+                        Look one up by name in{' '}
+                        <a href={screenHref('table', placeOf(blank.find.key))}>
+                          {blank.find.title}
+                        </a>
                       </small>
                     )}
                   </label>

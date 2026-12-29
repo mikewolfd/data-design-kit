@@ -12,9 +12,15 @@ import {
 import { stateValue, statesIn } from '../../../style-guide/src/data/places';
 import { opening } from '../../../style-guide/src/data/brand';
 import { madeBy } from '../../../style-guide/src/data/made';
-import { counted, linkCounts, type Entry, type LinkEnds } from '../../lib/screens/compact';
+import {
+  bestFirst,
+  counted,
+  linkCounts,
+  type Entry,
+  type LinkEnds,
+} from '../../lib/screens/compact';
 import { datasetHref, valueHref } from '../../lib/screens/links';
-import { columnWords, count, namedForComputers } from '../../lib/screens/names';
+import { columnWords, count } from '../../lib/screens/names';
 import { eachRow } from '../../lib/screens/plainly';
 import { visit } from '../../lib/screens/place';
 import type { SubjectPick } from '../../lib/screens/picks';
@@ -273,6 +279,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             publisher: shelf.title,
             state: 'done',
             datasets: answer.entries.filter(counted).length,
+            linking: answer.entries.filter((entry) => entry.linking && !entry.kept).length,
           };
   });
   /* Counted over every catalog, even when only one is searched, so this agrees with the Connections page. */
@@ -292,15 +299,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
     .map((entry) => ({ ...entry, joins: linked.get(entry.id) ?? entry.joins }))
     .filter((entry) => !rowsOnly || entry.rows);
   const inOrder = (list: Entry[]): Match[] =>
-    [...list]
-      .sort(
-        (a, b) =>
-          Number(b.rows) - Number(a.rows) ||
-          Number(namedForComputers(a)) - Number(namedForComputers(b)) ||
-          b.joins - a.joins ||
-          a.title.localeCompare(b.title),
-      )
-      .map((entry) => ({ entry, score: 0 }));
+    [...list].sort(bestFirst).map((entry) => ({ entry, score: 0 }));
   const everything = query ? search(entries, query) : inOrder(entries);
   const { main: every, linking } = folded(everything, query);
   /* Tables that list every state say nothing about the one that was typed, so they are counted apart. */

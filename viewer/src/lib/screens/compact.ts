@@ -3,7 +3,15 @@ import type { CatalogSnapshot, FieldPath, Website } from '../../domain/types';
 import { isLinking } from '../linking';
 import { isWithheldDataset } from '../dataset-products';
 import { datasetIntroduction, datasetRecordAccess } from '../content';
-import { columnsOf, firstSentence, plainTitle, synonymsOf, thingOf } from './names';
+import {
+  columnsOf,
+  dayWords,
+  firstSentence,
+  namedForComputers,
+  plainTitle,
+  synonymsOf,
+  thingOf,
+} from './names';
 import { mayHoldAmountsOverTime, type Told } from './rows';
 import { madeBy, madeShort } from '../../../style-guide/src/data/made';
 import { addressStates, type StateColumn } from '../../../style-guide/src/data/places';
@@ -108,6 +116,20 @@ function measuredShare(
     : `The publisher expects at least ${floor}% of rows to match`;
 }
 
+const noted = 'The publisher measured this on ';
+const longestNote = 400;
+/** What the publisher counted when it measured a link, in its own words, where only the link's note says so. */
+export function measuredNote(note: string | undefined): string | undefined {
+  const [, before = '', day] =
+    /^([\s\S]*?)\s*\bMeasured (?:on )?(\d{4}-\d{2}-\d{2})\b/.exec(note ?? '') ?? [];
+  if (!day) return undefined;
+  const says = before.trim().replace(/[.;\s]+$/, '');
+  /* A year or a form number is not a count of matches. */
+  return /\d\s?%|\d of (?:the )?\d|\d[^.;]* matched/.test(says)
+    ? `${noted}${dayWords(day)}: “${says.length > longestNote ? `${says.slice(0, longestNote).trimEnd()}…` : says}”`
+    : `${noted}${dayWords(day)}, but its note doesn’t say how many rows matched`;
+}
+
 /** Room for a description in a list, where the next result has to stay in sight. */
 const mostSaid = 200;
 
@@ -177,7 +199,7 @@ export function compactCatalog(
   for (const link of catalog.relationships) {
     const from = aliases.get(link.source.dataset);
     if (!from || !link.target.dataset || !link.target.paths) continue;
-    const measured = measuredShare(link.joinMetrics);
+    const measured = measuredShare(link.joinMetrics) ?? measuredNote(link.meaning);
     const shared = {
       from: keyOf(snapshot.id, from),
       fromColumns: dotted(link.source.paths),
@@ -421,7 +443,7 @@ function towardsLists(joins: StatedJoin[], keys: Set<string>, entries: Map<strin
           toColumns: fromColumns,
           thing: thingOf(toColumns, fromColumns, entries.get(from)!.title),
           /* The share counts rows of the end the publisher stated it from, which a turned link no longer starts at. */
-          ...(join.measured
+          ...(join.measured && !join.measured.startsWith(noted)
             ? { measured: `${join.measured}, counting rows in ${entries.get(from)!.title}` }
             : {}),
         }
@@ -489,6 +511,13 @@ const inside =
 
 const mostFirst = (a: Thing, b: Thing) =>
   b.datasets.length - a.datasets.length || a.name.localeCompare(b.name);
+
+/** A list nobody has searched yet: tables with rows to open, then plain names, then the best connected. */
+export const bestFirst = (a: Entry, b: Entry): number =>
+  Number(b.rows) - Number(a.rows) ||
+  Number(namedForComputers(a)) - Number(namedForComputers(b)) ||
+  b.joins - a.joins ||
+  a.title.localeCompare(b.title);
 
 /** What a count of datasets counts on every page: not earlier copies, nor tables that only link others. */
 export const counted = (entry: Pick<Entry, 'kept' | 'linking'>): boolean =>

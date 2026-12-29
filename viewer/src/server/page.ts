@@ -46,7 +46,7 @@ export async function datasetPage(locals: unknown, url: URL): Promise<DatasetPag
   return { ...opened, dataset, view };
 }
 
-/** A linking table's own catalog knows only the stored names of tables elsewhere, so their catalogs give the titles. */
+/** A catalog knows only the stored names of tables elsewhere, so their catalogs give the titles. */
 async function titledEnds({ container, snapshot }: Opened, ends: JoinEnd[], budgetMs = 1200) {
   const late = new Promise<undefined>((resolve) => setTimeout(resolve, budgetMs));
   return Promise.all(
@@ -60,6 +60,18 @@ async function titledEnds({ container, snapshot }: Opened, ends: JoinEnd[], budg
       const title = other?.entries.find(({ id }) => id === end.key)?.title;
       return title ? { ...end, title } : end;
     }),
+  );
+}
+
+/** The tables a column leads to, by the titles their own pages have. */
+export async function titledLeads(page: DatasetPage): Promise<DatasetView['leads']> {
+  const leads = Object.entries(page.view.leads);
+  const titled = await titledEnds(
+    page,
+    leads.map(([column, lead]) => ({ columns: [column], ...lead })),
+  );
+  return Object.fromEntries(
+    leads.map(([column, { key }], at) => [column, { key, title: titled[at]!.title }]),
   );
 }
 
