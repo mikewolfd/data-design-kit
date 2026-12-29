@@ -6,6 +6,7 @@ import {
   cell,
   groupIn,
   isGroup,
+  notMeasured,
   partsText,
   plainName,
   shownText,
@@ -51,7 +52,30 @@ export function roundedNumber(exact: string, decimals = usual): string {
   return say();
 }
 
-const numberText = (value: unknown): string | undefined =>
+const amountName =
+  /(^|[_\s.-])(amount|total|sum|cost|price|paid|spending|spent|income|expenses?|revenue|value|budget|obligations?|outlays?|population|households|votes?|ballots?|voters?|claims|beneficiaries|count|rows|usd|dollars)([_\s.-]|$)/i;
+/**
+ * Whether a column's numbers are amounts, which are easier to read as 12,970,296,347. A number that names something,
+ * such as a provider or a district, never gets commas. Where the name doesn't tell, numbers with cents are amounts, and
+ * so are whole ones that differ in length, because the codes of one list are as long as each other.
+ */
+export function hasAmounts(column: string, texts: string[]): boolean {
+  const name = plainName(column);
+  if (naming.test(name) || placeName.test(name) || notMeasured.test(name)) return false;
+  return (
+    amountName.test(name) ||
+    texts.some((text) => /\.\d/.test(text)) ||
+    (texts.length > 4 && new Set(texts.map((text) => text.replace('-', '').length)).size > 1)
+  );
+}
+
+/** A number with commas, from five digits up. A shorter one reads well as it is, and may be a year. */
+export const withCommas = (text: string): string =>
+  /^-?\d{5,}(\.\d+)?$/.test(text)
+    ? text.replace(/^(-?\d+)/, (whole) => whole.replace(/\B(?=(\d{3})+$)/g, ','))
+    : text;
+
+export const numberText = (value: unknown): string | undefined =>
   isExactNumber(value) ? value.$number : typeof value === 'number' ? String(value) : undefined;
 
 /** How many decimals a column needs. More than two only where two would make most of its different values look the same. */
@@ -76,11 +100,16 @@ export type Easy = {
 /** How to say the values of one column. The rows say how many decimals it needs. */
 export function easyValues(rows: Row[], column: string): (value: unknown) => Easy {
   const decimals = decimalsOf(rows, column);
+  const amounts = hasAmounts(
+    column,
+    rows.flatMap((row) => numberText(cell(row, column)) ?? []),
+  );
   return (value) => {
     const number = numberText(value);
     if (number !== undefined) {
       const text = decimals === undefined ? number : roundedNumber(number, decimals);
-      return text === number ? { text } : { text, exact: number };
+      const said = amounts ? withCommas(text) : text;
+      return text === number ? { text: said } : { text: said, exact: number };
     }
     if (isHash(value)) return { text: shortHash(value), exact: value };
     const group = groupIn(value);

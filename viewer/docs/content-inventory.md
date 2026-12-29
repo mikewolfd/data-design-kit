@@ -11,7 +11,7 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | Find data (`/find`) | 86 | 36 |
 | About a dataset (`/dataset`) | 105 | 50 |
 | Rows (`/table`) | 164 | 47 |
-| Ask (`/ask`) | 188 | 47 |
+| Ask (`/ask`) | 187 | 47 |
 | Connections (`/connections`) | 79 | 45 |
 | Follow a row (`/follow`) | 128 | 42 |
 | Changes (`/changes`) | 68 | 37 |
@@ -771,7 +771,6 @@ Every line of text the public pages can show, taken from the source. Do not edit
 | --- | --- |
 | No rows came back | Keep |
 | The source did not say whether it finished looking, so a match may still be there. | Keep |
-| The … is … | Keep |
 | More than … | Keep |
 | At least … | Keep |
 | These are the first …. The rest are not shown here. | Keep |
@@ -2059,6 +2058,8 @@ Used by: every page.
 | A blank | Keep |
 | … and … have the most, with … each | Keep |
 | … has the most, with … | Keep |
+| … has the …, … | Keep |
+| The … is … | Keep |
 
 ### `src/lib/screens/guides.ts`
 
