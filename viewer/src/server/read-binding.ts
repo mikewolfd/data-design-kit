@@ -1,11 +1,4 @@
-import { isObject } from '../domain/exact';
-import type {
-  CatalogDataset,
-  CatalogRepresentation,
-  CatalogRepresentationMember,
-  CatalogSnapshot,
-  ExactBinding,
-} from '../domain/types';
+import type { CatalogDataset, CatalogSnapshot, ExactBinding } from '../domain/types';
 import { fail } from './shared';
 
 export function activeCatalogReleaseId(snapshot: CatalogSnapshot): string | undefined {
@@ -98,17 +91,7 @@ function activeReleaseForDataset(
   return {};
 }
 
-/** A representation's files in catalog order. The digest of a single file is pinned on its version. */
-export function representationFiles(
-  snapshot: CatalogSnapshot,
-  rep: CatalogRepresentation,
-): CatalogRepresentationMember[] {
-  if (rep.members?.length) return rep.members;
-  if (!rep.location) return [];
-  const pin: unknown = snapshot.catalog.versions.find((v) => v.id === rep.version)?.reference?.value;
-  const sha256 = isObject(pin) && pin.location === rep.location && typeof pin.sha256 === 'string' ? pin.sha256 : undefined;
-  return [{ path: rep.location, sha256, byteSize: rep.byteSize, rowCount: rep.rowCount }];
-}
+export { representationFiles } from '../lib/representation-files';
 
 function isParquetRepresentation(rep: Record<string, unknown>): boolean {
   const mediaType = typeof rep.mediaType === 'string' ? rep.mediaType.toLowerCase() : '';

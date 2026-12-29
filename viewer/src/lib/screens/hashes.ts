@@ -14,6 +14,9 @@ export const isHash = (value: unknown): value is string =>
   value.length <= 200 &&
   (digest.test(value) || packed.test(value) || ulid.test(value));
 
+export const isSha256 = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-f0-9]{64}$/i.test(value);
+
 /** Names of columns that lead a computer back to a file and tell a reader nothing. */
 export const traceName =
   /(^|[_\s.-])(sha\d*|hash|digest|fingerprint|checksum|etag|uuid|guid|locator|locator[_\s]json)$/i;

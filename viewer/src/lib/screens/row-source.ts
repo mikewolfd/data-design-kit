@@ -4,6 +4,8 @@ import type { Label } from './read';
 
 /** Disclosed catalog graph metadata exposed only when the catalog has a configured graph index. */
 export type RowGraphMetadata = {
+  /** The catalog copy that supplied the disclosed keys and relationships. */
+  catalogSha256?: string;
   /** Maximum steps allowed by `/api/graph` for targeted path finding (up to 6). */
   maxHops: number;
   /** Disclosed datasets keyed by alias, with plain titles and ordered primary-key columns. */

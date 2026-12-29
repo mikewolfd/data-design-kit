@@ -1,0 +1,13 @@
+---
+import { Copy } from '../../../style-guide/src/components/Copy';
+import { shortHash } from '../../lib/screens/hashes';
+
+interface Props { sha256?: string }
+const { sha256 } = Astro.props;
+---
+{sha256 && (
+  <div class="file-fingerprint">
+    <code title={sha256}>{shortHash(sha256)}</code>
+    <Copy client:visible text={sha256} label="Copy SHA-256" fallbackLabel="File SHA-256" />
+  </div>
+)}

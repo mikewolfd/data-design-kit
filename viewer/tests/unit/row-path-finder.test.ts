@@ -42,6 +42,7 @@ async function said(answer: Record<string, unknown>) {
   return renderToStaticMarkup(
     createElement(PathAnswer, {
       catalog: 'a',
+      startNode: { dataset: 'members', key: ['A'] },
       startStop: { place: { catalog: 'a', dataset: 'members' }, where: { id: 'A' } },
       startTitle: 'Ada',
       startDatasetTitle: 'Members',
@@ -97,4 +98,12 @@ test('a path through a withheld table is counted but not shown', async () => {
   const page = await said({ paths: [{ hops: [through, hop('Z')] }], more: false, unread: false });
   assert.match(page, /Some paths pass through withheld records and were left out/);
   assert.doesNotMatch(page, /No path found|secret/);
+});
+
+test('each result offers its own table and receipt, and an empty result offers neither', async () => {
+  const page = await said({ paths: [{ hops: [hop('Z')] }, { hops: [hop('B'), hop('Z')] }] });
+  assert.equal(page.match(/Show as table/g)?.length, 2);
+  assert.equal(page.match(/Copy path receipt \(Markdown\)/g)?.length, 2);
+  assert.equal(page.match(/<ol class="strand"/g)?.length, 2);
+  assert.doesNotMatch(await said({ paths: [] }), /Show as table|Copy path receipt/);
 });

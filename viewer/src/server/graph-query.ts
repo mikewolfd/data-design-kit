@@ -151,6 +151,7 @@ export function disclosedGraphMetadata(snapshot: CatalogSnapshot): RowGraphMetad
     }
   }
   return {
+    catalogSha256: snapshot.identity?.catalogSha256,
     maxHops: LIMITS.graphMaxHops,
     datasets,
     edges,

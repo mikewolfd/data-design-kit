@@ -3,6 +3,7 @@ import type { Node as StrandNode } from '../../../style-guide/src/components/Str
 import { isExactNumber } from '../../domain/exact';
 import type { GraphNodeRefInput } from '../../domain/types';
 import { rowHref, type Stop } from './follow';
+import { isSha256 } from './hashes';
 import { columnWords } from './names';
 import type { RowGraphMetadata } from './row-source';
 import { cell, type Row } from './rows';
@@ -20,6 +21,7 @@ export type GraphPathHop = {
   target: GraphPathNode;
   edgeState?: {
     current?: boolean;
+    assumedOpen?: boolean;
     asserted?: boolean;
     conflict?: boolean;
     quarantined?: boolean;
@@ -133,6 +135,55 @@ export function formatKey(key: readonly (string | number)[]): string {
   return key.map(String).join(' · ');
 }
 
+/** Keep each identifier in one Markdown code span, including literal backticks and line breaks. */
+function code(value: string | GraphPathNode['key']): string {
+  return '`' + JSON.stringify(value).replaceAll('`', '\\u0060') + '`';
+}
+
+function entity(node: GraphPathNode): string {
+  const external = node.external
+    ? `external catalog ${node.externalCatalog ? code(node.externalCatalog) : 'unknown'}, `
+    : '';
+  return `${external}${code(node.dataset)} ${code(node.key)}`;
+}
+
+/** Only the reported flags are evidence. A missing flag is distinct from false. */
+function hopProvenance({ edgeState }: GraphPathHop): string {
+  const flag = (value: unknown) => (typeof value === 'boolean' ? String(value) : 'unknown');
+  return [
+    `asserted=${flag(edgeState?.asserted)}`,
+    `current=${flag(edgeState?.current)}`,
+    `assumedOpen=${flag(edgeState?.assumedOpen)}`,
+    ...(typeof edgeState?.conflict === 'boolean' ? [`conflict=${edgeState.conflict}`] : []),
+    ...(typeof edgeState?.quarantined === 'boolean'
+      ? [`quarantined=${edgeState.quarantined}`]
+      : []),
+  ].join(', ');
+}
+
+/** Cite the disclosed path, never the whole row, search snippet or worker response. */
+export function pathReceipt(
+  catalog: string,
+  catalogSha256: string | undefined,
+  start: GraphNodeRefInput,
+  path: GraphPathEntry,
+): string {
+  const pin = isSha256(catalogSha256) ? '`' + catalogSha256 + '`' : 'unknown';
+  return [
+    '# Path receipt',
+    '',
+    `- Catalog: ${code(catalog)}`,
+    `- Catalog snapshot SHA-256: ${pin}`,
+    `- Start: ${entity(start)}`,
+    '',
+    ...path.hops.map(
+      (hop, index) =>
+        `${index + 1}. ${code(hop.edgeId)} (${hop.direction}) → ${entity(hop.target)} — ${hopProvenance(hop)}`,
+    ),
+    '',
+  ].join('\n');
+}
+
 /** Turns a relationship URN or identifier into a plain-English tie label. */
 export function humanizeEdgeId(edgeId: string, edges?: Record<string, string>): string {
   const known = edges?.[edgeId]?.trim();
@@ -156,7 +207,8 @@ function tieLabel(hop: GraphPathHop, edges?: Record<string, string>): string {
   const years = yearSpan(hop);
   /* `asserted` is false on every link read backwards, so it says nothing about doubt. */
   const doubt = hop.edgeState?.conflict ? 'sources disagree' : '';
-  const notes = [years, doubt].filter(Boolean).join(', ');
+  const assumed = hop.edgeState?.assumedOpen === true ? 'assumed open' : '';
+  const notes = [years, assumed, doubt].filter(Boolean).join(', ');
   return notes ? `${base} (${notes})` : base;
 }
 

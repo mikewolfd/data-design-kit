@@ -6,6 +6,7 @@ import {
   humanizeEdgeId,
   nodeRefFromStop,
   parseDirectKey,
+  pathReceipt,
   pathToStrandNodes,
   pathToTrailStops,
   pickExpansionFrontiers,
@@ -310,7 +311,15 @@ test('disclosedGraphMetadata omits withheld datasets and GraphQueryClient.suppor
     graphIndexUrl: 'https://ddk-row-search.example/congressional-tech',
   } as unknown as CatalogSnapshot;
 
-  const meta = disclosedGraphMetadata(snapshot);
+  const meta = disclosedGraphMetadata({
+    ...snapshot,
+    identity: {
+      catalogSha256: 'd'.repeat(64),
+      lockSha256: 'e'.repeat(64),
+      reportSha256: 'f'.repeat(64),
+    },
+  });
+  assert.equal(meta.catalogSha256, 'd'.repeat(64));
   assert.equal(meta.maxHops, 6);
   assert.deepEqual(Object.keys(meta.datasets), ['people']);
   assert.deepEqual(meta.datasets.people, { title: 'People', keys: ['person_id'] });
@@ -486,4 +495,55 @@ test('a list of single links is not worth showing, and one longer path makes it 
     }));
   assert.deepEqual(worthShowing(ranked(1, 1, 1)), []);
   assert.equal(worthShowing(ranked(1, 2)).length, 2);
+});
+
+test('a receipt cites exact keys and reported states, without row data or arbitrary worker fields', () => {
+  const pin = '01234567'.repeat(8);
+  const start = { dataset: 'points', key: ['A', 0], privateNote: 'not for export' };
+  const state = {
+    current: false,
+    asserted: true,
+    assumedOpen: false,
+    privateNote: 'not for export',
+  };
+  const path: GraphPathEntry = {
+    hops: [
+      {
+        edgeId: 'first',
+        direction: 'in',
+        target: { dataset: 'places', key: ['001', 1] },
+        edgeState: state,
+      },
+      {
+        edgeId: 'second',
+        direction: 'out',
+        target: { dataset: 'routes', key: ['end'] },
+        edgeState: { assumedOpen: true, conflict: true },
+      },
+      {
+        edgeId: 'third',
+        direction: 'out',
+        target: {
+          dataset: 'areas',
+          key: ['x`\n# title'],
+          external: true,
+          externalCatalog: 'outside',
+        },
+      },
+    ],
+  };
+  const receipt = pathReceipt('atlas', pin, start, path);
+  assert.ok(receipt.includes('Catalog snapshot SHA-256: `' + pin + '`'));
+  assert.match(receipt, /Start.*points.*\["A",0\]/);
+  assert.match(
+    receipt,
+    /1\. .*first.*in.*places.*\["001",1\].*asserted=true.*current=false.*assumedOpen=false/,
+  );
+  assert.match(
+    receipt,
+    /2\. .*second.*routes.*end.*asserted=unknown.*current=unknown.*assumedOpen=true.*conflict=true/,
+  );
+  assert.match(receipt, /3\. .*third.*outside.*areas.*assumedOpen=unknown/);
+  assert.doesNotMatch(receipt, /privateNote|not for export|\n# title|x`/);
+  assert.match(pathReceipt('atlas', 'invalid', start, path), /Catalog snapshot SHA-256: unknown/);
 });

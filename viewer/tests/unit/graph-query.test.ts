@@ -212,6 +212,7 @@ async function askGraph(
   args: Record<string, unknown>,
   fetchImpl: typeof fetch,
   snapshot = async () => harborSnapshot(),
+  catalogSha256?: string,
 ) {
   setTestPlatformContainer(
     createPlatformContainer({
@@ -225,7 +226,10 @@ async function askGraph(
     return await graphPost({
       request: new Request('https://viewer.example/api/graph', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: {
+          'content-type': 'application/json',
+          ...(catalogSha256 ? { 'x-ddk-catalog-sha256': catalogSha256 } : {}),
+        },
         body: JSON.stringify({ catalogId: 'harbor', action, ...args }),
       }),
       locals: {},
@@ -1853,4 +1857,16 @@ test('searchGraphWorker normalizes omitted matching to "all" and preserves "any"
   });
   assert.equal(anyRes.status, 200);
   assert.equal(h.getLastSearchReq()?.matching, 'any');
+});
+
+test('a path receipt cannot refer to a different catalog snapshot', async () => {
+  const h = createV2Harness();
+  const args = { start: vessel };
+  const pin = harborSnapshot().identity.catalogSha256;
+  const stale = await askGraph('paths', args, h.fetcher, undefined, '0'.repeat(64));
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).error.code, 'catalog_mismatch');
+  assert.equal(h.graphRequests.length, 0);
+  assert.equal((await askGraph('paths', args, h.fetcher, undefined, pin)).status, 200);
+  assert.equal(h.graphRequests.length, 1);
 });

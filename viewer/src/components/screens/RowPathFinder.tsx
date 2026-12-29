@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Copy } from '../../../style-guide/src/components/Copy';
 import { Strand } from '../../../style-guide/src/components/Strand';
 import type { GraphNodeRefInput } from '../../domain/types';
 import { request, RequestError } from '../../lib/client';
@@ -9,6 +10,7 @@ import {
   formatKey,
   nodeRefFromStop,
   parseDirectKey,
+  pathReceipt,
   pathToStrandNodes,
   pathToTrailStops,
   pickExpansionFrontiers,
@@ -120,6 +122,26 @@ export function RowPathFinder({
     };
   }, []);
 
+  const requestPaths = useCallback(
+    (
+      signal: AbortSignal,
+      options: {
+        start: GraphNodeRefInput;
+        target?: GraphNodeRefInput;
+        maxHops: number;
+        minHops?: number;
+        limit: number;
+      },
+    ) =>
+      request<GraphPathAnswer>(
+        '/api/graph',
+        signal,
+        { catalogId: catalog, action: 'paths', direction: 'both', ...options },
+        graph.catalogSha256 ? { 'x-ddk-catalog-sha256': graph.catalogSha256 } : undefined,
+      ),
+    [catalog, graph.catalogSha256],
+  );
+
   // Auto-populate notable multi-step connections ranked by graph insight weight (progressive waves up to maxHops).
   useEffect(() => {
     if (!startNode) return;
@@ -127,15 +149,7 @@ export function RowPathFinder({
     setAutoState({ kind: 'loading', paths: [], deeper: false });
     void (async () => {
       const fetchWave = (node: GraphNodeRefInput, limit: number, minHops = 1) =>
-        request<GraphPathAnswer>('/api/graph', abort.signal, {
-          catalogId: catalog,
-          action: 'paths',
-          start: node,
-          maxHops: 2,
-          minHops,
-          direction: 'both',
-          limit,
-        });
+        requestPaths(abort.signal, { start: node, maxHops: 2, minHops, limit });
       try {
         // Single links are already in the panes above, and would fill all 25 places.
         const w1 = await fetchWave(startNode, 25, 2);
@@ -260,7 +274,7 @@ export function RowPathFinder({
     })();
     return () => abort.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, startNodeKey, maxHops, autoTurn]);
+  }, [requestPaths, startNodeKey, maxHops, autoTurn]);
 
   const runPathSearch = useCallback(
     async (target: TargetCandidate, hops: number) => {
@@ -271,13 +285,10 @@ export function RowPathFinder({
       setSelected(target);
       setPathState({ kind: 'looking', target, hops });
       try {
-        const answer = await request<GraphPathAnswer>('/api/graph', abort.signal, {
-          catalogId: catalog,
-          action: 'paths',
+        const answer = await requestPaths(abort.signal, {
           start: startNode,
           target: target.node,
           maxHops: hops,
-          direction: 'both',
           limit: 5,
         });
         if (abort.signal.aborted) return;
@@ -291,7 +302,7 @@ export function RowPathFinder({
         setPathState({ kind: 'failed', target, hops, message });
       }
     },
-    [catalog, startNode],
+    [requestPaths, startNode],
   );
 
   const handleSearchSubmit = async (event: { preventDefault(): void }) => {
@@ -360,6 +371,15 @@ export function RowPathFinder({
 
   if (!startNode) return null;
   const activeDirect = graph.datasets[directDataset];
+  const context = {
+    catalog,
+    startNode,
+    startStop,
+    startTitle,
+    startDatasetTitle,
+    graph,
+    onFollowTrail,
+  };
 
   return (
     <section className="section" aria-labelledby="row-path-finder-heading">
@@ -538,11 +558,7 @@ export function RowPathFinder({
 
           {pathState.kind === 'found' && (
             <PathAnswer
-              catalog={catalog}
-              startStop={startStop}
-              startTitle={startTitle}
-              startDatasetTitle={startDatasetTitle}
-              graph={graph}
+              {...context}
               target={pathState.target}
               hops={pathState.hops}
               answer={pathState.answer}
@@ -555,7 +571,6 @@ export function RowPathFinder({
                   : undefined
               }
               maxAllowed={maxAllowed}
-              onFollowTrail={onFollowTrail}
             />
           )}
         </div>
@@ -591,42 +606,15 @@ export function RowPathFinder({
                   ? `Showing top ${count(autoState.paths.length, 'connection')} so far. Looking further, up to ${maxHops} steps…`
                   : `Top ${count(autoState.paths.length, 'connection')} from the ${count(autoState.totalExplored, 'path')} checked.`}
               </p>
-              {autoState.paths.map((item, idx) => {
-                const strandNodes = pathToStrandNodes({
-                  catalog,
-                  startStop,
-                  startTitle,
-                  startDatasetTitle,
-                  path: item.path,
-                  graph,
-                });
-                const trailStops = pathToTrailStops(catalog, startStop, item.path, graph.datasets);
-                return (
-                  <div key={idx} className="path-result">
-                    <p className="path-meta small quiet">
-                      <b>{count(item.path.hops.length, 'step')}</b>
-                      {item.reason ? ` · ${item.reason}` : ''}
-                    </p>
-                    <div className="path-strand-wrap">
-                      <Strand
-                        nodes={strandNodes}
-                        label={`Notable connection ${idx + 1}: ${count(item.path.hops.length, 'step')} (${item.reason})`}
-                      />
-                    </div>
-                    {trailStops && (
-                      <p style={{ marginTop: 8 }}>
-                        <button
-                          type="button"
-                          className="link strong"
-                          onClick={() => onFollowTrail(trailStops)}
-                        >
-                          Open {steps(item.path.hops.length)} in the panes above
-                        </button>
-                      </p>
-                    )}
-                  </div>
-                );
-              })}
+              {autoState.paths.map(({ path, reason }, idx) => (
+                <PathResult
+                  key={idx}
+                  {...context}
+                  path={path}
+                  reason={reason}
+                  label={`Notable connection ${idx + 1}: ${count(path.hops.length, 'step')}`}
+                />
+              ))}
               {autoState.kind === 'ready' && autoState.unread && (
                 <p className="quiet small" style={{ marginTop: 8 }}>
                   There were too many links to check them all, so other notable connections may
@@ -651,7 +639,95 @@ export function RowPathFinder({
 
 const steps = (hops: number) => (hops === 1 ? 'this step' : `these ${count(hops, 'step')}`);
 
-type AnswerProps = Omit<Props, 'startKeys'> & {
+type PathContext = Omit<Props, 'startKeys'> & { startNode: GraphNodeRefInput };
+
+/** Both views use the same links, key order, external stops and cautions. */
+function PathResult({
+  path,
+  label,
+  target,
+  reason,
+  startNode,
+  onFollowTrail,
+  ...context
+}: PathContext & {
+  path: GraphPathEntry;
+  label: string;
+  target?: TargetCandidate;
+  reason?: string;
+}) {
+  const id = useId();
+  const [table, setTable] = useState(false);
+  const { catalog, startStop, graph } = context;
+  const nodes = pathToStrandNodes({
+    ...context,
+    path,
+    targetTitle: target?.title,
+    targetNode: target?.node,
+  });
+  const trail = pathToTrailStops(catalog, startStop, path, graph.datasets);
+  const receipt = pathReceipt(catalog, graph.catalogSha256, startNode, path);
+  return (
+    <div className="path-result" role="group" aria-label={label}>
+      <div className="path-meta small quiet">
+        <b>{count(path.hops.length, 'step')}</b>
+        {reason && <span>{reason}</span>}
+        <button
+          type="button"
+          className="link strong"
+          aria-controls={id}
+          onClick={() => setTable(!table)}
+        >
+          {table ? 'Show as step list' : 'Show as table'}
+        </button>
+      </div>
+      <div id={id} className="path-strand-wrap">
+        {table ? (
+          <table className="table path-table">
+            <caption className="sr">{label}</caption>
+            <thead>
+              <tr>
+                <th scope="col">Step</th>
+                <th scope="col">Record</th>
+                <th scope="col">Link</th>
+              </tr>
+            </thead>
+            <tbody>
+              {nodes.map((node, index) => (
+                <tr key={index}>
+                  <th scope="row">{index || 'Start'}</th>
+                  <td>
+                    <div className="small quiet">{node.kind}</div>
+                    {node.href ? <a href={node.href}>{node.title}</a> : <b>{node.title}</b>}
+                    {node.says && <div className="small quiet">{node.says}</div>}
+                  </td>
+                  <td>{node.tie ?? 'Starting row'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <Strand nodes={nodes} label={label} />
+        )}
+      </div>
+      <div className="actions">
+        {trail && (
+          <button type="button" className="link strong" onClick={() => onFollowTrail(trail)}>
+            Open {steps(path.hops.length)} in the panes above
+          </button>
+        )}
+        <Copy
+          key={receipt}
+          text={receipt}
+          label="Copy path receipt (Markdown)"
+          fallbackLabel="Path receipt (Markdown)"
+        />
+      </div>
+    </div>
+  );
+}
+
+type AnswerProps = PathContext & {
   target: TargetCandidate;
   hops: number;
   maxAllowed: number;
@@ -661,17 +737,12 @@ type AnswerProps = Omit<Props, 'startKeys'> & {
 
 /** What the search found. A search that stopped early never says that there is no path. */
 export function PathAnswer({
-  catalog,
-  startStop,
-  startTitle,
-  startDatasetTitle,
-  graph,
   target,
   hops,
   maxAllowed,
   answer: { paths, more, unread, filteredWithheld },
   onMoreSteps,
-  onFollowTrail,
+  ...context
 }: AnswerProps) {
   return (
     <div className="path-results" style={{ marginTop: 24 }}>
@@ -706,40 +777,15 @@ export function PathAnswer({
             Found <b>{count(paths.length, 'path')}</b> to <b>{target.title}</b>. The shortest one
             here has {count(Math.min(...paths.map((entry) => entry.hops.length)), 'step')}.
           </p>
-          {paths.map((entry, idx) => {
-            const strandNodes = pathToStrandNodes({
-              catalog,
-              startStop,
-              startTitle,
-              startDatasetTitle,
-              targetTitle: target.title,
-              targetNode: target.node,
-              path: entry,
-              graph,
-            });
-            const trailStops = pathToTrailStops(catalog, startStop, entry, graph.datasets);
-            return (
-              <div key={idx} className="path-result">
-                <div className="path-strand-wrap">
-                  <Strand
-                    nodes={strandNodes}
-                    label={`Path ${idx + 1}: ${count(entry.hops.length, 'step')} from ${startTitle} to ${target.title}`}
-                  />
-                </div>
-                {trailStops && (
-                  <p style={{ marginTop: 8 }}>
-                    <button
-                      type="button"
-                      className="link strong"
-                      onClick={() => onFollowTrail(trailStops)}
-                    >
-                      Open {steps(entry.hops.length)} in the panes above
-                    </button>
-                  </p>
-                )}
-              </div>
-            );
-          })}
+          {paths.map((path, idx) => (
+            <PathResult
+              key={idx}
+              {...context}
+              path={path}
+              target={target}
+              label={`Path ${idx + 1}: ${count(path.hops.length, 'step')} from ${context.startTitle} to ${target.title}`}
+            />
+          ))}
           {unread ? (
             <p className="quiet small" style={{ marginTop: 8 }}>
               There were too many links to check them all, so other paths may exist, even shorter

@@ -30,6 +30,8 @@ import { isWithheldDataset } from '../dataset-products';
 import { codesOf } from './codes';
 import { fillsOf, gapsOf, gapWarning, type Fills, type Gap } from './gaps';
 import { keyOf, screenHref, type Place } from './links';
+import { representationFiles } from '../representation-files';
+import { isSha256 } from './hashes';
 import { filesOf } from './open-files';
 import { forComputers, openingOf, sortWords } from './plainly';
 import { rowTotal } from './size';
@@ -44,7 +46,7 @@ export type Asked = {
   snapshot?: string;
 };
 export type Choice = { id: string; label: string };
-export type Download = { url: string; says: string };
+export type Download = { url: string; says: string; sha256?: string };
 export type CheckLine = {
   says: string;
   status: CatalogCheck['status'];
@@ -379,9 +381,16 @@ export function datasetView(
       version?.referenceDisclosure === 'withheld'
     )
       return [];
+    // A live URL can change. A member digest only identifies its own file.
+    const matches =
+      item.sourceMode === 'live_external'
+        ? []
+        : representationFiles(snapshot, item).filter((part) => part.path === item.location);
+    const sha256 = matches.length === 1 ? matches[0]?.sha256 : undefined;
     return [
       {
         url,
+        ...(isSha256(sha256) ? { sha256 } : {}),
         says: `${formatLabel(item.mediaType, item.kind)}${item.byteSize ? `, ${sizeWords(item.byteSize)}` : ''}`,
       },
     ];

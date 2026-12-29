@@ -619,6 +619,7 @@ export function Follow() {
       </ol>
       {top?.source.graph && trail[0] && (
         <RowPathFinder
+          key={JSON.stringify([paths[0], top.source.graph.catalogSha256])}
           catalog={top.source.place.catalog}
           startStop={trail[0]}
           startTitle={top.title || 'This row'}

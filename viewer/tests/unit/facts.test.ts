@@ -224,3 +224,30 @@ test('the publisher’s note goes with the facts in full, to people and to assis
   /* Prose is shown, never read as a stated fact. */
   assert.equal(view.facts.covers.stated, false);
 });
+
+test('each download shows only the SHA-256 bound to its own file', () => {
+  const url = 'https://files.example/totals.parquet';
+  const sha256 = '1234abcd'.repeat(8);
+  const snapshot = shop();
+  const { versions, representations } = snapshot.catalog;
+  const version = versions.find((v) => v.id === open(snapshot).version)!;
+  const file = representations.find((r) => r.version === version.id)!;
+  file.location = url;
+  version.reference!.value = { location: url, sha256 };
+  const other = { ...file, id: 'other', location: 'https://files.example/other.parquet' };
+  representations.push(other);
+  const hashes = () => open(snapshot).downloads.map((download) => download.sha256);
+  assert.deepEqual(hashes(), [sha256, undefined]);
+  // An inventory digest, a different member, and a record digest cannot stand in for file bytes.
+  file.members = [{ path: 'part-1.parquet', sha256 }];
+  other.members = [{ path: other.location, sha256: 'b'.repeat(64) }];
+  assert.deepEqual(hashes(), [undefined, 'b'.repeat(64)]);
+  delete file.members;
+  version.reference!.value = { location: url, sha256: 'not-a-sha256' };
+  other.sourceMode = 'live_external';
+  assert.deepEqual(hashes(), [undefined, undefined]);
+  version.reference!.value = { sha256 };
+  assert.deepEqual(hashes(), [undefined, undefined]);
+  version.referenceDisclosure = 'withheld';
+  assert.deepEqual(open(snapshot).downloads, []);
+});

@@ -240,6 +240,37 @@ h1.name {
   gap: 4px 32px;
   align-items: center;
 }
+.file-fingerprint {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  font-size: var(--size-note);
+  white-space: nowrap;
+}
+.file-fingerprint code {
+  color: var(--quiet);
+}
+.file-fingerprint [role='status'] {
+  white-space: normal;
+}
+.file-fingerprint [role='status']:empty {
+  position: absolute;
+}
+@media (max-width: 360px) {
+  .use-list .actions:has(.file-fingerprint) {
+    gap: 0 var(--s2);
+  }
+  .file-fingerprint {
+    font-size: var(--size-tick);
+  }
+}
+.file-fingerprint textarea,
+.path-result textarea {
+  flex-basis: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 /* A download that has something to say takes the whole line. */
 .sheet {
   margin-top: 12px;
@@ -412,9 +443,11 @@ form.blank-pick {
   }
 }
 .pane-list :is(.pane-says, .pane-none) button {
-  display: inline;
+  display: inline-flex;
+  align-items: center;
   width: auto;
-  min-height: 0;
+  min-width: var(--touch);
+  min-height: var(--touch);
   padding: 0;
   border: 0;
 }
@@ -581,12 +614,31 @@ textarea.code {
 .path-meta {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 6px 10px;
   margin-bottom: 10px;
 }
 .path-meta b {
   color: var(--ink);
+}
+.path-meta button {
+  margin-left: auto;
+}
+.path-table {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+.path-table th:first-child {
+  width: 4rem;
+}
+.path-table tbody :is(td, th) {
+  padding-block: var(--s2);
+  border-bottom: var(--line-divide);
+  vertical-align: top;
+}
+.path-result .actions {
+  margin-top: var(--s2);
+  row-gap: 0;
 }
 @media (min-width: 821px) {
   .path-strand-wrap {

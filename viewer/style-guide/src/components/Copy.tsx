@@ -5,17 +5,23 @@ export function Copy({
   text,
   label,
   main = false,
+  fallbackLabel,
 }: {
   text: string;
   label: string;
   main?: boolean;
+  /** Offer text for manual copying when the original isn't visible in full. */
+  fallbackLabel?: string;
 }) {
   const [done, setDone] = useState('');
+  const [manual, setManual] = useState(false);
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text);
+      setManual(false);
       setDone('Copied');
     } catch {
+      setManual(true);
       setDone('Your browser blocked copying. Select the text instead');
     }
     setTimeout(() => setDone(''), 4000);
@@ -28,6 +34,16 @@ export function Copy({
       <span role="status" className="quiet">
         {done}
       </span>
+      {manual && fallbackLabel && (
+        <textarea
+          aria-label={fallbackLabel}
+          className="pick"
+          rows={3}
+          readOnly
+          value={text}
+          onFocus={(event) => event.target.select()}
+        />
+      )}
     </>
   );
 }

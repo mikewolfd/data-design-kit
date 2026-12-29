@@ -167,6 +167,10 @@ export const POST: APIRoute = ({ request, locals }) =>
       ...common,
     };
     const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
+    // Each wave of a copied path must use the same catalog as the starting row.
+    const expected = request.headers.get('x-ddk-catalog-sha256');
+    if (expected !== null && expected !== snapshot.identity.catalogSha256)
+      fail('catalog_mismatch', 'Reopen this catalog before following paths.', 409);
     return json(
       await container.graphQuery.paths(req, {
         snapshot,
