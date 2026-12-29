@@ -11,6 +11,7 @@ import Things from '../components/Things.astro';
 import Invite from '../components/Invite.astro';
 import ExploreAi from '../components/ExploreAi.astro';
 import { aiNote, connecting, opening, product } from '../data/brand';
+import { worked } from '../data/worked';
 import { votes } from '../data/votes';
 const publishers = [...Object.entries(Object.groupBy(datasets, (item) => item.publisher))].map(([name, items]) => [name, items!.length] as const).sort((a, b) => b[1] - a[1]);
 ---
@@ -26,7 +27,7 @@ const publishers = [...Object.entries(Object.groupBy(datasets, (item) => item.pu
   </div>
   <section class="wrap section">
     <div class="head"><h2>{connecting.title}</h2></div>
-    <Trail href={() => 'table.html'} />
+    <Trail question={worked} href={() => 'table.html'} />
     <div class="connects-says">
       <p class="read">{connecting.says(['bill', 'state', 'committee'])}</p>
       <div><p class="read">{connecting.ai}</p><button type="button" class="link strong" data-explore-ai>Explore with AI</button></div>

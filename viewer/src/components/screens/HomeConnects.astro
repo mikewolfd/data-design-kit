@@ -6,7 +6,6 @@ import { datasetHref, placeOf, screenHref } from '../../lib/screens/links';
 import { valueHref } from '../../lib/screens/links';
 import { textHref } from '../../lib/screens/assistant';
 import { connecting } from '../../../style-guide/src/data/brand';
-import { trail } from '../../../style-guide/src/data/start';
 import Trail from '../../../style-guide/src/components/Trail.astro';
 import Map from './Map.astro';
 interface Props { atlas: Atlas; shared: Thing[] }
@@ -17,13 +16,13 @@ const all = [...atlas.entries.values()].filter(counted);
 const linked = all.filter(({ id }) => tied.has(id)).length;
 const question = start && `Start with the table “${start.title}”, at ${textHref(Astro.url.origin, placeOf(start.id))}. Which tables does it connect to, and what could I find out by following those links? Show me real rows, with a link to each.`;
 /* The worked example needs all of its tables here, with rows to open. */
-const followed = trail.steps.every(({ table }) => atlas.entries.get(table)?.rows);
+const worked = atlas.picks.questions.find(({ steps }) => steps.every(({ id }) => atlas.entries.get(id)?.rows));
 const names = [...new Set(everydayThings(shared).filter(({ datasets }) => datasets.length > 1).map(({ name }) => name))].slice(0, 3);
 ---
 {start && (
   <section class="wrap section">
     <div class="head"><h2>{connecting.title}</h2><p class="quiet">{linked} of {count(all.length, 'table')} {linked === 1 ? 'connects' : 'connect'} to at least one other</p></div>
-    {followed && <Trail href={({ table, find: [column, value] }) => valueHref(table, column, value)} />}
+    {worked && <Trail question={worked} href={({ id, column, value }) => valueHref(id, column, value)} />}
     <div class="connects-says">
       <p class="read">{connecting.says(names)}</p>
       <div><p class="read">{connecting.ai}</p><button type="button" class="link strong" data-explore-ai data-question={question} aria-label={`Explore with AI: what ${start.title} connects to`}>Explore with AI</button></div>

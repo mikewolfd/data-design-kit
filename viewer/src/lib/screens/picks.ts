@@ -7,15 +7,32 @@ import type { Told } from './rows';
 export type TablePick = { id: string; holds: string };
 /** A table that takes in every subject. `column` holds a title in plain words. */
 export type SubjectPick = TablePick & { column: string };
+/** A question answered from several tables, one step each, with the rows that show it. */
+export type Worked = {
+  asks: string;
+  /** The same question about the reader's own case. */
+  own: string;
+  /** When the answers were read. */
+  read: string;
+  steps: {
+    id: string;
+    column: string;
+    value: string;
+    link: string;
+    finds: string;
+    source: string;
+  }[];
+};
 export type Picks = {
   /** The front page opens on the first of these that is here. */
   charts: Lead[];
   tables: TablePick[];
   /** Where to look for a subject that no table is about. */
   subjects: SubjectPick[];
+  questions: Worked[];
 };
 
-export const noPicks: Picks = { charts: [], tables: [], subjects: [] };
+export const noPicks: Picks = { charts: [], tables: [], subjects: [], questions: [] };
 
 const most = 24;
 const text = (value: unknown): value is string =>
@@ -85,6 +102,34 @@ function chart(pick: unknown): Lead | undefined {
   };
 }
 
+/** All of it or nothing: part of an answer misleads. */
+function worked(pick: unknown): Worked | undefined {
+  if (!isObject(pick) || !text(pick.asks) || !text(pick.own) || !text(pick.read)) return undefined;
+  if (!Array.isArray(pick.steps)) return undefined;
+  const steps = listOf(pick.steps, (step) =>
+    isObject(step) &&
+    text(step.catalog) &&
+    text(step.dataset) &&
+    text(step.column) &&
+    text(step.value) &&
+    text(step.link) &&
+    text(step.finds) &&
+    text(step.source)
+      ? {
+          id: `${step.catalog}/${step.dataset}`,
+          column: step.column,
+          value: step.value,
+          link: step.link,
+          finds: step.finds,
+          source: step.source,
+        }
+      : undefined,
+  );
+  return steps.length > 1 && steps.length === pick.steps.length
+    ? { asks: pick.asks, own: pick.own, read: pick.read, steps }
+    : undefined;
+}
+
 /** Reads the `picks` of a published list. One that can't be read is left out, because a page works without it. */
 export function readPicks(raw: unknown): Picks {
   if (!isObject(raw)) return noPicks;
@@ -92,5 +137,6 @@ export function readPicks(raw: unknown): Picks {
     charts: listOf(raw.openingCharts, chart),
     tables: listOf(raw.tablesToOpen, table),
     subjects: listOf(raw.everySubject, subject),
+    questions: listOf(raw.questions, worked),
   };
 }

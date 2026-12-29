@@ -5,13 +5,14 @@ import { noPicks, readPicks } from '../../src/lib/screens/picks';
 import { profileChoices } from '../../src/server/node-platform';
 
 test('every pick in the reviewed file can be read', () => {
-  const { charts, tables, subjects } = readPicks(profile.picks);
+  const { charts, tables, subjects, questions } = readPicks(profile.picks);
   assert.deepEqual(
-    [charts.length, tables.length, subjects.length],
+    [charts.length, tables.length, subjects.length, questions.length],
     [
       profile.picks.openingCharts.length,
       profile.picks.tablesToOpen.length,
       profile.picks.everySubject.length,
+      profile.picks.questions.length,
     ],
   );
   assert.deepEqual(charts[0]!.only, { column: 'chamber', value: 'house' });
@@ -40,7 +41,15 @@ test('a list without picks, or with ones that make no sense, still gives a page'
       everySubject: { 0: good },
       later: [good],
     }),
-    { charts: [], tables: [{ id: 'a/b', holds: 'Things' }], subjects: [] },
+    { charts: [], tables: [{ id: 'a/b', holds: 'Things' }], subjects: [], questions: [] },
+  );
+  const [question] = profile.picks.questions;
+  const [step, ...others] = question!.steps;
+  /* Part of an answer misleads, so one bad step drops the whole question. */
+  assert.deepEqual(
+    readPicks({ questions: [{ ...question, steps: [{ ...step, value: '' }, ...others] }] })
+      .questions,
+    [],
   );
   assert.equal(readPicks({ tablesToOpen: Array(500).fill(good) }).tables.length, 24);
 });
