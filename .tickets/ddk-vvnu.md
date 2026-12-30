@@ -51,3 +51,7 @@ LIVE READBACK VERIFIED (2026-12-29): 6/6 catalog D36 reuse-term PRs merged (#245
 **2026-12-29T23:27:55Z**
 
 SELF-REVIEW RECONCILIATION (2026-12-29): Verified live on ddk.spicygov.ai: dataset pages (spicygov/usaspending-awards, spicygov/opm-plum-positions, spicygov/federal-register, spicyregs/crs-reports) now display 'Terms of use: 17 U.S.C. § 105.' with zero missing-terms banner. Live catalog count is now 3/6 (spicygov 395 tables & spicyregs 31 tables live in federation 21a223cd; eavs-clc 1ec2addd 94 tables live on dad.spicygov.ai awaiting next federation refresh), with 3/6 merged PRs awaiting sibling cutovers (RefSpec#71, congressional-tech#437, spicyentities-v2#2). Three minor follow-ups before closing ddk-vvnu: (1) explicit D36 review for 395th SpicyGov table usaspending-subawards (currently safely inheriting review-required default); (2) viewer/src/pages/api/mcp.ts:1576-1586,1638 non-default-version scoped-exception notice; (3) viewer/src/lib/screens/dataset-view.ts:678 case-insensitive mailto: check matching schema.ts:149. Hold homepage 'broadest open collection' claim until all 6/6 catalogs are live.
+
+**2026-12-30T00:39:35Z**
+
+Merged the 2 viewer polish fixes via mikewolfd/data-design-kit#263 (23d6c9caaeb5a71a2f87e6211373fde17b4c4173): case-insensitive mailto: support links (dataset-view.ts:678) and MCP catalog_browse termsNote for scoped version/representation exceptions (mcp.ts:1788-1798). Remaining before close: explicit D36 entry for usaspending-subawards + Cutover #1 batching for remaining 3/6 catalogs.
