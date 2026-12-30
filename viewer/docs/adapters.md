@@ -4,7 +4,7 @@ The application composition root selects local catalog registrations and explici
 
 Application metadata snapshots under `fixtures/applications/` retain their exact standard bytes and capture receipts; no application payload files are included. The navigation list reads no catalog bytes. The top-level snapshot API omits a duplicate copy of effective definitions: React resolves those directly from the assembly extension.
 
-The standard lock output inventory binds `catalog.ddk.json`, `catalog.report.json` and all admitted companions. The loader verifies catalog and report bytes, matching inventories, audience and supported structural invariants. Other companions are fetched and verified when requested. Full DDK semantic admission remains the producer's responsibility. A self-consistent digest proves byte identity, not meaning, source completeness or qualification.
+The standard lock output inventory binds `catalog.ddk.json`, `catalog.report.json` and all admitted companions. The loader verifies catalog and report bytes, matching inventories, audience and supported structural invariants for a full snapshot. It fetches and verifies other companions on request. The producer remains responsible for full DDK semantic admission. A digest verifies byte identity alone.
 
 Public mode refuses internal catalogs. It does not try to reconstruct disclosure by deleting a few fields. The source must already be an admitted public result, including audience-safe diagnostics. The public view may contain partial field definitions or withheld assessments. Preserve those limits. Public report fields are safe to display only under the producer's disclosure guarantees.
 
@@ -30,24 +30,24 @@ The generic startup-pinned `DocSpecCatalogOwner` (`src/server/docspec-owner.ts` 
 
 ## Endpoints
 
-| Route | Purpose |
-| --- | --- |
-| `GET /api/catalogs` | Configured catalog choices and scoped unavailable-source diagnostics |
-| `GET /api/catalogs/:id` | One exact admitted snapshot with definitions, report, lock and explicit reader capabilities |
-| `GET /api/catalogs/:id/reference?datasetId=…` | Up to ten disclosed records from a reviewed live table, for the one site a [feed](#reference-tables-for-another-site) names |
-| `GET /api/combined-view?view=…&key=…` | One page of the records two catalogs list for one group, from an index prepared ahead. See [combined views](../../docs/federation.md#list-records-of-two-catalogs-together) |
-| `GET /api/names` | For one dataset, each stated link from a column to another table's key: the exact table to read, the columns that name its rows, and whether it is small enough to look names up. It returns no names itself |
-| `POST /api/read` | Bounded page for exact catalog/dataset/version/representation and optional release/filter/cursor |
-| `POST /api/query` | Explicit recipe, exact execution inputs, parameter values and optional complete release |
-| `POST /api/files` | The public addresses, disclosed columns and sizes of the files behind exact bindings, for [answers worked out in a browser](#answers-worked-out-in-the-readers-browser) |
-| `POST /api/sql` | Authored read-only SQL and exact catalog input bindings, only when the local owner exposes SQL capability |
-| `POST /api/search` | Row search across indexed catalogs (sparse or hybrid, with optional facets and cursor pagination) when a search endpoint is configured |
-| `POST /api/facets` | Facet counts for one indexed dataset in a catalog when the configured search engine supports facets |
-| `POST /api/resolve` | Exact-key lookup against hash-sharded exact-key index tables (including composite keys and retired/successor status) |
-| `POST /api/graph` | Bounded neighbor and path queries (`action: "neighbors"` or `"paths"`, `maxHops <= 2`) over a catalog's graph index |
-| `GET /api/companion` | Requested admitted companion bytes, verified against exact inventory; no arbitrary path traversal |
-| `POST /api/evidence` | Exact registered owner record, verified against its retained digest |
-| `GET /api/impact` | Registered owner analysis bound to exact base/candidate/report; explicit unavailable otherwise |
+| Route                                         | Purpose                                                                                                                                                                                                      |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /api/catalogs`                           | Configured catalog choices and scoped unavailable-source diagnostics                                                                                                                                         |
+| `GET /api/catalogs/:id`                       | One exact admitted snapshot with definitions, report, lock and explicit reader capabilities                                                                                                                  |
+| `GET /api/catalogs/:id/reference?datasetId=…` | Up to ten disclosed records from a reviewed live table, for the one site a [feed](#reference-tables-for-another-site) names                                                                                  |
+| `GET /api/combined-view?view=…&key=…`         | One page of the records two catalogs list for one group, from an index prepared ahead. See [combined views](../../docs/federation.md#list-records-of-two-catalogs-together)                                  |
+| `GET /api/names`                              | For one dataset, each stated link from a column to another table's key: the exact table to read, the columns that name its rows, and whether it is small enough to look names up. It returns no names itself |
+| `POST /api/read`                              | Bounded page for exact catalog/dataset/version/representation and optional release/filter/cursor                                                                                                             |
+| `POST /api/query`                             | Explicit recipe, exact execution inputs, parameter values and optional complete release                                                                                                                      |
+| `POST /api/files`                             | The public addresses, disclosed columns and sizes of the files behind exact bindings, for [answers worked out in a browser](#answers-worked-out-in-the-readers-browser)                                      |
+| `POST /api/sql`                               | Authored read-only SQL and exact catalog input bindings, only when the local owner exposes SQL capability                                                                                                    |
+| `POST /api/search`                            | Row search across indexed catalogs (sparse or hybrid, with optional facets and cursor pagination) when a search endpoint is configured                                                                       |
+| `POST /api/facets`                            | Facet counts for one indexed dataset in a catalog when the configured search engine supports facets                                                                                                          |
+| `POST /api/resolve`                           | Exact-key lookup against hash-sharded exact-key index tables (including composite keys and retired/successor status)                                                                                         |
+| `POST /api/graph`                             | Bounded neighbor and path queries (`action: "neighbors"` or `"paths"`, `maxHops <= 2`) over a catalog's graph index                                                                                          |
+| `GET /api/companion`                          | Requested admitted companion bytes, verified against exact inventory; no arbitrary path traversal                                                                                                            |
+| `POST /api/evidence`                          | Exact registered owner record, verified against its retained digest                                                                                                                                          |
+| `GET /api/impact`                             | Registered owner analysis bound to exact base/candidate/report; explicit unavailable otherwise                                                                                                               |
 
 POST input/output types are exported from `src/domain/types.ts`. Numeric parameter values use exact numeric tags or the declared string type. The recipe form supports either one complete release or explicit exact versions, and asks for a representation when more than one is available. Unsupported required external/declared relationship resolution remains unknown before owner execution. `parameterOrder` determines presentation order; never infer positional order from `required`. `contextualRelationships` remain explanatory and never add unread endpoints to `bindings`.
 
@@ -137,6 +137,15 @@ Remove the line to turn it off, or if your site has no query server. A deploy ta
 
 A site can answer full-text or hybrid row searches, exact-key resolutions, and bounded graph traversals from prebuilt index files stored in R2. Each plane is off unless configured in the federation profile (`rowSearch`, `exactKeyIndex`, `graphIndex`) or in the viewer's environment. When enabled, `/api/search`, `/api/resolve`, `/api/graph`, and the MCP tools (`catalog_search`, `catalog_facets`, `catalog_resolve_key`, `catalog_graph_neighbors`, `catalog_graph_paths`) serve results from those indexes while enforcing column- and dataset-level disclosure fail-closed.
 
+**Edge search metadata.** Existing releases need no rebuild. For search, facets and passages, the Cloudflare viewer checks the lock and catalog, including the report pin. It downloads, verifies and counts the report against the cache limit only when a caller requests a full snapshot.
+
+Publishers can opt into a smaller public search summary. Include `search-routing.json` in the pinned release manifest's `catalog_artifacts` with its `remote_key` and `sha256`, alongside pins for the lock and catalog. The UTF-8 file must be smaller than 8,192 bytes. The [routing reader](../src/server/search-routing.ts) accepts these fields only.
+
+- Set `schema_version` to `ddk-search-routing-v1` and `audience` to `public`. Supply the canonical `catalogId`, the pinned catalog's `catalogSha256`, an HTTPS `rowSearchUrl` and a nonempty `datasets` array. The display `title` is optional.
+- For each dataset supply its `id`, `alias`, selected `versionId`, ordered `keyColumns`, `disclosure` (`disclosed`, `partial` or `withheld`), `disclosedColumns` and `withheldColumns`. List only whole public columns as disclosed. Withheld datasets disclose none. Include `binaryKeyColumns` for keys stored as bytes.
+
+The viewer reads this summary in place of the lock and catalog on the search path. It refuses an invalid or private summary. A missing index can trigger a full snapshot for read suggestions. An index pin mismatch requires a full catalog check before the viewer can retry against a different pin. The [route tests](../tests/unit/edge-latency-wave-a2.test.ts) exercise both paths.
+
 [`search-server/`](../search-server) serves the index bucket through `searchGraphWorker` (with `rowSearchWorker` kept as a backward-compatible alias). **DDK doesn't include a search or graph engine.** You supply a pluggable engine implementing both halves:
 
 - **Build time (Python):** a `ddk.index_engines` entry point or Python module implementing the v2 packer ports (`SearchIndexPackerPort`, `ExactKeyPackerPort`, `GraphIndexPackerPort`). Legacy v1 sparse-only modules exporting `pack(documents, folder)` remain supported via `ddk row-search-index`.
@@ -182,11 +191,11 @@ Pass `--clean` to remove staged `engine.mjs` and `.engine/` artifacts after a de
 
 **Cost.** Nothing runs while nobody queries. Prices were read on December 24, 2026. What you pay depends on your tables and your engine:
 
-| What | Price |
-| --- | --- |
+| What                                                                                                                       | Price                                                                              |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | [Workers paid plan](https://developers.cloudflare.com/workers/platform/pricing/), which other Workers of the account share | $5 a month, with 10 million requests and 30 million milliseconds of processor time |
-| [R2 storage](https://developers.cloudflare.com/r2/pricing/) for the indexes | $0.015 per GB a month, first 10 GB free |
-| R2 reads. Each search reads the index of every table it covers | $0.36 per million, first 10 million a month free |
+| [R2 storage](https://developers.cloudflare.com/r2/pricing/) for the indexes                                                | $0.015 per GB a month, first 10 GB free                                            |
+| R2 reads. Each search reads the index of every table it covers                                                             | $0.36 per million, first 10 million a month free                                   |
 
 **To build and publish v2 indexes**, with your Cloudflare login (or `--storage-root` for a local test bucket):
 
@@ -230,7 +239,7 @@ Pass `--clean` to remove staged `engine.mjs` and `.engine/` artifacts after a de
 - Sparse matching places exact title or key matches first, then rows containing every word. With `matching=any`, rows with some of the words follow; omitted `matching` defaults to `"all"`. Accents and case don't matter, and codes such as `106-hr-3244` and `106hr3244` match alike.
 - Sparse search reads the 50 best candidates per table (`unread` stays true when a table hits that cap), queries are capped at 300 characters, row text is cut after 8,000 characters, and `rowSearch` allows up to 24 tables per catalog.
 - Exact-key lookups and graph traversals enforce bounded result limits (`50` matches for `/resolve`, `100` neighbors and `maxHops <= 2` for `/graph`).
-- Optional multi-shard fanout uses a private multiplexed shard Worker (`viewer/search-server/wrangler.shard.jsonc`, `workers_dev: false`, `preview_urls: false`): deploy `wrangler deploy --config wrangler.shard.jsonc` first, then bind `SHARD_WORKERS` in `viewer/search-server/wrangler.jsonc` and deploy `ddk-row-search`. `wrangler.jsonc` stays deployable without `SHARD_WORKERS` until the shard Worker is provisioned.
+- Deploy the private shard Worker first from `viewer/search-server/` with `wrangler deploy --config wrangler.shard.jsonc`. Then deploy `ddk-row-search`. Its `SHARD_WORKERS` binding already names `ddk-row-search-shard`. The shard Worker refuses all manifests until the operator configures `SHARD_MANIFEST_ALLOWLIST_JSON`.
 - The viewer strips withheld columns, skips tables with withheld declared `metadataFields` or lookup keys, and drops graph neighbors or paths touching withheld local datasets while preserving external stub references.
 
 DDK's part of the Worker writes no search words or lookup keys to its log.

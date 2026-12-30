@@ -158,6 +158,30 @@ export interface PassagesSearchRequestInput {
   audience_scope?: string;
 }
 
+// Search never consumes the qualification report. A routing file grants only
+// whole search columns and cannot stand in for a catalog on a read or graph call.
+export type CatalogMetadata = Omit<CatalogSnapshot, 'report'>;
+export type RoutingDataset = {
+  id: string;
+  alias: string;
+  versionId: string;
+  keyColumns: string[];
+  binaryKeyColumns?: string[];
+  disclosure: 'disclosed' | 'withheld' | 'partial';
+  disclosedColumns: string[];
+  withheldColumns: string[];
+};
+export type RoutingSnapshot = {
+  id: string;
+  title: string;
+  audience: 'public';
+  rowSearchUrl: string;
+  identity: { catalogSha256: string; lockSha256: string };
+  catalog: { id: string; datasets: RoutingDataset[] };
+  fullSnapshot(signal?: AbortSignal): Promise<CatalogSnapshot>;
+};
+export type SearchSnapshot = CatalogMetadata | RoutingSnapshot;
+
 export interface SearchEnginePort {
   isConfigured(): boolean;
   catalogs(
@@ -166,7 +190,7 @@ export interface SearchEnginePort {
     collection?: string,
   ): Promise<Record<string, unknown>>;
   scopedCatalogMeta?(
-    snapshot: CatalogSnapshot,
+    snapshot: SearchSnapshot,
     options?: {
       audience?: CatalogAudience;
       dataset?: string;
@@ -176,12 +200,12 @@ export interface SearchEnginePort {
   ): Promise<Record<string, unknown>>;
   search(
     request: SereneDbSearchRequestInput,
-    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+    options?: { snapshot?: SearchSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
   searchAll?(
     request: SereneDbSearchRequestInput,
     options: {
-      snapshots: readonly CatalogSnapshot[];
+      snapshots: readonly SearchSnapshot[];
       audience?: CatalogAudience;
       explicitCatalogIds?: boolean;
       signal?: AbortSignal;
@@ -189,16 +213,16 @@ export interface SearchEnginePort {
   ): Promise<Record<string, unknown>>;
   facets(
     request: SereneDbSearchRequestInput,
-    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+    options?: { snapshot?: SearchSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
   passages?(
     request: PassagesSearchRequestInput,
-    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+    options?: { snapshot?: SearchSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
   record(
     recordId: string,
     options?: {
-      snapshot?: CatalogSnapshot;
+      snapshot?: SearchSnapshot;
       audience?: CatalogAudience;
       collection?: string;
       signal?: AbortSignal;
@@ -296,6 +320,7 @@ export interface CatalogServicePort {
     signal?: AbortSignal,
   ): Promise<{ catalogs: any[]; unavailable: any[]; federation?: PublishedList }>;
   snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot>;
+  searchSnapshot?(id: string, signal?: AbortSignal): Promise<SearchSnapshot>;
   companion(id: string, catalogSha256: string, path: string): Promise<Uint8Array>;
   read(body: unknown, options?: CatalogReadOptions): Promise<unknown>;
   query(body: unknown): Promise<unknown>;

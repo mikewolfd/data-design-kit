@@ -1,9 +1,9 @@
 /** Which catalogs a search across several of them covers. */
 import { isBinaryField } from '../domain/exact';
-import type { CatalogSnapshot } from '../domain/types';
 import type { RowHit, RowsFound } from '../lib/screens/assistant';
 import { mergeCrossCatalogResults } from '../lib/unified-merge';
-import type { CatalogServicePort, SearchEnginePort } from './ports';
+import type { CatalogServicePort, SearchEnginePort, SearchSnapshot } from './ports';
+import { prepareSearchSnapshot } from './search-routing';
 import { MAX_FEDERATED_COLLECTIONS } from './serenedb-policy';
 import { fail, isHttpErrorLike } from './shared';
 
@@ -37,12 +37,16 @@ export async function loadCrossCatalogSnapshots(
   catalogService: CatalogServicePort,
   rawCatalogIds: unknown,
   signal?: AbortSignal,
+  request: Record<string, unknown> = {},
 ): Promise<{
-  snapshots: CatalogSnapshot[];
+  snapshots: SearchSnapshot[];
   explicitCatalogIds: boolean;
   preSkipped: Array<{ catalogId: string; reason: string }>;
 }> {
   const parsed = parseCatalogIdsInput(rawCatalogIds);
+  const load = async (id: string) =>
+    (await prepareSearchSnapshot(catalogService, id, signal, request)) ??
+    catalogService.snapshot(id, signal);
   if (parsed === 'all') {
     const listed = await catalogService.list(signal);
     const allListed = listed.catalogs ?? [];
@@ -56,10 +60,8 @@ export async function loadCrossCatalogSnapshots(
       }
     }
     const candidates = searchable.slice(0, MAX_FEDERATED_COLLECTIONS);
-    const snapshots: CatalogSnapshot[] = [];
-    const settled = await Promise.allSettled(
-      candidates.map((entry) => catalogService.snapshot(entry.id, signal)),
-    );
+    const snapshots: SearchSnapshot[] = [];
+    const settled = await Promise.allSettled(candidates.map((entry) => load(entry.id)));
     const busyRetries: string[] = [];
     settled.forEach((res, idx) => {
       const id = candidates[idx]!.id;
@@ -73,7 +75,7 @@ export async function loadCrossCatalogSnapshots(
     });
     for (const id of busyRetries) {
       try {
-        snapshots.push(await catalogService.snapshot(id, signal));
+        snapshots.push(await load(id));
       } catch {
         preSkipped.push({ catalogId: id, reason: 'snapshot_unavailable' });
       }
@@ -90,10 +92,10 @@ export async function loadCrossCatalogSnapshots(
     return { snapshots, explicitCatalogIds: false, preSkipped };
   }
 
-  const snapshots: CatalogSnapshot[] = [];
-  const settled = await Promise.allSettled(parsed.map((id) => catalogService.snapshot(id, signal)));
+  const snapshots: SearchSnapshot[] = [];
+  const settled = await Promise.allSettled(parsed.map((id) => load(id)));
   const busyIndices: number[] = [];
-  const byIndex = new Map<number, CatalogSnapshot>();
+  const byIndex = new Map<number, SearchSnapshot>();
   settled.forEach((res, idx) => {
     if (res.status === 'fulfilled') {
       byIndex.set(idx, res.value);
@@ -104,7 +106,7 @@ export async function loadCrossCatalogSnapshots(
     }
   });
   for (const idx of busyIndices) {
-    byIndex.set(idx, await catalogService.snapshot(parsed[idx]!, signal));
+    byIndex.set(idx, await load(parsed[idx]!));
   }
   for (let i = 0; i < parsed.length; i++) {
     snapshots.push(byIndex.get(i)!);
@@ -126,25 +128,33 @@ export function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 /** Says which rows have bytes in their key. The search writes such a key as plain text, so only the catalog can tell. */
-function withByteKeys(hits: RowHit[], { catalog, definitions }: CatalogSnapshot): RowHit[] {
-  const isBytes = (dataset: string, name: string) =>
-    (definitions?.[dataset]?.properties ?? []).some(
-      (field) => field.name === name && isBinaryField(field),
-    ) ||
-    (catalog?.identities ?? []).some(
-      (identity) =>
-        identity.dataset === dataset &&
-        (identity.fields ?? []).some(({ path, physicalType }) => {
-          const [first] = path;
-          return (
-            path.length === 1 &&
-            !!first &&
-            'field' in first &&
-            first.field === name &&
-            isBinaryField({ physicalType })
-          );
-        }),
+function withByteKeys(hits: RowHit[], snapshot: SearchSnapshot): RowHit[] {
+  const isBytes = (dataset: string, name: string) => {
+    if ('fullSnapshot' in snapshot)
+      return snapshot.catalog.datasets
+        .find((entry) => entry.alias === dataset)
+        ?.binaryKeyColumns?.includes(name);
+    const { catalog, definitions } = snapshot;
+    return (
+      (definitions?.[dataset]?.properties ?? []).some(
+        (field) => field.name === name && isBinaryField(field),
+      ) ||
+      (catalog?.identities ?? []).some(
+        (identity) =>
+          identity.dataset === dataset &&
+          (identity.fields ?? []).some(({ path, physicalType }) => {
+            const [first] = path;
+            return (
+              path.length === 1 &&
+              !!first &&
+              'field' in first &&
+              first.field === name &&
+              isBinaryField({ physicalType })
+            );
+          }),
+      )
     );
+  };
   return hits.map((hit) => {
     const { dataset, primaryKey } = hit.locator ?? {};
     return dataset && Object.keys(primaryKey ?? {}).some((name) => isBytes(dataset, name))

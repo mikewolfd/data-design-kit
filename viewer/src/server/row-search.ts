@@ -8,7 +8,6 @@ import type {
 } from '../../search-server/rows';
 import { limits, lookup } from '../../search-server/rows';
 import { isObject } from '../domain/exact';
-import type { CatalogSnapshot } from '../domain/types';
 import { isRowSearchUrl } from '../lib/offers';
 import {
   isNonPublicAudience,
@@ -23,6 +22,7 @@ import {
 import { mergeCrossCatalogResults } from '../lib/unified-merge';
 import type {
   CloudflareServiceFetcherLike,
+  SearchSnapshot,
   PassagesSearchRequestInput,
   SearchEnginePort,
   SereneDbSearchRequestInput,
@@ -30,7 +30,8 @@ import type {
 import { IndexPins, isCurrent, showsEveryColumn } from './index-match';
 import { findDatasetByAliasOrId } from './read-binding';
 import { disclosedDatasetColumns, withheldDatasetColumns } from './read-disclosure';
-import { fail, isHttpErrorLike, LIMITS, readBoundedBody } from './shared';
+import { fail, isHttpErrorLike, LIMITS } from './shared';
+import { fetchIndex, type IndexFetch } from './index-fetch';
 
 type Skipped = { catalogId: string; reason: string };
 type Found = {
@@ -114,6 +115,23 @@ export function workerErrorFromStatus(status: number): [string, string, number] 
     return ['invalid_search_request', 'The request exceeds the supported byte limit.', 413];
   if (status === 400 || status === 405) return WORKER_ERROR_REASONS.question;
   return WORKER_ERROR_REASONS.broken;
+}
+
+function workerReply({ response, text }: Awaited<ReturnType<typeof fetchIndex>>): unknown {
+  if (!text && !response.ok) return fail(...workerErrorFromStatus(response.status));
+  let said: unknown;
+  try {
+    said = JSON.parse(text);
+  } catch {
+    return broken();
+  }
+  if (isObject(said) && 'problem' in said)
+    return fail(
+      ...(WORKER_ERROR_REASONS[said.problem as RowProblem['problem']] ??
+        WORKER_ERROR_REASONS.broken),
+    );
+  if (!response.ok) return fail(...workerErrorFromStatus(response.status));
+  return said;
 }
 
 export function resolveWorkerCatalogUrl(
@@ -406,7 +424,7 @@ function translateV2Request(
 
 /** Ensures filter, date, and `search_fields.text` columns are disclosed on the selected dataset (or at least one catalog dataset when unscoped). */
 function permittedDatasetsForPredicates(
-  snapshot: CatalogSnapshot,
+  snapshot: SearchSnapshot,
   targetDataset: { id: string; alias: string } | undefined,
   filterCols: readonly string[],
   dateCol: string | undefined,
@@ -476,7 +494,7 @@ const isRow = (value: unknown): value is FoundRow =>
       typeof value.snippet.text === 'string' &&
       Array.isArray(value.snippet.spans)));
 
-function checked(value: unknown, snapshot: CatalogSnapshot): RowAnswer {
+function checked(value: unknown, snapshot: SearchSnapshot): RowAnswer {
   if (
     !isObject(value) ||
     value.catalog !== snapshot.catalog.id ||
@@ -495,7 +513,7 @@ function checked(value: unknown, snapshot: CatalogSnapshot): RowAnswer {
 }
 
 /** The table as the catalog has it now, or nothing when it is gone or now hides any indexed, faceted, or metadata column. */
-function shownTable(snapshot: CatalogSnapshot, table: RowTable) {
+function shownTable(snapshot: SearchSnapshot, table: RowTable) {
   const dataset = snapshot.catalog.datasets.find(({ id }) => id === table.datasetId);
   if (!dataset || dataset.alias !== table.dataset) return undefined;
   const public_ = disclosedDatasetColumns(snapshot, dataset.id, true);
@@ -529,9 +547,9 @@ function projectDisclosedMap(
 export class RowSearch implements SearchEnginePort {
   /** Stores only plain completed capability descriptors (never unresolved Promises or AbortSignals). */
   private readonly capabilityCache = new Map<string, NegotiatedCaps>();
-  private readonly pins = new IndexPins((url, init) =>
-    this.service ? this.service.fetch(url, init) : this.fetchImpl(url, init),
-  );
+  private readonly reach: IndexFetch = (url, init) =>
+    this.service ? this.service.fetch(url, init) : this.fetchImpl(url, init);
+  private readonly pins = new IndexPins(this.reach);
 
   constructor(
     private readonly others: SearchEnginePort,
@@ -545,14 +563,14 @@ export class RowSearch implements SearchEnginePort {
     return true;
   }
 
-  private targetUrl(snapshot: CatalogSnapshot): string | undefined {
+  private targetUrl(snapshot: SearchSnapshot): string | undefined {
     return resolveWorkerCatalogUrl(snapshot.rowSearchUrl, this.defaultBaseUrl, snapshot.id);
   }
 
   catalogs: SearchEnginePort['catalogs'] = (...request) => this.others.catalogs(...request);
 
   async scopedCatalogMeta(
-    snapshot: CatalogSnapshot,
+    snapshot: SearchSnapshot,
     options?: Parameters<NonNullable<SearchEnginePort['scopedCatalogMeta']>>[1],
   ): Promise<Record<string, unknown>> {
     if (this.targetUrl(snapshot)) this.wordsOnly();
@@ -865,6 +883,16 @@ export class RowSearch implements SearchEnginePort {
             }
             const cols = disclosedDatasetColumns(snapshot, entry.id, true);
             if (cols !== undefined) {
+              if ('fullSnapshot' in snapshot) {
+                if (
+                  !cols.size ||
+                  !snapshot.catalog.datasets.some(
+                    (route) => route.id === entry.id && route.disclosure === 'disclosed',
+                  )
+                )
+                  fail('disclosure_refused', 'A passage dataset is not fully disclosed.', 403);
+                continue;
+              }
               const props = snapshot.definitions?.[entry.alias]?.properties;
               if (
                 cols.size === 0 ||
@@ -961,7 +989,7 @@ export class RowSearch implements SearchEnginePort {
    */
   private async rowsOr(
     request: SereneDbSearchRequestInput,
-    snapshot: CatalogSnapshot,
+    snapshot: SearchSnapshot,
     ordinary: () => Promise<Record<string, unknown>>,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
@@ -1000,7 +1028,14 @@ export class RowSearch implements SearchEnginePort {
         reason:
           first.status === 'rejected' ? first.reason.code : (first.value as Found).skippedCatalogs,
       });
-    if (!(failed || dateless || unreadable) || !this.others.isConfigured() || isSet(request.after))
+    // A routing file authorizes only the named row worker. The other engine
+    // needs catalog source mappings and disclosure paths that it doesn't carry.
+    if (
+      'fullSnapshot' in snapshot ||
+      !(failed || dateless || unreadable) ||
+      !this.others.isConfigured() ||
+      isSet(request.after)
+    )
       return own;
     const second = (await ordinary().catch(() => undefined)) as Found | undefined;
     signal?.throwIfAborted();
@@ -1114,7 +1149,7 @@ export class RowSearch implements SearchEnginePort {
 
   private async ask(
     request: SereneDbSearchRequestInput,
-    snapshots: CatalogSnapshot[],
+    snapshots: SearchSnapshot[],
     options: Parameters<NonNullable<SearchEnginePort['searchAll']>>[1],
   ): Promise<Record<string, unknown>> {
     if (!this.others.isConfigured() || !this.others.searchAll)
@@ -1141,43 +1176,15 @@ export class RowSearch implements SearchEnginePort {
     if (cached && Date.now() - cached.checkedAt < LIMITS.manifestRevalidationTtlMs) {
       return cached;
     }
-    const late = AbortSignal.timeout(LIMITS.rowSearchMs);
-    const effectiveSignal = signal ? AbortSignal.any([signal, late]) : late;
-    let response: Response;
-    try {
-      response = await (this.service
-        ? this.service.fetch(`${baseUrl}/capabilities`, { method: 'GET', signal: effectiveSignal })
-        : this.fetchImpl(`${baseUrl}/capabilities`, { method: 'GET', signal: effectiveSignal }));
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
-      return broken();
-    }
-    if (response.status === 404 || response.status === 405) {
-      await response.body?.cancel().catch(() => {});
+    const reply = await this.requestIndex(`${baseUrl}/capabilities`, { method: 'GET' }, signal);
+    if (reply.response.status === 404 || reply.response.status === 405) {
       return this.cacheCaps(baseUrl, {
         version: 'v1',
         capabilities: new Set(['sparse']),
         checkedAt: Date.now(),
       });
     }
-    let said: unknown;
-    try {
-      const bytes = await readBoundedBody(response.body, limits.answerBytes, effectiveSignal);
-      said = JSON.parse(new TextDecoder().decode(bytes));
-    } catch (error) {
-      signal?.throwIfAborted();
-      if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
-      return broken();
-    }
-    if (response.status === 403) return fail(...workerErrorFromStatus(403));
-    if (response.status === 409) return fail(...workerErrorFromStatus(409));
-    if (response.status === 413) return fail(...workerErrorFromStatus(413));
-    if (isObject(said) && 'problem' in said) {
-      const kind = said.problem as RowProblem['problem'];
-      return fail(...(WORKER_ERROR_REASONS[kind] ?? WORKER_ERROR_REASONS.broken));
-    }
-    if (!response.ok) return fail(...workerErrorFromStatus(response.status));
+    const said = workerReply(reply);
     if (
       isObject(said) &&
       said.schema_version === 'ddk-search-graph-v2' &&
@@ -1214,7 +1221,7 @@ export class RowSearch implements SearchEnginePort {
    */
   private async rows(
     request: SereneDbSearchRequestInput,
-    snapshot: CatalogSnapshot,
+    snapshot: SearchSnapshot,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const code = typeof request.query === 'string' ? request.query.trim() : '';
@@ -1255,7 +1262,7 @@ export class RowSearch implements SearchEnginePort {
 
   private async rowsFrom(
     request: SereneDbSearchRequestInput,
-    snapshot: CatalogSnapshot,
+    snapshot: SearchSnapshot,
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const baseUrl = this.targetUrl(snapshot);
@@ -1401,25 +1408,18 @@ export class RowSearch implements SearchEnginePort {
     baseUrl: string,
     signal?: AbortSignal,
   ): Promise<{ searchTables: unknown[]; passageTables: string[] } | undefined> {
-    const late = AbortSignal.timeout(LIMITS.rowSearchMs);
-    const effectiveSignal = signal ? AbortSignal.any([signal, late]) : late;
-    let response: Response;
     let said: unknown;
     try {
-      response = await (this.service
-        ? this.service.fetch(`${baseUrl}/capabilities?tables=1`, {
-            method: 'GET',
-            signal: effectiveSignal,
-          })
-        : this.fetchImpl(`${baseUrl}/capabilities?tables=1`, {
-            method: 'GET',
-            signal: effectiveSignal,
-          }));
-      const bytes = await readBoundedBody(response.body, limits.answerBytes, effectiveSignal);
+      const { response, text } = await fetchIndex(
+        this.reach,
+        `${baseUrl}/capabilities?tables=1`,
+        { method: 'GET' },
+        signal,
+      );
       if (response.status === 403) return fail(...workerErrorFromStatus(403));
       if (response.status === 409) return fail(...workerErrorFromStatus(409));
       if (!response.ok) return undefined;
-      said = JSON.parse(new TextDecoder().decode(bytes));
+      said = JSON.parse(text);
     } catch (error) {
       signal?.throwIfAborted();
       if (isHttpErrorLike(error) && (error.status === 403 || error.status === 409)) throw error;
@@ -1442,35 +1442,21 @@ export class RowSearch implements SearchEnginePort {
     signal?: AbortSignal,
     extraHeaders?: Record<string, string>,
   ): Promise<unknown> {
-    const late = AbortSignal.timeout(LIMITS.rowSearchMs);
     const request: RequestInit = {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...extraHeaders },
       body: JSON.stringify(question),
-      signal: signal ? AbortSignal.any([signal, late]) : late,
     };
-    let response: Response;
-    let said: unknown;
+    return workerReply(await this.requestIndex(url, request, signal));
+  }
+
+  private async requestIndex(url: string, request: RequestInit, signal?: AbortSignal) {
     try {
-      response = await (this.service
-        ? this.service.fetch(url, request)
-        : this.fetchImpl(url, request));
-      const bytes = await readBoundedBody(response.body, limits.answerBytes, request.signal!);
-      said = JSON.parse(new TextDecoder().decode(bytes));
+      return await fetchIndex(this.reach, url, request, signal);
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
       return broken();
     }
-    if (response.status === 403) return fail(...workerErrorFromStatus(403));
-    if (response.status === 409) return fail(...workerErrorFromStatus(409));
-    if (response.status === 413) return fail(...workerErrorFromStatus(413));
-    if (isObject(said) && 'problem' in said)
-      return fail(
-        ...(WORKER_ERROR_REASONS[said.problem as RowProblem['problem']] ??
-          WORKER_ERROR_REASONS.broken),
-      );
-    if (!response.ok) return fail(...workerErrorFromStatus(response.status));
-    return said;
   }
 }

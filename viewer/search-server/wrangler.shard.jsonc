@@ -1,11 +1,10 @@
 {
   // Private multiplexed shard Worker for DDK row-search / multi-shard scatter-gather.
   //
-  // 2-step deploy order (keep viewer/search-server/wrangler.jsonc deployable before this runs):
+  // Deploy in this order so the SHARD_WORKERS binding resolves:
   //   1. Deploy this private shard Worker first:
   //        npx wrangler deploy --config wrangler.shard.jsonc
-  //   2. Add the optional Service Binding to viewer/search-server/wrangler.jsonc and deploy it:
-  //        "services": [{ "binding": "SHARD_WORKERS", "service": "ddk-row-search-shard" }]
+  //   2. Deploy the row search Worker with its existing SHARD_WORKERS binding:
   //        npx wrangler deploy --config wrangler.jsonc
   //
   // R2 Range deployment rules:
@@ -23,7 +22,7 @@
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "head_sampling_rate": 1 },
-    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 },
   },
   // Share the same private R2 bucket as ddk-row-search; this Worker is never directly internet-routed.
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
@@ -32,6 +31,6 @@
     "MAX_SUBREQUESTS": "45",
     "VERIFY_ETAGS": "true",
     "VERIFY_META_SHA256": "true",
-    "SHARD_MANIFEST_ALLOWLIST_JSON": "{}"
-  }
+    "SHARD_MANIFEST_ALLOWLIST_JSON": "{}",
+  },
 }

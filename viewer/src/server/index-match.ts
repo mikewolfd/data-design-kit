@@ -4,11 +4,11 @@
  * compared counts as changed.
  */
 import { exactEqual, isObject, parseMetadata } from '../domain/exact';
-import type { CatalogSnapshot } from '../domain/types';
-import { limits } from '../../search-server/rows';
+import type { CatalogMetadata, SearchSnapshot } from './ports';
+import { fetchIndex, type IndexFetch } from './index-fetch';
 import { resolveCatalogDatasetBinding } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
-import { isHttpErrorLike, LIMITS, readBoundedBody } from './shared';
+import { isHttpErrorLike, LIMITS } from './shared';
 
 /** What an answer is read from: one table of a plane, or the whole graph, because a path can cross any of its tables. */
 export type IndexPart = { plane: 'search' | 'exactKeys'; dataset: string } | { plane: 'graph' };
@@ -20,9 +20,11 @@ const MAX_INDEXES = LIMITS.catalogs * 4;
 const JOIN_PARTS = ['source', 'target', 'match', 'nulls', 'when', 'rule'] as const;
 
 export function datasetKeyColumns(
-  snapshot: CatalogSnapshot,
+  snapshot: SearchSnapshot,
   dataset: { alias: string; id: string },
 ): string[] {
+  if ('fullSnapshot' in snapshot)
+    return snapshot.catalog.datasets.find((entry) => entry.id === dataset.id)?.keyColumns ?? [];
   const ident = snapshot.catalog.identities?.find(
     (entry) =>
       (entry.dataset === dataset.alias || entry.dataset === dataset.id) && entry.kind === 'key',
@@ -34,9 +36,13 @@ export function datasetKeyColumns(
 }
 
 export function isCurrent(
-  snapshot: CatalogSnapshot,
+  snapshot: SearchSnapshot,
   { datasetId, versionId }: { datasetId: string; versionId: string },
 ): boolean {
+  if ('fullSnapshot' in snapshot)
+    return snapshot.catalog.datasets.some(
+      (entry) => entry.id === datasetId && entry.versionId === versionId,
+    );
   try {
     return (
       resolveCatalogDatasetBinding(snapshot, { datasetRef: datasetId }).versionId === versionId
@@ -46,7 +52,7 @@ export function isCurrent(
   }
 }
 
-function tableMatches(snapshot: CatalogSnapshot, table: unknown): boolean {
+function tableMatches(snapshot: SearchSnapshot, table: unknown): boolean {
   if (
     !isObject(table) ||
     typeof table.datasetId !== 'string' ||
@@ -66,11 +72,11 @@ function tableMatches(snapshot: CatalogSnapshot, table: unknown): boolean {
   );
 }
 
-const isGone = (snapshot: CatalogSnapshot, link: unknown) =>
+const isGone = (snapshot: CatalogMetadata, link: unknown) =>
   isObject(link) && !snapshot.catalog.relationships.some(({ id }) => id === link.id);
 
 /** Counting rows by words that a hidden column holds would tell what is in it, so one hidden column stops the search. */
-export function showsEveryColumn(snapshot: CatalogSnapshot, table: unknown): boolean {
+export function showsEveryColumn(snapshot: SearchSnapshot, table: unknown): boolean {
   if (!isObject(table) || typeof table.datasetId !== 'string' || !Array.isArray(table.columns))
     return false;
   const shown = disclosedDatasetColumns(snapshot, table.datasetId, true);
@@ -87,14 +93,14 @@ function joinOf(link: object): Record<string, unknown> {
   return { ...parts, target };
 }
 
-function linkMatches(snapshot: CatalogSnapshot, edge: unknown): boolean {
+function linkMatches(snapshot: CatalogMetadata, edge: unknown): boolean {
   if (!isObject(edge) || !isObject(edge.link)) return false;
   const now = snapshot.catalog.relationships.find(({ id }) => id === edge.id);
   return now !== undefined && exactEqual(joinOf(now), joinOf(edge.link));
 }
 
 /** Each link carries its source row's years, weight and state, so hiding one of those columns hides the old links. */
-function showsEdgeColumns(snapshot: CatalogSnapshot, node: Record<string, unknown>): boolean {
+function showsEdgeColumns(snapshot: CatalogMetadata, node: Record<string, unknown>): boolean {
   if (typeof node.datasetId !== 'string' || !Array.isArray(node.edgeColumns)) return false;
   const shown = disclosedDatasetColumns(snapshot, node.datasetId, true);
   return !shown || node.edgeColumns.every((name) => shown.has(name));
@@ -104,7 +110,7 @@ const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []
 
 /** Whether everything that this part of the index was made from is the same in the catalog shown. */
 export function indexMatches(
-  snapshot: CatalogSnapshot,
+  snapshot: SearchSnapshot,
   tables: Record<string, unknown>,
   part: IndexPart,
 ): boolean {
@@ -118,7 +124,7 @@ export function indexMatches(
       (part.plane !== 'search' || showsEveryColumn(snapshot, found[0]))
     );
   }
-  if (!isObject(tables.graph)) return false;
+  if ('fullSnapshot' in snapshot || !isObject(tables.graph)) return false;
   const nodes = listOf(tables.graph.nodeTables);
   const edges = listOf(tables.graph.edgeTypes);
   if (!Array.isArray(tables.graph.linksLeftOut)) return false;
@@ -141,7 +147,7 @@ export function indexMatches(
 }
 
 /** Whether a link joins on, or depends on, a column that the catalog no longer shows. */
-export function linkIsHidden(snapshot: CatalogSnapshot, edgeId: string): boolean {
+export function linkIsHidden(snapshot: CatalogMetadata, edgeId: string): boolean {
   const link = snapshot.catalog.relationships?.find(({ id }) => id === edgeId);
   if (!link) return false;
   return [link.source, link.target].some((end) => {
@@ -165,11 +171,11 @@ const isMismatch = (error: unknown) => isHttpErrorLike(error) && error.code === 
 export class IndexPins {
   private readonly indexes = new Map<string, IndexRecord>();
 
-  constructor(private readonly reach: (url: string, init: RequestInit) => Promise<Response>) {}
+  constructor(private readonly reach: IndexFetch) {}
 
   async ask<Answer>(
     baseUrl: string,
-    snapshot: CatalogSnapshot,
+    snapshot: SearchSnapshot,
     part: IndexPart,
     post: (pin?: string) => Promise<Answer>,
     signal?: AbortSignal,
@@ -178,6 +184,7 @@ export class IndexPins {
     if (typeof own !== 'string' || !SHA256_HEX_RE.test(own)) return post();
     const known = this.indexes.get(baseUrl);
     if (
+      !('fullSnapshot' in snapshot) &&
       known &&
       Date.now() - known.readAt < LIMITS.manifestRevalidationTtlMs &&
       known.catalogSha256 !== own &&
@@ -194,8 +201,15 @@ export class IndexPins {
       return await post(own);
     } catch (error) {
       if (!isMismatch(error)) throw error;
+      // Only the complete catalog can authorize an index built for another release.
+      const full = 'fullSnapshot' in snapshot ? await snapshot.fullSnapshot(signal) : snapshot;
       const index = await this.read(baseUrl, signal);
-      if (!index || index.catalogSha256 === own || !indexMatches(snapshot, index.tables, part))
+      if (
+        !index ||
+        index.catalogSha256 === own ||
+        !indexMatches(full, index.tables, part) ||
+        (full !== snapshot && !indexMatches(snapshot, index.tables, part))
+      )
         throw error;
       return post(index.catalogSha256);
     }
@@ -203,17 +217,16 @@ export class IndexPins {
 
   /** What the index was made from, or nothing when the server can't say. */
   private async read(baseUrl: string, signal?: AbortSignal): Promise<IndexRecord | undefined> {
-    const late = AbortSignal.timeout(LIMITS.rowSearchMs);
-    const until = signal ? AbortSignal.any([signal, late]) : late;
     let said: unknown;
     try {
-      const response = await this.reach(`${baseUrl}/capabilities?tables=1`, {
-        method: 'GET',
-        signal: until,
-      });
-      const bytes = await readBoundedBody(response.body, limits.answerBytes, until);
+      const { response, text } = await fetchIndex(
+        this.reach,
+        `${baseUrl}/capabilities?tables=1`,
+        { method: 'GET' },
+        signal,
+      );
       if (!response.ok) return undefined;
-      said = parseMetadata(new TextDecoder().decode(bytes));
+      said = parseMetadata(text);
     } catch {
       signal?.throwIfAborted();
       return undefined;

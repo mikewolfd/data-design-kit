@@ -24,12 +24,14 @@ export function catalogRouteMetadata(snapshot: CatalogSnapshot) {
 }
 
 export async function withSearchReadFallback<T>(
-  snapshot: CatalogSnapshot, datasetRef: unknown, search: () => Promise<T>,
+  source: CatalogSnapshot | (() => Promise<CatalogSnapshot>), datasetRef: unknown, search: () => Promise<T>,
 ): Promise<T> {
   try {
     return await search();
   } catch (error) {
-    if (!isHttpErrorLike(error) || error.code !== 'search_not_indexed' || !snapshot.capabilities?.read) throw error;
+    if (!isHttpErrorLike(error) || error.code !== 'search_not_indexed') throw error;
+    const snapshot = typeof source === 'function' ? await source() : source;
+    if (!snapshot.capabilities?.read) throw error;
     const dataset = typeof datasetRef === 'string' ? findDatasetByAliasOrId(snapshot, datasetRef) : undefined;
     const supported = snapshot.capabilities.readDatasetIds;
     if (dataset && supported && !supported.includes(dataset.id)) throw error;

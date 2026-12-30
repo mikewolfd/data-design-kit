@@ -2608,7 +2608,7 @@ test('/api/search preserves upstream throttling and distinguishes service failur
         },
       });
       const container = createPlatformContainer({ provider: 'cloudflare', searchEngine });
-      container.catalogService.snapshot = async () => ctSnap;
+      container.catalogService.searchSnapshot = async () => ctSnap;
       setTestPlatformContainer(container);
       try {
         const response = await searchPost({

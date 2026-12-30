@@ -1,4 +1,5 @@
 /** Answers searches, exact-key lookups, and graph traversals from index files in R2. A pluggable engine reads the files, and `rows.ts` picks sparse rows. */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   limits,
   lookup,
@@ -27,6 +28,7 @@ import {
 } from '../src/lib/search-params';
 
 export type Bucket = {
+  head?(key: string): Promise<unknown>;
   get(
     key: string,
     options?: {
@@ -386,16 +388,47 @@ function subrequestLimitForRoute(
     : budget.maxSubrequests;
 }
 
-function countBucketSubrequests(bucket: Bucket): { bucket: Bucket; count: () => number } {
-  let used = 0;
-  return {
-    bucket: {
-      async get(key, options) {
-        used += 1;
-        return bucket.get(key, options);
-      },
+type RequestBudget = { used: number };
+const requestBudgetStorage = new AsyncLocalStorage<RequestBudget>();
+const stableBuckets = new WeakMap<Bucket, Bucket>();
+
+// Engines key completed index data by bucket. Only the counter belongs to the request.
+// sayWithinBudget decides which limit applies after the engine has handled fanout.
+function getStableCountedBucket(raw: Bucket): Bucket {
+  const existing = stableBuckets.get(raw);
+  if (existing) return existing;
+  function count() {
+    const budget = requestBudgetStorage.getStore();
+    if (budget) budget.used += 1;
+  }
+  const bucket: Bucket = {
+    get(key, options) {
+      count();
+      return raw.get(key, options);
     },
-    count: () => used,
+  };
+  if (raw.head) {
+    const head = raw.head.bind(raw);
+    bucket.head = (key) => {
+      count();
+      return head(key);
+    };
+  }
+  stableBuckets.set(raw, bucket);
+  return bucket;
+}
+
+function withRequestBudget(
+  dispatch: (
+    request: Request,
+    env: Env,
+    context: unknown,
+    budget: RequestBudget,
+  ) => Promise<Response>,
+) {
+  return (request: Request, env: Env, context: unknown) => {
+    const budget = { used: 0 };
+    return requestBudgetStorage.run(budget, dispatch, request, env, context, budget);
   };
 }
 
@@ -873,7 +906,7 @@ export function searchGraphWorker(
 ) {
   const baseEngine = normalizeEngine(input);
   const configuredEngines = new Map<string, SearchGraphWorkerEngine>();
-  const known = new Map<string, { manifest: AnyRowManifest; read: number }>();
+  const manifests = new WeakMap<Bucket, Map<string, { manifest: AnyRowManifest; read: number }>>();
 
   function engineForRegistry(config: {
     catalogRegistry?: Record<string, CatalogRegistryEntry>;
@@ -924,6 +957,11 @@ export function searchGraphWorker(
     ttlMs: number,
     forceRefresh = false,
   ): Promise<{ manifest: AnyRowManifest; fromCache: boolean } | undefined> {
+    let known = manifests.get(bucket);
+    if (!known) {
+      known = new Map();
+      manifests.set(bucket, known);
+    }
     const kept = known.get(name);
     if (!forceRefresh && kept && Date.now() - kept.read < ttlMs) {
       return { manifest: kept.manifest, fromCache: true };
@@ -994,7 +1032,7 @@ export function searchGraphWorker(
   }
 
   return {
-    async fetch(request: Request, env: Env, context: unknown): Promise<Response> {
+    fetch: withRequestBudget(async (request, env, context, budget) => {
       const url = new URL(request.url);
       const matched = matchRoute(url.pathname);
       if (!matched) return problem('missing', 404);
@@ -1067,12 +1105,16 @@ export function searchGraphWorker(
       try {
         const registryConfig = preResolvedRegistry;
         const shardBindings = parseShardBindings(env);
-        const workerEnv: Env = shardBindings ? { ...env, SHARD_BINDINGS: shardBindings } : env;
+        const bucket = getStableCountedBucket(env.ROW_SEARCH_BUCKET);
+        const workerEnv: Env = {
+          ...env,
+          ROW_SEARCH_BUCKET: bucket,
+          ...(shardBindings ? { SHARD_BINDINGS: shardBindings } : {}),
+        };
         const engine = engineForRegistry(registryConfig);
         const subrequestBudget = resolveSubrequestBudgets(workerEnv);
-        const counted = countBucketSubrequests(workerEnv.ROW_SEARCH_BUCKET);
         const ttlMs = manifestTtlMs(workerEnv);
-        let loaded = await manifestOf(counted.bucket, name, ttlMs);
+        let loaded = await manifestOf(bucket, name, ttlMs);
         if (!loaded) return problem('missing', 404);
 
         if (shaPin) {
@@ -1081,7 +1123,7 @@ export function searchGraphWorker(
               ? loaded.manifest.catalogSha256
               : undefined;
           if ((!actualSha || actualSha !== shaPin) && loaded.fromCache) {
-            loaded = await manifestOf(counted.bucket, name, ttlMs, true);
+            loaded = await manifestOf(bucket, name, ttlMs, true);
             if (!loaded) return problem('missing', 404);
             actualSha =
               loaded.manifest.schema_version === 'ddk-search-graph-v2'
@@ -1116,14 +1158,14 @@ export function searchGraphWorker(
         if (route === 'search_v1') {
           const question = questionOf(parsedBody)!;
           if (!engine.search) return problem('unsupported', 501);
-          const answer = await runSparse(engine, counted.bucket, name, manifest, question, context);
+          const answer = await runSparse(engine, bucket, name, manifest, question, context);
           return answer
             ? sayWithinBudget(
                 answer,
                 route,
                 parsedBody as Record<string, unknown>,
                 subrequestBudget,
-                counted.count(),
+                budget.used,
               )
             : problem('missing', 404);
         }
@@ -1140,7 +1182,7 @@ export function searchGraphWorker(
           if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
             return sayWithinBudget(
               await engine.searchV2(
-                counted.bucket,
+                bucket,
                 manifest,
                 { ...body, matching: body.matching ?? 'all' },
                 workerCtx,
@@ -1148,7 +1190,7 @@ export function searchGraphWorker(
               route,
               body,
               subrequestBudget,
-              counted.count(),
+              budget.used,
             );
           }
           const sparseOnly =
@@ -1168,7 +1210,7 @@ export function searchGraphWorker(
             limit: body.limit,
             page: body.page,
           })!;
-          const answer = await runSparse(engine, counted.bucket, name, manifest, question, context);
+          const answer = await runSparse(engine, bucket, name, manifest, question, context);
           if (!answer) return problem('missing', 404);
           return sayWithinBudget(
             {
@@ -1180,7 +1222,7 @@ export function searchGraphWorker(
             route,
             body,
             subrequestBudget,
-            counted.count(),
+            budget.used,
           );
         }
 
@@ -1194,11 +1236,11 @@ export function searchGraphWorker(
           }
           if (!engine.searchPassages) return problem('unsupported', 501);
           return sayWithinBudget(
-            await engine.searchPassages(counted.bucket, manifest, body, workerCtx),
+            await engine.searchPassages(bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,
-            counted.count(),
+            budget.used,
           );
         }
 
@@ -1208,11 +1250,11 @@ export function searchGraphWorker(
           const exists = searchTablesOf(manifest).some((table) => table.dataset === body.dataset);
           if (!exists) return problem('missing', 404);
           return sayWithinBudget(
-            await engine.facets(counted.bucket, manifest, body, workerCtx),
+            await engine.facets(bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,
-            counted.count(),
+            budget.used,
           );
         }
 
@@ -1225,11 +1267,11 @@ export function searchGraphWorker(
           );
           if (!exists) return problem('missing', 404);
           return sayWithinBudget(
-            await engine.resolve(counted.bucket, manifest, body, workerCtx),
+            await engine.resolve(bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,
-            counted.count(),
+            budget.used,
           );
         }
 
@@ -1245,11 +1287,11 @@ export function searchGraphWorker(
             body.fsgxPolicy = defaultGraphPolicy;
           }
           return sayWithinBudget(
-            await query.call(engine, counted.bucket, manifest, body, workerCtx),
+            await query.call(engine, bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,
-            counted.count(),
+            budget.used,
           );
         }
 
@@ -1269,7 +1311,7 @@ export function searchGraphWorker(
         console.error('search graph worker failed', error instanceof Error ? error.message : error);
         return problem('broken', 503);
       }
-    },
+    }),
   };
 }
 

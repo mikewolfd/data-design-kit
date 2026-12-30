@@ -83,11 +83,14 @@ export const json = (value: unknown, status = 200): Response =>
     },
   });
 export async function withApi(action: () => Promise<Response>): Promise<Response> {
-  if (active >= MAX_ACTIVE)
-    return json(
+  if (active >= MAX_ACTIVE) {
+    const response = json(
       { error: { code: 'server_busy', message: 'The bounded reader is busy. Retry shortly.' } },
       503,
     );
+    response.headers.set('Retry-After', '1');
+    return response;
+  }
   active++;
   try {
     return await action();
@@ -106,6 +109,8 @@ export async function withApi(action: () => Promise<Response>): Promise<Response
       if (error.status === 429 && 'retryAfter' in error && typeof error.retryAfter === 'string') {
         response.headers.set('Retry-After', error.retryAfter);
       }
+      if (error.status === 503 && error.code === 'server_busy')
+        response.headers.set('Retry-After', '1');
       return response;
     }
     if (error instanceof SyntaxError)

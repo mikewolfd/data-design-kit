@@ -10,6 +10,7 @@ import type { ExtendedReadRequest } from './access';
 import { prepareRowAction, readRowAction } from './row-action-read';
 import { RowActionOutcome } from '../domain/row-actions';
 import { catalogRouteMetadata } from './catalog-routes';
+import { parseSearchRouting } from './search-routing';
 import {
   enforceReadDisclosure,
   omitExactColumns,
@@ -49,7 +50,10 @@ import { askRecipe, askSql } from './query-server';
 import { rowsSql } from '../lib/engine/sql';
 import { datasetKeyIndexes, queryRemoteRows } from './key-index';
 import type {
+  CatalogMetadata,
   CatalogReadOptions,
+  RoutingSnapshot,
+  SearchSnapshot,
   CatalogServicePort,
   CloudflareR2BucketLike,
   CloudflareServiceFetcherLike,
@@ -480,10 +484,24 @@ export class CloudflareR2ObjectStore implements ObjectByteStorePort {
   }
 }
 
-interface CachedCloudflareBundle {
-  sourceBytes: number;
-  snapshot: CatalogSnapshot;
+type Artifact = { remoteKey: string; sha256: string };
+interface CatalogBundle {
+  metadata: CatalogMetadata;
+  snapshot?: CatalogSnapshot;
+  report: Artifact;
   outputFiles: Map<string, { path: string; sha256: string; role: string }>;
+  resolvedPrefix: string;
+}
+
+// Only completed values cross request boundaries. Each stage is charged once.
+interface CachedRelease {
+  sourceBytes: number;
+  lock: Artifact;
+  catalog?: Artifact;
+  report?: Artifact;
+  routing?: Artifact;
+  search?: RoutingSnapshot;
+  bundle?: CatalogBundle;
   resolvedPrefix: string;
   pointerManifestSha256?: string;
   pointerCheckedAt?: number;
@@ -495,7 +513,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   private active?: { service: CloudflareEdgeCatalogService; checked: number };
   private readonly registrations = new Map<string, CloudflareCatalogRegistrationConfig>();
   private readonly perOriginStores = new Map<string, ObjectByteStorePort>();
-  private readonly cache = new Map<string, CachedCloudflareBundle>();
+  private readonly cache = new Map<string, CachedRelease>();
   // One verified canonical ID per configured registration (bounded by LIMITS.files).
   private readonly canonicalCatalogIds = new Map<string, string>();
 
@@ -640,21 +658,21 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
   hasRowSearch(): boolean {
     return (
       [...this.registrations.values()].some(({ rowSearchUrl }) => rowSearchUrl) ||
-      [...this.cache.values()].some(({ snapshot }) => snapshot.rowSearchUrl)
+      [...this.cache.values()].some(({ search, bundle }) => search || bundle?.metadata.rowSearchUrl)
     );
   }
 
   hasExactKeyIndex(): boolean {
     return (
       [...this.registrations.values()].some(({ exactKeyUrl }) => exactKeyUrl) ||
-      [...this.cache.values()].some(({ snapshot }) => snapshot.exactKeyUrl)
+      [...this.cache.values()].some(({ bundle }) => bundle?.metadata.exactKeyUrl)
     );
   }
 
   hasGraphIndex(): boolean {
     return (
       [...this.registrations.values()].some(({ graphIndexUrl }) => graphIndexUrl) ||
-      [...this.cache.values()].some(({ snapshot }) => snapshot.graphIndexUrl)
+      [...this.cache.values()].some(({ bundle }) => bundle?.metadata.graphIndexUrl)
     );
   }
 
@@ -669,7 +687,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const catalogs = [...this.registrations.values()]
       .filter((reg) => !(this.defaultAudience === 'public' && reg.audience === 'local'))
       .map((reg) => {
-        const cached = this.cache.get(reg.id)?.snapshot;
+        const cached = this.cache.get(reg.id)?.bundle?.snapshot;
         const catalogId = this.canonicalCatalogIds.get(reg.id) ?? reg.catalogId;
         const configuredSearchHint = Boolean(
           reg.rowSearchUrl ||
@@ -729,25 +747,29 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       document: parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as T,
       sourceBytes: bytes.byteLength,
     });
+    if (typeof expectedSha256 !== 'string' || !SHA256_HEX_RE.test(expectedSha256))
+      throw new EdgeViewerError('digest_mismatch', 'The artifact needs a valid SHA-256 pin.', 409);
     const cacheStorage = (globalThis as any).caches?.default;
     const cacheUrl = `https://ddk-cache.internal/${expectedSha256}`;
     if (cacheStorage) {
       try {
         const hit = await cacheStorage.match(cacheUrl);
-        if (hit) {
-          const cachedBytes = await readBoundedBody(hit.body, maxBytes, signal);
-          if ((await sha256HexWeb(cachedBytes)) === expectedSha256) {
-            return parse(cachedBytes);
-          }
-        }
-      } catch {
-        // Ignore Cache API availability errors in non-Worker runtimes
+        // This private content-addressed namespace has one writer, below. Only
+        // complete origin bodies that matched their digest can be cache hits.
+        if (hit?.status === 200 && !hit.headers.has('content-range'))
+          return parse(await readBoundedBody(hit.body, maxBytes, signal));
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (isHttpErrorLike(error) && error.code === 'file_budget') throw error;
+        // Ignore Cache API availability errors in non-Worker runtimes.
       }
     }
 
     const cleanKey = key.replace(/^\/+/, '');
     const bytes = await store.getBytes(cleanKey, { signal, maxBytes });
     signal?.throwIfAborted();
+    if (bytes.byteLength > maxBytes)
+      throw new EdgeViewerError('file_budget', 'The artifact exceeds its byte budget.', 413);
     const actual = await sha256HexWeb(bytes);
     if (actual !== expectedSha256) {
       throw new EdgeViewerError(
@@ -775,11 +797,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     return parse(bytes);
   }
 
-  private async loadBundle(
+  private async resolveRelease(
     id: string,
     pinnedCatalogSha256?: string,
     signal?: AbortSignal,
-  ): Promise<CachedCloudflareBundle> {
+  ): Promise<CachedRelease> {
     signal?.throwIfAborted();
     const reg = this.registrations.get(id);
     if (!reg) throw new EdgeViewerError('unknown_catalog', `Unknown catalog ${id}`, 404);
@@ -788,7 +810,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     if (
       pinnedCatalogSha256 &&
       existing &&
-      existing.snapshot.identity.catalogSha256 === pinnedCatalogSha256
+      existing.bundle?.metadata.identity.catalogSha256 === pinnedCatalogSha256
     ) {
       this.cache.delete(id);
       this.cache.set(id, existing);
@@ -799,7 +821,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     let lockKey = this.resolveKey(resolvedPrefix, 'catalog.lock.json');
     let effectiveLockSha = reg.lockSha256;
     let pointerManifestSha256: string | undefined;
-    const manifestArtifacts = new Map<string, { remoteKey: string; sha256: string }>();
+    const manifestArtifacts = new Map<string, Artifact>();
 
     let pointerCheckedAt: number | undefined;
     const member = this.selection?.members.get(id);
@@ -876,6 +898,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         );
       }
       for (const art of manifest.catalog_artifacts) {
+        if (isObject(art) && typeof art.name === 'string' && manifestArtifacts.has(art.name))
+          throw new EdgeViewerError('invalid_manifest', 'Duplicate catalog artifact name.', 409);
         if (
           isObject(art) &&
           typeof art.name === 'string' &&
@@ -888,6 +912,15 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
             remoteKey: art.remote_key.trim().replace(/^\/+/, ''),
             sha256: art.sha256,
           });
+        } else if (
+          isObject(art) &&
+          ['catalog.ddk.json', 'catalog.report.json', 'search-routing.json'].includes(art.name)
+        ) {
+          throw new EdgeViewerError(
+            'invalid_manifest',
+            'A catalog artifact is missing its key or SHA-256 pin.',
+            409,
+          );
         }
       }
       const lockArt = manifestArtifacts.get('catalog.lock.json');
@@ -916,8 +949,29 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       );
     }
 
-    const catArt = manifestArtifacts.get('catalog.ddk.json');
-    const repArt = manifestArtifacts.get('catalog.report.json');
+    return {
+      sourceBytes: 0,
+      lock: { remoteKey: lockKey, sha256: effectiveLockSha },
+      catalog: manifestArtifacts.get('catalog.ddk.json'),
+      report: manifestArtifacts.get('catalog.report.json'),
+      routing: manifestArtifacts.get('search-routing.json'),
+      resolvedPrefix,
+      pointerManifestSha256,
+      pointerCheckedAt,
+    };
+  }
+
+  private async loadCatalog(
+    id: string,
+    release: CachedRelease,
+    signal?: AbortSignal,
+  ): Promise<CatalogBundle> {
+    if (release.bundle) return release.bundle;
+    const reg = this.registrations.get(id)!;
+    const store = this.storeFor(reg);
+    const member = this.selection?.members.get(id);
+    const { resolvedPrefix, catalog: catArt, report: repArt } = release;
+    const { remoteKey: lockKey, sha256: effectiveLockSha } = release.lock;
     const lockPromise = this.loadPinnedKey<CatalogLock>(
       store,
       lockKey,
@@ -928,12 +982,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const prefetchedCatalogPromise = catArt
       ? this.loadPinnedKey<Catalog>(store, catArt.remoteKey, catArt.sha256, signal)
       : undefined;
-    const prefetchedReportPromise = repArt
-      ? this.loadPinnedKey<CatalogReport>(store, repArt.remoteKey, repArt.sha256, signal)
-      : undefined;
-    // Prevent unhandled rejections if lock validation throws before prefetched promises are awaited.
+    // Lock validation can fail before the concurrent catalog read finishes.
     prefetchedCatalogPromise?.catch(() => {});
-    prefetchedReportPromise?.catch(() => {});
 
     const { document: lock, sourceBytes: lockBytes } = await lockPromise;
     const manifestRows = (lock.extensions?.[OUTPUT_MANIFEST_EXT] ?? []) as Array<{
@@ -949,11 +999,20 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       );
     const outputFiles = new Map<string, { path: string; sha256: string; role: string }>();
     for (const row of manifestRows) {
+      if (!row || typeof row.path !== 'string' || outputFiles.has(row.path))
+        throw new EdgeViewerError('invalid_inventory', 'The lock must name each output once.', 409);
       outputFiles.set(row.path, row);
     }
     const catPin = outputFiles.get('catalog.ddk.json');
     const repPin = outputFiles.get('catalog.report.json');
-    if (!catPin || !repPin) {
+    if (
+      !catPin ||
+      !repPin ||
+      typeof catPin.sha256 !== 'string' ||
+      !SHA256_HEX_RE.test(catPin.sha256) ||
+      typeof repPin.sha256 !== 'string' ||
+      !SHA256_HEX_RE.test(repPin.sha256)
+    ) {
       throw new EdgeViewerError(
         'invalid_catalog',
         'Catalog lock is missing catalog.ddk.json or catalog.report.json pin.',
@@ -976,25 +1035,13 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       );
     }
 
-    const [
-      { document: catalog, sourceBytes: catalogBytes },
-      { document: report, sourceBytes: reportBytes },
-    ] = await Promise.all([
-      prefetchedCatalogPromise ??
-        this.loadPinnedKey<Catalog>(
-          store,
-          this.resolveKey(resolvedPrefix, 'catalog.ddk.json'),
-          catPin.sha256,
-          signal,
-        ),
-      prefetchedReportPromise ??
-        this.loadPinnedKey<CatalogReport>(
-          store,
-          this.resolveKey(resolvedPrefix, 'catalog.report.json'),
-          repPin.sha256,
-          signal,
-        ),
-    ]);
+    const { document: catalog, sourceBytes: catalogBytes } = await (prefetchedCatalogPromise ??
+      this.loadPinnedKey<Catalog>(
+        store,
+        this.resolveKey(resolvedPrefix, 'catalog.ddk.json'),
+        catPin.sha256,
+        signal,
+      ));
     const regAudience = reg.audience ?? this.defaultAudience;
     const lockAudience = (lock as any)?.catalogOptions?.audience;
     if (lockAudience && lockAudience !== catalog.audience) {
@@ -1030,7 +1077,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       effectiveRowSearchUrl || (this.searchConfigured && hasOwnSearchMap),
     );
 
-    const snapshot: CatalogSnapshot = {
+    const snapshot: CatalogMetadata = {
       id: reg.id,
       catalogId: catalog.id,
       title: reg.navigationLabel ?? catalog.project.id,
@@ -1039,7 +1086,6 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       mode: 'application',
       audience: catalog.audience,
       catalog,
-      report,
       lock,
       identity: {
         catalogSha256: catPin.sha256,
@@ -1087,16 +1133,34 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         snapshot.graphIndexHasExtMeta = true;
       }
     }
-    const bundle: CachedCloudflareBundle = {
-      sourceBytes: lockBytes + catalogBytes + reportBytes,
-      snapshot,
+    if (release.bundle) return release.bundle;
+    release.bundle = {
+      metadata: snapshot,
       outputFiles,
       resolvedPrefix,
-      ...(pointerManifestSha256 ? { pointerManifestSha256 } : {}),
-      ...(pointerCheckedAt !== undefined ? { pointerCheckedAt } : {}),
+      report: repArt ?? {
+        remoteKey: this.resolveKey(resolvedPrefix, 'catalog.report.json'),
+        sha256: repPin.sha256,
+      },
     };
+    release.sourceBytes += lockBytes + catalogBytes;
+    this.retain(id, release);
+    return release.bundle;
+  }
+
+  private retain(id: string, release: CachedRelease) {
+    // A delayed hydration must not roll the cache back after a pointer rotation.
+    const current = this.cache.get(id);
+    if (
+      current &&
+      current !== release &&
+      current.pointerCheckedAt !== undefined &&
+      release.pointerCheckedAt !== undefined &&
+      current.pointerCheckedAt > release.pointerCheckedAt
+    )
+      return;
     this.cache.delete(id);
-    let retainedBytes = bundle.sourceBytes;
+    let retainedBytes = release.sourceBytes;
     for (const cached of this.cache.values()) retainedBytes += cached.sourceBytes;
     for (const [oldestKey, oldest] of this.cache) {
       if (
@@ -1107,9 +1171,65 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       this.cache.delete(oldestKey);
       retainedBytes -= oldest.sourceBytes;
     }
-    this.cache.set(id, bundle);
-    this.canonicalCatalogIds.set(id, catalog.id);
-    return bundle;
+    this.cache.set(id, release);
+    if (release.bundle) this.canonicalCatalogIds.set(id, release.bundle.metadata.catalog.id);
+  }
+
+  async searchSnapshot(id: string, signal?: AbortSignal): Promise<SearchSnapshot> {
+    const release = await this.resolveRelease(id, undefined, signal);
+    if (!release.routing) return (await this.loadCatalog(id, release, signal)).metadata;
+    if (release.search) return release.search;
+    if (!release.catalog)
+      throw new EdgeViewerError('catalog_mismatch', 'Search routing requires a catalog pin.', 409);
+    const reg = this.registrations.get(id)!;
+    const { document, sourceBytes } = await this.loadPinnedKey<unknown>(
+      this.storeFor(reg),
+      release.routing.remoteKey,
+      release.routing.sha256,
+      signal,
+      LIMITS.searchRoutingBytes,
+    );
+    if (sourceBytes >= LIMITS.searchRoutingBytes)
+      throw new EdgeViewerError('file_budget', 'Search routing must be smaller than 8 KiB.', 413);
+    const search = parseSearchRouting(
+      document,
+      reg,
+      { catalogSha256: release.catalog.sha256, lockSha256: release.lock.sha256 },
+      (caller) => this.snapshot(id, caller),
+    );
+    if (release.search) return release.search;
+    release.search = search;
+    release.sourceBytes += sourceBytes;
+    this.retain(id, release);
+    return search;
+  }
+
+  private async loadBundle(id: string, pin?: string, signal?: AbortSignal) {
+    const release = await this.resolveRelease(id, pin, signal);
+    const readReport = (pin: Artifact) =>
+      this.loadPinnedKey<CatalogReport>(
+        this.storeFor(this.registrations.get(id)!),
+        pin.remoteKey,
+        pin.sha256,
+        signal,
+      );
+    // A full cold read can still overlap all three manifest-pinned downloads.
+    const pending = !release.bundle && release.report ? readReport(release.report) : undefined;
+    pending?.catch(() => {});
+    const bundle = await this.loadCatalog(id, release, signal);
+    if (!bundle.snapshot) {
+      const { document: report, sourceBytes } = await (pending ?? readReport(bundle.report));
+      if (!bundle.snapshot) {
+        bundle.snapshot = { ...bundle.metadata, report };
+        release.sourceBytes += sourceBytes;
+        if (this.cache.get(id) === release) this.retain(id, release);
+      }
+    }
+    return {
+      snapshot: bundle.snapshot,
+      outputFiles: bundle.outputFiles,
+      resolvedPrefix: bundle.resolvedPrefix,
+    };
   }
 
   async snapshot(id: string, signal?: AbortSignal): Promise<CatalogSnapshot> {

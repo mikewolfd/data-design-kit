@@ -8,6 +8,7 @@ import {
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
+import { prepareSearchSnapshot } from '../../server/search-routing';
 import { fail } from '../../server/shared';
 
 export const POST: APIRoute = ({ request, locals }) =>
@@ -31,13 +32,6 @@ export const POST: APIRoute = ({ request, locals }) =>
         403,
       );
     }
-    if (
-      rawPayload.search_fields !== undefined &&
-      rawPayload.search_fields !== null &&
-      !isValidSearchFields(rawPayload.search_fields)
-    ) {
-      fail('invalid_search_request', 'search_fields failed validation.', 400);
-    }
     const payload = rawPayload as SereneDbSearchRequestInput;
     const catalogId =
       typeof payload.catalogId === 'string' && payload.catalogId.trim()
@@ -54,7 +48,21 @@ export const POST: APIRoute = ({ request, locals }) =>
         400,
       );
     }
-    const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
+    const prepared = await prepareSearchSnapshot(
+      container.catalogService,
+      catalogId,
+      request.signal,
+      rawPayload,
+    );
+    if (
+      rawPayload.search_fields !== undefined &&
+      rawPayload.search_fields !== null &&
+      !isValidSearchFields(rawPayload.search_fields)
+    ) {
+      fail('invalid_search_request', 'search_fields failed validation.', 400);
+    }
+    const snapshot =
+      prepared ?? (await container.catalogService.snapshot(catalogId, request.signal));
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     return json(

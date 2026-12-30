@@ -1,0 +1,50 @@
+import { limits } from '../../search-server/rows';
+import { LIMITS, readBoundedBody } from './shared';
+
+export type IndexFetch = (url: string, init: RequestInit) => Promise<Response>;
+
+/** Bound both headers and body even when a service binding ignores cancellation. */
+export async function fetchIndex(
+  reach: IndexFetch,
+  url: string,
+  init: RequestInit,
+  caller?: AbortSignal,
+) {
+  caller?.throwIfAborted();
+  const timeout = new AbortController();
+  const signal = caller ? AbortSignal.any([caller, timeout.signal]) : timeout.signal;
+  const timer = setTimeout(
+    () => timeout.abort(new DOMException('Index request timed out.', 'TimeoutError')),
+    LIMITS.rowSearchMs,
+  );
+  let stop: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener('abort', stop, { once: true });
+  });
+  async function read() {
+    const response = await reach(url, { ...init, signal });
+    try {
+      signal.throwIfAborted();
+      // A refusal or stale pin is authoritative even if the error body never arrives.
+      // Older workers also have no capabilities resource.
+      if (
+        [403, 409, 413].includes(response.status) ||
+        (init.method === 'GET' && (response.status === 404 || response.status === 405))
+      )
+        return { response, text: '' };
+      const bytes = await readBoundedBody(response.body, limits.answerBytes, signal);
+      return { response, text: new TextDecoder().decode(bytes) };
+    } finally {
+      // Also discard responses arriving after the caller has stopped waiting.
+      // readBoundedBody cancels its own reader while it holds the stream lock.
+      if (!response.bodyUsed) void response.body?.cancel().catch(() => {});
+    }
+  }
+  try {
+    return await Promise.race([read(), aborted]);
+  } finally {
+    clearTimeout(timer);
+    if (stop) signal.removeEventListener('abort', stop);
+  }
+}

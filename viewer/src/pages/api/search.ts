@@ -15,6 +15,7 @@ import {
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
+import { prepareSearchSnapshot, readFallbackSource } from '../../server/search-routing';
 import { fail } from '../../server/shared';
 
 function readSearchMode(params: URLSearchParams): Pick<SereneDbSearchRequestInput, 'searchMode'> {
@@ -62,12 +63,15 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       );
     }
     const container = await resolveRequestContainer(locals);
-    const searchModeScope = readSearchMode(url.searchParams);
     const catalogId = url.searchParams.get('catalogId')?.trim() || undefined;
     const rawCatalogIds = url.searchParams.get('catalogIds')?.trim() || undefined;
     if (catalogId && rawCatalogIds) {
       fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
     }
+    const target = {
+      dataset: url.searchParams.get('dataset'),
+      date_field: url.searchParams.get('date_field'),
+    };
     if (rawCatalogIds) {
       if (url.searchParams.get('catalogs') === '1') {
         fail('invalid_search_request', 'Scoped catalog metadata requires a single catalogId.', 400);
@@ -83,7 +87,9 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         container.catalogService,
         catalogIdsInput,
         request.signal,
+        target,
       );
+      const searchModeScope = readSearchMode(url.searchParams);
       const engine =
         snapshots.some((snap) => snap.rowSearchUrl) && container.rowSearch
           ? container.rowSearch
@@ -117,10 +123,10 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       return json(mergePreSkipped(res, preSkipped));
     }
 
-    const snapshot = catalogId ? await container.catalogService.snapshot(catalogId, request.signal) : undefined;
-    if (!catalogId || !snapshot) {
-      fail('invalid_search_request', 'catalogId is required for search.', 400);
-    }
+    if (!catalogId) fail('invalid_search_request', 'catalogId is required for search.', 400);
+    const prepared = await prepareSearchSnapshot(container.catalogService, catalogId, request.signal, target);
+    const searchModeScope = readSearchMode(url.searchParams);
+    const snapshot = prepared ?? await container.catalogService.snapshot(catalogId, request.signal);
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     if (url.searchParams.get('catalogs') === '1') {
@@ -166,11 +172,11 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         : {}),
     };
     return json(
-      await withSearchReadFallback(snapshot, req.dataset, () => engine.search(req, {
-        snapshot,
-        audience: snapshot.audience,
-        signal: request.signal,
-      })),
+      await withSearchReadFallback(
+        readFallbackSource(container.catalogService, snapshot, request.signal),
+        req.dataset,
+        () => engine.search(req, { snapshot, audience: snapshot.audience, signal: request.signal }),
+      ),
     );
   });
 
@@ -205,6 +211,23 @@ export const POST: APIRoute = ({ request, locals }) =>
         413,
       );
     }
+    const hasCatalogId = payload.catalogId !== undefined;
+    const hasCatalogIds = payload.catalogIds !== undefined;
+    if (hasCatalogId && hasCatalogIds) {
+      fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
+    }
+    const catalogId = typeof payload.catalogId === 'string' && payload.catalogId.trim()
+      ? payload.catalogId.trim()
+      : undefined;
+    const prepared = catalogId
+      ? await prepareSearchSnapshot(container.catalogService, catalogId, request.signal, rawPayload)
+      : undefined;
+    const loadCross = () => loadCrossCatalogSnapshots(
+      container.catalogService, payload.catalogIds, request.signal, rawPayload,
+    );
+    const cross = hasCatalogIds && payload.catalogIds !== 'all' && container.catalogService.searchSnapshot
+      ? await loadCross()
+      : undefined;
     const qvCheck = validateQueryVectorPair(payload as unknown as Record<string, unknown>);
     if (!qvCheck.ok) {
       fail('invalid_search_request', qvCheck.message, 400);
@@ -223,20 +246,11 @@ export const POST: APIRoute = ({ request, locals }) =>
         400,
       );
     }
-    const hasCatalogId = payload.catalogId !== undefined;
-    const hasCatalogIds = payload.catalogIds !== undefined;
-    if (hasCatalogId && hasCatalogIds) {
-      fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
-    }
     if (hasCatalogIds) {
       if (typeof payload.recordId === 'string' && payload.recordId.trim()) {
         fail('invalid_search_request', 'Record inspection requires a single catalogId.', 400);
       }
-      const { snapshots, explicitCatalogIds, preSkipped } = await loadCrossCatalogSnapshots(
-        container.catalogService,
-        payload.catalogIds,
-        request.signal,
-      );
+      const { snapshots, explicitCatalogIds, preSkipped } = cross ?? await loadCross();
       const engine =
         snapshots.some((snap) => snap.rowSearchUrl) && container.rowSearch
           ? container.rowSearch
@@ -252,13 +266,8 @@ export const POST: APIRoute = ({ request, locals }) =>
       return json(mergePreSkipped(res, preSkipped));
     }
 
-    const catalogId = typeof payload.catalogId === 'string' && payload.catalogId.trim()
-      ? payload.catalogId.trim()
-      : undefined;
-    const snapshot = catalogId ? await container.catalogService.snapshot(catalogId, request.signal) : undefined;
-    if (!catalogId || !snapshot) {
-      fail('invalid_search_request', 'catalogId is required for search.', 400);
-    }
+    if (!catalogId) fail('invalid_search_request', 'catalogId is required for search.', 400);
+    const snapshot = prepared ?? await container.catalogService.snapshot(catalogId, request.signal);
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     if (typeof payload.recordId === 'string' && payload.recordId.trim()) {
@@ -271,10 +280,10 @@ export const POST: APIRoute = ({ request, locals }) =>
       );
     }
     return json(
-      await withSearchReadFallback(snapshot, payload.dataset, () => engine.search(payload, {
-        snapshot,
-        audience: snapshot.audience,
-        signal: request.signal,
-      })),
+      await withSearchReadFallback(
+        readFallbackSource(container.catalogService, snapshot, request.signal),
+        payload.dataset,
+        () => engine.search(payload, { snapshot, audience: snapshot.audience, signal: request.signal }),
+      ),
     );
   });

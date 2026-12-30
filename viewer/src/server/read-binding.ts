@@ -1,7 +1,8 @@
 import type { CatalogDataset, CatalogSnapshot, ExactBinding } from '../domain/types';
+import type { CatalogMetadata, SearchSnapshot } from './ports';
 import { fail } from './shared';
 
-export function activeCatalogReleaseId(snapshot: CatalogSnapshot): string | undefined {
+export function activeCatalogReleaseId(snapshot: CatalogMetadata): string | undefined {
   const { releases = [], selections = [], currentSelection } = snapshot.catalog;
   const matching = currentSelection
     ? selections.filter(
@@ -62,10 +63,9 @@ function buildDatasetLookup(snapshot: CatalogSnapshot): (ref: string) => Catalog
   };
 }
 
-export function findDatasetByAliasOrId(
-  snapshot: CatalogSnapshot,
-  ref: string,
-): CatalogDataset | undefined {
+export function findDatasetByAliasOrId(snapshot: CatalogMetadata, ref: string): CatalogDataset | undefined;
+export function findDatasetByAliasOrId(snapshot: SearchSnapshot, ref: string): Pick<CatalogDataset, 'id' | 'alias'> | undefined;
+export function findDatasetByAliasOrId(snapshot: SearchSnapshot, ref: string) {
   const exact = snapshot.catalog.datasets.find((d) => d.id === ref || d.alias === ref);
   if (exact) return exact;
   const suffixMatches = snapshot.catalog.datasets.filter(
@@ -79,7 +79,7 @@ export function findDatasetByAliasOrId(
 }
 
 function activeReleaseForDataset(
-  snapshot: CatalogSnapshot,
+  snapshot: CatalogMetadata,
   ds: CatalogDataset,
   explicitReleaseId?: string,
 ): { releaseId?: string; memberSet?: ReadonlySet<string> } {
@@ -152,7 +152,7 @@ function isParquetRepresentation(rep: Record<string, unknown>): boolean {
 }
 
 export function resolveCatalogDatasetBinding(
-  snapshot: CatalogSnapshot,
+  snapshot: CatalogMetadata,
   input: {
     datasetRef: string;
     versionId?: string;

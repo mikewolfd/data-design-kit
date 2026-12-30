@@ -1,6 +1,7 @@
 import { exactObjectEntries, isEscapedObject, isExactNumber, isObject } from '../domain/exact';
 import { definedColumnKind, type ColumnKind } from '../domain/read-presets';
 import type { CatalogField, CatalogSnapshot, ExactObject, ExactValue, FieldPath } from '../domain/types';
+import type { CatalogMetadata, SearchSnapshot } from './ports';
 import { ASSEMBLY, fail, type StructuredFilterSpec, type StructuredSortSpec } from './shared';
 
 export { definedColumnKind, type ColumnKind };
@@ -18,7 +19,7 @@ export function filterDisclosedFieldPaths(
       (typeof step.field === 'string' || step.each === true)));
 }
 
-export function disclosedDatasetFieldPaths(snapshot: CatalogSnapshot, datasetId: string): FieldPath[] | undefined {
+export function disclosedDatasetFieldPaths(snapshot: CatalogMetadata, datasetId: string): FieldPath[] | undefined {
   if (snapshot.audience === 'local') return undefined;
   const dataset = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
   if (!dataset || (dataset as Record<string, unknown>).disclosure === 'withheld') return [];
@@ -77,10 +78,14 @@ export function columnUse(paths: readonly FieldPath[], column: string, kind: Col
 }
 
 export function disclosedDatasetColumns(
-  snapshot: CatalogSnapshot,
+  snapshot: SearchSnapshot,
   datasetId: string,
   whole = false,
 ): Set<string> | undefined {
+  if ('fullSnapshot' in snapshot) {
+    const route = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
+    return new Set(route && route.disclosure !== 'withheld' ? route.disclosedColumns : []);
+  }
   const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
   if (!ds) return snapshot.audience === 'local' ? undefined : new Set<string>();
   if ((ds as Record<string, unknown>).disclosure === 'withheld') return new Set<string>();
@@ -99,7 +104,11 @@ export function disclosedDatasetColumns(
   return hasPaths ? new Set<string>() : undefined;
 }
 
-export function withheldDatasetColumns(snapshot: CatalogSnapshot, datasetId: string): Set<string> {
+export function withheldDatasetColumns(snapshot: SearchSnapshot, datasetId: string): Set<string> {
+  if ('fullSnapshot' in snapshot) {
+    const route = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
+    return new Set(route?.withheldColumns);
+  }
   const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
   if (!ds) return new Set();
   const dsAny = ds as Record<string, unknown>;

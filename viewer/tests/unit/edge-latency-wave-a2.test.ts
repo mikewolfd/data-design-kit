@@ -1,0 +1,692 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { getEventListeners } from 'node:events';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { parse } from 'jsonc-parser';
+import { searchGraphWorker, type Bucket } from '../../search-server/serve';
+import { GET as searchGet, POST as search } from '../../src/pages/api/search';
+import { POST as facets } from '../../src/pages/api/facets';
+import { POST as passages } from '../../src/pages/api/passages';
+import { CloudflareEdgeCatalogService } from '../../src/server/cloudflare-platform';
+import { createPlatformContainer, setTestPlatformContainer } from '../../src/server/container';
+import { withApi } from '../../src/server/http';
+import { fetchIndex } from '../../src/server/index-fetch';
+import { datasetKeyColumns, isCurrent, showsEveryColumn } from '../../src/server/index-match';
+import type { ObjectByteStorePort } from '../../src/server/ports';
+import { withheldDatasetColumns } from '../../src/server/read-disclosure';
+import { ASSEMBLY, LIMITS, OUTPUT_SET } from '../../src/server/shared';
+
+const catalogId = 'urn:harbor';
+const rowSearchUrl = 'https://rows.example/harbor';
+const table = {
+  dataset: 'vessels',
+  datasetId: 'urn:vessels',
+  versionId: 'v1',
+  key: ['id'],
+  title: 'name',
+  text: ['name'],
+  columns: ['id', 'name'],
+  live: false,
+};
+const v2 = {
+  schema_version: 'ddk-search-graph-v2',
+  catalog: catalogId,
+  capabilities: ['sparse', 'facets', 'passages'],
+  planes: { search: [table] },
+};
+
+test('one stable bucket per binding reuses completed metadata and isolates interleaved budgets', async () => {
+  const reads: string[] = [];
+  const raw: Bucket = {
+    async get(key) {
+      reads.push(key);
+      return { json: async () => v2, arrayBuffer: async () => new ArrayBuffer(32) };
+    },
+    async head(key) {
+      reads.push(key);
+      return { size: 32 };
+    },
+  };
+  const warm = new WeakMap<Bucket, ArrayBuffer[]>();
+  const seen: Bucket[] = [];
+  const sameEnv: boolean[] = [];
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const worker = searchGraphWorker({
+    async searchV2(bucket, _manifest, req, ctx) {
+      seen.push(bucket);
+      sameEnv.push(ctx.env.ROW_SEARCH_BUCKET === bucket);
+      if (!warm.has(bucket)) {
+        const data = [];
+        for (const key of ['meta', 'centroids'])
+          data.push(await (await bucket.get(key))!.arrayBuffer!());
+        warm.set(bucket, data);
+      }
+      const count = Number(req.query);
+      if (count === 46) await gate;
+      for (let i = 0; i < count - 1; i++) await bucket.get('page');
+      if (count === 45) release();
+      if (count) await bucket.head!('size');
+      return { degraded: !req.dataset, subrequests: 0 };
+    },
+  });
+  const ask = (count: number, scoped = true, bucket = raw) =>
+    worker.fetch(
+      new Request(rowSearchUrl + '/search', {
+        method: 'POST',
+        body: JSON.stringify({ query: String(count), ...(scoped ? { dataset: 'vessels' } : {}) }),
+      }),
+      { ROW_SEARCH_BUCKET: bucket },
+      {},
+    );
+  assert.equal((await ask(0)).status, 200);
+  assert.deepEqual(reads, ['harbor/current.json', 'meta', 'centroids']);
+  assert.equal((await ask(0)).status, 200);
+  assert.equal(seen.length, 2);
+  assert.equal(seen[1], seen[0]);
+  assert.equal(reads.length, 3);
+  const [over, exact] = await Promise.all([ask(46), ask(45)]);
+  assert.deepEqual([over.status, exact.status], [504, 200]);
+  assert.deepEqual(await over.json(), { problem: 'interrupted' });
+  assert.equal(reads.filter((key) => key === 'size').length, 2);
+  const fanout = await ask(180, false);
+  assert.equal(fanout.status, 200);
+  assert.equal((await fanout.json()).degraded, true);
+  assert.equal((await ask(181, false)).status, 504);
+  assert.ok(seen.every((bucket) => bucket === seen[0]));
+  assert.ok(sameEnv.every(Boolean));
+  assert.equal(reads.filter((key) => key === 'centroids').length, 1);
+  assert.equal((await ask(0, true, { ...raw })).status, 200);
+  assert.notEqual(seen.at(-1), seen[0]);
+  assert.deepEqual(reads.slice(-3), ['harbor/current.json', 'meta', 'centroids']);
+  // Cold manifest + meta + centroids + 43 exceeds the same budget by exactly one.
+  const cold = { ...raw };
+  assert.equal((await ask(43, true, cold)).status, 504);
+  assert.equal((await ask(43, true, cold)).status, 200);
+});
+
+test('row search binds only the private shard service and leaves its allowlist closed', () => {
+  const config = (suffix: string) =>
+    parse(
+      readFileSync(
+        new URL('../../search-server/wrangler' + suffix + '.jsonc', import.meta.url),
+        'utf8',
+      ),
+    );
+  const shard = config('.shard');
+  assert.equal(shard.workers_dev, false);
+  assert.equal(shard.vars.SHARD_MANIFEST_ALLOWLIST_JSON, '{}');
+  assert.equal(shard.name, 'ddk-row-search-shard');
+  assert.deepEqual(config('').services, [{ binding: 'SHARD_WORKERS', service: shard.name }]);
+});
+
+const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const routeDataset = {
+  id: 'urn:vessels',
+  alias: 'vessels',
+  versionId: 'v1',
+  keyColumns: ['id'],
+  disclosure: 'partial',
+  disclosedColumns: ['id', 'name'],
+  withheldColumns: ['cost'],
+};
+const routingKey = 'search-routing.json';
+const reportKey = 'catalog.report.json';
+const catalogKey = 'catalog.ddk.json';
+const lockKey = 'catalog.lock.json';
+
+function fixture(routing?: Record<string, unknown>, reportPin?: string) {
+  const files = new Map<string, Uint8Array>();
+  const reads: string[] = [];
+  const put = (key: string, value: unknown) => {
+    const bytes = encode(value);
+    files.set(key, bytes);
+    return sha(bytes);
+  };
+  const catalogSha256 = put(catalogKey, {
+    id: catalogId,
+    version: '1',
+    project: { id: 'Harbor', version: '1' },
+    audience: 'public',
+    datasets: [{ id: 'urn:vessels', alias: 'vessels', withheldColumns: ['cost'] }],
+    identities: [{ dataset: 'vessels', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+    versions: [{ dataset: 'vessels', id: 'v1', retention: 'present' }],
+    representations: [{ id: 'file', version: 'v1', availability: 'available' }],
+    releases: [],
+    selections: [],
+    relationships: [],
+    recipes: [],
+    extensions: {
+      [ASSEMBLY]: {
+        datasetDefinitions: {
+          vessels: {
+            properties: [
+              { name: 'id', logicalType: 'string' },
+              { name: 'name', logicalType: 'string' },
+            ],
+          },
+        },
+        disclosedDefinitionPaths: { vessels: [[{ field: 'id' }], [{ field: 'name' }]] },
+      },
+    },
+  });
+  const reportSha = put(reportKey, { status: 'unknown' });
+  const lockSha256 = put(lockKey, {
+    catalogOptions: { audience: 'public' },
+    extensions: {
+      [OUTPUT_SET]: [
+        { path: catalogKey, sha256: catalogSha256 },
+        { path: reportKey, sha256: reportPin ?? reportSha },
+      ],
+    },
+  });
+  if (routing)
+    put(routingKey, {
+      schema_version: 'ddk-search-routing-v1',
+      audience: 'public',
+      catalogSha256,
+      catalogId,
+      rowSearchUrl,
+      datasets: [routeDataset],
+      ...routing,
+    });
+  const publish = () => {
+    const catalog_artifacts = [
+      catalogKey,
+      reportKey,
+      lockKey,
+      ...(routing ? [routingKey] : []),
+    ].map((name) => ({ name, remote_key: name, sha256: sha(files.get(name)!) }));
+    const digest = put('manifest', { catalog_artifacts });
+    put('current', {
+      schema_version: 'ddk-remote-pointer-v1',
+      release_manifest: { remote_key: 'manifest', sha256: digest },
+    });
+  };
+  publish();
+  const store: ObjectByteStorePort = {
+    async head() {
+      assert.fail('No HEAD probe needed');
+    },
+    async getBytes(key, opts) {
+      reads.push(key);
+      if (key === routingKey) assert.equal(opts?.maxBytes, 8192);
+      const bytes = files.get(key);
+      assert.ok(bytes, key);
+      return bytes;
+    },
+  };
+  const service = (pointer = true, ttl = 30_000) =>
+    new CloudflareEdgeCatalogService(
+      store,
+      [
+        {
+          id: 'harbor',
+          prefix: '',
+          rowSearchUrl,
+          ...(pointer ? { pointerKey: 'current' } : { lockSha256 }),
+        },
+      ],
+      'public',
+      false,
+      undefined,
+      ttl,
+    );
+  return { service, files, reads, publish, catalogSha256, lockSha256 };
+}
+
+const requestBody = { catalogId: 'harbor', dataset: 'vessels', query: 'boat' };
+async function post(route: typeof search, payload: object = requestBody, signal?: AbortSignal) {
+  const endpoint = route === facets ? 'facets' : route === passages ? 'passages' : 'search';
+  const request = new Request('https://viewer.example/api/' + endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return route({ request, url: new URL(request.url), locals: {} } as never) as Promise<Response>;
+}
+async function get(params: string) {
+  const url = new URL('https://viewer.example/api/search?' + params);
+  return searchGet({ request: new Request(url), url, locals: {} } as never) as Promise<Response>;
+}
+const setup = (catalogService: CloudflareEdgeCatalogService, reach: typeof fetch) => {
+  const container = createPlatformContainer({
+    provider: 'cloudflare',
+    catalogService,
+    env: { ROW_SEARCH: { fetch: reach } },
+  });
+  setTestPlatformContainer(container);
+};
+function responder(sha256: string, columns = ['id', 'name']): typeof fetch {
+  return async (url, init) => {
+    assert.ok(init?.signal);
+    const path = String(url).slice(rowSearchUrl.length);
+    if (path.startsWith('/capabilities'))
+      return Response.json({
+        ...v2,
+        catalogSha256: sha256,
+        tables: { search: [{ ...table, columns }] },
+      });
+    if (path === '/facets')
+      return Response.json({
+        catalog: catalogId,
+        dataset: 'vessels',
+        facets: { name: ['boat'], cost: [50] },
+      });
+    if (path === '/passages/search') return Response.json({ docs: [{ text: 'boat' }] });
+    assert.equal(path, '/search');
+    return Response.json({
+      catalog: catalogId,
+      tables: [table],
+      rows: [{ dataset: 'vessels', title: 'Boat', key: ['1'] }],
+    });
+  };
+}
+test.afterEach(() => setTestPlatformContainer(undefined));
+
+for (const mode of ['existing', 'routing'] as const) {
+  test(
+    mode + ' releases serve all hot routes without the report and hydrate once for full reads',
+    async () => {
+      const f = fixture(mode === 'routing' ? {} : undefined);
+      const service = f.service();
+      setup(service, responder(f.catalogSha256));
+      for (const res of [
+        await post(search),
+        await get('catalogId=harbor&q=boat'),
+        await get('catalogIds=all&q=boat'),
+        await post(search, { catalogIds: ['harbor'], query: 'boat' }),
+      ]) {
+        const data = await res.json();
+        assert.equal(res.status, 200, JSON.stringify(data));
+        assert.equal(data.results[0].title, 'Boat');
+        assert.equal(data.results[0].locator.versionId, 'v1');
+        assert.equal(data.skippedCatalogs, undefined);
+      }
+      const face = await post(facets);
+      assert.equal(face.status, 200);
+      assert.deepEqual((await face.json()).facets, { name: ['boat'] });
+      const passage = await post(passages);
+      assert.equal(passage.status, 200);
+      assert.deepEqual((await passage.json()).docs, [{ text: 'boat' }]);
+      const meta = await service.searchSnapshot('harbor');
+      assert.equal(isCurrent(meta, table), true);
+      assert.equal(isCurrent(meta, { ...table, versionId: 'old' }), false);
+      assert.deepEqual(datasetKeyColumns(meta, routeDataset), ['id']);
+      assert.deepEqual([...withheldDatasetColumns(meta, 'vessels')], ['cost']);
+      assert.equal(showsEveryColumn(meta, { ...table, columns: ['cost'] }), false);
+      assert.deepEqual(f.reads, [
+        'current',
+        'manifest',
+        ...(mode === 'routing' ? [routingKey] : [lockKey, catalogKey]),
+      ]);
+      const full = await service.snapshot('harbor');
+      assert.equal(full.report.status, 'unknown');
+      assert.equal(await service.snapshot('harbor'), full);
+      assert.deepEqual(f.reads.slice(-3).sort(), [lockKey, catalogKey, reportKey].sort());
+      assert.equal(f.reads.filter((key) => key === reportKey).length, 1);
+    },
+  );
+}
+
+test('report pins are checked before use and report bytes only on demand', async () => {
+  const inconsistent = fixture(undefined, 'f'.repeat(64));
+  await assert.rejects(inconsistent.service().searchSnapshot('harbor'), {
+    status: 409,
+    code: 'digest_mismatch',
+  });
+  assert.ok(!inconsistent.reads.includes(reportKey));
+  const f = fixture();
+  f.files.set(reportKey, encode({ changed: true }));
+  const service = f.service();
+  await service.searchSnapshot('harbor');
+  assert.ok(!f.reads.includes(reportKey));
+  await assert.rejects(service.snapshot('harbor'), { status: 409, code: 'digest_mismatch' });
+});
+
+async function problem(response: Response, status: number, code: string) {
+  const body = await response.json();
+  assert.equal(response.status, status, JSON.stringify(body));
+  assert.equal(body.error.code, code);
+  return body.error;
+}
+
+test('private scopes and withheld targets are refused before malformed fields or upstream calls', async () => {
+  const hidden = { ...routeDataset, disclosure: 'withheld', disclosedColumns: [] };
+  for (const routing of [
+    { audience: 'enclave_private' },
+    { datasets: [hidden] },
+    { datasets: [{ ...routeDataset, audienceScope: 'enclave_private' }] },
+    { datasets: [{ ...routeDataset, withheldColumns: ['name'] }] },
+  ]) {
+    const f = fixture(routing);
+    let calls = 0;
+    setup(f.service(), async () => {
+      calls++;
+      return Response.json({});
+    });
+    for (const route of [search, facets, passages]) {
+      await problem(await post(route, { ...requestBody, limit: -1 }), 403, 'disclosure_refused');
+    }
+    await problem(
+      await get('catalogId=harbor&dataset=vessels&searchMode=bad'),
+      403,
+      'disclosure_refused',
+    );
+    await problem(
+      await post(search, { catalogIds: ['harbor'], dataset: 'vessels', searchMode: 'bad' }),
+      403,
+      'disclosure_refused',
+    );
+    assert.equal(calls, 0);
+    assert.ok(!f.reads.includes(catalogKey));
+  }
+  const f = fixture({});
+  setup(f.service(), responder(f.catalogSha256, ['id', 'cost']));
+  await problem(
+    await post(search, { ...requestBody, filters: { cost: ['1'] }, limit: -1 }),
+    403,
+    'disclosure_refused',
+  );
+  await problem(
+    await post(facets, { ...requestBody, field: 'cost', limit: -1 }),
+    403,
+    'disclosure_refused',
+  );
+  await problem(await post(passages), 403, 'disclosure_refused');
+  assert.deepEqual(f.reads, ['current', 'manifest', routingKey]);
+});
+
+test('the routing file must be small, pinned, unambiguous and match the catalog', async () => {
+  for (const invalid of [
+    { schema_version: 'future' },
+    { rowSearchUrl: 'https://name:pass@rows.example/harbor' },
+    { datasets: [] },
+    { datasets: [routeDataset, routeDataset] },
+    { datasets: [{ ...routeDataset, disclosedColumns: null }] },
+    { datasets: [{ ...routeDataset, withheldColumns: undefined }] },
+    { datasets: [{ ...routeDataset, keyColumns: [1] }] },
+    { datasets: [{ ...routeDataset, versionId: '' }] },
+    { datasets: [{ ...routeDataset, disclosure: 'unknown' }] },
+  ]) {
+    const f = fixture(invalid);
+    await assert.rejects(f.service().searchSnapshot('harbor'), {
+      code: 'invalid_manifest',
+      status: 409,
+    });
+    assert.ok(!f.reads.includes(lockKey));
+  }
+  const wrong = fixture({ catalogSha256: '0'.repeat(64) });
+  await assert.rejects(wrong.service().searchSnapshot('harbor'), {
+    code: 'catalog_mismatch',
+    status: 409,
+  });
+  const changed = fixture({});
+  changed.files.set(routingKey, encode({}));
+  await assert.rejects(changed.service().searchSnapshot('harbor'), {
+    code: 'digest_mismatch',
+    status: 409,
+  });
+  const unpinned = fixture({});
+  const manifest = JSON.parse(new TextDecoder().decode(unpinned.files.get('manifest')));
+  delete manifest.catalog_artifacts.at(-1).sha256;
+  const bytes = encode(manifest);
+  unpinned.files.set('manifest', bytes);
+  unpinned.files.set(
+    'current',
+    encode({
+      schema_version: 'ddk-remote-pointer-v1',
+      release_manifest: { remote_key: 'manifest', sha256: sha(bytes) },
+    }),
+  );
+  await assert.rejects(unpinned.service().searchSnapshot('harbor'), {
+    code: 'invalid_manifest',
+    status: 409,
+  });
+  assert.deepEqual(unpinned.reads, ['current', 'manifest']);
+  for (const size of [8191, 8192, 8193]) {
+    const f = fixture({});
+    const data = new TextDecoder().decode(f.files.get(routingKey));
+    f.files.set(routingKey, new TextEncoder().encode(data.padEnd(size)));
+    f.publish();
+    const result = f.service().searchSnapshot('harbor');
+    if (size < 8192) assert.equal((await result).catalog.id, catalogId);
+    else await assert.rejects(result, { code: 'file_budget', status: 413 });
+  }
+});
+
+test('only an unindexed search asks for a complete read recommendation', async () => {
+  const f = fixture({});
+  const service = f.service();
+  setup(service, async () => Response.json({ problem: 'broken' }, { status: 503 }));
+  await problem(await post(search), 503, 'search_unavailable');
+  assert.deepEqual(f.reads, ['current', 'manifest', routingKey]);
+  setup(service, async () => Response.json({ problem: 'missing' }, { status: 404 }));
+  const error = await problem(await post(search), 404, 'search_not_indexed');
+  assert.equal(error.data.fallback.catalogSha256, f.catalogSha256);
+  assert.equal(error.data.fallback.dataset, 'vessels');
+  assert.equal(error.data.fallback.catalogVersion, '1');
+  assert.deepEqual(f.reads.slice(-3).sort(), [lockKey, catalogKey, reportKey].sort());
+});
+
+test('an index pin mismatch requires the full release and retries only a compatible table', async () => {
+  for (const versionId of ['v1', 'v2']) {
+    const f = fixture({});
+    const other = 'c'.repeat(64);
+    const pins: (string | null)[] = [];
+    setup(f.service(), async (url, init) => {
+      assert.ok(init?.signal);
+      if (String(url).endsWith('/capabilities?tables=1')) {
+        return Response.json({
+          catalogSha256: other,
+          tables: { search: [{ ...table, versionId }] },
+        });
+      }
+      if (String(url).endsWith('/facets')) {
+        pins.push(new Headers(init.headers).get('x-ddk-catalog-sha256'));
+        if (pins.length === 1) return new Response(null, { status: 409 });
+      }
+      return responder(other)(url, init);
+    });
+    const reply = await post(facets);
+    if (versionId === 'v1') {
+      assert.equal(reply.status, 200);
+      assert.deepEqual(pins, [f.catalogSha256, other]);
+    } else {
+      await problem(reply, 409, 'catalog_mismatch');
+      assert.deepEqual(pins, [f.catalogSha256]);
+    }
+    assert.deepEqual(f.reads.slice(-3).sort(), [lockKey, catalogKey, reportKey].sort());
+  }
+});
+
+test('a rotated pointer cannot lend a different release to an earlier search', async () => {
+  for (const key of [catalogKey, reportKey]) {
+    const f = fixture({});
+    const service = f.service(true, 0);
+    const snapshot = await service.searchSnapshot('harbor');
+    assert.ok('fullSnapshot' in snapshot);
+    const previous = JSON.parse(new TextDecoder().decode(f.files.get(key)));
+    const change = key === catalogKey ? { version: '2' } : { status: 'not_run' };
+    f.files.set(key, encode({ ...previous, ...change }));
+    const lock = JSON.parse(new TextDecoder().decode(f.files.get(lockKey)));
+    lock.extensions[OUTPUT_SET][key === catalogKey ? 0 : 1].sha256 = sha(f.files.get(key)!);
+    f.files.set(lockKey, encode(lock));
+    f.publish();
+    await assert.rejects(snapshot.fullSnapshot(), { code: 'catalog_mismatch', status: 409 });
+  }
+});
+
+test('only digest-verified origin bytes enter the cache, and a fresh service skips hit digests', async (t) => {
+  const f = fixture();
+  const cache = new Map<string, Response>();
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  const seen: string[] = [];
+  Object.defineProperty(globalThis, 'caches', {
+    configurable: true,
+    value: {
+      default: {
+        async match(key: string) {
+          seen.push(key);
+          return cache.get(key)?.clone();
+        },
+        async put(key: string, response: Response) {
+          cache.set(key, response);
+        },
+      },
+    },
+  });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'caches', previous);
+    else Reflect.deleteProperty(globalThis, 'caches');
+  });
+  const digest = t.mock.method(crypto.subtle, 'digest');
+  const original = f.files.get(lockKey)!;
+  f.files.set(lockKey, encode({ corrupt: true }));
+  await assert.rejects(f.service(false).searchSnapshot('harbor'), {
+    code: 'digest_mismatch',
+    status: 409,
+  });
+  assert.equal(cache.size, 0);
+  assert.equal(digest.mock.callCount(), 1);
+  assert.deepEqual(seen, ['https://ddk-cache.internal/' + f.lockSha256]);
+  f.files.set(lockKey, original);
+  await f.service(false).searchSnapshot('harbor');
+  assert.equal(cache.size, 2);
+  assert.equal(digest.mock.callCount(), 3);
+  const before = f.reads.length;
+  const warm = await f.service(false).searchSnapshot('harbor');
+  assert.equal(warm.catalog.id, catalogId);
+  assert.equal(f.reads.length, before);
+  assert.equal(digest.mock.callCount(), 3);
+  assert.equal(seen.length, 5);
+  const invalid = new CloudflareEdgeCatalogService(
+    {
+      async head() {
+        assert.fail();
+      },
+      async getBytes() {
+        assert.fail();
+      },
+    },
+    [{ id: 'invalid', prefix: '', lockSha256: '../bad' }],
+  );
+  await assert.rejects(invalid.snapshot('invalid'), { code: 'digest_mismatch', status: 409 });
+  assert.equal(seen.length, 5);
+});
+
+test('worker refusals win even when the body stalls, with timers and listeners released', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture({});
+  const seen: AbortSignal[] = [];
+  let cancelled = 0;
+  const service = f.service();
+  for (const rejectAt of ['/capabilities', '/search']) {
+    setup(service, async (url, init) => {
+      assert.ok(init?.signal);
+      seen.push(init.signal);
+      if (!String(url).endsWith(rejectAt)) return responder(f.catalogSha256)(url, init);
+      return new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled++;
+          },
+        }),
+        { status: 403 },
+      );
+    });
+    await problem(await post(search), 403, 'disclosure_refused');
+  }
+  assert.equal(cancelled, 2);
+  assert.equal(seen.length, 3);
+  t.mock.timers.tick(LIMITS.rowSearchMs);
+  for (const signal of seen) {
+    assert.equal(signal.aborted, false);
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+  }
+  assert.deepEqual(f.reads, ['current', 'manifest', routingKey]);
+});
+
+test('32 stuck binding calls release every active slot on client abort or deadline', async (t) => {
+  const f = fixture({});
+  const service = f.service();
+  await service.searchSnapshot('harbor');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const signals: AbortSignal[] = [];
+  let ready!: () => void;
+  const started = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  setup(service, async (_input, init) => {
+    assert.ok(init?.signal);
+    signals.push(init.signal);
+    if (signals.length === 32) ready();
+    return new Promise<Response>(() => {});
+  });
+  const clients = Array.from({ length: 32 }, () => new AbortController());
+  const pending = clients.map((client) => post(facets, requestBody, client.signal));
+  await started;
+  const busy = await post(facets);
+  await problem(busy, 503, 'server_busy');
+  assert.equal(busy.headers.get('Retry-After'), '1');
+  for (const client of clients.slice(0, 16)) client.abort();
+  t.mock.timers.tick(LIMITS.rowSearchMs);
+  const replies = await Promise.all(pending);
+  for (const reply of replies.slice(16)) await problem(reply, 504, 'search_interrupted');
+  assert.ok(replies.slice(0, 16).every((r) => !r.ok));
+  for (const signal of signals) {
+    assert.ok(signal.aborted);
+    assert.equal(getEventListeners(signal, 'abort').length, 0);
+  }
+  setup(service, responder(f.catalogSha256));
+  const next = await Promise.all(clients.map(() => post(facets)));
+  assert.ok(next.every((r) => r.status === 200));
+});
+
+test('a stalled body is cancelled and late fetch responses are discarded without holding a slot', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let cancelled = 0;
+  const hanging = () =>
+    new Response(
+      new ReadableStream({
+        cancel() {
+          cancelled++;
+          return new Promise<void>(() => {});
+        },
+      }),
+    );
+  let signal: AbortSignal | null | undefined;
+  const read = fetchIndex(
+    async (_url, init) => {
+      signal = init.signal;
+      return hanging();
+    },
+    rowSearchUrl,
+    { method: 'POST' },
+  );
+  await Promise.resolve();
+  t.mock.timers.tick(LIMITS.rowSearchMs);
+  await assert.rejects(read, { name: 'TimeoutError' });
+  assert.equal(cancelled, 1);
+  assert.ok(signal?.aborted);
+  assert.equal(getEventListeners(signal, 'abort').length, 0);
+  let finish!: (response: Response) => void;
+  const ignored = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  const controller = new AbortController();
+  const wait = withApi(async () => {
+    await fetchIndex(() => ignored, rowSearchUrl, { method: 'POST' }, controller.signal);
+    return new Response();
+  });
+  controller.abort();
+  assert.equal((await wait).ok, false);
+  finish(hanging());
+  await Promise.resolve();
+  assert.equal(cancelled, 2);
+});
