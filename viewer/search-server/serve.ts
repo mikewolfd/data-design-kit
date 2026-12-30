@@ -274,6 +274,9 @@ function sayWithinBudget(
     const reported = [
       checkReportedCounter(result.subrequests),
       checkReportedCounter(isRecord(result.rangeGets) ? result.rangeGets.total : undefined),
+      checkReportedCounter(
+        isRecord(result.telemetry) ? result.telemetry.totalSubrequests : undefined,
+      ),
     ];
     for (const check of reported) {
       if (check.kind === 'broken') return problem('broken', 503);
@@ -381,6 +384,10 @@ const isNonPublicAudience = (value: Record<string, unknown>): boolean =>
   (value.audienceScope !== undefined && value.audienceScope !== 'public') ||
   (value.audience_scope !== undefined && value.audience_scope !== 'public');
 
+const hasPassageConfig = (value: unknown): boolean =>
+  (typeof value === 'string' && value.trim().length > 0) ||
+  (isRecord(value) && Object.keys(value).length > 0);
+
 function isValidPassagesRequest(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) return false;
   if (Object.keys(value).some((key) => !passageRequestFields.has(key))) return false;
@@ -447,7 +454,8 @@ function isValidPassagesRequest(value: unknown): value is Record<string, unknown
   if (hasQVS) {
     if (!hasQV) return false;
     const space = value.queryVectorSpace;
-    const validSpace = (typeof space === 'string' && space.trim().length > 0) || isRecord(space);
+    const validSpace =
+      space === null || (typeof space === 'string' && space.trim().length > 0) || isRecord(space);
     if (!validSpace) return false;
   }
   return true;
@@ -667,7 +675,7 @@ function capabilitiesPayload(
     };
   }
   const searchTables = manifest.planes.search ?? [];
-  const hasPassages = searchTables.some((table) => Boolean(table.passages));
+  const hasPassages = searchTables.some((table) => hasPassageConfig(table.passages));
   const hasVectorSpaces = searchTables.some((table) => Boolean(table.vectorSpace));
   const hasExplicitCaps = engine.capabilities !== undefined;
   const engineCaps = new Set<string>(engine.capabilities ?? []);
@@ -680,7 +688,11 @@ function capabilitiesPayload(
     if (engineCaps.has('dates')) supported.add('dates');
     if (engineCaps.has('cursors')) supported.add('cursors');
   }
-  if (engine.searchPassages && hasPassages) supported.add('passages');
+  const allowsPassages =
+    Boolean(engine.searchPassages) &&
+    hasPassages &&
+    (!hasExplicitCaps || engineCaps.has('passages') || engineCaps.has('hybrid'));
+  if (allowsPassages) supported.add('passages');
   if (engine.facets && searchTables.length > 0) supported.add('facets');
   if (engine.resolve && (manifest.planes.exactKeys?.length ?? 0) > 0) {
     supported.add('exact_resolve');
@@ -688,18 +700,21 @@ function capabilitiesPayload(
   if (engine.graphNeighbors && manifest.planes.graph) supported.add('graph_neighbors');
   if (engine.graphPaths && manifest.planes.graph) supported.add('graph_paths');
 
+  const manifestAllowsPassages =
+    manifest.capabilities.includes('passages') || manifest.capabilities.includes('hybrid');
   const capabilities =
     hasExplicitCaps && engineCaps.size === 0
       ? []
       : manifest.capabilities.filter((cap) => {
           if (!supported.has(cap)) return false;
-          // Engines may expose searchPassages without listing 'passages' in default capabilities.
-          if (cap === 'passages') return true;
+          // Engines may expose searchPassages under 'hybrid' without listing 'passages' separately.
+          if (cap === 'passages') return allowsPassages;
           return hasExplicitCaps ? engineCaps.has(cap) : true;
         });
   if (
     !(hasExplicitCaps && engineCaps.size === 0) &&
-    supported.has('passages') &&
+    allowsPassages &&
+    manifestAllowsPassages &&
     !capabilities.includes('passages')
   ) {
     capabilities.push('passages');
@@ -716,7 +731,7 @@ function capabilitiesPayload(
     }
   }
   const passageTables = searchTables
-    .filter((table) => Boolean(table.passages))
+    .filter((table) => hasPassageConfig(table.passages))
     .map((table) => table.dataset);
   const graphEdgeTypes = (manifest.planes.graph?.edgeTypes ?? [])
     .map((edge) => edge.id)
@@ -851,9 +866,11 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         return problem('question', 400);
       if (route === 'passages') {
         if (!isRecord(parsedBody)) return problem('question', 400);
-        // Let non-public audienceScope/audience_scope reach disclosure refusal (403) before 400 validation.
-        if (!isNonPublicAudience(parsedBody) && !isValidPassagesRequest(parsedBody))
-          return problem('question', 400);
+        // Fail closed with 403 disclosure_refused before 400 validation or any R2 read.
+        if (isNonPublicAudience(parsedBody)) {
+          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        }
+        if (!isValidPassagesRequest(parsedBody)) return problem('question', 400);
       }
       if (route === 'facets' && !isValidFacetsRequest(parsedBody)) return problem('question', 400);
       if (route === 'resolve' && !isValidResolveRequest(parsedBody))
@@ -961,11 +978,7 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
 
         if (route === 'passages') {
           const body = parsedBody as Record<string, unknown>;
-          if (!engine.searchPassages) {
-            return isNonPublicAudience(body)
-              ? say({ problem: 'unsupported', code: 'disclosure_refused' }, 403)
-              : problem('unsupported', 501);
-          }
+          if (!engine.searchPassages) return problem('unsupported', 501);
           return sayWithinBudget(
             await engine.searchPassages(counted.bucket, manifest, body, workerCtx),
             route,
@@ -1032,7 +1045,8 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           error &&
           typeof error === 'object' &&
           (error as { status?: unknown }).status === 403 &&
-          (error as { code?: unknown }).code === 'disclosure_refused'
+          ((error as { code?: unknown }).code === 'disclosure_refused' ||
+            (error as { code?: unknown }).code === 'enclave_private')
         ) {
           return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
         }

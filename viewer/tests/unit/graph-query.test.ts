@@ -2023,7 +2023,49 @@ test('searchGraphWorker routes /passages/search, gates hybrid/passages capabilit
   ).json()) as { capabilities: string[] };
   assert.deepEqual(closedCaps.capabilities, []);
 
-  // 200 happy path with 512D queryVector, tokenIds, and nprobe.
+  // Sparse-only explicit engine caps suppress passages even if searchPassages is defined.
+  const sparsePassageWorker = searchGraphWorker({
+    capabilities: ['sparse'],
+    searchV2: async () => contract.wire_examples.search_v2_response,
+    searchPassages: async () => ({ docs: [] }),
+  });
+  const spCaps = (await (
+    await sparsePassageWorker.fetch(
+      new Request('https://index.example/harbor/capabilities'),
+      { ROW_SEARCH_BUCKET: passageBucket },
+      {},
+    )
+  ).json()) as { capabilities: string[] };
+  assert.deepEqual(spCaps.capabilities, ['sparse']);
+
+  // Empty or whitespace-only passages configs never advertise hybrid or passages.
+  for (const emptyPassages of [{}, '   ']) {
+    const emptyCfgManifest = structuredClone(contract.bucket_manifest) as SearchGraphManifestV2;
+    delete emptyCfgManifest.planes.search![0]!.vectorSpace;
+    emptyCfgManifest.planes.search![0]!.passages = emptyPassages;
+    const emptyCfgWorker = searchGraphWorker({
+      capabilities: ['sparse', 'hybrid'],
+      searchV2: async () => contract.wire_examples.search_v2_response,
+      searchPassages: async () => ({ docs: [] }),
+    });
+    const ecCaps = (await (
+      await emptyCfgWorker.fetch(
+        new Request('https://index.example/harbor/capabilities'),
+        {
+          ROW_SEARCH_BUCKET: {
+            get: async (key: string) =>
+              key === 'harbor/current.json' ? { json: async () => emptyCfgManifest } : null,
+          },
+        },
+        {},
+      )
+    ).json()) as { capabilities: string[]; planes: { passageTables?: string[] } };
+    assert.ok(!ecCaps.capabilities.includes('hybrid'));
+    assert.ok(!ecCaps.capabilities.includes('passages'));
+    assert.equal(ecCaps.planes.passageTables, undefined);
+  }
+
+  // 200 happy path with 512D queryVector, queryVectorSpace: null, tokenIds, and nprobe.
   const pOk = await askPassages('/harbor/passages/search', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -2033,22 +2075,81 @@ test('searchGraphWorker routes /passages/search, gates hybrid/passages capabilit
       topK: 5,
       nprobe: 8,
       queryVector: vector512,
-      queryVectorSpace: 'example-mrl-512-v1',
+      queryVectorSpace: null,
       tokenIds: [1, 2, 3],
     }),
   });
   assert.equal(pOk.status, 200);
   assert.equal(capturedPassageReq?.dataset, 'vessels');
   assert.deepEqual(capturedPassageReq?.queryVector, vector512);
+  assert.equal(capturedPassageReq?.queryVectorSpace, null);
 
-  // 403 disclosure_refused wins over 400 missing query when audienceScope is non-public.
-  const pRefused = await askPassages('/harbor/passages/search', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ audienceScope: 'enclave_private' }),
-  });
+  // 403 disclosure_refused wins over 400 and 404 with zero R2 bucket reads.
+  let privateBucketReads = 0;
+  const pRefused = await passageWorker.fetch(
+    new Request('https://index.example/missing/passages/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ audienceScope: 'enclave_private' }),
+    }),
+    {
+      ROW_SEARCH_BUCKET: {
+        get: async () => {
+          privateBucketReads += 1;
+          return null;
+        },
+      },
+    },
+    {},
+  );
   assert.equal(pRefused.status, 403);
+  assert.equal(privateBucketReads, 0);
   assert.equal(((await pRefused.json()) as { code?: string }).code, 'disclosure_refused');
+
+  // Engine throwing 403 enclave_private stays 403 disclosure_refused (never downgrades to 501).
+  const enclaveErrWorker = searchGraphWorker({
+    capabilities: ['sparse', 'hybrid'],
+    searchPassages: async () => {
+      throw Object.assign(new Error('Enclave refused'), {
+        status: 403,
+        code: 'enclave_private',
+        problem: 'unsupported',
+      });
+    },
+  });
+  const enclaveErrRes = await enclaveErrWorker.fetch(
+    new Request('https://index.example/harbor/passages/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'icebreaker', topK: 5, nprobe: 8 }),
+    }),
+    { ROW_SEARCH_BUCKET: passageBucket },
+    {},
+  );
+  assert.equal(enclaveErrRes.status, 403);
+  assert.equal(((await enclaveErrRes.json()) as { code?: string }).code, 'disclosure_refused');
+
+  // sayWithinBudget counts result.telemetry.totalSubrequests (46 -> 504, negative/NaN -> 503).
+  for (const [totalSubrequests, expectedStatus] of [
+    [46, 504],
+    [-1, 503],
+    [Number.NaN, 503],
+  ] as const) {
+    const budgetWorker = searchGraphWorker({
+      capabilities: ['sparse', 'hybrid'],
+      searchPassages: async () => ({ docs: [], telemetry: { totalSubrequests } }),
+    });
+    const budgetRes = await budgetWorker.fetch(
+      new Request('https://index.example/harbor/passages/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: 'icebreaker', topK: 5, nprobe: 8 }),
+      }),
+      { ROW_SEARCH_BUCKET: passageBucket },
+      {},
+    );
+    assert.equal(budgetRes.status, expectedStatus);
+  }
 
   // 405 wrong method, 404 unknown catalog, 409 SHA pin mismatch, 400 invalid shapes.
   assert.equal((await askPassages('/harbor/passages/search', { method: 'GET' })).status, 405);
@@ -2081,6 +2182,7 @@ test('searchGraphWorker routes /passages/search, gates hybrid/passages capabilit
     { query: 'ok', topK: 5, limit: 5 },
     { query: 'ok', nprobe: 7 },
     { query: 'ok', queryVector: null },
+    { query: 'ok', queryVectorSpace: null },
     { query: 'ok', queryVectorSpace: 'example-mrl-512-v1' },
     { query: 'ok', unknownField: true },
   ]) {

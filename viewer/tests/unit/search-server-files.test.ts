@@ -237,7 +237,7 @@ test('retry a transient remote object failure, but send the pointer only once', 
   assert.equal(attempts.length, 3);
 });
 
-test('v2 upload includes 64-hex passages and search shard dirs while ignoring external keys', () => {
+test('v2 upload includes 64-hex passages and search shard dirs while failing closed on malformed entries', () => {
   const searchDir = digest('a');
   const passagesDir = digest('b');
   const passageObjDir = digest('c');
@@ -253,11 +253,30 @@ test('v2 upload includes 64-hex passages and search shard dirs while ignoring ex
             dataset: 'three',
             index: searchDir,
             passages: 'external/passages/passage_manifest.json',
-            shards: [{ index: shardDir }, { index: 'external/shard-0' }],
+            shards: [{ index: shardDir }],
+          },
+          {
+            dataset: 'four',
+            index: searchDir,
+            passages: { manifestKey: 'harbor/passages/manifest.json' },
           },
         ],
       },
     }),
     [searchDir, passagesDir, passageObjDir, shardDir],
   );
+  for (const badTable of [
+    { dataset: 'x', index: searchDir, shards: 'bad' },
+    { dataset: 'x', index: searchDir, shards: [{ index: '../evil' }] },
+    { dataset: 'x', index: searchDir, shards: [{ index: 'not-hex' }] },
+    { dataset: 'x', index: searchDir, passages: 123 },
+    { dataset: 'x', index: searchDir, passages: '   ' },
+    { dataset: 'x', index: searchDir, passages: '../evil' },
+    { dataset: 'x', index: searchDir, passages: { index: '../evil' } },
+    { dataset: 'x', index: searchDir, passages: { manifestKey: '../evil' } },
+  ]) {
+    assert.throws(() =>
+      manifestIndexDirs({ schema_version: 'ddk-search-graph-v2', planes: { search: [badTable] } }),
+    );
+  }
 });
