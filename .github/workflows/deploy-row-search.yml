@@ -6,7 +6,7 @@ on:
       fast_silicon_sha:
         description: Pinned 40-hex commit SHA of the search engine repository to install
         required: false
-        default: eccfc65f6fb7f68f14be7fd40524f9954386fea5
+        default: 1c8d2d0709c875c31959ab71670dd464d891f5e6
         type: string
       deploy_shard_worker:
         description: Deploy private multiplexed ddk-row-search-shard Worker before coordinator
@@ -60,7 +60,7 @@ jobs:
           HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
         run: |
           set -euo pipefail
-          SHA="${INPUT_SHA:-${VAR_SHA:-eccfc65f6fb7f68f14be7fd40524f9954386fea5}}"
+          SHA="${INPUT_SHA:-${VAR_SHA:-1c8d2d0709c875c31959ab71670dd464d891f5e6}}"
           if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::fast_silicon_sha must be a 40-character lowercase hex commit SHA (got '$SHA')."
             exit 1
