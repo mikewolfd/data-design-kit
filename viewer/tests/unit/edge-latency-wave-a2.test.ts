@@ -825,3 +825,94 @@ test('a stalled body is cancelled and late fetch responses are discarded without
   await Promise.resolve();
   assert.equal(cancelled, 2);
 });
+
+test('cross-catalog searchAll bounds concurrent catalog calls to 3 across 6 catalogs', async () => {
+  let active = 0;
+  let peak = 0;
+  const started: string[] = [];
+  const { ASSEMBLY } = await import('../../src/server/shared');
+  const snapshots = Array.from({ length: 6 }, (_, i) => ({
+    id: `cat-${i}`,
+    title: `Catalog ${i}`,
+    audience: 'public',
+    rowSearchUrl: `https://row-search.internal/cat-${i}`,
+    catalog: {
+      id: `urn:test:cat-${i}`,
+      title: `Catalog ${i}`,
+      extensions: { [ASSEMBLY]: { disclosedDefinitionPaths: { items: [[{ field: 'id' }]] } } },
+      datasets: [
+        {
+          id: `urn:test:cat-${i}:ds`,
+          alias: 'items',
+          title: 'Items',
+          columns: [{ name: 'id', physicalType: 'string' }],
+          primaryKey: ['id'],
+          rowCount: 1,
+          versionId: 'v1',
+        },
+      ],
+      versions: [{ id: 'v1', dataset: 'items', retention: 'present' }],
+      representations: [{ id: 'items-file', version: 'v1', availability: 'available' }],
+      identities: [],
+    },
+    definitions: {
+      items: {
+        properties: [{ name: 'id', logicalType: 'string' }],
+      },
+    },
+  }));
+
+  const { RowSearch } = await import('../../src/server/row-search');
+  const engine = new RowSearch(
+    { isConfigured: () => false } as never,
+    undefined,
+    async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/capabilities')) {
+        return new Response(
+          JSON.stringify({
+            schema_version: 'ddk-search-graph-v2',
+            capabilities: ['sparse'],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const cat = new URL(url).pathname.split('/')[1]!;
+      started.push(cat);
+      active += 1;
+      if (active > peak) peak = active;
+      await new Promise((r) => setTimeout(r, 15));
+      active -= 1;
+      return new Response(
+        JSON.stringify({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: `urn:test:${cat}`,
+          tables: [
+            {
+              dataset: 'items',
+              datasetId: `urn:test:${cat}:ds`,
+              versionId: 'v1',
+              title: 'id',
+              key: ['id'],
+              text: ['id'],
+              facets: [],
+              metadataFields: [],
+            },
+          ],
+          rows: [{ dataset: 'items', key: [`row-${cat}`], title: `Hit ${cat}`, score: 1.0 }],
+          more: false,
+          unread: false,
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    },
+  );
+
+  const out = (await engine.searchAll(
+    { query: 'dual eligibles', limit: 10, page: 1, catalogIds: 'all' },
+    { snapshots: snapshots as never[], explicitCatalogIds: false },
+  )) as { results: unknown[] };
+  assert.equal(started.length, 6);
+  assert.ok(peak <= 3, `expected peak concurrent catalog calls <= 3, got ${peak}`);
+  assert.equal(out.results.length, 6);
+});

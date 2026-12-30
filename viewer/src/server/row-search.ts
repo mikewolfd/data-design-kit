@@ -1076,18 +1076,34 @@ export class RowSearch implements SearchEnginePort {
     const parts = [
       ...own.map((snapshot) => ({
         ids: [snapshot.id],
-        work: this.rowsOr(
-          part,
-          snapshot,
-          () => this.ask(part, [snapshot], options),
-          options.signal,
-        ),
+        run: () =>
+          this.rowsOr(
+            part,
+            snapshot,
+            () => this.ask(part, [snapshot], options),
+            options.signal,
+          ),
       })),
       ...(rest.length
-        ? [{ ids: rest.map(({ id }) => id), work: this.ask(part, rest, options) }]
+        ? [{ ids: rest.map(({ id }) => id), run: () => this.ask(part, rest, options) }]
         : []),
     ];
-    const answers = await Promise.allSettled(parts.map(({ work }) => work));
+    // Bound concurrent service-binding catalog calls so 6-catalog fanout cannot spike a single 128 MiB isolate.
+    const MAX_CONCURRENT_CATALOG_SEARCHES = 3;
+    const answers: PromiseSettledResult<Record<string, unknown>>[] = new Array(parts.length);
+    let nextPart = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(MAX_CONCURRENT_CATALOG_SEARCHES, parts.length) }, async () => {
+        while (nextPart < parts.length) {
+          const idx = nextPart++;
+          try {
+            answers[idx] = { status: 'fulfilled', value: await parts[idx]!.run() };
+          } catch (reason) {
+            answers[idx] = { status: 'rejected', reason };
+          }
+        }
+      }),
+    );
     options.signal?.throwIfAborted();
     const failed = answers.flatMap((answer) =>
       answer.status === 'rejected' ? [answer.reason as unknown] : [],
