@@ -16,6 +16,7 @@ import {
   isValidSearchFields,
   isWithinJsonByteCap,
   SEARCH_QUERY_BYTES_CAP,
+  searchFieldTextColumns,
   validateQueryVectorPair,
 } from '../lib/search-params';
 import type {
@@ -24,7 +25,7 @@ import type {
   SearchEnginePort,
   SereneDbSearchRequestInput,
 } from './ports';
-import { IndexPins, isCurrent } from './index-match';
+import { IndexPins, isCurrent, showsEveryColumn } from './index-match';
 import { findDatasetByAliasOrId } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
 import { fail, isHttpErrorLike, LIMITS, readBoundedBody } from './shared';
@@ -107,7 +108,9 @@ export function workerErrorFromStatus(status: number): [string, string, number] 
   if (status === 504) return WORKER_ERROR_REASONS.interrupted;
   if (status === 501) return WORKER_ERROR_REASONS.unsupported;
   if (status === 404) return WORKER_ERROR_REASONS.missing;
-  if (status === 400 || status === 405 || status === 413) return WORKER_ERROR_REASONS.question;
+  if (status === 413)
+    return ['invalid_search_request', 'The request exceeds the supported byte limit.', 413];
+  if (status === 400 || status === 405) return WORKER_ERROR_REASONS.question;
   return WORKER_ERROR_REASONS.broken;
 }
 
@@ -295,6 +298,9 @@ function translateV2Request(
   ) {
     fail('invalid_search_request', 'search_fields failed validation.');
   }
+  if (qvCheck.hasQueryVector && !caps.has('hybrid')) {
+    fail('search_not_supported', 'This catalog does not support hybrid search.', 501);
+  }
   if (asksForDates(request) && !caps.has('dates')) noDates();
   const allowed = new Set(V2_BASE_UNDERSTOOD);
   if (caps.has('hybrid')) {
@@ -338,8 +344,6 @@ function translateV2Request(
     }
   }
   if (qvCheck.hasQueryVector) {
-    if (!caps.has('hybrid'))
-      fail('invalid_search_request', 'This catalog does not support hybrid search.');
     const byMeaning = request.searchMode === undefined || request.searchMode === 'interpreted';
     if (byMeaning && !identifierOf(request)) {
       mode = 'hybrid';
@@ -393,33 +397,38 @@ function translateV2Request(
     page,
     ...(cursor !== null ? { cursor } : {}),
   };
-  if (qvCheck.hasQueryVector && !isWithinJsonByteCap(payload, SEARCH_QUERY_BYTES_CAP)) {
+  if (!isWithinJsonByteCap(payload, SEARCH_QUERY_BYTES_CAP)) {
     fail(
       'invalid_search_request',
-      `Search request with queryVector exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
+      `Search request exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
       413,
     );
   }
   return { payload, asked, filters, dateRange };
 }
 
-/** Ensures filter and date fields are disclosed on the selected dataset (or at least one catalog dataset when unscoped). */
+/** Ensures filter, date, and `search_fields.text` columns are disclosed on the selected dataset (or at least one catalog dataset when unscoped). */
 function permittedDatasetsForPredicates(
   snapshot: CatalogSnapshot,
   targetDataset: { id: string; alias: string } | undefined,
   filterCols: readonly string[],
   dateCol: string | undefined,
+  textCols: readonly string[] = [],
 ): Set<string> | undefined {
-  if (!filterCols.length && !dateCol) return undefined;
+  if (!filterCols.length && !dateCol && !textCols.length) return undefined;
   const allows = (datasetId: string) => {
     const disclosed = disclosedDatasetColumns(snapshot, datasetId, true);
     if (!disclosed) return true;
     if (disclosed.size === 0) return false;
-    return filterCols.every((col) => disclosed.has(col)) && (!dateCol || disclosed.has(dateCol));
+    return (
+      filterCols.every((col) => disclosed.has(col)) &&
+      textCols.every((col) => disclosed.has(col)) &&
+      (!dateCol || disclosed.has(dateCol))
+    );
   };
   if (targetDataset) {
     if (!allows(targetDataset.id)) {
-      fail('disclosure_refused', 'Filter or date field is withheld from this catalog view.', 403);
+      fail('disclosure_refused', 'Filter, date, or search field is withheld from this catalog view.', 403);
     }
     return new Set([targetDataset.alias]);
   }
@@ -429,7 +438,7 @@ function permittedDatasetsForPredicates(
   if (!permitted.size) {
     fail(
       'disclosure_refused',
-      'Filter or date field is withheld from all disclosed datasets.',
+      'Filter, date, or search field is withheld from all disclosed datasets.',
       403,
     );
   }
@@ -596,6 +605,16 @@ export class RowSearch implements SearchEnginePort {
     const disclosed = disclosedDatasetColumns(snapshot, dataset.id, true);
     if (disclosed && disclosed.size === 0)
       fail('disclosure_refused', 'No columns of this dataset are disclosed.', 403);
+    if (disclosed && request.search_fields) {
+      const sfCols = searchFieldTextColumns(request.search_fields);
+      if (sfCols.some((col) => !disclosed.has(col))) {
+        fail(
+          'disclosure_refused',
+          'Requested search_fields column is withheld from this catalog view.',
+          403,
+        );
+      }
+    }
 
     if (request.query !== undefined) {
       if (typeof request.query !== 'string' || request.query.length > limits.query) {
@@ -684,11 +703,15 @@ export class RowSearch implements SearchEnginePort {
       ...(typeof raw.queryConditioned === 'boolean'
         ? { queryConditioned: raw.queryConditioned }
         : {}),
-      ...(typeof raw.matchedDocIds === 'number' && Number.isSafeInteger(raw.matchedDocIds)
+      ...(typeof raw.matchedDocIds === 'number' &&
+      Number.isSafeInteger(raw.matchedDocIds) &&
+      raw.matchedDocIds >= 0
         ? { matchedDocIds: raw.matchedDocIds }
         : {}),
       ...(typeof raw.matchedComplete === 'boolean' ? { matchedComplete: raw.matchedComplete } : {}),
-      ...(typeof raw.unavailableShards === 'number' && Number.isSafeInteger(raw.unavailableShards)
+      ...(typeof raw.unavailableShards === 'number' &&
+      Number.isSafeInteger(raw.unavailableShards) &&
+      raw.unavailableShards >= 0
         ? { unavailableShards: raw.unavailableShards }
         : {}),
       ...(typeof raw.subrequests === 'number' ? { subrequests: raw.subrequests } : {}),
@@ -710,18 +733,15 @@ export class RowSearch implements SearchEnginePort {
         403,
       );
     }
-    if (!isValidPassagesBody(record)) {
-      fail('invalid_search_request', 'Passages request failed validation.');
-    }
-    const hasQueryVector =
-      Object.prototype.hasOwnProperty.call(record, 'queryVector') &&
-      record.queryVector !== undefined;
-    if (hasQueryVector && !isWithinJsonByteCap(record, SEARCH_QUERY_BYTES_CAP)) {
+    if (!isWithinJsonByteCap(record, SEARCH_QUERY_BYTES_CAP)) {
       fail(
         'invalid_search_request',
-        `Passages request with queryVector exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
+        `Passages request exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
         413,
       );
+    }
+    if (!isValidPassagesBody(record)) {
+      fail('invalid_search_request', 'Passages request failed validation.');
     }
     const snapshot = options?.snapshot;
     const baseUrl = snapshot ? this.targetUrl(snapshot) : undefined;
@@ -737,10 +757,19 @@ export class RowSearch implements SearchEnginePort {
         ? findDatasetByAliasOrId(snapshot, request.dataset)
         : undefined;
     if (request.dataset !== undefined && !dataset) fail(...WORKER_ERROR_REASONS.missing);
-    if (dataset) {
-      const disclosed = disclosedDatasetColumns(snapshot, dataset.id, true);
-      if (disclosed && disclosed.size === 0) {
-        fail('disclosure_refused', 'No columns of this dataset are disclosed.', 403);
+    const datasetDisclosed = dataset
+      ? disclosedDatasetColumns(snapshot, dataset.id, true)
+      : undefined;
+    if (dataset && datasetDisclosed && datasetDisclosed.size === 0) {
+      fail('disclosure_refused', 'No columns of this dataset are disclosed.', 403);
+    }
+    if (!dataset) {
+      const anyDisclosed = snapshot.catalog.datasets.some((entry) => {
+        const cols = disclosedDatasetColumns(snapshot, entry.id, true);
+        return !cols || cols.size > 0;
+      });
+      if (!anyDisclosed) {
+        fail('disclosure_refused', 'No datasets of this catalog are disclosed.', 403);
       }
     }
 
@@ -755,10 +784,85 @@ export class RowSearch implements SearchEnginePort {
         501,
       );
     }
+
+    const needsDisclosureCheck = dataset
+      ? datasetDisclosed !== undefined
+      : snapshot.catalog.datasets.some(
+          (entry) => disclosedDatasetColumns(snapshot, entry.id, true) !== undefined,
+        );
+    let unscopedPassageDataset: string | undefined;
+    if (needsDisclosureCheck) {
+      const capTables = await this.readCapabilitiesTables(baseUrl, options?.signal);
+      if (!capTables) {
+        fail(
+          'disclosure_refused',
+          'Could not verify disclosed columns for passage search index.',
+          403,
+        );
+      }
+      const searchTables = capTables.searchTables;
+      if (dataset) {
+        const matchMeta = searchTables.find(
+          (table) => isObject(table) && table.dataset === dataset.alias,
+        );
+        if (!matchMeta || !showsEveryColumn(snapshot, matchMeta)) {
+          fail(
+            'disclosure_refused',
+            'Indexed columns of this passage dataset are withheld or unverified.',
+            403,
+          );
+        }
+      } else {
+        const passageTables = capTables.passageTables;
+        const checkedTables = passageTables.length > 0
+          ? passageTables.map((alias) => ({
+              alias,
+              meta: searchTables.find((table) => isObject(table) && table.dataset === alias),
+            }))
+          : searchTables.map((meta) => ({
+              alias: isObject(meta) && typeof meta.dataset === 'string' ? meta.dataset : '',
+              meta,
+            }));
+        if (!checkedTables.length) {
+          fail(
+            'disclosure_refused',
+            'Could not verify disclosed columns for passage search index.',
+            403,
+          );
+        }
+        for (const { alias, meta } of checkedTables) {
+          const entry = alias ? findDatasetByAliasOrId(snapshot, alias) : undefined;
+          if (!entry || !meta) {
+            fail(
+              'disclosure_refused',
+              'Passage table disclosure metadata is incomplete or unverified.',
+              403,
+            );
+          }
+          const cols = disclosedDatasetColumns(snapshot, entry.id, true);
+          if ((cols && cols.size === 0) || !showsEveryColumn(snapshot, meta)) {
+            fail(
+              'disclosure_refused',
+              'Indexed columns of a passage table are withheld from this view.',
+              403,
+            );
+          }
+        }
+        if (passageTables.length === 1) unscopedPassageDataset = passageTables[0];
+      }
+    }
+
     const payload = {
       ...record,
       ...(dataset ? { dataset: dataset.alias } : {}),
     };
+    if (!isWithinJsonByteCap(payload, SEARCH_QUERY_BYTES_CAP)) {
+      fail(
+        'invalid_search_request',
+        `Passages request exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
+        413,
+      );
+    }
     const ask = (pin?: string) =>
       this.callPost(
         `${baseUrl}/passages/search`,
@@ -766,22 +870,23 @@ export class RowSearch implements SearchEnginePort {
         options?.signal,
         pin ? { 'x-ddk-catalog-sha256': pin } : undefined,
       );
+    const pinDataset = dataset?.alias ?? unscopedPassageDataset;
     const snapshotPin =
       caps.catalogSha256 &&
       typeof snapshot.identity?.catalogSha256 === 'string' &&
       SHA256_HEX_RE.test(snapshot.identity.catalogSha256)
         ? snapshot.identity.catalogSha256
         : undefined;
-    const raw = await (dataset && caps.catalogSha256
+    const raw = await (pinDataset && caps.catalogSha256
       ? this.pins.ask(
           baseUrl,
           snapshot,
-          { plane: 'search', dataset: dataset.alias },
+          { plane: 'search', dataset: pinDataset },
           ask,
           options?.signal,
         )
       : ask(snapshotPin));
-    if (!isObject(raw) || (raw.docs !== undefined && !Array.isArray(raw.docs))) broken();
+    if (!isObject(raw) || !Array.isArray(raw.docs)) broken();
     return raw;
   }
 
@@ -876,6 +981,13 @@ export class RowSearch implements SearchEnginePort {
     request: SereneDbSearchRequestInput,
     options: Parameters<NonNullable<SearchEnginePort['searchAll']>>[1],
   ): Promise<Record<string, unknown>> {
+    if (isNonPublicAudience(request)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
     const own = options.snapshots.filter((snapshot) => this.targetUrl(snapshot));
     const rest = options.snapshots.filter((snapshot) => !this.targetUrl(snapshot));
     if (!own.length && this.others.searchAll) return this.others.searchAll(request, options);
@@ -1004,7 +1116,9 @@ export class RowSearch implements SearchEnginePort {
       if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
       return broken();
     }
+    if (response.status === 403) return fail(...workerErrorFromStatus(403));
     if (response.status === 409) return fail(...workerErrorFromStatus(409));
+    if (response.status === 413) return fail(...workerErrorFromStatus(413));
     if (isObject(said) && 'problem' in said) {
       const kind = said.problem as RowProblem['problem'];
       return fail(...(WORKER_ERROR_REASONS[kind] ?? WORKER_ERROR_REASONS.broken));
@@ -1107,11 +1221,13 @@ export class RowSearch implements SearchEnginePort {
         typeof translated.dateRange?.field === 'string' && translated.dateRange.field.trim()
           ? translated.dateRange.field.trim()
           : undefined;
+      const textCols = searchFieldTextColumns(request.search_fields);
       permittedByPredicates = permittedDatasetsForPredicates(
         snapshot,
         dataset,
         filterCols,
         dateCol,
+        textCols,
       );
       ({ limit, page } = translated.asked);
       rawAnswer = await this.callPost(
@@ -1227,6 +1343,45 @@ export class RowSearch implements SearchEnginePort {
     };
   }
 
+  private async readCapabilitiesTables(
+    baseUrl: string,
+    signal?: AbortSignal,
+  ): Promise<{ searchTables: unknown[]; passageTables: string[] } | undefined> {
+    const late = AbortSignal.timeout(LIMITS.rowSearchMs);
+    const effectiveSignal = signal ? AbortSignal.any([signal, late]) : late;
+    let response: Response;
+    let said: unknown;
+    try {
+      response = await (this.service
+        ? this.service.fetch(`${baseUrl}/capabilities?tables=1`, {
+            method: 'GET',
+            signal: effectiveSignal,
+          })
+        : this.fetchImpl(`${baseUrl}/capabilities?tables=1`, {
+            method: 'GET',
+            signal: effectiveSignal,
+          }));
+      const bytes = await readBoundedBody(response.body, limits.answerBytes, effectiveSignal);
+      if (response.status === 403) return fail(...workerErrorFromStatus(403));
+      if (response.status === 409) return fail(...workerErrorFromStatus(409));
+      if (!response.ok) return undefined;
+      said = JSON.parse(new TextDecoder().decode(bytes));
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (isHttpErrorLike(error) && (error.status === 403 || error.status === 409)) throw error;
+      if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
+      return undefined;
+    }
+    if (!isObject(said)) return undefined;
+    const searchTables =
+      isObject(said.tables) && Array.isArray(said.tables.search) ? said.tables.search : [];
+    const passageTables =
+      isObject(said.planes) && Array.isArray(said.planes.passageTables)
+        ? said.planes.passageTables.filter((name): name is string => typeof name === 'string')
+        : [];
+    return { searchTables, passageTables };
+  }
+
   private async callPost(
     url: string,
     question: unknown,
@@ -1253,7 +1408,9 @@ export class RowSearch implements SearchEnginePort {
       if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
       return broken();
     }
+    if (response.status === 403) return fail(...workerErrorFromStatus(403));
     if (response.status === 409) return fail(...workerErrorFromStatus(409));
+    if (response.status === 413) return fail(...workerErrorFromStatus(413));
     if (isObject(said) && 'problem' in said)
       return fail(
         ...(WORKER_ERROR_REASONS[said.problem as RowProblem['problem']] ??

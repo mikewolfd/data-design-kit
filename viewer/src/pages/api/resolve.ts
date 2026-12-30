@@ -1,6 +1,7 @@
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import type { KeyEncoding } from '../../domain/types';
+import { isNonPublicAudience, isNonPublicRequestScope } from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { ExactResolveRequestInput } from '../../server/ports';
@@ -10,13 +11,27 @@ const KEY_ENCODINGS = new Set<KeyEncoding>(['raw', 'at', 'hex', 'colon']);
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
-    const container = await resolveRequestContainer(locals);
-    if (!container.exactResolve) {
-      fail('search_not_supported', 'Exact-key resolution is not configured.', 501);
+    if (isNonPublicRequestScope(request)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
     }
+    const container = await resolveRequestContainer(locals);
     const payload: unknown = await body(request);
     if (!isObject(payload)) {
       fail('invalid_search_request', 'Resolve request body must be a JSON object.', 400);
+    }
+    if (isNonPublicAudience(payload)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
+    if (!container.exactResolve) {
+      fail('search_not_supported', 'Exact-key resolution is not configured.', 501);
     }
     const catalogId = typeof payload.catalogId === 'string' ? payload.catalogId.trim() : '';
     const dataset = typeof payload.dataset === 'string' ? payload.dataset.trim() : '';

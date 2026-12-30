@@ -85,36 +85,80 @@ export function FacetPanelView({
 
   if (state.kind === 'mismatch') {
     return (
-      <p className="quiet small read" role="status" style={{ marginTop: 8 }}>
-        This table’s search index belongs to a different copy of the catalog, so filters can’t be
-        applied right now.
-      </p>
+      <div style={{ marginTop: 8 }}>
+        <p className="quiet small read" role="status">
+          This table’s search index belongs to a different copy of the catalog, so filters can’t be
+          applied right now.
+        </p>
+        {activeCount > 0 && (
+          <div className="actions" style={{ marginTop: 4 }}>
+            <button type="button" className="link small strong" onClick={onClear}>
+              Clear {count(activeCount, 'filter')}
+            </button>
+          </div>
+        )}
+      </div>
     );
   }
 
   if (state.kind === 'refused') {
     return (
-      <p className="quiet small read" role="status" style={{ marginTop: 8 }}>
-        Field filters aren’t available for this view.
-      </p>
+      <div style={{ marginTop: 8 }}>
+        <p className="quiet small read" role="status">
+          Field filters aren’t available for this view.
+        </p>
+        {activeCount > 0 && (
+          <div className="actions" style={{ marginTop: 4 }}>
+            <button type="button" className="link small strong" onClick={onClear}>
+              Clear {count(activeCount, 'filter')}
+            </button>
+          </div>
+        )}
+      </div>
     );
   }
 
   if (state.kind === 'failed') {
     return (
-      <p className="quiet small read" role="status" style={{ marginTop: 8 }}>
-        {state.message}{' '}
-        <button type="button" className="link strong" onClick={onRetry}>
-          Try again
-        </button>
-      </p>
+      <div style={{ marginTop: 8 }}>
+        <p className="quiet small read" role="status">
+          {state.message}{' '}
+          <button type="button" className="link strong" onClick={onRetry}>
+            Try again
+          </button>
+        </p>
+        {activeCount > 0 && (
+          <div className="actions" style={{ marginTop: 4 }}>
+            <button type="button" className="link small strong" onClick={onClear}>
+              Clear {count(activeCount, 'filter')}
+            </button>
+          </div>
+        )}
+      </div>
     );
   }
 
   const answer = state.kind === 'ready' ? state.answer : state.previous;
   const entries = answer
-    ? Object.entries(answer.facets).filter(([, buckets]) => Array.isArray(buckets) && buckets.length > 0)
+    ? Object.entries(answer.facets).filter(
+        ([, buckets]) => Array.isArray(buckets) && buckets.length > 0,
+      )
     : [];
+  const lowerBound = Boolean(answer?.queryConditioned && answer.matchedComplete === false);
+  const partialShards = Boolean(answer?.unavailableShards && answer.unavailableShards > 0);
+  const summaryParts: string[] = [];
+  if (lowerBound) {
+    summaryParts.push(
+      typeof answer?.matchedDocIds === 'number'
+        ? `Filter counts cover the first ${count(answer.matchedDocIds, 'matching row')} read.`
+        : 'Filter counts cover only a subset of matching rows read.',
+    );
+  } else if (typeof answer?.totalMatching === 'number') {
+    summaryParts.push(`${count(answer.totalMatching, 'matching row')} counted.`);
+  }
+  if (partialShards) {
+    summaryParts.push('Part of the index could not supply filter counts.');
+  }
 
   return (
     <div style={{ marginTop: 12 }} role="region" aria-label="Filter matching rows">
@@ -131,11 +175,16 @@ export function FacetPanelView({
       {entries.map(([field, buckets]) => {
         const selected = new Set(filters[field] ?? []);
         const stats = answer?.facetStats?.[field];
+        const fieldNotes: string[] = [];
+        if (stats?.valuesComplete === false) fieldNotes.push('top values shown');
+        if (typeof stats?.missingCount === 'number' && stats.missingCount > 0) {
+          fieldNotes.push(`${stats.missingCount.toLocaleString('en-US')} missing`);
+        }
         return (
           <div key={field} style={{ marginTop: 8 }}>
             <p className="small quiet" style={{ marginBottom: 4 }}>
               <b>{columnWords(field)}</b>
-              {stats?.valuesComplete === false && ' (top values shown)'}
+              {fieldNotes.length > 0 && ` (${fieldNotes.join(', ')})`}
             </p>
             <div className="tags" role="group" aria-label={`Filter by ${columnWords(field)}`}>
               {buckets.map((bucket) => {
@@ -157,15 +206,9 @@ export function FacetPanelView({
           </div>
         );
       })}
-      {answer && (
+      {summaryParts.length > 0 && (
         <p className="quiet small read" role="status" style={{ marginTop: 8 }}>
-          {answer.queryConditioned && answer.matchedComplete === false && typeof answer.matchedDocIds === 'number'
-            ? `Filter counts cover the first ${count(answer.matchedDocIds, 'matching row')} read.`
-            : typeof answer.totalMatching === 'number'
-              ? `${count(answer.totalMatching, 'matching row')} counted.`
-              : null}
-          {Boolean(answer.unavailableShards) &&
-            ' Part of the index could not supply filter counts.'}
+          {summaryParts.join(' ')}
         </p>
       )}
       {activeCount > 0 && (
@@ -243,7 +286,12 @@ export function RowFacets({ catalogId, dataset, query, filters, onFiltersChange 
     [catalogId, dataset, query],
   );
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(() => {
+    abortRef.current?.abort();
+    lastAnswerRef.current = undefined;
+    setState({ kind: 'idle' });
+    return () => abortRef.current?.abort();
+  }, [catalogId, dataset, query]);
 
   const handleToggle = (field: string, value: string) => {
     const next = toggleFacetValue(filters, field, value);

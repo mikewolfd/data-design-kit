@@ -61,6 +61,7 @@ const QUERY_VECTOR_SPACE_KEYS = new Set(['encoderModel', 'vectorSpaceId', 'dim',
 const SOURCE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const JSON_NUMBER_RE = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 const UTF8_ENCODER = new TextEncoder();
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
@@ -68,10 +69,77 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
 
 const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
 
-/** Returns true when a request body declares any audience other than `'public'`. */
-export const isNonPublicAudience = (value: Record<string, unknown>): boolean =>
-  (value.audienceScope !== undefined && value.audienceScope !== 'public') ||
-  (value.audience_scope !== undefined && value.audience_scope !== 'public');
+const isNonPublicScalar = (value: unknown): boolean => value !== undefined && value !== 'public';
+
+/**
+ * Recursively checks parsed JSON bodies for any own `audienceScope` or `audience_scope`
+ * field whose value is not `'public'`. Fails closed if nesting exceeds `maxDepth`.
+ */
+export function isNonPublicAudience(value: unknown, maxDepth = 8): boolean {
+  const seen = new WeakSet<object>();
+  const walk = (node: unknown, depth: number): boolean => {
+    if (node === null || typeof node !== 'object') return false;
+    if (depth > maxDepth) return true;
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (item !== null && typeof item === 'object' && walk(item, depth + 1)) return true;
+      }
+      return false;
+    }
+    const rec = node as Record<string, unknown>;
+    if (
+      (hasOwn(rec, 'audienceScope') && isNonPublicScalar(rec.audienceScope)) ||
+      (hasOwn(rec, 'audience_scope') && isNonPublicScalar(rec.audience_scope))
+    ) {
+      return true;
+    }
+    for (const key of Object.keys(rec)) {
+      const child = rec[key];
+      if (child !== null && typeof child === 'object' && walk(child, depth + 1)) return true;
+    }
+    return false;
+  };
+  return walk(value, 0);
+}
+
+/** Checks `x-audience-scope` header and `audienceScope`/`audience_scope` query parameters. */
+export function isNonPublicRequestScope(request: Request, url?: URL): boolean {
+  const headerScope = request.headers.get('x-audience-scope');
+  if (headerScope !== null && headerScope !== 'public') return true;
+  let parsedUrl = url;
+  if (!parsedUrl) {
+    try {
+      parsedUrl = new URL(request.url);
+    } catch {
+      return false;
+    }
+  }
+  for (const name of ['audienceScope', 'audience_scope'] as const) {
+    for (const val of parsedUrl.searchParams.getAll(name)) {
+      if (val !== 'public') return true;
+    }
+  }
+  return false;
+}
+
+/** Extracts all distinct text field names referenced by `search_fields` and `search_fields.by_source`. */
+export function searchFieldTextColumns(value: SearchFieldScopeInput | null | undefined): string[] {
+  if (!value) return [];
+  const cols = new Set<string>();
+  if (Array.isArray(value.text)) {
+    for (const col of value.text) cols.add(col);
+  }
+  if (value.by_source && isPlainRecord(value.by_source)) {
+    for (const entry of Object.values(value.by_source)) {
+      if (entry && Array.isArray(entry.text)) {
+        for (const col of entry.text) cols.add(col);
+      }
+    }
+  }
+  return [...cols];
+}
 
 function isValidFlatSearchFields(value: unknown): boolean {
   if (!isPlainRecord(value)) return false;
@@ -175,7 +243,10 @@ export function validateQueryVectorPair(value: Record<string, unknown>): QueryVe
 export function isValidPassagesBody(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) return false;
   if (Object.keys(value).some((key) => !PASSAGE_REQUEST_FIELDS.has(key))) return false;
-  if (value.dataset !== undefined && (typeof value.dataset !== 'string' || !value.dataset))
+  if (
+    value.dataset !== undefined &&
+    (typeof value.dataset !== 'string' || !value.dataset.trim())
+  )
     return false;
   if (
     typeof value.query !== 'string' ||
@@ -185,7 +256,7 @@ export function isValidPassagesBody(value: unknown): value is Record<string, unk
   )
     return false;
   if (value.limit !== undefined && value.topK !== undefined) return false;
-  const topK = value.topK ?? value.limit;
+  const topK = hasOwn(value, 'topK') && value.topK !== undefined ? value.topK : value.limit;
   if (
     topK !== undefined &&
     (typeof topK !== 'number' ||
@@ -243,7 +314,10 @@ export function isWithinJsonByteCap(payload: unknown, maxBytes = SEARCH_QUERY_BY
 const exactNumberToJs = (value: unknown): unknown => {
   if (
     isPlainRecord(value) &&
+    hasOwn(value, '$number') &&
     typeof value.$number === 'string' &&
+    value.$number.length <= 1024 &&
+    JSON_NUMBER_RE.test(value.$number) &&
     Object.keys(value).length === 1
   ) {
     const num = Number(value.$number);

@@ -38,9 +38,14 @@ export const GET: APIRoute = ({ params, url, locals, request }) =>
     const exactKeyOffer = container.catalogService
       .offers?.()
       ?.exactKeyIndex.find((entry) => entry.catalog === snapshot.id);
-    const supportsExact =
-      Boolean(container.exactResolve?.isConfigured()) &&
-      Boolean(snapshot.exactKeyUrl || exactKeyOffer);
+    const exactResolveClient = container.exactResolve as
+      | (NonNullable<typeof container.exactResolve> & {
+          supportsCatalog?: (snap: typeof snapshot) => boolean;
+        })
+      | undefined;
+    const supportsExact = exactResolveClient?.supportsCatalog
+      ? exactResolveClient.supportsCatalog(snapshot)
+      : Boolean(exactResolveClient?.isConfigured() && (snapshot.exactKeyUrl || exactKeyOffer));
     const exactKey = supportsExact
       ? disclosedExactKeyMetadata(snapshot, exactKeyOffer)
       : undefined;

@@ -1,6 +1,10 @@
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
-import { isNonPublicAudience, isValidSearchFields } from '../../lib/search-params';
+import {
+  isNonPublicAudience,
+  isNonPublicRequestScope,
+  isValidSearchFields,
+} from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
@@ -8,6 +12,13 @@ import { fail } from '../../server/shared';
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
+    if (isNonPublicRequestScope(request)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
     const container = await resolveRequestContainer(locals);
     const rawPayload: unknown = await body(request);
     if (!isObject(rawPayload)) {

@@ -27,16 +27,36 @@ export type NeighborsAnswer = {
   telemetry?: { skippedConduits?: number; conduitSkips?: number; conduitsSkipped?: number };
 };
 
+export type NeighborQuery = { dir: GraphDirection; edge: string };
+
 export type NeighborsState =
   | { kind: 'idle' }
   | { kind: 'loading'; previous?: NeighborHop[] }
-  | { kind: 'ready'; answer: NeighborsAnswer; rows: NeighborHop[] }
+  | {
+      kind: 'ready';
+      answer: NeighborsAnswer;
+      rows: NeighborHop[];
+      activeQuery?: NeighborQuery;
+      appendError?: string;
+    }
   | { kind: 'unsupported' }
   | { kind: 'mismatch' }
+  | { kind: 'refused' }
   | { kind: 'failed'; message: string };
 
 const PAGE_SIZE = 20;
 const TIMEOUT_MS = 15_000;
+
+function skipCountOf(answer: NeighborsAnswer | undefined): number {
+  if (!answer) return 0;
+  return (
+    answer.conduitSkips ??
+    answer.telemetry?.conduitSkips ??
+    answer.telemetry?.skippedConduits ??
+    answer.telemetry?.conduitsSkipped ??
+    0
+  );
+}
 
 function neighborNotes(hop: NeighborHop): string[] {
   const notes: string[] = [];
@@ -92,6 +112,13 @@ export function NeighborsAnswerView({
       </p>
     );
   }
+  if (state.kind === 'refused') {
+    return (
+      <p className="quiet small read" role="status">
+        Direct neighbor inspection isn’t permitted for this view.
+      </p>
+    );
+  }
   if (state.kind === 'failed') {
     return (
       <p role="alert">
@@ -112,12 +139,8 @@ export function NeighborsAnswerView({
   }
   const rows = state.kind === 'ready' ? state.rows : (state.previous ?? []);
   const answer = state.kind === 'ready' ? state.answer : undefined;
-  const skips =
-    answer?.conduitSkips ??
-    answer?.telemetry?.conduitSkips ??
-    answer?.telemetry?.skippedConduits ??
-    answer?.telemetry?.conduitsSkipped ??
-    0;
+  const appendError = state.kind === 'ready' ? state.appendError : undefined;
+  const skips = skipCountOf(answer);
   return (
     <div style={{ marginTop: 12 }}>
       {rows.length === 0 ? (
@@ -131,7 +154,9 @@ export function NeighborsAnswerView({
       ) : (
         <>
           <p className="small quiet" role="status">
-            {answer?.more ? `Showing ${count(rows.length, 'direct neighbor')} so far.` : count(rows.length, 'direct neighbor')}
+            {answer?.more || answer?.unread
+              ? `Showing ${count(rows.length, 'direct neighbor')} so far (more may exist).`
+              : count(rows.length, 'direct neighbor')}
           </p>
           <ul className="rules begin" style={{ marginTop: 8 }}>
             {rows.map((hop, idx) => {
@@ -178,6 +203,11 @@ export function NeighborsAnswerView({
             })}
           </ul>
         </>
+      )}
+      {appendError && (
+        <p role="alert" className="quiet small" style={{ marginTop: 8 }}>
+          {appendError}
+        </p>
       )}
       {answer?.nextCursor && (
         <div className="actions" style={{ marginTop: 8 }}>
@@ -269,13 +299,45 @@ export function RowNeighborsPanel({
         );
         if (abort.signal.aborted) return;
         const incoming = Array.isArray(answer.neighbors) ? answer.neighbors : [];
-        setState((prev) => ({
-          kind: 'ready',
-          answer,
-          rows: opts.append && prev.kind === 'ready' ? [...prev.rows, ...incoming] : incoming,
-        }));
+        setState((prev) => {
+          if (opts.append && prev.kind === 'ready') {
+            const mergedSkips = skipCountOf(prev.answer) + skipCountOf(answer);
+            const mergedAnswer: NeighborsAnswer = {
+              ...answer,
+              unread: Boolean(prev.answer.unread || answer.unread),
+              filteredWithheld:
+                (prev.answer.filteredWithheld ?? 0) + (answer.filteredWithheld ?? 0),
+              ...(mergedSkips > 0 ? { conduitSkips: mergedSkips } : {}),
+            };
+            delete mergedAnswer.telemetry;
+            return {
+              kind: 'ready',
+              answer: mergedAnswer,
+              rows: [...prev.rows, ...incoming],
+              activeQuery: { dir: opts.dir, edge: opts.edge },
+            };
+          }
+          return {
+            kind: 'ready',
+            answer,
+            rows: incoming,
+            activeQuery: { dir: opts.dir, edge: opts.edge },
+          };
+        });
       } catch (error) {
         if (abort.signal.aborted) return;
+        if (opts.append) {
+          const message =
+            error instanceof RequestError &&
+            (error.status === 409 || error.code === 'catalog_mismatch')
+              ? 'This data changed before the next page loaded. Refresh to restart.'
+              : error instanceof RequestError &&
+                  (error.status === 403 || error.code === 'disclosure_refused')
+                ? 'Loading more neighbors isn’t permitted for this view.'
+                : 'Couldn’t load the next page of neighbors. Showing the previous results.';
+          setState((prev) => (prev.kind === 'ready' ? { ...prev, appendError: message } : prev));
+          return;
+        }
         if (error instanceof RequestError) {
           if (error.status === 501 || error.code === 'search_not_supported') {
             setState({ kind: 'unsupported' });
@@ -283,6 +345,10 @@ export function RowNeighborsPanel({
           }
           if (error.status === 409 || error.code === 'catalog_mismatch') {
             setState({ kind: 'mismatch' });
+            return;
+          }
+          if (error.status === 403 || error.code === 'disclosure_refused') {
+            setState({ kind: 'refused' });
             return;
           }
         }
@@ -314,7 +380,11 @@ export function RowNeighborsPanel({
           <select
             className="pick"
             value={direction}
-            onChange={(event) => setDirection(event.target.value as GraphDirection)}
+            onChange={(event) => {
+              abortRef.current?.abort();
+              setDirection(event.target.value as GraphDirection);
+              setState({ kind: 'idle' });
+            }}
           >
             <option value="both">Both directions</option>
             <option value="out">Outgoing</option>
@@ -327,7 +397,11 @@ export function RowNeighborsPanel({
             <select
               className="pick"
               value={edgeId}
-              onChange={(event) => setEdgeId(event.target.value)}
+              onChange={(event) => {
+                abortRef.current?.abort();
+                setEdgeId(event.target.value);
+                setState({ kind: 'idle' });
+              }}
             >
               <option value="">All link types</option>
               {edgeChoices.map((choice) => (
@@ -350,12 +424,12 @@ export function RowNeighborsPanel({
         loadingMore={loadingMore}
         onFollowTrail={onFollowTrail}
         onLoadMore={() => {
-          if (state.kind === 'ready' && state.answer.nextCursor) {
+          if (state.kind === 'ready' && state.answer.nextCursor && state.activeQuery) {
             void fetchNeighbors({
               cursor: state.answer.nextCursor,
               append: true,
-              dir: direction,
-              edge: edgeId,
+              dir: state.activeQuery.dir,
+              edge: state.activeQuery.edge,
             });
           }
         }}
@@ -387,6 +461,7 @@ export type ResolveState =
   | { kind: 'ready'; answer: ResolveAnswer }
   | { kind: 'unsupported' }
   | { kind: 'mismatch' }
+  | { kind: 'refused' }
   | { kind: 'failed'; message: string };
 
 /** Pure presentational exact-key resolve view for SSR testing. */
@@ -413,6 +488,13 @@ export function ResolveAnswerView({ state }: { state: ResolveState }) {
       </p>
     );
   }
+  if (state.kind === 'refused') {
+    return (
+      <p className="quiet small read" role="status">
+        Exact secondary-key lookup isn’t permitted for this view.
+      </p>
+    );
+  }
   if (state.kind === 'failed') {
     return (
       <p role="alert" className="quiet small">
@@ -433,7 +515,7 @@ export function ResolveAnswerView({ state }: { state: ResolveState }) {
   return (
     <div style={{ marginTop: 12 }}>
       <p className="small quiet" role="status">
-        {more ? `At least ${count(matches.length, 'match')}` : count(matches.length, 'match')}
+        {more || unread ? `At least ${count(matches.length, 'match')}` : count(matches.length, 'match')}
       </p>
       <ul className="rules begin" style={{ marginTop: 8 }}>
         {matches.map((match, idx) => {
@@ -551,6 +633,10 @@ export function RowResolveLookup({
           setState({ kind: 'mismatch' });
           return;
         }
+        if (error.status === 403 || error.code === 'disclosure_refused') {
+          setState({ kind: 'refused' });
+          return;
+        }
       }
       setState({ kind: 'failed', message: 'We couldn’t look up that key just now.' });
     }
@@ -588,7 +674,9 @@ export function RowResolveLookup({
             className="pick"
             value={activeIndex.name}
             onChange={(event) => {
+              abortRef.current?.abort();
               setIndexName(event.target.value);
+              setState({ kind: 'idle' });
               setInputError('');
             }}
           >

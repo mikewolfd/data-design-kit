@@ -14,14 +14,21 @@ import {
 import type { SearchGraphManifestV2 } from '../../search-server/rows';
 import { searchGraphWorker, type SearchGraphWorkerEngine } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
+import {
+  isValidPassagesBody,
+  normalizeFloatFields,
+  searchFieldTextColumns,
+} from '../../src/lib/search-params';
 import { PUBLIC_CORS_PATHS } from '../../src/server/http';
 import { POST as facetsPost } from '../../src/pages/api/facets';
+import { POST as graphPost } from '../../src/pages/api/graph';
 import { POST as passagesPost } from '../../src/pages/api/passages';
-import { POST as searchPost } from '../../src/pages/api/search';
+import { POST as resolvePost } from '../../src/pages/api/resolve';
+import { GET as searchGet, POST as searchPost } from '../../src/pages/api/search';
 import { createPlatformContainer, setTestPlatformContainer } from '../../src/server/container';
 import { disclosedExactKeyMetadata } from '../../src/server/graph-query';
 import type { SearchEnginePort } from '../../src/server/ports';
-import { RowSearch } from '../../src/server/row-search';
+import { RowSearch, workerErrorFromStatus } from '../../src/server/row-search';
 import { ASSEMBLY } from '../../src/server/shared';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -276,14 +283,17 @@ test('serve.ts forwards search_fields, queryVector, and queryVectorSpace and rej
   assert.equal(fOk.status, 200);
   assert.deepEqual(h.getLastFacetsReq()?.search_fields, sf);
 
-  // Negative controls: malformed search_fields, queryVector, queryVectorSpace -> 400.
+  // Negative controls: malformed search_fields (incl. own __proto__/constructor/prototype via JSON.parse),
+  // queryVector, queryVectorSpace -> 400.
   for (const badBody of [
     { query: 'icebreaker', search_fields: [] },
     { query: 'icebreaker', search_fields: { bad_key: true } },
     { query: 'icebreaker', search_fields: { include_title: 'yes' } },
     { query: 'icebreaker', search_fields: { text: ['a', 'a'] } },
     { query: 'icebreaker', search_fields: { by_source: {} } },
-    { query: 'icebreaker', search_fields: { by_source: { __proto__: { include_title: true } } } },
+    JSON.parse('{"query":"icebreaker","search_fields":{"by_source":{"__proto__":{"include_title":true}}}}'),
+    { query: 'icebreaker', search_fields: { by_source: { constructor: { include_title: true } } } },
+    { query: 'icebreaker', search_fields: { by_source: { prototype: { include_title: true } } } },
     {
       query: 'icebreaker',
       search_fields: { by_source: { vessels: { by_source: { vessels: {} } } } },
@@ -554,7 +564,13 @@ test('/api/search, /api/facets, and /api/passages enforce 403-before-400, valida
     );
     await withApiContainer(
       h.fetcher,
-      async () => harborSnapshot({ catalogSha256: 'f'.repeat(64) }),
+      async () => {
+        const stale = harborSnapshot({ catalogSha256: 'f'.repeat(64) });
+        // Real version change prevents IndexPins metadata-only re-pin and must return 409.
+        stale.catalog.versions[0]!.id = 'urn:example:harbor:version:vessels:2';
+        stale.catalog.representations[0]!.version = 'urn:example:harbor:version:vessels:2';
+        return stale;
+      },
       async () => {
         const res = await passagesPost({
           request: jsonPost('https://viewer.example/api/passages', {
@@ -587,7 +603,379 @@ test('/api/search, /api/facets, and /api/passages enforce 403-before-400, valida
   });
 });
 
-test('disclosedExactKeyMetadata hides lookup indexes referencing withheld columns', () => {
+test('P0-1: RowSearch preserves worker 403 disclosure_refused (no 501 downgrade or fallback) and 413 status', async () => {
+  assert.equal(workerErrorFromStatus(413)[2], 413);
+  let fallbackCalls = 0;
+  const fallbackSearch = {
+    isConfigured: () => true,
+    catalogs: async () => ({}),
+    search: async () => {
+      fallbackCalls += 1;
+      return { results: [{ title: 'should-not-leak' }] };
+    },
+    facets: async () => ({}),
+    record: async () => ({}),
+  } as unknown as SearchEnginePort;
+
+  const snap = harborSnapshot();
+  const makeClient = (status: number, body: unknown, capStatus?: number) =>
+    new RowSearch(fallbackSearch, undefined, (async (input) => {
+      const url = String(input);
+      if (url.includes('/capabilities')) {
+        if (capStatus) return Response.json(body, { status: capStatus });
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: snap.catalog.id,
+          catalogSha256: snap.identity.catalogSha256,
+          capabilities: ['sparse', 'hybrid', 'facets', 'passages'],
+          planes: { searchTables: ['vessels'], passageTables: ['vessels'] },
+          tables: {
+            search: [
+              {
+                dataset: 'vessels',
+                datasetId: 'urn:example:harbor:dataset:vessels',
+                versionId: 'urn:example:harbor:version:vessels:1',
+                key: ['vessel_id'],
+                live: false,
+                columns: ['vessel_id', 'name', 'summary'],
+              },
+            ],
+          },
+        });
+      }
+      return Response.json(body, { status });
+    }) as typeof fetch);
+
+  const client403 = makeClient(403, { problem: 'unsupported', code: 'disclosure_refused' });
+  await assert.rejects(client403.search({ query: 'icebreaker' }, { snapshot: snap }), {
+    status: 403,
+    code: 'disclosure_refused',
+  });
+  await assert.rejects(client403.facets({ dataset: 'vessels', query: 'x' }, { snapshot: snap }), {
+    status: 403,
+    code: 'disclosure_refused',
+  });
+  await assert.rejects(client403.passages({ dataset: 'vessels', query: 'x' }, { snapshot: snap }), {
+    status: 403,
+    code: 'disclosure_refused',
+  });
+  assert.equal(fallbackCalls, 0);
+
+  const cap403 = makeClient(200, { problem: 'unsupported', code: 'disclosure_refused' }, 403);
+  await assert.rejects(cap403.search({ query: 'icebreaker' }, { snapshot: snap }), {
+    status: 403,
+    code: 'disclosure_refused',
+  });
+
+  const client413 = makeClient(413, { problem: 'question' });
+  await assert.rejects(client413.search({ query: 'icebreaker' }, { snapshot: snap }), {
+    status: 413,
+    code: 'invalid_search_request',
+  });
+  const cap413 = makeClient(200, { problem: 'question' }, 413);
+  await assert.rejects(cap413.search({ query: 'icebreaker' }, { snapshot: snap }), {
+    status: 413,
+    code: 'invalid_search_request',
+  });
+});
+
+test('P0-2: RowSearch.passages blocks withheld datasets/columns and search/facets block withheld search_fields.text', async () => {
+  assert.deepEqual(
+    searchFieldTextColumns({ text: ['summary'], by_source: { vessels: { text: ['name'] } } }),
+    ['summary', 'name'],
+  );
+  const h = createHarness(undefined, (m) => {
+    m.planes.search![0]!.passages = { manifestKey: 'harbor/passages/manifest.json' };
+  });
+  const client = new RowSearch(noFallbackSearch, undefined, h.fetcher);
+
+  // Clean disclosed snapshot succeeds with rows > 0 and passages docs array.
+  const cleanSnap = harborSnapshot();
+  const cleanSearch = (await client.search(
+    { query: 'icebreaker', dataset: 'vessels', search_fields: { text: ['summary'] } },
+    { snapshot: cleanSnap },
+  )) as { results: unknown[] };
+  assert.ok(cleanSearch.results.length > 0);
+  const cleanPassages = (await client.passages(
+    { query: 'icebreaker', dataset: 'vessels' },
+    { snapshot: cleanSnap },
+  )) as { docs: unknown[] };
+  assert.equal(cleanPassages.docs.length, 1);
+
+  // Unscoped withheld (all datasets withheld) -> 403.
+  await assert.rejects(
+    client.passages(
+      { query: 'icebreaker' },
+      { snapshot: harborSnapshot({ withholdDatasets: ['vessels', 'berths'] }) },
+    ),
+    { status: 403, code: 'disclosure_refused' },
+  );
+
+  // Partially withheld passage table -> 403 for both scoped and unscoped calls.
+  const partialSnap = harborSnapshot({ withhold: { vessels: ['attribution_group'] } });
+  await assert.rejects(
+    client.passages({ query: 'icebreaker', dataset: 'vessels' }, { snapshot: partialSnap }),
+    { status: 403, code: 'disclosure_refused' },
+  );
+  await assert.rejects(
+    client.passages({ query: 'icebreaker' }, { snapshot: partialSnap }),
+    { status: 403, code: 'disclosure_refused' },
+  );
+
+  // Withheld search_fields.text (flat and by_source) -> 403 on facets and search.
+  await assert.rejects(
+    client.facets(
+      { dataset: 'vessels', search_fields: { text: ['attribution_group'] } },
+      { snapshot: partialSnap },
+    ),
+    { status: 403, code: 'disclosure_refused' },
+  );
+  await assert.rejects(
+    client.search(
+      { query: 'icebreaker', dataset: 'vessels', search_fields: { by_source: { vessels: { text: ['attribution_group'] } } } },
+      { snapshot: partialSnap },
+    ),
+    { status: 403, code: 'disclosure_refused' },
+  );
+
+  // Search on partially withheld declared metadataFields table yields hidden_columns and 0 rows.
+  const hiddenH = createHarness({
+    searchV2: async () => {
+      const resp = structuredClone(contract.wire_examples.search_v2_response) as {
+        tables: Array<Record<string, unknown>>;
+      };
+      resp.tables[0]!.metadataFields = ['visibility_rank', 'attribution_group'];
+      return resp;
+    },
+  });
+  const hiddenClient = new RowSearch(noFallbackSearch, undefined, hiddenH.fetcher);
+  const hiddenRes = (await hiddenClient.search({ query: 'icebreaker' }, { snapshot: partialSnap })) as {
+    results: unknown[];
+    skippedCatalogs?: Array<{ reason: string }>;
+  };
+  assert.equal(hiddenRes.results.length, 0);
+  assert.deepEqual(hiddenRes.skippedCatalogs, [
+    { catalogId: 'harbor', reason: 'vessels:hidden_columns' },
+  ]);
+
+  // Missing docs array in passages response fails closed 503 search_unavailable.
+  const badDocsH = createHarness(
+    { searchPassages: async () => ({ telemetry: { totalSubrequests: 1 } }) },
+    (m) => {
+      m.planes.search![0]!.passages = { manifestKey: 'harbor/passages/manifest.json' };
+    },
+  );
+  const badDocsClient = new RowSearch(noFallbackSearch, undefined, badDocsH.fetcher);
+  await assert.rejects(
+    badDocsClient.passages({ query: 'icebreaker', dataset: 'vessels' }, { snapshot: cleanSnap }),
+    { status: 503, code: 'search_unavailable' },
+  );
+});
+
+test('P0-3: nested audienceScope, headers, query params, resolve/graph 403-before-501, and bad shaPin ordering', async () => {
+  const h = createHarness();
+  // Header scope beats bad shaPin (400) and oversized body (413) with 0 R2 reads.
+  const hdrRes = await h.fetcher(
+    new Request('https://index.example/harbor/search', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-audience-scope': 'enclave_private',
+        'x-ddk-catalog-sha256': 'not-hex',
+      },
+      body: 'x'.repeat(40_000),
+    }),
+  );
+  assert.equal(hdrRes.status, 403);
+  assert.equal(h.getManifestReads(), 0);
+
+  // Body enclave_private beats bad shaPin (400) and nested audienceScope is rejected.
+  for (const body of [
+    { audienceScope: 'enclave_private' },
+    { query: 'icebreaker', dateRange: { audienceScope: 'enclave_private' } },
+    { query: 'icebreaker', filters: { nested: [{ audience_scope: 'enclave_private' }] } },
+  ]) {
+    const res = await h.fetcher(
+      new Request('https://index.example/harbor/search', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-ddk-catalog-sha256': 'not-hex',
+        },
+        body: JSON.stringify(body),
+      }),
+    );
+    assert.equal(res.status, 403, JSON.stringify(body));
+  }
+  assert.equal(h.getManifestReads(), 0);
+
+  // Unconfigured resolve & graph routes return 403 (not 501) on audienceScope, and GET /api/search rejects query param.
+  let snapshots = 0;
+  setTestPlatformContainer({
+    provider: 'cloudflare',
+    searchHostProvider: 'digitalocean',
+    searchHost: {} as never,
+    catalogService: {
+      snapshot: async () => {
+        snapshots += 1;
+        return harborSnapshot();
+      },
+    } as never,
+    searchEngine: noFallbackSearch,
+  });
+  try {
+    const getRes = await searchGet({
+      url: new URL('https://viewer.example/api/search?catalogId=harbor&q=x&audienceScope=enclave_private'),
+      request: new Request('https://viewer.example/api/search?catalogId=harbor&q=x&audienceScope=enclave_private'),
+      locals: {},
+    } as never);
+    assert.equal(getRes.status, 403);
+    for (const [handler, url] of [
+      [searchPost, 'https://viewer.example/api/search'],
+      [facetsPost, 'https://viewer.example/api/facets'],
+      [passagesPost, 'https://viewer.example/api/passages'],
+      [resolvePost, 'https://viewer.example/api/resolve'],
+      [graphPost, 'https://viewer.example/api/graph'],
+    ] as const) {
+      const hdrApi = await handler({
+        request: new Request(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-audience-scope': 'enclave_private' },
+          body: JSON.stringify({ catalogId: 'harbor' }),
+        }),
+        locals: {},
+      } as never);
+      assert.equal(hdrApi.status, 403, `header 403 on ${url}`);
+      const nestedApi = await handler({
+        request: jsonPost(url, { meta: { audience_scope: 'enclave_private' } }),
+        locals: {},
+      } as never);
+      assert.equal(nestedApi.status, 403, `nested body 403 on ${url}`);
+    }
+    assert.equal(snapshots, 0);
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+
+  const rsClient = new RowSearch(noFallbackSearch, undefined, h.fetcher);
+  await assert.rejects(
+    rsClient.searchAll(
+      { query: 'icebreaker', audienceScope: 'enclave_private' },
+      { snapshots: [harborSnapshot()] },
+    ),
+    { status: 403, code: 'disclosure_refused' },
+  );
+});
+
+test('P1-1/P1-2/P1-3/P1-4/P2: float grammar, passage nulls, 413-before-400, neighbors SHA pin, hybrid 501, and facet bounds', async () => {
+  // P1-1: strict RFC-8259 $number grammar + own-property check.
+  const protoNum = Object.create({ $number: '0.5' });
+  const badSamples: unknown[] = [
+    { $number: '1e309' },
+    { $number: 'NaN' },
+    { $number: ' 1 ' },
+    { $number: '' },
+    { $number: '0x10' },
+    { $number: '+1' },
+    { $number: '0.5', extra: 1 },
+    protoNum,
+  ];
+  const normalized = normalizeFloatFields({ queryVector: [{ $number: '1e-50' }, ...badSamples] });
+  const vec = normalized.queryVector as unknown[];
+  assert.equal(vec[0], 1e-50);
+  for (let i = 1; i < vec.length; i += 1) {
+    assert.deepEqual(vec[i], badSamples[i - 1], `bad sample index ${i - 1} must remain unwrapped`);
+  }
+
+  // P1-2: reject null topK/limit/nprobe and whitespace-only dataset.
+  for (const bad of [
+    { query: 'ok', topK: null },
+    { query: 'ok', limit: null },
+    { query: 'ok', nprobe: null },
+    { query: 'ok', dataset: '   ' },
+  ]) {
+    assert.equal(isValidPassagesBody(bad), false, JSON.stringify(bad));
+  }
+
+  // P1-3: /api/passages returns 413 before 400; /api/search rejects invalid queryVector/search_fields before snapshot().
+  const h = createHarness();
+  let snapshots = 0;
+  await withApiContainer(h.fetcher, async () => {
+    snapshots += 1;
+    return harborSnapshot();
+  }, async () => {
+    const bigInvalid = await passagesPost({
+      request: jsonPost('https://viewer.example/api/passages', {
+        query: 'x'.repeat(40_000),
+        unknownField: true,
+      }),
+      locals: {},
+    } as never);
+    assert.equal(bigInvalid.status, 413);
+    for (const bad of [
+      { catalogId: 'harbor', query: 'ok', queryVector: null },
+      { catalogId: 'harbor', query: 'ok', queryVectorSpace: 'space' },
+      { catalogId: 'harbor', query: 'ok', search_fields: { bad_key: true } },
+    ]) {
+      const res = await searchPost({
+        request: jsonPost('https://viewer.example/api/search', bad),
+        locals: {},
+      } as never);
+      assert.equal(res.status, 400, JSON.stringify(bad));
+    }
+    assert.equal(snapshots, 0);
+
+    // P1-4 item 3: /api/graph action: 'neighbors' enforces x-ddk-catalog-sha256 pin check (409).
+    const staleNbr = await graphPost({
+      request: new Request('https://viewer.example/api/graph', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-ddk-catalog-sha256': '0'.repeat(64),
+        },
+        body: JSON.stringify({
+          catalogId: 'harbor',
+          action: 'neighbors',
+          node: { dataset: 'vessels', key: ['V-1'] },
+        }),
+      }),
+      locals: {},
+    } as never);
+    assert.equal(staleNbr.status, 409);
+    assert.equal((await staleNbr.json()).error.code, 'catalog_mismatch');
+  });
+
+  // P2-2: !caps.has('hybrid') returns 501 consistently (not 400 from extra).
+  const sparseH = createHarness(undefined, (m) => {
+    delete m.planes.search![0]!.vectorSpace;
+  });
+  const sparseClient = new RowSearch(noFallbackSearch, undefined, sparseH.fetcher);
+  await assert.rejects(
+    sparseClient.search(
+      { query: 'icebreaker', queryVector: [0.5, 0.5] },
+      { snapshot: harborSnapshot() },
+    ),
+    { status: 501, code: 'search_not_supported' },
+  );
+
+  // P2-4: negative matchedDocIds / unavailableShards are dropped from facets output.
+  const negFacetH = createHarness({
+    facets: async () => ({
+      ...contract.wire_examples.facets_response,
+      matchedDocIds: -5,
+      unavailableShards: -1,
+    }),
+  });
+  const negFacetClient = new RowSearch(noFallbackSearch, undefined, negFacetH.fetcher);
+  const nfOut = (await negFacetClient.facets(
+    { dataset: 'vessels', query: 'icebreaker' },
+    { snapshot: harborSnapshot() },
+  )) as { matchedDocIds?: number; unavailableShards?: number };
+  assert.equal(nfOut.matchedDocIds, undefined);
+  assert.equal(nfOut.unavailableShards, undefined);
+});
+
+test('disclosedExactKeyMetadata hides lookup indexes with empty fields, withheld fields, or withheld PKs', () => {
   const offer = {
     catalog: 'harbor',
     url: 'https://index.example/harbor',
@@ -596,6 +984,7 @@ test('disclosedExactKeyMetadata hides lookup indexes referencing withheld column
         dataset: 'vessels',
         lookupIndexes: [
           { name: 'by_flag', fields: ['flag_code'], keyEncoding: 'raw' as const, cardinality: 'one-to-many' as const },
+          { name: 'empty_idx', fields: [], keyEncoding: 'raw' as const, cardinality: 'one-to-many' as const },
           {
             name: 'by_attribution',
             fields: ['attribution_group'],
@@ -613,6 +1002,12 @@ test('disclosedExactKeyMetadata hides lookup indexes referencing withheld column
   assert.deepEqual(meta.datasets.vessels?.lookupIndexes, [
     { name: 'by_flag', fields: ['flag_code'] },
   ]);
+  // Withholding primary key column drops the entire dataset from exactKey metadata.
+  const noPkMeta = disclosedExactKeyMetadata(
+    harborSnapshot({ withhold: { vessels: ['vessel_id'] } }),
+    offer,
+  );
+  assert.equal(noPkMeta.datasets.vessels, undefined);
 });
 
 test('FacetPanelView, NeighborsAnswerView, and ResolveAnswerView render honest states and controls', () => {
@@ -660,7 +1055,7 @@ test('FacetPanelView, NeighborsAnswerView, and ResolveAnswerView render honest s
           matchedComplete: false,
           unavailableShards: 1,
           facets: { vessel_class: [{ value: 'icebreaker', count: 12 }] },
-          facetStats: { vessel_class: { valuesComplete: false } },
+          facetStats: { vessel_class: { valuesComplete: false, missingCount: 4 } },
         },
       },
       filters: { vessel_class: ['icebreaker'] },
@@ -673,8 +1068,68 @@ test('FacetPanelView, NeighborsAnswerView, and ResolveAnswerView render honest s
   assert.match(facetReady, /aria-pressed="true"/);
   assert.match(facetReady, /first 100 matching rows read/);
   assert.match(facetReady, /top values shown/);
+  assert.match(facetReady, /4 missing/);
   assert.match(facetReady, /Part of the index could not supply filter counts/);
   assert.match(facetReady, /Clear 1 filter/);
+
+  // matchedComplete: false without matchedDocIds still shows lower-bound caveat; no empty role="status" when clean.
+  const facetSubsetNoCount = renderToStaticMarkup(
+    createElement(FacetPanelView, {
+      state: {
+        kind: 'ready',
+        answer: {
+          catalog: 'urn:example:harbor:catalog:public',
+          dataset: 'vessels',
+          queryConditioned: true,
+          matchedComplete: false,
+          facets: { vessel_class: [{ value: 'icebreaker', count: 5 }] },
+        },
+      },
+      filters: {},
+      onOpen: noop,
+      onToggle: noop,
+      onClear: noop,
+      onRetry: noop,
+    }),
+  );
+  assert.match(facetSubsetNoCount, /subset of matching rows read/);
+  const facetNoSummary = renderToStaticMarkup(
+    createElement(FacetPanelView, {
+      state: {
+        kind: 'ready',
+        answer: {
+          catalog: 'urn:example:harbor:catalog:public',
+          dataset: 'vessels',
+          facets: { vessel_class: [{ value: 'icebreaker', count: 5 }] },
+        },
+      },
+      filters: {},
+      onOpen: noop,
+      onToggle: noop,
+      onClear: noop,
+      onRetry: noop,
+    }),
+  );
+  assert.doesNotMatch(facetNoSummary, /role="status"><\/p>/);
+
+  // Active filters stay clearable across mismatch, refused, and failed states.
+  for (const state of [
+    { kind: 'mismatch' as const },
+    { kind: 'refused' as const },
+    { kind: 'failed' as const, message: 'Boom.' },
+  ]) {
+    const html = renderToStaticMarkup(
+      createElement(FacetPanelView, {
+        state,
+        filters: { vessel_class: ['icebreaker'] },
+        onOpen: noop,
+        onToggle: noop,
+        onClear: noop,
+        onRetry: noop,
+      }),
+    );
+    assert.match(html, /Clear 1 filter/, state.kind);
+  }
 
   const neighborsReady = renderToStaticMarkup(
     createElement(NeighborsAnswerView, {
@@ -705,6 +1160,7 @@ test('FacetPanelView, NeighborsAnswerView, and ResolveAnswerView render honest s
             hubClass: 'conduit',
           },
         ],
+        appendError: 'Couldn’t load the next page of neighbors.',
       },
       loadingMore: false,
       onFollowTrail: noop,
@@ -712,6 +1168,8 @@ test('FacetPanelView, NeighborsAnswerView, and ResolveAnswerView render honest s
       onRetry: noop,
     }),
   );
+  assert.match(neighborsReady, /Showing 1 direct neighbor so far \(more may exist\)\./);
+  assert.match(neighborsReady, /Couldn’t load the next page of neighbors\./);
   assert.match(neighborsReady, /docked at \(out\)/);
   assert.match(neighborsReady, /no end date given/);
   assert.match(neighborsReady, /sources disagree/);
@@ -724,6 +1182,22 @@ test('FacetPanelView, NeighborsAnswerView, and ResolveAnswerView render honest s
     neighborsReady,
     /\/table\?catalog=harbor&amp;dataset=berths&amp;row=%7B%22port_code%22%3A%22OSL%22%2C%22berth_number%22%3A14%7D/,
   );
+
+  // Refused state omits "Try again".
+  const neighborsRefused = renderToStaticMarkup(
+    createElement(NeighborsAnswerView, {
+      catalog: 'harbor',
+      startStop: { place: { catalog: 'harbor', dataset: 'vessels' }, where: { vessel_id: 'V-1' } },
+      graph: { maxHops: 6, datasets: {}, edges: {} },
+      state: { kind: 'refused' },
+      loadingMore: false,
+      onFollowTrail: noop,
+      onLoadMore: noop,
+      onRetry: noop,
+    }),
+  );
+  assert.match(neighborsRefused, /isn’t permitted/);
+  assert.doesNotMatch(neighborsRefused, /Try again/);
 
   const resolveReady = renderToStaticMarkup(
     createElement(ResolveAnswerView, {
@@ -741,7 +1215,6 @@ test('FacetPanelView, NeighborsAnswerView, and ResolveAnswerView render honest s
               locator: { catalogId: 'harbor', dataset: 'vessels', primaryKey: { vessel_id: 'V-42' } },
             },
           ],
-          more: true,
           unread: true,
         },
       },
@@ -752,4 +1225,8 @@ test('FacetPanelView, NeighborsAnswerView, and ResolveAnswerView render honest s
   assert.match(resolveReady, /ambiguous key/);
   assert.match(resolveReady, /replaced by V-99/);
   assert.match(resolveReady, /stopped early/);
+  assert.match(
+    renderToStaticMarkup(createElement(ResolveAnswerView, { state: { kind: 'refused' } })),
+    /isn’t permitted/,
+  );
 });

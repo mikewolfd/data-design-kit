@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import type { GraphDirection, GraphNodeRefInput } from '../../domain/types';
 import { graphRequestFields, isFsgxPolicy, isGraphEdgeIds } from '../../lib/graph-policy';
+import { isNonPublicAudience, isNonPublicRequestScope } from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { GraphNeighborsRequestInput, GraphPathsRequestInput } from '../../server/ports';
@@ -76,13 +77,27 @@ function parseCommonGraphArgs(payload: Record<string, unknown>) {
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
-    const container = await resolveRequestContainer(locals);
-    if (!container.graphQuery) {
-      fail('search_not_supported', 'Graph query is not configured.', 501);
+    if (isNonPublicRequestScope(request)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
     }
+    const container = await resolveRequestContainer(locals);
     const payload: unknown = await body(request);
     if (!isObject(payload)) {
       fail('invalid_search_request', 'Graph request body must be a JSON object.', 400);
+    }
+    if (isNonPublicAudience(payload)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
+    if (!container.graphQuery) {
+      fail('search_not_supported', 'Graph query is not configured.', 501);
     }
     const catalogId = typeof payload.catalogId === 'string' ? payload.catalogId.trim() : '';
     if (!catalogId) {
@@ -120,6 +135,10 @@ export const POST: APIRoute = ({ request, locals }) =>
         ...(payload.cursor !== undefined ? { cursor: payload.cursor as string | null } : {}),
       };
       const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
+      // Pin neighbors to the same catalog snapshot as paths when the caller supplies a digest.
+      const expected = request.headers.get('x-ddk-catalog-sha256');
+      if (expected !== null && expected !== snapshot.identity.catalogSha256)
+        fail('catalog_mismatch', 'Reopen this catalog before inspecting neighbors.', 409);
       return json(
         await container.graphQuery.neighbors(req, {
           snapshot,

@@ -4,9 +4,12 @@ import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import {
   isNonPublicAudience,
+  isNonPublicRequestScope,
+  isValidSearchFields,
   isWithinJsonByteCap,
   normalizeFloatFields,
   SEARCH_QUERY_BYTES_CAP,
+  validateQueryVectorPair,
 } from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
@@ -37,6 +40,13 @@ function mergePreSkipped(
 
 export const GET: APIRoute = ({ url, request, locals }) =>
   withApi(async () => {
+    if (isNonPublicRequestScope(request, url)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
     const container = await resolveRequestContainer(locals);
     const catalogId = url.searchParams.get('catalogId')?.trim() || undefined;
     const rawCatalogIds = url.searchParams.get('catalogIds')?.trim() || undefined;
@@ -149,6 +159,13 @@ export const GET: APIRoute = ({ url, request, locals }) =>
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
+    if (isNonPublicRequestScope(request)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
     const container = await resolveRequestContainer(locals);
     const rawPayload: unknown = await body(request);
     if (!isObject(rawPayload)) {
@@ -164,16 +181,23 @@ export const POST: APIRoute = ({ request, locals }) =>
     const payload = normalizeFloatFields(rawPayload) as SereneDbSearchRequestInput & {
       recordId?: string;
     };
-    if (
-      Object.prototype.hasOwnProperty.call(payload, 'queryVector') &&
-      payload.queryVector !== undefined &&
-      !isWithinJsonByteCap(payload, SEARCH_QUERY_BYTES_CAP)
-    ) {
+    if (!isWithinJsonByteCap(payload, SEARCH_QUERY_BYTES_CAP)) {
       fail(
         'invalid_search_request',
-        `Search request with queryVector exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
+        `Search request exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
         413,
       );
+    }
+    const qvCheck = validateQueryVectorPair(payload as unknown as Record<string, unknown>);
+    if (!qvCheck.ok) {
+      fail('invalid_search_request', qvCheck.message, 400);
+    }
+    if (
+      payload.search_fields !== undefined &&
+      payload.search_fields !== null &&
+      !isValidSearchFields(payload.search_fields)
+    ) {
+      fail('invalid_search_request', 'search_fields failed validation.', 400);
     }
     const hasCatalogId = payload.catalogId !== undefined;
     const hasCatalogIds = payload.catalogIds !== undefined;

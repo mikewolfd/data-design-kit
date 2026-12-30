@@ -171,8 +171,13 @@ export function disclosedExactKeyMetadata(
     if (!dataset) continue;
     const disclosed = disclosedDatasetColumns(snapshot, dataset.id, true);
     if (disclosed && disclosed.size === 0) continue;
+    const keyCols = datasetKeyColumns(snapshot, dataset);
+    if (disclosed && keyCols.some((col) => !disclosed.has(col))) continue;
     const safeIndexes = table.lookupIndexes
-      .filter((idx) => !disclosed || idx.fields.every((col) => disclosed.has(col)))
+      .filter(
+        (idx) =>
+          idx.fields.length > 0 && (!disclosed || idx.fields.every((col) => disclosed.has(col))),
+      )
       .map((idx) => ({ name: idx.name, fields: [...idx.fields] }));
     if (!safeIndexes.length) continue;
     datasets[dataset.alias] = {

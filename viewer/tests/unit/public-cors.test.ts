@@ -6,7 +6,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isPublicAudience, isPublicCorsRequest } from '../../src/server/http';
 
 const VIEWER_DIR = fileURLToPath(new URL('../../', import.meta.url));
-const CORS_PATHS = ['/api/search', '/api/facets', '/api/resolve', '/api/graph'] as const;
+const CORS_PATHS = [
+  '/api/search',
+  '/api/passages',
+  '/api/facets',
+  '/api/resolve',
+  '/api/graph',
+] as const;
 const CSP = "frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
 
 function makeThrowingRuntimeLocals(): unknown {

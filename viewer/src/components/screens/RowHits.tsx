@@ -20,6 +20,7 @@ export type Hit = {
 type Found = {
   results?: Hit[];
   hasMore?: boolean;
+  degraded?: boolean;
   /** Parts of the catalog the search did not get an answer from. */
   skippedCatalogs?: { reason?: string }[];
 };
@@ -174,7 +175,12 @@ function List({
 }) {
   const [all, setAll] = useState(false);
   const [filters, setFilters] = useState<Record<string, string[]>>({});
-  const [filtered, setFiltered] = useState<{ hits: Hit[]; hasMore: boolean }>();
+  const [filtered, setFiltered] = useState<{
+    hits: Hit[];
+    hasMore: boolean;
+    degraded: boolean;
+    skippedCatalogs: { reason?: string }[];
+  }>();
   const [filtering, setFiltering] = useState(false);
   const [filterError, setFilterError] = useState('');
   const filterAbort = useRef<AbortController | null>(null);
@@ -207,7 +213,12 @@ function List({
           setFilterError('Filtered rows didn’t arrive. Showing the previous results.');
           return;
         }
-        setFiltered({ hits: answer.results, hasMore: Boolean(answer.hasMore) });
+        setFiltered({
+          hits: answer.results,
+          hasMore: Boolean(answer.hasMore),
+          degraded: Boolean(answer.degraded),
+          skippedCatalogs: Array.isArray(answer.skippedCatalogs) ? answer.skippedCatalogs : [],
+        });
       } catch {
         if (!abort.signal.aborted) {
           setFilterError('We couldn’t filter these rows just now. Showing the previous results.');
@@ -220,7 +231,11 @@ function List({
   );
 
   const shownHits = filtered ? filtered.hits : hits;
-  const shownMore = filtered ? filtered.hasMore : more;
+  const filteredLate = filtered ? filtered.degraded || isLate(filtered) : false;
+  const filteredCut = filtered ? cutTables(filtered).length > 0 : false;
+  const filteredOlder = filtered ? isOlder(filtered) : false;
+  const filteredClosed = filtered ? !filteredLate && hasClosedRows(filtered) : false;
+  const shownMore = filtered ? filtered.hasMore || filteredLate || filteredCut : more;
   return (
     <section style={{ marginTop: 32 }}>
       <div className="head">
@@ -246,6 +261,17 @@ function List({
       {filterError && (
         <p className="quiet small" role="alert" style={{ marginTop: 8 }}>
           {filterError}
+        </p>
+      )}
+      {filtered && (filteredLate || filteredCut || filteredOlder || filteredClosed) && (
+        <p className="quiet small read" role="status" style={{ marginTop: 8 }}>
+          {filteredLate
+            ? 'Only part of the filtered search answered, so other matching rows may exist.'
+            : filteredCut
+              ? 'The filtered search stopped before reading every row, so other matching rows may exist.'
+              : filteredOlder
+                ? 'This table changed since it was prepared for search, so filtered results may be out of date.'
+                : 'Some rows of this table can’t be searched here, so other matching rows may exist.'}
         </p>
       )}
       <ul className="rules begin">

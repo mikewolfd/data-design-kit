@@ -19,6 +19,7 @@ import {
 } from '../src/lib/graph-policy';
 import {
   isNonPublicAudience,
+  isNonPublicRequestScope,
   isValidPassagesBody,
   isValidSearchFields,
   validateQueryVectorPair,
@@ -766,9 +767,9 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
       const expectedMethod = route === 'capabilities' ? 'GET' : 'POST';
       if (request.method !== expectedMethod) return problem('question', 405);
 
-      const shaPin = request.headers.get('x-ddk-catalog-sha256')?.trim();
-      if (shaPin !== undefined && shaPin !== '' && !sha256HexRe.test(shaPin)) {
-        return problem('question', 400);
+      // Fail closed with 403 disclosure_refused strictly before shaPin 400, body 413, or any R2 read.
+      if (isNonPublicRequestScope(request, url)) {
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       }
 
       let parsedBody: unknown;
@@ -787,9 +788,14 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         }
       }
 
-      // Fail closed with 403 disclosure_refused before 400 validation or any R2 read on every POST route.
-      if (expectedMethod === 'POST' && isRecord(parsedBody) && isNonPublicAudience(parsedBody)) {
+      // Fail closed with 403 disclosure_refused before shaPin 400, schema 400, or any R2 read.
+      if (expectedMethod === 'POST' && isNonPublicAudience(parsedBody)) {
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+
+      const shaPin = request.headers.get('x-ddk-catalog-sha256')?.trim();
+      if (shaPin !== undefined && shaPin !== '' && !sha256HexRe.test(shaPin)) {
+        return problem('question', 400);
       }
 
       // Validate request shape before reading R2 current.json.

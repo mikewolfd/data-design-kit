@@ -70,7 +70,7 @@ const isGone = (snapshot: CatalogSnapshot, link: unknown) =>
   isObject(link) && !snapshot.catalog.relationships.some(({ id }) => id === link.id);
 
 /** Counting rows by words that a hidden column holds would tell what is in it, so one hidden column stops the search. */
-function showsEveryColumn(snapshot: CatalogSnapshot, table: unknown): boolean {
+export function showsEveryColumn(snapshot: CatalogSnapshot, table: unknown): boolean {
   if (!isObject(table) || typeof table.datasetId !== 'string' || !Array.isArray(table.columns))
     return false;
   const shown = disclosedDatasetColumns(snapshot, table.datasetId, true);
