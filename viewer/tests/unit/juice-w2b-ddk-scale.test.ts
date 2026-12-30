@@ -400,4 +400,61 @@ test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Pre
   );
   assert.equal(budgetRes.status, 504);
   assert.deepEqual(await budgetRes.json(), { problem: 'interrupted', code: 'shard_subrequest_budget' });
+
+  // R2-1: Missing ROW_SEARCH_BUCKET fails closed 503 search_unavailable.
+  const missingBucketRes = await greedyWorker.fetch(
+    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'POST', body: validBody() }),
+    {
+      ROW_SEARCH_BUCKET: undefined as unknown as Bucket,
+      SHARD_MANIFEST_ALLOWLIST_JSON: allowlist,
+    },
+    {},
+  );
+  assert.equal(missingBucketRes.status, 503);
+  assert.deepEqual(await missingBucketRes.json(), { problem: 'broken', code: 'search_unavailable' });
+
+  // R2-1: Same raw ROW_SEARCH_BUCKET yields identical stable proxy reference (WeakMap bucketIds)
+  // while concurrent overlapping requests enforce independent AsyncLocalStorage subrequest budgets.
+  const seenBuckets: Bucket[] = [];
+  let releaseFirst!: () => void;
+  let firstStarted!: () => void;
+  const firstGate = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const firstReady = new Promise<void>((resolve) => {
+    firstStarted = resolve;
+  });
+  let reqSeq = 0;
+  const concurrentWorker = createMultiplexedShardWorker({
+    async fetch(_req, env) {
+      const id = (reqSeq += 1);
+      const sb = env.SEARCH_BUCKET as Bucket;
+      seenBuckets.push(sb);
+      await sb.get('shards/shard_0000/a.bin');
+      if (id === 1) {
+        firstStarted();
+        await firstGate;
+      }
+      await sb.get('shards/shard_0000/a.bin');
+      return Response.json({ ok: true, id });
+    },
+  });
+  const p1 = concurrentWorker.fetch(
+    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'POST', body: validBody() }),
+    { ...baseEnv, MAX_SUBREQUESTS: '2' },
+    {},
+  );
+  await firstReady;
+  const p2 = concurrentWorker.fetch(
+    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'POST', body: validBody() }),
+    { ...baseEnv, MAX_SUBREQUESTS: '2' },
+    {},
+  );
+  const r2 = await p2;
+  releaseFirst();
+  const r1 = await p1;
+  assert.equal(r1.status, 200);
+  assert.equal(r2.status, 200);
+  assert.equal(seenBuckets.length, 2);
+  assert.strictEqual(seenBuckets[0], seenBuckets[1]);
 });

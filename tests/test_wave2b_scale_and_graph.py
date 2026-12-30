@@ -476,6 +476,7 @@ def test_block_local_fsgx_coexists_with_root_fsgx_and_rejects_rogue(tmp_path: Pa
 
     p = bundle / "graph_blocks/graph_block_shards.json"
     dir_doc = json.loads(p.read_text(encoding="utf-8"))
+    dir_doc["fsgxAudienceScope"] = "public"
     dir_doc["blocks"][0]["fsgx"] = {
         "url": "graph_blocks/b0000.fsgx",
         "nbytes": len(block_fsgx),
@@ -520,6 +521,53 @@ def test_block_local_fsgx_coexists_with_root_fsgx_and_rejects_rogue(tmp_path: Pa
     _, bad_map = _verify_block_shards_with_fsgx(bundle, block_only_manifest)
     with pytest.raises(CodedError, match="graphSha256"):
         row_search._verify_fsgx_sidecar(bundle, block_only_manifest, allowed_block_fsgx=bad_map)
+
+    # R2-2 negative control A: non-.fsgx suffix on blocks[0].fsgx.url fails closed.
+    bad_suffix_bytes = _make_fsgx_bytes(csr_sha)
+    (bundle / "graph_blocks/b0000.bin").write_bytes(bad_suffix_bytes)
+    bad_suffix_doc = {
+        **dir_doc,
+        "fsgxAudienceScope": "public",
+        "blocks": [{
+            **dir_doc["blocks"][0],
+            "fsgx": {
+                "url": "graph_blocks/b0000.bin",
+                "nbytes": len(bad_suffix_bytes),
+                "sha256": f"sha256:{sha256(bad_suffix_bytes).hexdigest()}",
+            },
+        }],
+    }
+    raw_dir = json_dumps(bad_suffix_doc).encode("utf-8")
+    p.write_bytes(raw_dir)
+    block_only_manifest["blockShards"]["nbytes"] = len(raw_dir)
+    block_only_manifest["blockShards"]["sha256"] = f"sha256:{sha256(raw_dir).hexdigest()}"
+    with pytest.raises(CodedError, match=r"\.fsgx"):
+        _verify_block_shards_with_fsgx(bundle, block_only_manifest)
+
+    # R2-2 negative control B: omitted or null fsgxAudienceScope with blocks[0].fsgx fails closed.
+    (bundle / "graph_blocks/b0000.fsgx").write_bytes(block_fsgx)
+    for bad_fsgx_scope in ("__omit__", None):
+        bad_scope_doc = {
+            **dir_doc,
+            "blocks": [{
+                **dir_doc["blocks"][0],
+                "fsgx": {
+                    "url": "graph_blocks/b0000.fsgx",
+                    "nbytes": len(block_fsgx),
+                    "sha256": f"sha256:{sha256(block_fsgx).hexdigest()}",
+                },
+            }],
+        }
+        if bad_fsgx_scope == "__omit__":
+            bad_scope_doc.pop("fsgxAudienceScope", None)
+        else:
+            bad_scope_doc["fsgxAudienceScope"] = None
+        raw_dir = json_dumps(bad_scope_doc).encode("utf-8")
+        p.write_bytes(raw_dir)
+        block_only_manifest["blockShards"]["nbytes"] = len(raw_dir)
+        block_only_manifest["blockShards"]["sha256"] = f"sha256:{sha256(raw_dir).hexdigest()}"
+        with pytest.raises(CodedError, match="fsgxAudienceScope"):
+            _verify_block_shards_with_fsgx(bundle, block_only_manifest)
 
 
 def test_build_catalog_indexes_forwards_block_shards_compat_and_fail_closed(
@@ -816,9 +864,53 @@ def test_standalone_spicygov_profile_resolves_graph_specs_with_target_when() -> 
         assert {item["field"] for item in es.target_when["all"]} == {"entity_kind", "source_system"}
 
 
+def _extract_yaml_run_blocks(text: str) -> list[str]:
+    """Pure-stdlib extractor for every YAML `run:` block (single-line or indented block scalar)."""
+    blocks: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].lstrip()
+        if stripped.startswith("run:"):
+            indent = len(lines[i]) - len(stripped)
+            rest = stripped[4:].strip()
+            if rest in ("|", "|-", "|+", ">", ">-", ">+"):
+                buf: list[str] = []
+                i += 1
+                while i < len(lines):
+                    ln = lines[i]
+                    if ln.strip() == "" or (len(ln) - len(ln.lstrip())) > indent:
+                        buf.append(ln)
+                        i += 1
+                    else:
+                        break
+                blocks.append("\n".join(buf))
+                continue
+            blocks.append(rest)
+        i += 1
+    return blocks
+
+
 def test_refresh_workflow_uses_safe_env_and_entry_point() -> None:
+    for rel in (".github/workflows/refresh-search-indexes.yml", ".github/workflows/deploy-row-search.yml"):
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        try:
+            import yaml  # type: ignore[import-untyped]
+        except ImportError:
+            run_blocks = _extract_yaml_run_blocks(text)
+        else:
+            doc = yaml.safe_load(text)
+            run_blocks = [
+                step["run"]
+                for job in doc["jobs"].values()
+                for step in job.get("steps", ())
+                if isinstance(step.get("run"), str)
+            ]
+        assert run_blocks, f"Expected run blocks in {rel}"
+        for body in run_blocks:
+            assert "${{" not in body, f"Inline GitHub expression found in run: block of {rel}: {body!r}"
+
     refresh = (ROOT / ".github/workflows/refresh-search-indexes.yml").read_text(encoding="utf-8")
-    assert "${{ matrix.catalog }}" not in refresh.split("run:")[1]
     assert "fast_search.ddk_adapter:FastSearchIndexEngine" not in refresh
     assert "'fast-search'" in refresh
     assert "--extra s3" in refresh

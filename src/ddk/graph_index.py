@@ -1245,7 +1245,19 @@ def _verify_block_shards_with_fsgx(
                     f"blocks[{idx}].{asset_key}",
                 )
                 if asset_key == "fsgx":
+                    _require(
+                        verified["url"].endswith(".fsgx"),
+                        f"Block shard directory blocks[{idx}].fsgx url must end with '.fsgx' (got {verified['url']!r}).",
+                        "CATALOG-GRAPH-INDEX",
+                    )
                     block_fsgx_map[(resolved_root / verified["url"]).resolve()] = csr_sha
+    if block_fsgx_map:
+        _require(
+            directory.get("fsgxAudienceScope") == "public",
+            f"Block shard directory fsgxAudienceScope must be 'public' when block FSGX sidecars are declared "
+            f"(got {directory.get('fsgxAudienceScope')!r}).",
+            "CATALOG-GRAPH-INDEX",
+        )
     out: dict[str, Any] = {
         "blockShards": {**dir_meta, "format": BLOCK_SHARDS_FORMAT},
     }

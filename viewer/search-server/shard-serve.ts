@@ -4,6 +4,7 @@
  * Mirror of `serve.ts` vs `worker.ts`: keeps unit tests and CI free of static `.wasm` / `engine.mjs`
  * imports while `shard-worker.ts` supplies `engineMod.shardSearchHandler` at deploy time.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Bucket } from './serve';
 import { isNonPublicAudience, isNonPublicRequestScope } from '../src/lib/search-params';
 
@@ -83,18 +84,27 @@ function derivePrefixFromManifestKey(manifestKey: string): string {
   return slash === -1 ? '' : manifestKey.slice(0, slash);
 }
 
-function createCountedBucket(
+type ShardBudgetStore = { used: number; limit: number };
+
+const shardBudgetStorage = new AsyncLocalStorage<ShardBudgetStore>();
+const stableBucketProxies = new WeakMap<object, ShardEnv['ROW_SEARCH_BUCKET']>();
+
+function getStableCountedBucket(
   bucket: ShardEnv['ROW_SEARCH_BUCKET'],
-  limit: number,
 ): ShardEnv['ROW_SEARCH_BUCKET'] {
-  let used = 0;
+  const existing = stableBucketProxies.get(bucket);
+  if (existing) return existing;
   const take = () => {
-    if (used >= limit) {
-      throw new ShardSubrequestBudgetError(limit);
+    const store = shardBudgetStorage.getStore();
+    if (!store) {
+      throw new ShardSubrequestBudgetError(0);
     }
-    used += 1;
+    if (store.used >= store.limit) {
+      throw new ShardSubrequestBudgetError(store.limit);
+    }
+    store.used += 1;
   };
-  return {
+  const proxy: ShardEnv['ROW_SEARCH_BUCKET'] = {
     async get(key, options) {
       take();
       return bucket.get(key, options);
@@ -108,6 +118,8 @@ function createCountedBucket(
         }
       : {}),
   };
+  stableBucketProxies.set(bucket, proxy);
+  return proxy;
 }
 
 export function parseShardAllowlist(raw: string | undefined): Record<string, ShardAllowlistEntry> {
@@ -304,7 +316,11 @@ export function createMultiplexedShardWorker(
         return json({ problem: 'unsupported', code: 'search_not_supported' }, 501);
       }
 
-      const countedBucket = createCountedBucket(env.ROW_SEARCH_BUCKET, subrequestCap);
+      if (!env.ROW_SEARCH_BUCKET || typeof env.ROW_SEARCH_BUCKET.get !== 'function') {
+        return json({ problem: 'broken', code: 'search_unavailable' }, 503);
+      }
+
+      const countedBucket = getStableCountedBucket(env.ROW_SEARCH_BUCKET);
       const shardEnv: Record<string, unknown> = {
         ...env,
         SEARCH_BUCKET: countedBucket,
@@ -323,9 +339,11 @@ export function createMultiplexedShardWorker(
         r2Prefix: expectedPrefix,
       };
       try {
-        return typeof handler === 'function'
-          ? await handler(forwarded, shardEnv, ctx, resolved)
-          : await handler.fetch(forwarded, shardEnv, ctx);
+        return await shardBudgetStorage.run({ used: 0, limit: subrequestCap }, () =>
+          typeof handler === 'function'
+            ? handler(forwarded, shardEnv, ctx, resolved)
+            : handler.fetch(forwarded, shardEnv, ctx),
+        );
       } catch (err) {
         if (err instanceof ShardSubrequestBudgetError) {
           return json({ problem: 'interrupted', code: 'shard_subrequest_budget' }, 504);

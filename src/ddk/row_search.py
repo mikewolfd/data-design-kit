@@ -300,16 +300,28 @@ def _verify_fsgx_sidecar(
     has_hdr_bytes = "fsgxHeaderBytes" in packed_manifest
 
     if asset_meta is None and not has_scope and not has_hdr_bytes:
+        validated: set[Path] = set()
         for extra_path in disk_fsgx:
             _require(
                 not extra_path.is_symlink() and extra_path.resolve() in block_map,
                 f"Unexpected undeclared or symlinked .fsgx sidecar: {extra_path.name}.",
                 "CATALOG-GRAPH-INDEX",
             )
+            resolved_extra = extra_path.resolve()
             _validate_fsgx_header(
-                extra_path.resolve(),
-                expected_graph_sha=block_map[extra_path.resolve()] or None,
+                resolved_extra,
+                expected_graph_sha=block_map[resolved_extra] or None,
             )
+            validated.add(resolved_extra)
+        # Defense in depth: verify every declared block_fsgx_map entry even if missed by glob.
+        for declared_path, expected_csr_sha in block_map.items():
+            if declared_path not in validated:
+                _require(
+                    declared_path.is_file() and not declared_path.is_symlink(),
+                    f"Declared block .fsgx sidecar is missing or a symlink: {declared_path.name}.",
+                    "CATALOG-GRAPH-INDEX",
+                )
+                _validate_fsgx_header(declared_path, expected_graph_sha=expected_csr_sha or None)
         return {}
 
     scope = packed_manifest.get("fsgxAudienceScope")
@@ -340,6 +352,7 @@ def _verify_fsgx_sidecar(
     )
     expected_sha = _strip_sha256_prefix(asset_meta.get("sha256"))
     _require(expected_sha is not None, "Graph sidecar assets.graphExtMeta.sha256 is missing or invalid.", "CATALOG-GRAPH-INDEX")
+    validated_blocks: set[Path] = set()
     for extra_path in disk_fsgx:
         _require(not extra_path.is_symlink(), f"Unexpected undeclared or symlinked .fsgx sidecar: {extra_path.name}.", "CATALOG-GRAPH-INDEX")
         resolved_extra = extra_path.resolve()
@@ -351,6 +364,15 @@ def _verify_fsgx_sidecar(
             "CATALOG-GRAPH-INDEX",
         )
         _validate_fsgx_header(resolved_extra, expected_graph_sha=block_map[resolved_extra] or None)
+        validated_blocks.add(resolved_extra)
+    for declared_path, expected_csr_sha in block_map.items():
+        if declared_path not in validated_blocks:
+            _require(
+                declared_path.is_file() and not declared_path.is_symlink(),
+                f"Declared block .fsgx sidecar is missing or a symlink: {declared_path.name}.",
+                "CATALOG-GRAPH-INDEX",
+            )
+            _validate_fsgx_header(declared_path, expected_graph_sha=expected_csr_sha or None)
     actual_sha = _file_sha(fsgx_path)
     _require(
         actual_sha == expected_sha,
