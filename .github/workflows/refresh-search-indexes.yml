@@ -23,7 +23,7 @@ on:
       fast_silicon_sha:
         description: Pinned 40-hex commit SHA of the search engine repository
         required: false
-        default: bf136b7896ddfd4d561724273a1564fe0db26d21
+        default: 662cd50cfe105900f8e13073a3c86f4b52a26a7a
         type: string
       max_block_shard_bytes:
         description: Optional max block shard size in bytes (required if edge cap > 5,000,000)
@@ -81,7 +81,7 @@ jobs:
           VAR_SHA: ${{ vars.FAST_SILICON_SHA }}
         run: |
           set -euo pipefail
-          SHA="${INPUT_SHA:-${VAR_SHA:-bf136b7896ddfd4d561724273a1564fe0db26d21}}"
+          SHA="${INPUT_SHA:-${VAR_SHA:-662cd50cfe105900f8e13073a3c86f4b52a26a7a}}"
           if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::fast_silicon_sha must be a 40-character lowercase hex commit SHA (got '$SHA')."
             exit 1
