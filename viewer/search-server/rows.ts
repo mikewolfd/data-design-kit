@@ -21,6 +21,8 @@ export type RowTable = {
   facets?: string[];
   metadataFields?: string[];
   vectorSpace?: RowVectorSpace;
+  passages?: Record<string, unknown> | string;
+  shardDirectory?: unknown;
   index: string;
   source?: string;
   rows: number;
@@ -132,7 +134,7 @@ export const limits = {
   /** Candidates read from each table for one search. */
   candidates: 50,
   snippet: 240,
-  questionBytes: 4096,
+  questionBytes: 32_768,
   answerBytes: 512 * 1024,
   manifestTtlMs: 30_000,
   /** Subrequest budget for single-table (Workers Free-safe) operations. */

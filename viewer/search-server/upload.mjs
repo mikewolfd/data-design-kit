@@ -34,7 +34,38 @@ export function manifestIndexDirs(manifest) {
     const { search = [], exactKeys = [], graph } = manifest.planes;
     if (!Array.isArray(search) || !Array.isArray(exactKeys))
       throw new Error('Expected arrays for search and exactKeys.');
-    search.forEach(add);
+    const isHexDigest = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+    const assertSafeExternalKey = (value, label) => {
+      if (!value.trim() || value.includes('..') || value.includes('\\') || value.includes('\0'))
+        throw new Error(`Unsafe ${label} path.`);
+    };
+    for (const table of search) {
+      add(table);
+      // Include relative 64-hex passage dirs; validate external R2 key/prefix configs fail-closed.
+      const passages = table?.passages;
+      if (passages !== undefined && passages !== null) {
+        if (typeof passages === 'string') {
+          assertSafeExternalKey(passages, 'passages');
+          if (isHexDigest(passages)) add({ index: passages });
+        } else if (isObject(passages)) {
+          if (passages.index !== undefined) add(passages);
+          if (typeof passages.manifestKey === 'string')
+            assertSafeExternalKey(passages.manifestKey, 'passages.manifestKey');
+          else if (passages.manifestKey !== undefined)
+            throw new Error('Expected a string passages.manifestKey.');
+          if (typeof passages.prefix === 'string')
+            assertSafeExternalKey(passages.prefix, 'passages.prefix');
+          else if (passages.prefix !== undefined)
+            throw new Error('Expected a string passages.prefix.');
+        } else {
+          throw new Error('Expected a string or object for search table passages.');
+        }
+      }
+      if (table?.shards !== undefined) {
+        if (!Array.isArray(table.shards)) throw new Error('Expected an array of search shards.');
+        table.shards.forEach(add);
+      }
+    }
     for (const table of exactKeys) {
       const shards = table?.shards ?? [];
       if (!Array.isArray(shards)) throw new Error('Expected an array of exact-key shards.');
