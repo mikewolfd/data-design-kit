@@ -1,0 +1,152 @@
+name: Deploy Row Search Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      fast_silicon_sha:
+        description: Pinned 40-hex commit SHA of the search engine repository to install
+        required: false
+        default: bf136b7896ddfd4d561724273a1564fe0db26d21
+        type: string
+      deploy_shard_worker:
+        description: Deploy private multiplexed ddk-row-search-shard Worker before coordinator
+        required: false
+        default: false
+        type: boolean
+      dry_run:
+        description: Run install, typecheck, and engine tests without deploying to Cloudflare
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'row-search-v*'
+    paths:
+      - 'viewer/search-server/**'
+      - 'viewer/src/lib/graph-policy.ts'
+      - 'viewer/src/lib/search-params.ts'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-row-search
+  cancel-in-progress: false
+
+jobs:
+  verify-and-deploy:
+    name: Install engine, verify tests, and deploy ddk-row-search
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          filter: blob:none
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: viewer/package-lock.json
+
+      - name: Validate pinned engine commit and required CI configuration
+        id: config
+        env:
+          INPUT_SHA: ${{ inputs.fast_silicon_sha }}
+          VAR_SHA: ${{ vars.FAST_SILICON_SHA }}
+          ENGINE_REPO: ${{ vars.FAST_SILICON_REPO }}
+          HAS_ENGINE_TOKEN: ${{ secrets.FAST_SILICON_READ_TOKEN != '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          AUTO_DEPLOY: ${{ vars.DDK_ROW_SEARCH_AUTO_DEPLOY }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+          HAS_CF_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+          HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          SHA="${INPUT_SHA:-${VAR_SHA:-bf136b7896ddfd4d561724273a1564fe0db26d21}}"
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::fast_silicon_sha must be a 40-character lowercase hex commit SHA (got '$SHA')."
+            exit 1
+          fi
+          if [[ -z "$ENGINE_REPO" ]]; then
+            echo "::error::Missing repository variable FAST_SILICON_REPO (owner/repo for engine install.mjs)."
+            exit 1
+          fi
+          if [[ "$HAS_ENGINE_TOKEN" != "true" ]]; then
+            echo "::error::Missing repository secret FAST_SILICON_READ_TOKEN."
+            exit 1
+          fi
+          SHOULD_DEPLOY="false"
+          if [[ "$DRY_RUN_INPUT" == "true" ]]; then
+            SHOULD_DEPLOY="false"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" || "$AUTO_DEPLOY" == "true" ]]; then
+            SHOULD_DEPLOY="true"
+          fi
+          if [[ "$SHOULD_DEPLOY" == "true" && ( "$HAS_CF_ACCOUNT" != "true" || "$HAS_CF_TOKEN" != "true" ) ]]; then
+            echo "::error::Missing CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN secret for deploy."
+            exit 1
+          fi
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "should_deploy=${SHOULD_DEPLOY}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pinned engine repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: ${{ vars.FAST_SILICON_REPO }}
+          ref: ${{ steps.config.outputs.sha }}
+          token: ${{ secrets.FAST_SILICON_READ_TOKEN }}
+          path: _engine_src
+          sparse-checkout: packages/fast-search/ddk-engine
+          fetch-depth: 1
+
+      - name: Install engine into gitignored search-server paths
+        run: node _engine_src/packages/fast-search/ddk-engine/install.mjs --to .
+
+      - name: Install viewer dependencies
+        run: npm --prefix viewer ci
+
+      - name: Run viewer typecheck and search-server unit tests
+        working-directory: viewer
+        run: |
+          npm run check
+          npx tsx --test tests/unit/search-server-files.test.ts tests/unit/row-search.test.ts tests/unit/graph-query.test.ts tests/unit/search-graph-v2-contract.test.ts tests/unit/juice-w1b-ddk-wiring.test.ts
+          npx tsx --test search-server/.engine/engine.test.ts
+
+      - name: Deploy private shard Worker first (optional)
+        if: inputs.deploy_shard_worker == true && steps.config.outputs.should_deploy == 'true'
+        working-directory: viewer/search-server
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4 deploy --config wrangler.shard.jsonc
+
+      - name: Deploy ddk-row-search Worker
+        if: steps.config.outputs.should_deploy == 'true'
+        working-directory: viewer/search-server
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4 deploy --config wrangler.jsonc
+
+      - name: Verify live /capabilities readback
+        if: steps.config.outputs.should_deploy == 'true'
+        env:
+          BASE_URL: ${{ vars.DDK_ROW_SEARCH_URL }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE_URL" ]]; then
+            echo "::warning::DDK_ROW_SEARCH_URL unset; skipping live /capabilities readback."
+            exit 0
+          fi
+          CATALOGS="$(python3 -c 'import json; print(" ".join(sorted(json.load(open("deploy/spicygov/federation.json"))["catalogs"])))')"
+          for cat in $CATALOGS; do
+            STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H 'User-Agent: ddk-deploy-row-search/1.0' "${BASE_URL%/}/${cat}/capabilities")"
+            echo "${cat}: HTTP ${STATUS}"
+            test "$STATUS" -eq 200
+          done
+
+      - name: Remove installed engine artifacts from runner
+        if: always()
+        run: |
+          rm -rf viewer/search-server/.engine viewer/search-server/engine.mjs _engine_src

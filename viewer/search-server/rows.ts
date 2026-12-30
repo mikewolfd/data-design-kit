@@ -66,11 +66,19 @@ export type ExactKeyTableMeta = {
   pinnedMetaBytes?: number;
   live?: boolean;
 };
+export type BlockShardsMeta = {
+  format: 'graph_block_shards_v1';
+  url: string;
+  nbytes: number;
+  sha256: string;
+};
 export type GraphManifestMeta = {
   index: string;
   source?: string;
   fsgxHeaderBytes?: number;
   hasExtMeta?: boolean;
+  blockShards?: BlockShardsMeta;
+  blockShardsMetaCapAudit?: Record<string, unknown>[];
   nodes: number;
   edges: number;
   pinnedDirBytes?: number;

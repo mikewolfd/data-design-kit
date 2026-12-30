@@ -43,6 +43,16 @@ export type Bucket = {
     body?: ReadableStream<Uint8Array>;
   } | null>;
 };
+export type CatalogRegistryEntry = {
+  prefix?: string;
+  directoryUrl?: string;
+  directory?: Record<string, unknown>;
+  audienceScope?: 'public' | 'enclave_private';
+  audience_scope?: 'public' | 'enclave_private';
+};
+export type ShardWorkerBinding = {
+  fetch(request: Request | string, init?: RequestInit): Promise<Response>;
+};
 export type Env = {
   ROW_SEARCH_BUCKET: Bucket;
   /** Optional manifest revalidation TTL in milliseconds, strictly capped at 30_000 ms. */
@@ -51,6 +61,14 @@ export type Env = {
   MAX_SUBREQUESTS?: string;
   /** Multi-table fanout (Workers Paid) subrequest budget, integer in [MAX_SUBREQUESTS, 180]. */
   MAX_FANOUT_SUBREQUESTS?: string;
+  /** Optional JSON map of catalog name -> `{ prefix?, directoryUrl?, directory?, audienceScope? }` for cross-catalog FSGD0003 stub resolution. */
+  CATALOG_REGISTRY_JSON?: string;
+  /** Optional shared R2 prefix prepended to registered peer catalog names. */
+  CATALOG_ROOT_PREFIX?: string;
+  /** Optional private multiplexed shard Worker Service Binding (`ddk-row-search-shard`). */
+  SHARD_WORKERS?: ShardWorkerBinding;
+  /** Optional JSON map of shard ID -> Service Binding name for multi-shard dispatch. */
+  SHARD_BINDINGS_JSON?: string;
   /** Optional Workers AI binding for hybrid query embedding inside the injected adapter. */
   AI?: unknown;
 };
@@ -74,6 +92,15 @@ export interface SearchGraphWorkerContext {
   manifest: AnyRowManifest;
   catalogName: string;
   subrequestBudget: SubrequestBudget;
+  catalogRegistry?: Record<string, CatalogRegistryEntry>;
+  catalogRootPrefix?: string;
+}
+
+export interface SearchGraphWorkerOptions {
+  createEngineForEnv?: (options: {
+    catalogRegistry?: Record<string, CatalogRegistryEntry>;
+    catalogRootPrefix?: string;
+  }) => Engine | SearchGraphWorkerEngine;
 }
 
 export interface SearchGraphWorkerEngine {
@@ -120,7 +147,10 @@ export interface SearchGraphWorkerEngine {
 /** How long a copy of `current.json` is used before a new index is looked for (capped at 30s). */
 const freshFor = limits.manifestTtlMs;
 const maxCachedCatalogs = 64;
+const maxConfiguredEngines = 8;
 const sha256HexRe = /^[a-f0-9]{64}$/;
+const catalogNameRe = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const encodedTraversalRe = /%(?:2e|2f|5c|00)/i;
 const keyEncodings = new Set(['raw', 'at', 'hex', 'colon']);
 const graphDirections = new Set(['out', 'in', 'both']);
 const problemStatus: Record<RowProblemKind, number> = {
@@ -188,6 +218,92 @@ function parseBoundedIntVar(raw: string | undefined, fallback: number, name: str
     throw new Error(`${name} must be a positive integer string.`);
   }
   return value;
+}
+
+function isSafeRelativePrefix(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.length || raw !== raw.trim()) return false;
+  if (/[\x00-\x1f\x7f\\:?#]/.test(raw) || encodedTraversalRe.test(raw)) return false;
+  if (raw.startsWith('/') || raw.endsWith('/')) return false;
+  return raw.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+export function resolveCatalogRegistryConfig(env: Env): {
+  catalogRegistry?: Record<string, CatalogRegistryEntry>;
+  catalogRootPrefix?: string;
+  cacheKey: string;
+} {
+  let catalogRootPrefix: string | undefined;
+  if (typeof env.CATALOG_ROOT_PREFIX === 'string' && env.CATALOG_ROOT_PREFIX.trim().length > 0) {
+    const trimmed = env.CATALOG_ROOT_PREFIX.trim();
+    if (!isSafeRelativePrefix(trimmed)) {
+      throw new Error('CATALOG_ROOT_PREFIX must be a safe relative path prefix.');
+    }
+    catalogRootPrefix = trimmed;
+  }
+  let catalogRegistry: Record<string, CatalogRegistryEntry> | undefined;
+  if (typeof env.CATALOG_REGISTRY_JSON === 'string' && env.CATALOG_REGISTRY_JSON.trim().length > 0) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(env.CATALOG_REGISTRY_JSON);
+    } catch {
+      throw new Error('CATALOG_REGISTRY_JSON must be valid JSON.');
+    }
+    if (!isRecord(raw)) {
+      throw new Error('CATALOG_REGISTRY_JSON must be a JSON object.');
+    }
+    const parsed: Record<string, CatalogRegistryEntry> = {};
+    for (const [catName, entry] of Object.entries(raw)) {
+      if (!catalogNameRe.test(catName) || !isRecord(entry)) {
+        throw new Error(`Invalid CATALOG_REGISTRY_JSON entry for '${catName}'.`);
+      }
+      if (entry.prefix !== undefined && !isSafeRelativePrefix(entry.prefix)) {
+        throw new Error(`Unsafe CATALOG_REGISTRY_JSON prefix for '${catName}'.`);
+      }
+      if (entry.directoryUrl !== undefined && !isSafeRelativePrefix(entry.directoryUrl)) {
+        throw new Error(`Unsafe CATALOG_REGISTRY_JSON directoryUrl for '${catName}'.`);
+      }
+      if (entry.directory !== undefined && !isRecord(entry.directory)) {
+        throw new Error(`Invalid CATALOG_REGISTRY_JSON directory for '${catName}'.`);
+      }
+      for (const scopeKey of ['audienceScope', 'audience_scope'] as const) {
+        const val = entry[scopeKey];
+        if (val !== undefined && val !== 'public' && val !== 'enclave_private') {
+          throw new Error(`Invalid CATALOG_REGISTRY_JSON ${scopeKey} for '${catName}'.`);
+        }
+      }
+      parsed[catName] = {
+        ...(entry.prefix !== undefined ? { prefix: entry.prefix } : {}),
+        ...(entry.directoryUrl !== undefined ? { directoryUrl: entry.directoryUrl } : {}),
+        ...(entry.directory !== undefined ? { directory: entry.directory } : {}),
+        ...(entry.audienceScope !== undefined
+          ? { audienceScope: entry.audienceScope as 'public' | 'enclave_private' }
+          : {}),
+        ...(entry.audience_scope !== undefined
+          ? { audience_scope: entry.audience_scope as 'public' | 'enclave_private' }
+          : {}),
+      };
+    }
+    catalogRegistry = parsed;
+  }
+  const canonicalEntries = catalogRegistry
+    ? Object.keys(catalogRegistry)
+        .sort()
+        .map((k) => [k, catalogRegistry![k]])
+    : null;
+  const cacheKey = `${catalogRootPrefix ?? ''}\0${JSON.stringify(canonicalEntries)}`;
+  return { catalogRegistry, catalogRootPrefix, cacheKey };
+}
+
+function isCatalogEntryNonPublic(
+  registry: Record<string, CatalogRegistryEntry> | undefined,
+  catalogName: string,
+): boolean {
+  const entry = registry?.[catalogName];
+  if (!entry) return false;
+  return (
+    (entry.audienceScope !== undefined && entry.audienceScope !== 'public') ||
+    (entry.audience_scope !== undefined && entry.audience_scope !== 'public')
+  );
 }
 
 /** Resolve and fail-closed validate single-table (<= 45, Free-safe) and fanout (<= 180, Paid) subrequest caps. */
@@ -692,9 +808,48 @@ function problemFromError(error: unknown): RowProblemKind | undefined {
     : undefined;
 }
 
-export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
-  const engine = normalizeEngine(input);
+export function searchGraphWorker(
+  input: Engine | SearchGraphWorkerEngine,
+  workerOptions: SearchGraphWorkerOptions = {},
+) {
+  const baseEngine = normalizeEngine(input);
+  const configuredEngines = new Map<string, SearchGraphWorkerEngine>();
   const known = new Map<string, { manifest: AnyRowManifest; read: number }>();
+
+  function engineForRegistry(config: {
+    catalogRegistry?: Record<string, CatalogRegistryEntry>;
+    catalogRootPrefix?: string;
+    cacheKey: string;
+  }): SearchGraphWorkerEngine {
+    if (
+      !workerOptions.createEngineForEnv ||
+      (config.catalogRegistry === undefined && config.catalogRootPrefix === undefined)
+    ) {
+      return baseEngine;
+    }
+    const cached = configuredEngines.get(config.cacheKey);
+    if (cached) {
+      configuredEngines.delete(config.cacheKey);
+      configuredEngines.set(config.cacheKey, cached);
+      return cached;
+    }
+    const created = normalizeEngine(
+      workerOptions.createEngineForEnv({
+        ...(config.catalogRegistry !== undefined
+          ? { catalogRegistry: config.catalogRegistry }
+          : {}),
+        ...(config.catalogRootPrefix !== undefined
+          ? { catalogRootPrefix: config.catalogRootPrefix }
+          : {}),
+      }),
+    );
+    if (configuredEngines.size >= maxConfiguredEngines) {
+      const oldest = configuredEngines.keys().next().value;
+      if (oldest !== undefined) configuredEngines.delete(oldest);
+    }
+    configuredEngines.set(config.cacheKey, created);
+    return created;
+  }
 
   async function manifestOf(
     bucket: Bucket,
@@ -723,9 +878,21 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
     return { manifest, fromCache: false };
   }
 
-  async function candidates(bucket: Bucket, folder: string, query: string, context: unknown) {
-    if (!engine.search) throw { problem: 'unsupported' satisfies RowProblemKind };
-    const texts = await engine.search(bucket, folder, lookup(query), limits.candidates, context);
+  async function candidates(
+    activeEngine: SearchGraphWorkerEngine,
+    bucket: Bucket,
+    folder: string,
+    query: string,
+    context: unknown,
+  ) {
+    if (!activeEngine.search) throw { problem: 'unsupported' satisfies RowProblemKind };
+    const texts = await activeEngine.search(
+      bucket,
+      folder,
+      lookup(query),
+      limits.candidates,
+      context,
+    );
     /* A row whose text did not arrive can't be judged, and leaving it out would hide a match. */
     if (!texts.every((text) => typeof text === 'string'))
       throw new Error('A row arrived without its text.');
@@ -733,6 +900,7 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
   }
 
   async function runSparse(
+    activeEngine: SearchGraphWorkerEngine,
     bucket: Bucket,
     catalogName: string,
     manifest: AnyRowManifest,
@@ -747,6 +915,7 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
       tables.map(async (table) => ({
         table,
         texts: await candidates(
+          activeEngine,
           bucket,
           `${catalogName}/${table.index}`,
           question.query,
@@ -813,6 +982,11 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         return problem('question', 400);
 
       try {
+        const registryConfig = resolveCatalogRegistryConfig(env);
+        if (isCatalogEntryNonPublic(registryConfig.catalogRegistry, name)) {
+          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        }
+        const engine = engineForRegistry(registryConfig);
         const subrequestBudget = resolveSubrequestBudgets(env);
         const counted = countBucketSubrequests(env.ROW_SEARCH_BUCKET);
         const ttlMs = manifestTtlMs(env);
@@ -842,6 +1016,12 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
           manifest,
           catalogName: name,
           subrequestBudget,
+          ...(registryConfig.catalogRegistry !== undefined
+            ? { catalogRegistry: registryConfig.catalogRegistry }
+            : {}),
+          ...(registryConfig.catalogRootPrefix !== undefined
+            ? { catalogRootPrefix: registryConfig.catalogRootPrefix }
+            : {}),
         };
 
         if (route === 'capabilities') {
@@ -851,7 +1031,14 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         if (route === 'search_v1') {
           const question = questionOf(parsedBody)!;
           if (!engine.search) return problem('unsupported', 501);
-          const answer = await runSparse(counted.bucket, name, manifest, question, context);
+          const answer = await runSparse(
+            engine,
+            counted.bucket,
+            name,
+            manifest,
+            question,
+            context,
+          );
           return answer
             ? sayWithinBudget(
                 answer,
@@ -895,7 +1082,14 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
             limit: body.limit,
             page: body.page,
           })!;
-          const answer = await runSparse(counted.bucket, name, manifest, question, context);
+          const answer = await runSparse(
+            engine,
+            counted.bucket,
+            name,
+            manifest,
+            question,
+            context,
+          );
           if (!answer) return problem('missing', 404);
           return sayWithinBudget(
             {

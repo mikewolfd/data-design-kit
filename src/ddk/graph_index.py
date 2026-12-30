@@ -14,6 +14,8 @@ from .index_policy import (
     CONDUIT_MODES,
     DEFAULT_CONDUIT_MODE,
     DEFAULT_EDGE_CAP,
+    DEFAULT_MAX_BLOCK_SHARD_BYTES,
+    MAX_BLOCK_SHARDED_EDGE_CAP,
     RowKeyCodec,
     _dataset_alias_map,
 )
@@ -32,7 +34,10 @@ from .platform import ObjectStoragePort
 
 _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 _CATALOG_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_ENCODED_TRAVERSAL_RE = re.compile(r"%(?:2e|2f|5c|00)", re.IGNORECASE)
 _MAX_U32 = 0xFFFFFFFF
+BLOCK_SHARDS_FORMAT = "graph_block_shards_v1"
+MAX_BLOCK_DIRECTORY_BYTES = 1 << 20
 _IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 _ORIGINS = frozenset({"catalog", "federation", "derived"})
 _NULL_MODES = frozenset({"skip", "reject"})
@@ -351,6 +356,7 @@ def resolve_graph_specs(
     federation_links: Sequence[Mapping[str, Any]] = (),
     include_external_stubs: bool = True,
     edge_cap: int = DEFAULT_EDGE_CAP,
+    max_block_shard_bytes: int | None = None,
     edge_cap_opt_in: Container[str] = (),
     edge_counts: Mapping[str, int] | None = None,
     graph_offer: Mapping[str, Any] | None = None,
@@ -366,6 +372,7 @@ def resolve_graph_specs(
     public lists of single values, which only an ``each`` endpoint may use.
     """
     lists = list_columns or {}
+    _validate_edge_cap_and_block_shard(edge_cap, max_block_shard_bytes)
     _require(
         conduit_mode in CONDUIT_MODES,
         f"Unknown conduit_mode {conduit_mode!r}; expected one of {', '.join(CONDUIT_MODES)}.",
@@ -698,6 +705,30 @@ def _tuple_hash_key(values: tuple[Any, ...]) -> str:
         return json_dumps(list(values), compact=True)
 
 
+def _validate_edge_cap_and_block_shard(edge_cap: int, max_block_shard_bytes: int | None) -> None:
+    """Enforce block-sharded CSR requirement whenever ``edge_cap`` exceeds ``DEFAULT_EDGE_CAP``."""
+    _require(type(edge_cap) is int and edge_cap >= 0, "edge_cap must be a non-negative integer.")
+    if max_block_shard_bytes is not None:
+        _require(
+            type(max_block_shard_bytes) is int
+            and 1 <= max_block_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES,
+            f"max_block_shard_bytes must be an integer in [1, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
+            f"(got {max_block_shard_bytes!r}).",
+            "CATALOG-INDEX-POLICY",
+        )
+    _require(
+        edge_cap <= MAX_BLOCK_SHARDED_EDGE_CAP,
+        f"edge_cap ({edge_cap}) exceeds block-sharded ceiling ({MAX_BLOCK_SHARDED_EDGE_CAP}).",
+        "CATALOG-INDEX-POLICY",
+    )
+    if edge_cap > DEFAULT_EDGE_CAP and max_block_shard_bytes is None:
+        raise CodedError(
+            "CATALOG-INDEX-POLICY",
+            f"edge_cap ({edge_cap}) > {DEFAULT_EDGE_CAP} requires max_block_shard_bytes "
+            "for block-sharded CSR output.",
+        )
+
+
 def iter_graph_streams(
     node_tables: Sequence[GraphNodeTableSpec],
     edge_specs: Sequence[GraphEdgeSpec],
@@ -705,13 +736,14 @@ def iter_graph_streams(
     *,
     include_external_stubs: bool = True,
     edge_cap: int = DEFAULT_EDGE_CAP,
+    max_block_shard_bytes: int | None = None,
     max_rows: int = 5_000_000,
     edge_cap_opt_in: Container[str] = (),
     conduit_node_indices: Container[int] = (),
     sentinel_codes: Container[int] = (),
 ) -> tuple[list[GraphNodeRecord], Iterator[GraphEdgeStreamItem]]:
     """Assign dense ``u32`` node IDs and return ``(nodes, lazy_edges_iterator)``."""
-    _require(type(edge_cap) is int and edge_cap >= 0, "edge_cap must be a non-negative integer.")
+    _validate_edge_cap_and_block_shard(edge_cap, max_block_shard_bytes)
     _require(type(max_rows) is int and max_rows > 0, "max_rows must be a positive integer.")
     opt_in = set(edge_cap_opt_in)
     conduit_set = frozenset(conduit_node_indices)
@@ -924,6 +956,7 @@ def build_graph_streams(
     *,
     include_external_stubs: bool = True,
     edge_cap: int = DEFAULT_EDGE_CAP,
+    max_block_shard_bytes: int | None = None,
     max_rows: int = 5_000_000,
     edge_cap_opt_in: Container[str] = (),
     conduit_node_indices: Container[int] = (),
@@ -936,6 +969,7 @@ def build_graph_streams(
         row_loader,
         include_external_stubs=include_external_stubs,
         edge_cap=edge_cap,
+        max_block_shard_bytes=max_block_shard_bytes,
         max_rows=max_rows,
         edge_cap_opt_in=edge_cap_opt_in,
         conduit_node_indices=conduit_node_indices,
@@ -1023,6 +1057,156 @@ def _manifest_digests(manifest: Mapping[str, Any]) -> list[str]:
     else:
         raise CodedError("DDK-INDEX-PUBLISH", f"Unsupported index manifest schema_version {schema!r}.")
     return list(dict.fromkeys(d for d in found if _HEX64.fullmatch(d)))
+
+
+def _strip_sha256_prefix(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    val = raw.removeprefix("sha256:")
+    return val if _HEX64.fullmatch(val) else None
+
+
+def _file_sha256_hex(path: Path) -> str:
+    from hashlib import file_digest
+
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def _assert_public_audience(obj: Mapping[str, Any], label: str) -> None:
+    for key in ("audienceScope", "audience_scope"):
+        if key in obj and obj[key] is not None:
+            _require(
+                obj[key] == "public",
+                f"Block shard {label}.{key} must be 'public' (got {obj[key]!r}).",
+                "CATALOG-GRAPH-INDEX",
+            )
+
+
+def _safe_block_asset_path(packed_dir: Path, resolved_root: Path, rel_url: Any, label: str) -> Path:
+    _require(isinstance(rel_url, str) and bool(rel_url), f"Invalid {label} url {rel_url!r}.")
+    _require(
+        not rel_url.startswith("/")
+        and not rel_url.endswith("/")
+        and "\\" not in rel_url
+        and "?" not in rel_url
+        and "#" not in rel_url
+        and not _ENCODED_TRAVERSAL_RE.search(rel_url)
+        and not any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in rel_url)
+        and all(seg not in {"", ".", ".."} for seg in rel_url.split("/")),
+        f"Unsafe {label} url {rel_url!r}.",
+    )
+    raw_path = packed_dir / rel_url
+    _require(not raw_path.is_symlink(), f"Block shard {label} {rel_url!r} must not be a symlink.")
+    candidate = raw_path.resolve()
+    _require(
+        candidate.is_relative_to(resolved_root) and candidate.is_file(),
+        f"Block shard {label} {rel_url!r} is missing or escapes output_dir.",
+    )
+    return candidate
+
+
+def _verify_block_asset_entry(
+    packed_dir: Path,
+    resolved_root: Path,
+    asset: Any,
+    label: str,
+    *,
+    max_bytes: int | None = None,
+) -> dict[str, Any]:
+    _require(isinstance(asset, Mapping), f"Block shard {label} descriptor must be an object.")
+    _assert_public_audience(asset, label)
+    path = _safe_block_asset_path(packed_dir, resolved_root, asset.get("url"), label)
+    size = path.stat().st_size
+    nbytes = asset.get("nbytes")
+    _require(type(nbytes) is int and nbytes >= 1, f"Block shard {label}.nbytes must be a positive integer.")
+    _require(nbytes == size, f"Block shard {label}.nbytes mismatch: declared {nbytes}, actual {size}.")
+    if max_bytes is not None:
+        _require(size < max_bytes, f"Block shard {label} is {size} B >= cap {max_bytes} B.")
+    expected_sha = _strip_sha256_prefix(asset.get("sha256"))
+    _require(expected_sha is not None, f"Block shard {label}.sha256 is missing or invalid.")
+    actual_sha = _file_sha256_hex(path)
+    _require(actual_sha == expected_sha, f"Block shard {label} SHA-256 mismatch: expected {expected_sha}, got {actual_sha}.")
+    return {
+        "url": asset["url"],
+        "nbytes": nbytes,
+        "sha256": asset["sha256"],
+    }
+
+
+def _verify_block_shards_sidecar(packed_dir: Path, packed_manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Fail-closed validation for any emitted ``graph_block_shards_v1`` directory and shard assets."""
+    bs = packed_manifest.get("blockShards")
+    audit = packed_manifest.get("blockShardsMetaCapAudit")
+    disk_dirs = sorted(p for p in packed_dir.rglob("graph_block_shards.json") if p.is_file() or p.is_symlink())
+    if bs is None and audit is None and not disk_dirs:
+        return {}
+
+    _assert_public_audience(packed_manifest, "graph_manifest")
+    _require(isinstance(bs, Mapping), "blockShards descriptor must be an object.")
+    _require(
+        bs.get("format") == BLOCK_SHARDS_FORMAT,
+        f"blockShards.format must be {BLOCK_SHARDS_FORMAT!r} (got {bs.get('format')!r}).",
+    )
+    resolved_root = packed_dir.resolve()
+    dir_meta = _verify_block_asset_entry(
+        packed_dir,
+        resolved_root,
+        bs,
+        "blockShards",
+        max_bytes=MAX_BLOCK_DIRECTORY_BYTES,
+    )
+    dir_path = (resolved_root / dir_meta["url"]).resolve()
+    for extra in disk_dirs:
+        _require(
+            not extra.is_symlink() and extra.resolve() == dir_path,
+            f"Unexpected undeclared or symlinked block shard directory: {extra.name}.",
+        )
+    try:
+        directory = parse_json(dir_path.read_bytes())
+    except (DocumentError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CodedError("CATALOG-GRAPH-INDEX", f"Corrupt block shard directory JSON: {exc}") from exc
+    _require(isinstance(directory, Mapping), "Block shard directory must be a JSON object.")
+    _assert_public_audience(directory, "graph_block_shards.json")
+    _require(
+        directory.get("format") == BLOCK_SHARDS_FORMAT,
+        f"Block shard directory format must be {BLOCK_SHARDS_FORMAT!r}.",
+    )
+    node_key_ranges = directory.get("nodeKeyRanges")
+    if node_key_ranges is not None:
+        nk_meta = _verify_block_asset_entry(packed_dir, resolved_root, node_key_ranges, "nodeKeyRanges")
+        nk_doc = parse_json((resolved_root / nk_meta["url"]).resolve().read_bytes())
+        _require(isinstance(nk_doc, Mapping), "nodeKeyRanges file must be a JSON object.")
+        _assert_public_audience(nk_doc, "nodeKeyRanges")
+        nk_shards = nk_doc.get("shards")
+        if nk_shards is not None:
+            _require(isinstance(nk_shards, list), "nodeKeyRanges.shards must be a list.")
+            for s_idx, shard in enumerate(nk_shards):
+                _verify_block_asset_entry(packed_dir, resolved_root, shard, f"nodeKeyRanges.shards[{s_idx}]")
+    blocks = directory.get("blocks")
+    if blocks is not None:
+        _require(isinstance(blocks, list), "Block shard directory 'blocks' must be a list.")
+        for idx, block in enumerate(blocks):
+            _require(isinstance(block, Mapping), f"Block shard directory blocks[{idx}] must be an object.")
+            _assert_public_audience(block, f"blocks[{idx}]")
+            for asset_key, asset_val in block.items():
+                if isinstance(asset_val, Mapping) and "url" in asset_val:
+                    _verify_block_asset_entry(
+                        packed_dir,
+                        resolved_root,
+                        asset_val,
+                        f"blocks[{idx}].{asset_key}",
+                    )
+    out: dict[str, Any] = {
+        "blockShards": {**dir_meta, "format": BLOCK_SHARDS_FORMAT},
+    }
+    if audit is not None:
+        _require(
+            isinstance(audit, list) and all(isinstance(entry, Mapping) for entry in audit),
+            "blockShardsMetaCapAudit must be a list of objects.",
+        )
+        out["blockShardsMetaCapAudit"] = [dict(entry) for entry in audit]
+    return out
 
 
 def _accepts_kwarg(fn: Any, kwarg: str) -> bool:

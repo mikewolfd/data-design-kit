@@ -319,7 +319,16 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
     kept: list[Any] = []
     missing: list[str] = []
     seen: set[str] = set()
-    allowed_keys = {"catalog", "url", "schemaVersion", "nodeTables", "edgeTypes", "hasExtMeta", "fsgxHeaderBytes"}
+    allowed_keys = {
+        "catalog",
+        "url",
+        "schemaVersion",
+        "nodeTables",
+        "edgeTypes",
+        "hasExtMeta",
+        "fsgxHeaderBytes",
+        "maxBlockShardBytes",
+    }
     allowed_node_keys = {"nodeIndex", "external", "dataset", "datasetId", "versionId", "catalog", "key"}
     allowed_edge_keys = {
         "edgeTypeId",
@@ -354,6 +363,12 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
                 "graphIndex fsgxHeaderBytes must be a positive integer the viewer can represent exactly",
             )
             _require(entry.get("hasExtMeta") is not False, "Omit fsgxHeaderBytes when hasExtMeta is false")
+        if "maxBlockShardBytes" in entry:
+            shard_bytes = entry["maxBlockShardBytes"]
+            _require(
+                type(shard_bytes) is int and 1 <= shard_bytes <= (200 << 20),
+                f"graphIndex maxBlockShardBytes must be an integer in [1, {200 << 20}]",
+            )
         _require(entry["catalog"] not in seen, f"Repeated graphIndex for {entry['catalog']}")
         seen.add(entry["catalog"])
 

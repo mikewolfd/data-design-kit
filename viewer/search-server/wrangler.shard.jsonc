@@ -1,0 +1,36 @@
+{
+  // Private multiplexed shard Worker for DDK row-search / multi-shard scatter-gather.
+  //
+  // 2-step deploy order (keep viewer/search-server/wrangler.jsonc deployable before this runs):
+  //   1. Deploy this private shard Worker first:
+  //        npx wrangler deploy --config wrangler.shard.jsonc
+  //   2. Add the optional Service Binding to viewer/search-server/wrangler.jsonc and deploy it:
+  //        "services": [{ "binding": "SHARD_WORKERS", "service": "ddk-row-search-shard" }]
+  //        npx wrangler deploy --config wrangler.jsonc
+  //
+  // R2 Range deployment rules:
+  //   - Disable Cache Reserve and omit Content-Encoding (gzip/br) on Range objects.
+  //   - Populate SHARD_MANIFEST_ALLOWLIST_JSON with exact shardId -> { manifestKey, r2Prefix?, audienceScope? }.
+  //   - Any non-public audienceScope or unlisted shardId fails closed with HTTP 403 before R2 reads.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ddk-row-search-shard",
+  "main": "shard-worker.ts",
+  "compatibility_date": "2026-03-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  },
+  // Share the same private R2 bucket as ddk-row-search; this Worker is never directly internet-routed.
+  "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
+  "vars": {
+    "ENABLE_PAGE_CACHE": "false",
+    "MAX_SUBREQUESTS": "45",
+    "VERIFY_ETAGS": "true",
+    "VERIFY_META_SHA256": "true",
+    "SHARD_MANIFEST_ALLOWLIST_JSON": "{}"
+  }
+}

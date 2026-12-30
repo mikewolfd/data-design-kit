@@ -267,6 +267,12 @@ def _parser():
     idx_build.add_argument("--max-rows", type=int, default=5_000_000, help="Limit per table")
     idx_build.add_argument("--edge-cap", type=int, default=5_000_000, help="Default CSR graph edge cap")
     idx_build.add_argument(
+        "--max-block-shard-bytes",
+        type=int,
+        default=None,
+        help="Maximum block-shard object size in bytes (required when --edge-cap > 5,000,000)",
+    )
+    idx_build.add_argument(
         "--conduit-in-rel-threshold",
         type=int,
         default=12,
@@ -965,6 +971,7 @@ def _index_build(args):
         )
     policy = IndexRoutingPolicy(
         edge_cap=args.edge_cap,
+        max_block_shard_bytes=args.max_block_shard_bytes,
         conduit_in_rel_threshold=(None if args.conduit_in_rel_threshold == 0 else args.conduit_in_rel_threshold),
         conduit_mode=args.conduit_mode,
         include_external_graph_stubs=bool(args.include_external_stubs),

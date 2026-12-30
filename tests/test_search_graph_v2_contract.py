@@ -77,7 +77,7 @@ def test_frozen_v2_wire_contract_structure_routes_and_compatibility():
     assert defaults["fail_closed_unknown_table"] is True
     assert defaults["skip_unrepresented_datasets"] is True
     assert defaults["binary_storage_boundary"] == "dedicated_index_bucket_only"
-    assert defaults["max_row_search_tables_per_query"] == 12
+    assert defaults["max_row_search_tables_per_query"] == 24
     assert defaults["worker_max_subrequests"] == WORKER_MAX_SUBREQUESTS == 45
     assert defaults["worker_max_single_table_subrequests"] == WORKER_MAX_SINGLE_TABLE_SUBREQUESTS == 45
     assert defaults["worker_max_fanout_subrequests"] == WORKER_MAX_FANOUT_SUBREQUESTS == 180

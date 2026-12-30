@@ -556,8 +556,29 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
             del published["refspec"]
         assert staged.keys() == published.keys()
         for name, entry in published.items():
-            if name != "spicyentities":
-                assert staged[name] == entry
+            if name == "spicyentities":
+                continue
+            if key == "graphIndex" and name == "spicygov":
+                # Live spicygov graphIndex includes v1 spicyentities source_identifier stubs;
+                # staged SE2 keeps all CT/refspec/eavs-clc stubs and drops only v1-only tokens.
+                assert any(
+                    n.get("catalog") == "spicyentities" and n["key"] == ["source_identifier"]
+                    for n in entry["nodeTables"]
+                )
+                assert all(
+                    not (n.get("catalog") == "spicyentities" and n["key"] == ["source_identifier"])
+                    for n in staged[name]["nodeTables"]
+                )
+                v1_idx = {n["nodeIndex"] for n in entry["nodeTables"] if n["nodeIndex"] >= 42}
+                assert staged[name]["nodeTables"] == [
+                    n for n in entry["nodeTables"] if n["nodeIndex"] not in v1_idx
+                ]
+                assert staged[name]["edgeTypes"] == [
+                    e for e in entry["edgeTypes"] if e["targetNode"] not in v1_idx and e["sourceNode"] not in v1_idx
+                ]
+                assert staged[name]["maxBlockShardBytes"] == entry["maxBlockShardBytes"]
+                continue
+            assert staged[name] == entry
         assert staged["spicyentities"] != published["spicyentities"]
     assert {k: v for k, v in se2["catalogs"].items() if k != "spicyentities"} == {
         k: v for k, v in live["catalogs"].items() if k != "spicyentities"

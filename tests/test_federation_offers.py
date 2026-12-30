@@ -209,7 +209,7 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
         "eavs-clc": (12, 13, 186),
         "refspec": (3, 6, 21),
         "spicyentities": (2, 2, 20),
-        "spicygov": (11, 8, 27),
+        "spicygov": (11, 8, 44),
         "spicyregs": (8, 4, 11),
     }
     for name, counts in expected_counts.items():
@@ -422,7 +422,12 @@ def test_spicygov_index_profiles_declare_facets_and_no_dead_workers_dev_urls():
 
     ct = json.loads((deploy_dir / "congressional-tech-index-profile.json").read_text(encoding="utf-8"))
     facets = {t["dataset"]: t["facets"] for t in ct["rowSearch"][0]["tables"] if t.get("facets")}
-    assert facets == {"organizations": ["kind"], "bills": ["policy_area"]}
+    assert facets == {
+        "witnesses": ["source", "witness_type", "match_basis"],
+        "people": ["grouping_basis"],
+        "organizations": ["kind"],
+        "bills": ["policy_area"],
+    }
 
 
 @pytest.mark.parametrize("bad_url", [

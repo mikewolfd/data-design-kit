@@ -228,8 +228,9 @@ Pass `--clean` to remove staged `engine.mjs` and `.engine/` artifacts after a de
 **Query limits and behavior**
 
 - Sparse matching places exact title or key matches first, then rows containing every word. With `matching=any`, rows with some of the words follow; omitted `matching` defaults to `"all"`. Accents and case don't matter, and codes such as `106-hr-3244` and `106hr3244` match alike.
-- Sparse search reads the 50 best candidates per table (`unread` stays true when a table hits that cap), queries are capped at 300 characters, row text is cut after 8,000 characters, and `rowSearch` allows up to 12 tables per catalog.
+- Sparse search reads the 50 best candidates per table (`unread` stays true when a table hits that cap), queries are capped at 300 characters, row text is cut after 8,000 characters, and `rowSearch` allows up to 24 tables per catalog.
 - Exact-key lookups and graph traversals enforce bounded result limits (`50` matches for `/resolve`, `100` neighbors and `maxHops <= 2` for `/graph`).
+- Optional multi-shard fanout uses a private multiplexed shard Worker (`viewer/search-server/wrangler.shard.jsonc`, `workers_dev: false`, `preview_urls: false`): deploy `wrangler deploy --config wrangler.shard.jsonc` first, then bind `SHARD_WORKERS` in `viewer/search-server/wrangler.jsonc` and deploy `ddk-row-search`. `wrangler.jsonc` stays deployable without `SHARD_WORKERS` until the shard Worker is provisioned.
 - The viewer strips withheld columns, skips tables with withheld declared `metadataFields` or lookup keys, and drops graph neighbors or paths touching withheld local datasets while preserving external stub references.
 
 DDK's part of the Worker writes no search words or lookup keys to its log.

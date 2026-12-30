@@ -1,0 +1,295 @@
+name: Refresh Search Indexes
+
+on:
+  schedule:
+    - cron: '47 14 * * *'
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Path to federation profile JSON
+        required: false
+        default: deploy/spicygov/federation.json
+        type: string
+      catalogs:
+        description: Comma-separated catalog aliases or 'all'
+        required: false
+        default: all
+        type: string
+      force_rebuild:
+        description: Rebuild selected catalogs even when index-freshness reports fresh
+        required: false
+        default: false
+        type: boolean
+      fast_silicon_sha:
+        description: Pinned 40-hex commit SHA of the search engine repository
+        required: false
+        default: bf136b7896ddfd4d561724273a1564fe0db26d21
+        type: string
+      max_block_shard_bytes:
+        description: Optional max block shard size in bytes (required if edge cap > 5,000,000)
+        required: false
+        default: ''
+        type: string
+      edge_cap:
+        description: CSR graph edge cap (default 5000000; > 5000000 requires max_block_shard_bytes)
+        required: false
+        default: '5000000'
+        type: string
+      dry_run:
+        description: Check freshness and plan rebuild matrix without building or publishing
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-search-indexes
+  cancel-in-progress: false
+
+jobs:
+  plan-refresh:
+    name: Check index freshness across federation catalogs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      stale_catalogs: ${{ steps.plan.outputs.stale_catalogs }}
+      stale_count: ${{ steps.plan.outputs.stale_count }}
+      fast_silicon_sha: ${{ steps.plan.outputs.fast_silicon_sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          filter: blob:none
+
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+
+      - run: uv sync --frozen
+
+      - name: Compute stale catalog matrix from live freshness check
+        id: plan
+        env:
+          PYTHONUNBUFFERED: '1'
+          PROFILE: ${{ inputs.profile || 'deploy/spicygov/federation.json' }}
+          CATALOGS_INPUT: ${{ inputs.catalogs || 'all' }}
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+          INDEX_BASE_URL: ${{ vars.DDK_ROW_SEARCH_URL }}
+          INPUT_SHA: ${{ inputs.fast_silicon_sha }}
+          VAR_SHA: ${{ vars.FAST_SILICON_SHA }}
+        run: |
+          set -euo pipefail
+          SHA="${INPUT_SHA:-${VAR_SHA:-bf136b7896ddfd4d561724273a1564fe0db26d21}}"
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::fast_silicon_sha must be a 40-character lowercase hex commit SHA (got '$SHA')."
+            exit 1
+          fi
+          REPORT="$RUNNER_TEMP/freshness-report.json"
+          MD_OUT="$RUNNER_TEMP/freshness-report.md"
+          ARGS=(
+            "$PROFILE"
+            --checked-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            --json-out "$REPORT"
+            --markdown-out "$MD_OUT"
+            --markdown
+          )
+          if [[ -n "$INDEX_BASE_URL" ]]; then
+            ARGS+=(--index-base-url "$INDEX_BASE_URL")
+          fi
+          set +e
+          uv run --no-sync ddk index-freshness "${ARGS[@]}"
+          RC=$?
+          set -e
+          if [[ -f "$MD_OUT" ]]; then
+            cat "$MD_OUT" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ ! -f "$REPORT" ]]; then
+            echo "::error::index-freshness exited $RC without writing $REPORT"
+            exit 1
+          fi
+          python3 - "$PROFILE" "$REPORT" "$CATALOGS_INPUT" "$FORCE_REBUILD" "$SHA" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          profile = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          report = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+          selected_raw = sys.argv[3].strip()
+          force = sys.argv[4] == "true"
+          sha = sys.argv[5]
+
+          all_catalogs = sorted(profile.get("catalogs", {}).keys())
+          if selected_raw and selected_raw != "all":
+              wanted = [c.strip() for c in selected_raw.split(",") if c.strip()]
+              unknown = sorted(set(wanted) - set(all_catalogs))
+              if unknown:
+                  raise SystemExit(f"Unknown catalog(s) in input: {', '.join(unknown)}")
+          else:
+              wanted = all_catalogs
+
+          if force:
+              targets = wanted
+          else:
+              stale = {
+                  str(offer.get("catalog"))
+                  for offer in report.get("offers", [])
+                  if offer.get("status") != "fresh" and offer.get("catalog") in wanted
+              }
+              targets = sorted(stale)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"stale_catalogs={json.dumps(targets)}\n")
+              out.write(f"stale_count={len(targets)}\n")
+              out.write(f"fast_silicon_sha={sha}\n")
+          print(f"Selected {len(targets)} catalog(s) for refresh: {targets}")
+          PY
+
+  rebuild-stale-catalogs:
+    name: Rebuild & publish (${{ matrix.catalog }})
+    needs: plan-refresh
+    if: needs.plan-refresh.outputs.stale_count != '0' && inputs.dry_run != true
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        catalog: ${{ fromJSON(needs.plan-refresh.outputs.stale_catalogs) }}
+    env:
+      PYTHONUNBUFFERED: '1'
+      # Budget hint consumed by self-hosted worker wrappers (`fast-worker run --mem-gb 8`).
+      DDK_INDEX_MEM_GB: '8'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          filter: blob:none
+
+      - name: Verify required secrets and variables before checkout/rebuild
+        env:
+          ENGINE_REPO: ${{ vars.FAST_SILICON_REPO }}
+          HAS_ENGINE_TOKEN: ${{ secrets.FAST_SILICON_READ_TOKEN != '' }}
+          HAS_R2_KEY: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          HAS_R2_SECRET: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          R2_BUCKET: ${{ vars.DDK_ROW_SEARCH_BUCKET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT_URL }}
+        run: |
+          set -euo pipefail
+          for name in ENGINE_REPO R2_BUCKET R2_ENDPOINT; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing required repository variable for ${name}."
+              exit 1
+            fi
+          done
+          if [[ "$HAS_ENGINE_TOKEN" != "true" || "$HAS_R2_KEY" != "true" || "$HAS_R2_SECRET" != "true" ]]; then
+            echo "::error::Missing required CI secret(s): FAST_SILICON_READ_TOKEN, R2_ACCESS_KEY_ID, or R2_SECRET_ACCESS_KEY."
+            exit 1
+          fi
+
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          repository: ${{ vars.FAST_SILICON_REPO }}
+          ref: ${{ needs.plan-refresh.outputs.fast_silicon_sha }}
+          token: ${{ secrets.FAST_SILICON_READ_TOKEN }}
+          path: _engine_src
+          sparse-checkout: packages/fast-search
+          fetch-depth: 1
+
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+
+      - name: Install DDK and search packer dependencies
+        run: |
+          set -euo pipefail
+          uv sync --frozen
+          uv pip install --no-deps ./_engine_src/packages/fast-search
+
+      - name: Re-read live catalog, rebuild stale index, publish with --replace-all, and verify readback
+        env:
+          CATALOG: ${{ matrix.catalog }}
+          PROFILE: ${{ inputs.profile || 'deploy/spicygov/federation.json' }}
+          ENGINE: ${{ vars.DDK_INDEX_ENGINE || 'fast_search.ddk_adapter:FastSearchIndexEngine' }}
+          EDGE_CAP: ${{ inputs.edge_cap || '5000000' }}
+          MAX_BLOCK_SHARD_BYTES: ${{ inputs.max_block_shard_bytes }}
+          R2_BUCKET: ${{ vars.DDK_ROW_SEARCH_BUCKET }}
+          R2_ENDPOINT_URL: ${{ vars.R2_ENDPOINT_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          INDEX_BASE_URL: ${{ vars.DDK_ROW_SEARCH_URL }}
+        run: |
+          set -euo pipefail
+          STAGE_DIR="$RUNNER_TEMP/stage-${CATALOG}"
+          OUT_DIR="$RUNNER_TEMP/indexes"
+          mkdir -p "$STAGE_DIR" "$OUT_DIR"
+
+          uv run --no-sync python - "$PROFILE" "$CATALOG" "$STAGE_DIR" <<'PY'
+          import json
+          import sys
+          import urllib.request
+          from pathlib import Path
+
+          profile = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          cat_name = sys.argv[2]
+          dest = Path(sys.argv[3])
+          entry = profile["catalogs"][cat_name]
+          headers = {"User-Agent": "ddk-refresh-search-indexes/1.0"}
+
+          def fetch_bytes(url: str) -> bytes:
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  return resp.read()
+
+          cat_url = entry["url"]
+          lock_url = cat_url.rsplit("/", 1)[0] + "/catalog.lock.json"
+          (dest / "catalog.ddk.json").write_bytes(fetch_bytes(cat_url))
+          (dest / "catalog.lock.json").write_bytes(fetch_bytes(lock_url))
+          print(f"Staged {cat_name} from {cat_url}")
+          PY
+
+          BUILD_ARGS=(
+            "$PROFILE"
+            --catalog "$CATALOG"
+            --peer-catalog "${CATALOG}=${STAGE_DIR}"
+            --engine "$ENGINE"
+            --output "$OUT_DIR"
+            --edge-cap "$EDGE_CAP"
+          )
+          if [[ -n "$MAX_BLOCK_SHARD_BYTES" ]]; then
+            BUILD_ARGS+=(--max-block-shard-bytes "$MAX_BLOCK_SHARD_BYTES")
+          fi
+          uv run --no-sync ddk index-build "${BUILD_ARGS[@]}"
+
+          uv run --no-sync ddk index-publish "$OUT_DIR" \
+            --catalog "$CATALOG" \
+            --r2-bucket "$R2_BUCKET" \
+            --r2-endpoint-url "$R2_ENDPOINT_URL" \
+            --replace-all
+
+          if [[ -n "$INDEX_BASE_URL" ]]; then
+            BODY="$(curl -fsS -H 'User-Agent: ddk-refresh-search-indexes/1.0' "${INDEX_BASE_URL%/}/${CATALOG}/capabilities")"
+            python3 - "$BODY" "$CATALOG" "$OUT_DIR" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          live = json.loads(sys.argv[1])
+          catalog = sys.argv[2]
+          local = json.loads((Path(sys.argv[3]) / catalog / "current.json").read_text(encoding="utf-8"))
+          if live.get("catalogSha256") != local.get("catalogSha256"):
+              raise SystemExit(
+                  f"Live readback mismatch for {catalog}: "
+                  f"live={live.get('catalogSha256')} local={local.get('catalogSha256')}"
+              )
+          print(f"Verified live readback for {catalog}: {live.get('catalogSha256')}")
+          PY
+          fi
+
+      - name: Clean up temporary staged files and engine checkout
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/stage-${{ matrix.catalog }}" "$RUNNER_TEMP/indexes" _engine_src

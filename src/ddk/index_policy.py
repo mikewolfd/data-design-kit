@@ -27,6 +27,8 @@ Plane = Literal["search_bundle", "exact_key", "csr_graph", "olap_only"]
 ConduitMode = Literal["fsgx_conduit", "exclude_from_graph"]
 
 DEFAULT_EDGE_CAP = 5_000_000
+MAX_BLOCK_SHARDED_EDGE_CAP = 50_000_000
+DEFAULT_MAX_BLOCK_SHARD_BYTES = 200 << 20
 DEFAULT_CONDUIT_IN_REL_THRESHOLD = 12
 CONDUIT_MODES: tuple[str, ...] = ("fsgx_conduit", "exclude_from_graph")
 DEFAULT_CONDUIT_MODE: ConduitMode = "fsgx_conduit"
@@ -330,6 +332,7 @@ class IndexRoutingPolicy:
     """Declarative 4-plane routing policy defaults matching the frozen v2 contract."""
 
     edge_cap: int = DEFAULT_EDGE_CAP
+    max_block_shard_bytes: int | None = None
     conduit_in_rel_threshold: int | None = DEFAULT_CONDUIT_IN_REL_THRESHOLD
     conduit_mode: ConduitMode = DEFAULT_CONDUIT_MODE
     conduit_opt_out: frozenset[str] = field(default_factory=frozenset)
@@ -458,6 +461,26 @@ def resolve_catalog_planes(
     active_policy = policy or IndexRoutingPolicy()
     if type(active_policy.edge_cap) is not int or active_policy.edge_cap < 0:
         raise CodedError("CATALOG-INDEX-POLICY", "edge_cap must be a non-negative integer.")
+    if active_policy.max_block_shard_bytes is not None and (
+        type(active_policy.max_block_shard_bytes) is not int
+        or not (1 <= active_policy.max_block_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES)
+    ):
+        raise CodedError(
+            "CATALOG-INDEX-POLICY",
+            f"max_block_shard_bytes must be an integer in [1, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
+            f"(got {active_policy.max_block_shard_bytes!r}).",
+        )
+    if active_policy.edge_cap > MAX_BLOCK_SHARDED_EDGE_CAP:
+        raise CodedError(
+            "CATALOG-INDEX-POLICY",
+            f"edge_cap ({active_policy.edge_cap}) exceeds block-sharded ceiling ({MAX_BLOCK_SHARDED_EDGE_CAP}).",
+        )
+    if active_policy.edge_cap > DEFAULT_EDGE_CAP and active_policy.max_block_shard_bytes is None:
+        raise CodedError(
+            "CATALOG-INDEX-POLICY",
+            f"edge_cap ({active_policy.edge_cap}) > {DEFAULT_EDGE_CAP} requires max_block_shard_bytes "
+            "for block-sharded CSR output.",
+        )
     if active_policy.conduit_in_rel_threshold is not None and (
         type(active_policy.conduit_in_rel_threshold) is not int or active_policy.conduit_in_rel_threshold < 0
     ):

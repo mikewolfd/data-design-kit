@@ -18,7 +18,7 @@
     "skip_unrepresented_datasets": true,
     "include_external_graph_stubs": true,
     "binary_storage_boundary": "dedicated_index_bucket_only",
-    "max_row_search_tables_per_query": 12,
+    "max_row_search_tables_per_query": 24,
     "max_meta_entries_hint": 12,
     "worker_max_subrequests": 45,
     "worker_max_single_table_subrequests": 45,

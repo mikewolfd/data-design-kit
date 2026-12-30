@@ -143,7 +143,7 @@ def test_an_engine_is_a_module_with_pack(monkeypatch):
 
 @pytest.mark.parametrize("change", [
     {"url": "http://rows.example/sea"}, {"url": "https://rows.example"}, {"url": "https://rows.example/sea?key=1"},
-    {"tables": []}, {"tables": [PORTS, PORTS]}, {"tables": [{**PORTS, "dataset": str(n)} for n in range(13)]},
+    {"tables": []}, {"tables": [PORTS, PORTS]}, {"tables": [{**PORTS, "dataset": str(n)} for n in range(25)]},
     {"tables": [{**PORTS, "text": "name"}]}, {"tables": [{**PORTS, "rank": 1}]}, {"any": 1},
 ])
 def test_a_misshapen_row_search_is_refused(change):

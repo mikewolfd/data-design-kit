@@ -29,7 +29,9 @@ from .federation_offers import (
     searched_columns,
 )
 from .graph_index import (
+    _accepts_kwarg,
     _edge_spec_lookup_map,
+    _verify_block_shards_sidecar,
     detect_conduit_node_indices,
     edge_state_columns,
     graph_row_columns,
@@ -40,7 +42,10 @@ from .graph_index import (
     verify_packer_return,
 )
 from .index_policy import (
+    DEFAULT_EDGE_CAP,
+    DEFAULT_MAX_BLOCK_SHARD_BYTES,
     IndexRoutingPolicy,
+    MAX_BLOCK_SHARDED_EDGE_CAP,
     RowKeyCodec,
     SearchDescriptorResolver,
     _dataset_alias_map,
@@ -535,12 +540,28 @@ def build_catalog_indexes(
     vector_spaces: Mapping[str, Mapping[str, Any]] | None = None,
     max_bytes: int = 256 << 20,
     max_rows: int = 5_000_000,
+    max_block_shard_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Build v2 search, exact-key, and CSR graph indexes under ``output/<name>`` using injected packer ports."""
     _require(name in peers, f"Supply --peer-catalog {name}=DIR", "CATALOG-INDEX-POLICY")
     active_packers = [p for p in (search_packer, exact_key_packer, graph_packer) if p is not None]
     _require(bool(active_packers), "Supply at least one v2 index packer port.", "DDK-INDEX-ENGINE")
-    active_policy = policy or IndexRoutingPolicy()
+    base_policy = policy or IndexRoutingPolicy()
+    eff_policy_shard_bytes = base_policy.max_block_shard_bytes if max_block_shard_bytes is None else max_block_shard_bytes
+    if eff_policy_shard_bytes is not None and (
+        type(eff_policy_shard_bytes) is not int
+        or not (1 <= eff_policy_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES)
+    ):
+        raise CodedError(
+            "CATALOG-INDEX-POLICY",
+            f"max_block_shard_bytes must be an integer in [1, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
+            f"(got {eff_policy_shard_bytes!r}).",
+        )
+    active_policy = (
+        base_policy
+        if max_block_shard_bytes is None
+        else replace(base_policy, max_block_shard_bytes=max_block_shard_bytes)
+    )
     catalogs, members, index = _catalog_index(profile["catalogs"], {name: peers[name]})
     catalog = catalogs[name]
     catalog_id = catalog["id"]
@@ -1039,6 +1060,28 @@ def build_catalog_indexes(
         ]
         list_columns = _public_list_columns(catalog)
         normalized_conduit_opt_out = {alias_map.get(ds, ds) for ds in active_policy.conduit_opt_out}
+        eff_block_shard_bytes = active_policy.max_block_shard_bytes
+        if eff_block_shard_bytes is None and isinstance(graph_offer, Mapping):
+            offer_shard_bytes = graph_offer.get("maxBlockShardBytes")
+            if offer_shard_bytes is not None:
+                _require(
+                    type(offer_shard_bytes) is int and 1 <= offer_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES,
+                    f"maxBlockShardBytes must be an integer in [1, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
+                    f"(got {offer_shard_bytes!r}).",
+                    "CATALOG-INDEX-POLICY",
+                )
+                eff_block_shard_bytes = offer_shard_bytes
+        if active_policy.edge_cap > MAX_BLOCK_SHARDED_EDGE_CAP:
+            raise CodedError(
+                "CATALOG-INDEX-POLICY",
+                f"edge_cap ({active_policy.edge_cap}) exceeds block-sharded ceiling ({MAX_BLOCK_SHARDED_EDGE_CAP}).",
+            )
+        if active_policy.edge_cap > DEFAULT_EDGE_CAP and eff_block_shard_bytes is None:
+            raise CodedError(
+                "CATALOG-INDEX-POLICY",
+                f"edge_cap ({active_policy.edge_cap}) > {DEFAULT_EDGE_CAP} requires max_block_shard_bytes "
+                "for block-sharded CSR output.",
+            )
         node_tables, edge_specs = (
             resolve_graph_specs(
                 catalog,
@@ -1047,6 +1090,7 @@ def build_catalog_indexes(
                 federation_links=fed_links,
                 include_external_stubs=active_policy.include_external_graph_stubs,
                 edge_cap=active_policy.edge_cap,
+                max_block_shard_bytes=eff_block_shard_bytes,
                 edge_cap_opt_in=active_policy.edge_cap_opt_in,
                 edge_counts=effective_edge_counts or None,
                 graph_offer=graph_offer,
@@ -1132,6 +1176,7 @@ def build_catalog_indexes(
                 "nodeTables": node_tables_doc,
                 "edgeTypes": edge_types_doc,
                 **({"conduitNodeTables": conduit_node_datasets} if conduit_node_datasets else {}),
+                **({"maxBlockShardBytes": eff_block_shard_bytes} if eff_block_shard_bytes is not None else {}),
             }
             graph_source_digest = _sha(_bytes({
                 "format": V2_MANIFEST_SCHEMA,
@@ -1159,6 +1204,7 @@ def build_catalog_indexes(
                         row_loader,
                         include_external_stubs=active_policy.include_external_graph_stubs,
                         edge_cap=active_policy.edge_cap,
+                        max_block_shard_bytes=eff_block_shard_bytes,
                         max_rows=max_rows,
                         edge_cap_opt_in=normalized_opt_in,
                         conduit_node_indices=conduit_indices,
@@ -1166,16 +1212,37 @@ def build_catalog_indexes(
                     )
                     packed = scratch_path / "index"
                     packed.mkdir(parents=True, exist_ok=True)
-                    graph_res = graph_packer.pack_graph(catalog_id, node_tables, nodes, edge_specs, edges_iter, packed)
+                    pack_kwargs: dict[str, Any] = {}
+                    if eff_block_shard_bytes is not None and _accepts_kwarg(
+                        graph_packer.pack_graph, "max_block_shard_bytes"
+                    ):
+                        pack_kwargs["max_block_shard_bytes"] = eff_block_shard_bytes
+                    graph_res = graph_packer.pack_graph(
+                        catalog_id, node_tables, nodes, edge_specs, edges_iter, packed, **pack_kwargs
+                    )
                     verify_packer_return(graph_res, GRAPH_PACKER_RETURN_KEYS, packed, "GraphIndexPackerPort")
                     fsgx_fields: dict[str, Any] = {}
+                    block_shard_fields: dict[str, Any] = {}
                     packed_manifest_path = packed / str(graph_res["manifest_file"])
                     if packed_manifest_path.is_file():
                         packed_manifest = parse_json(packed_manifest_path.read_bytes())
                         if isinstance(packed_manifest, Mapping):
                             fsgx_fields = _verify_fsgx_sidecar(packed, packed_manifest)
+                            block_shard_fields = _verify_block_shards_sidecar(packed, packed_manifest)
+                        else:
+                            block_shard_fields = _verify_block_shards_sidecar(packed, {})
                     else:
                         fsgx_fields = _verify_fsgx_sidecar(packed, {})
+                        block_shard_fields = _verify_block_shards_sidecar(packed, {})
+                    if (
+                        active_policy.edge_cap > DEFAULT_EDGE_CAP
+                        or int(graph_res["edges"]) > DEFAULT_EDGE_CAP
+                    ) and "blockShards" not in block_shard_fields:
+                        raise CodedError(
+                            "CATALOG-GRAPH-INDEX",
+                            f"Graph output exceeding {DEFAULT_EDGE_CAP} edges must emit verified "
+                            "graph_block_shards_v1 blockShards sidecar.",
+                        )
                     digest = _tree_sha(packed, graph_meta)
                     if not (folder / digest).exists():
                         packed.rename(folder / digest)
@@ -1191,6 +1258,7 @@ def build_catalog_indexes(
                     "edgeTypes": edge_types_doc,
                     **({"conduitNodeTables": conduit_node_datasets} if conduit_node_datasets else {}),
                     **fsgx_fields,
+                    **block_shard_fields,
                 }
                 rebuilt_graph = True
             # Kept out of the source digest: a link the graph does without changes nothing in its files.
