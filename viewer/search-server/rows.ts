@@ -94,6 +94,7 @@ export type SearchGraphManifestV2 = {
   catalogSha256?: string;
   engineId?: string;
   capabilities: string[];
+  passages?: Record<string, unknown> | string;
   planes: {
     search?: RowTable[];
     exactKeys?: ExactKeyTableMeta[];

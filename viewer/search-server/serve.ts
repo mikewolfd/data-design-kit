@@ -22,6 +22,7 @@ import {
   isNonPublicRequestScope,
   isValidPassagesBody,
   isValidSearchFields,
+  isValidSearchMode,
   validateQueryVectorPair,
 } from '../src/lib/search-params';
 
@@ -284,7 +285,10 @@ export function resolveCatalogRegistryConfig(env: Env): {
     catalogRootPrefix = trimmed;
   }
   let catalogRegistry: Record<string, CatalogRegistryEntry> | undefined;
-  if (typeof env.CATALOG_REGISTRY_JSON === 'string' && env.CATALOG_REGISTRY_JSON.trim().length > 0) {
+  if (
+    typeof env.CATALOG_REGISTRY_JSON === 'string' &&
+    env.CATALOG_REGISTRY_JSON.trim().length > 0
+  ) {
     let raw: unknown;
     try {
       raw = JSON.parse(env.CATALOG_REGISTRY_JSON);
@@ -517,6 +521,7 @@ function isValidSearchV2Request(value: unknown): value is Record<string, unknown
   });
   if (!base) return false;
   if (value.mode !== undefined && value.mode !== 'sparse' && value.mode !== 'hybrid') return false;
+  if (value.searchMode !== undefined && !isValidSearchMode(value.searchMode)) return false;
   if (value.filters !== undefined && !isStringFilters(value.filters)) return false;
   if (value.dateRange !== undefined && value.dateRange !== null && !isDateRange(value.dateRange))
     return false;
@@ -760,7 +765,9 @@ function capabilitiesPayload(
     };
   }
   const searchTables = manifest.planes.search ?? [];
-  const hasPassages = searchTables.some((table) => hasPassageConfig(table.passages));
+  const hasTopLevelPassages = hasPassageConfig(manifest.passages);
+  const hasPassages =
+    hasTopLevelPassages || searchTables.some((table) => hasPassageConfig(table.passages));
   const hasVectorSpaces = searchTables.some((table) => Boolean(table.vectorSpace));
   const hasExplicitCaps = engine.capabilities !== undefined;
   const engineCaps = new Set<string>(engine.capabilities ?? []);
@@ -995,19 +1002,14 @@ export function searchGraphWorker(
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       }
 
-      let preResolvedRegistry:
-        | ReturnType<typeof resolveCatalogRegistryConfig>
-        | undefined;
+      let preResolvedRegistry: ReturnType<typeof resolveCatalogRegistryConfig> | undefined;
       try {
         preResolvedRegistry = resolveCatalogRegistryConfig(env);
         if (isCatalogEntryNonPublic(preResolvedRegistry.catalogRegistry, name)) {
           return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
         }
       } catch (error) {
-        console.error(
-          'search graph worker failed',
-          error instanceof Error ? error.message : error,
-        );
+        console.error('search graph worker failed', error instanceof Error ? error.message : error);
         return problem('broken', 503);
       }
 
@@ -1100,14 +1102,7 @@ export function searchGraphWorker(
         if (route === 'search_v1') {
           const question = questionOf(parsedBody)!;
           if (!engine.search) return problem('unsupported', 501);
-          const answer = await runSparse(
-            engine,
-            counted.bucket,
-            name,
-            manifest,
-            question,
-            context,
-          );
+          const answer = await runSparse(engine, counted.bucket, name, manifest, question, context);
           return answer
             ? sayWithinBudget(
                 answer,
@@ -1151,14 +1146,7 @@ export function searchGraphWorker(
             limit: body.limit,
             page: body.page,
           })!;
-          const answer = await runSparse(
-            engine,
-            counted.bucket,
-            name,
-            manifest,
-            question,
-            context,
-          );
+          const answer = await runSparse(engine, counted.bucket, name, manifest, question, context);
           if (!answer) return problem('missing', 404);
           return sayWithinBudget(
             {

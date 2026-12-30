@@ -8,6 +8,14 @@ export const SEARCH_QUERY_BYTES_CAP = 32_768;
 export const MAX_SEARCH_FIELD_SOURCES = 128;
 export const MAX_SEARCH_FIELD_TEXT_COLS = 64;
 
+export const SEARCH_MODES = ['interpreted', 'literal', 'identifier'] as const;
+export type SearchMode = (typeof SEARCH_MODES)[number];
+const SEARCH_MODE_SET: ReadonlySet<string> = new Set(SEARCH_MODES);
+
+export function isValidSearchMode(value: unknown): value is SearchMode {
+  return typeof value === 'string' && SEARCH_MODE_SET.has(value);
+}
+
 export const PASSAGE_LIMITS = Object.freeze({
   maxQuery: 4096,
   maxTopK: 100,
@@ -67,7 +75,8 @@ const UTF8_ENCODER = new TextEncoder();
 const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
 
-const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+const hasOwn = (obj: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(obj, key);
 
 const isNonPublicScalar = (value: unknown): boolean => value !== undefined && value !== 'public';
 
@@ -243,10 +252,7 @@ export function validateQueryVectorPair(value: Record<string, unknown>): QueryVe
 export function isValidPassagesBody(value: unknown): value is Record<string, unknown> {
   if (!isPlainRecord(value)) return false;
   if (Object.keys(value).some((key) => !PASSAGE_REQUEST_FIELDS.has(key))) return false;
-  if (
-    value.dataset !== undefined &&
-    (typeof value.dataset !== 'string' || !value.dataset.trim())
-  )
+  if (value.dataset !== undefined && (typeof value.dataset !== 'string' || !value.dataset.trim()))
     return false;
   if (
     typeof value.query !== 'string' ||

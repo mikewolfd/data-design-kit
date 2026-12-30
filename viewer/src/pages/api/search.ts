@@ -6,6 +6,7 @@ import {
   isNonPublicAudience,
   isNonPublicRequestScope,
   isValidSearchFields,
+  isValidSearchMode,
   isWithinJsonByteCap,
   normalizeFloatFields,
   SEARCH_QUERY_BYTES_CAP,
@@ -16,6 +17,19 @@ import { body, json, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
 import { fail } from '../../server/shared';
 
+function readSearchMode(params: URLSearchParams): Pick<SereneDbSearchRequestInput, 'searchMode'> {
+  if (!params.has('searchMode')) return {};
+  const raw = params.get('searchMode');
+  if (!isValidSearchMode(raw)) {
+    fail(
+      'invalid_search_request',
+      'searchMode must be "interpreted", "literal", or "identifier".',
+      400,
+    );
+  }
+  return { searchMode: raw };
+}
+
 function readSearchScope(params: URLSearchParams): Partial<SereneDbSearchRequestInput> {
   const collection = params.get('collection');
   const collections = params.get('collections');
@@ -23,6 +37,7 @@ function readSearchScope(params: URLSearchParams): Partial<SereneDbSearchRequest
     ...(collection !== null ? { collection } : {}),
     ...(collections !== null ? { collections: collections === 'all' ? 'all' : collections.split(',').map(id => id.trim()) } : {}),
     ...(params.has('resultMode') ? { resultMode: params.get('resultMode') as SereneDbSearchRequestInput['resultMode'] } : {}),
+    ...readSearchMode(params),
   };
 }
 
@@ -198,6 +213,13 @@ export const POST: APIRoute = ({ request, locals }) =>
       !isValidSearchFields(payload.search_fields)
     ) {
       fail('invalid_search_request', 'search_fields failed validation.', 400);
+    }
+    if (payload.searchMode !== undefined && !isValidSearchMode(payload.searchMode)) {
+      fail(
+        'invalid_search_request',
+        'searchMode must be "interpreted", "literal", or "identifier".',
+        400,
+      );
     }
     const hasCatalogId = payload.catalogId !== undefined;
     const hasCatalogIds = payload.catalogIds !== undefined;

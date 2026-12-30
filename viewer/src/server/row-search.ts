@@ -6,7 +6,7 @@ import type {
   RowProblemKind,
   RowTable,
 } from '../../search-server/rows';
-import { inTurn, limits, lookup } from '../../search-server/rows';
+import { limits, lookup } from '../../search-server/rows';
 import { isObject } from '../domain/exact';
 import type { CatalogSnapshot } from '../domain/types';
 import { isRowSearchUrl } from '../lib/offers';
@@ -14,11 +14,13 @@ import {
   isNonPublicAudience,
   isValidPassagesBody,
   isValidSearchFields,
+  isValidSearchMode,
   isWithinJsonByteCap,
   SEARCH_QUERY_BYTES_CAP,
   searchFieldTextColumns,
   validateQueryVectorPair,
 } from '../lib/search-params';
+import { mergeCrossCatalogResults } from '../lib/unified-merge';
 import type {
   CloudflareServiceFetcherLike,
   PassagesSearchRequestInput,
@@ -244,6 +246,8 @@ function checkBasicSearchFields(request: SereneDbSearchRequestInput) {
     fail('invalid_search_request', 'Pages are counted from 1.');
   if (matching !== 'all' && matching !== 'any')
     fail('invalid_search_request', 'matching is "all" or "any".');
+  if (request.searchMode !== undefined && !isValidSearchMode(request.searchMode))
+    fail('invalid_search_request', 'searchMode must be "interpreted", "literal", or "identifier".');
   return { query, limit, page, matching };
 }
 
@@ -349,12 +353,7 @@ function translateV2Request(
       mode = 'hybrid';
     }
   }
-  if (
-    request.searchMode !== undefined &&
-    request.searchMode !== 'interpreted' &&
-    request.searchMode !== 'literal' &&
-    request.searchMode !== 'identifier'
-  ) {
+  if (request.searchMode !== undefined && !isValidSearchMode(request.searchMode)) {
     fail('invalid_search_request', 'searchMode must be "interpreted", "literal", or "identifier".');
   }
   if (request.searchMode === 'literal' || request.searchMode === 'identifier') {
@@ -385,6 +384,7 @@ function translateV2Request(
     query,
     mode,
     matching,
+    ...(request.searchMode !== undefined ? { searchMode: request.searchMode } : {}),
     ...(datasetAlias ? { dataset: datasetAlias } : {}),
     ...(filters ? { filters } : {}),
     ...(dateRange ? { dateRange } : {}),
@@ -428,7 +428,11 @@ function permittedDatasetsForPredicates(
   };
   if (targetDataset) {
     if (!allows(targetDataset.id)) {
-      fail('disclosure_refused', 'Filter, date, or search field is withheld from this catalog view.', 403);
+      fail(
+        'disclosure_refused',
+        'Filter, date, or search field is withheld from this catalog view.',
+        403,
+      );
     }
     return new Set([targetDataset.alias]);
   }
@@ -814,15 +818,16 @@ export class RowSearch implements SearchEnginePort {
         }
       } else {
         const passageTables = capTables.passageTables;
-        const checkedTables = passageTables.length > 0
-          ? passageTables.map((alias) => ({
-              alias,
-              meta: searchTables.find((table) => isObject(table) && table.dataset === alias),
-            }))
-          : searchTables.map((meta) => ({
-              alias: isObject(meta) && typeof meta.dataset === 'string' ? meta.dataset : '',
-              meta,
-            }));
+        const checkedTables =
+          passageTables.length > 0
+            ? passageTables.map((alias) => ({
+                alias,
+                meta: searchTables.find((table) => isObject(table) && table.dataset === alias),
+              }))
+            : searchTables.map((meta) => ({
+                alias: isObject(meta) && typeof meta.dataset === 'string' ? meta.dataset : '',
+                meta,
+              }));
         if (!checkedTables.length) {
           fail(
             'disclosure_refused',
@@ -1037,21 +1042,43 @@ export class RowSearch implements SearchEnginePort {
             reason: isHttpErrorLike(answer.reason) ? answer.reason.code : 'search_unavailable',
           })),
     );
-    /* A row whose key is the identifier comes before the turns, because rows of another catalog may only mention it. */
-    const exact = found.map(({ exactMatch, results = [] }) =>
-      exactMatch ? results.slice(0, 1) : [],
-    );
-    const results = [
-      ...exact.flat(),
-      ...inTurn(found.map((one, at) => (one.results ?? []).slice(exact[at]!.length))),
-    ];
+    /* Single-catalog calls stay pre-paginated; multi-catalog merges use unified ranking and anti-crowding. */
     const knowsExact = !failed.length && found.every(({ exactMatch }) => exactMatch !== undefined);
+    if (single) {
+      const only = found[0]!;
+      const exactCount = only.exactMatch && (only.results?.length ?? 0) > 0 ? 1 : 0;
+      return {
+        results: only.results ?? [],
+        hasMore: Boolean(only.hasMore),
+        page,
+        limit,
+        ...(exactCount > 0 || knowsExact ? { exactMatch: exactCount > 0 } : {}),
+        ...(only.degraded ? { degraded: true } : {}),
+        ...(only.pageLimitReached ? { pageLimitReached: true } : {}),
+        ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
+      };
+    }
+    const merged = mergeCrossCatalogResults(
+      answers.flatMap((answer, at) => {
+        if (answer.status !== 'fulfilled') return [];
+        const one = answer.value as Found;
+        const partIds = parts[at]!.ids;
+        return [
+          {
+            catalogId: partIds.length === 1 ? partIds[0] : undefined,
+            results: one.results ?? [],
+            exactMatch: one.exactMatch,
+            degraded: one.degraded,
+          },
+        ];
+      }),
+    );
     return {
-      results: single ? results : results.slice(until - limit, until),
-      hasMore: found.some(({ hasMore }) => hasMore) || (!single && results.length > until),
+      results: merged.results.slice(until - limit, until),
+      hasMore: found.some(({ hasMore }) => hasMore) || merged.results.length > until,
       page,
       limit,
-      ...(exact.flat().length || knowsExact ? { exactMatch: exact.flat().length > 0 } : {}),
+      ...(merged.exactCount > 0 || knowsExact ? { exactMatch: merged.exactCount > 0 } : {}),
       ...(found.some(({ degraded }) => degraded) ? { degraded: true } : {}),
       ...(found.some(({ pageLimitReached }) => pageLimitReached) ? { pageLimitReached: true } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
