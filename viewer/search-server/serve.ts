@@ -17,6 +17,12 @@ import {
   isFsgxPolicy,
   isGraphEdgeIds,
 } from '../src/lib/graph-policy';
+import {
+  isNonPublicAudience,
+  isValidPassagesBody,
+  isValidSearchFields,
+  validateQueryVectorPair,
+} from '../src/lib/search-params';
 
 export type Bucket = {
   get(
@@ -114,25 +120,6 @@ export interface SearchGraphWorkerEngine {
 const freshFor = limits.manifestTtlMs;
 const maxCachedCatalogs = 64;
 const sha256HexRe = /^[a-f0-9]{64}$/;
-const passageControlCharRe = /[\x00-\x1f\x7f]/;
-const passageMaxQuery = 4096;
-const passageMaxTopK = 100;
-const passageMinNprobe = 8;
-const passageMaxNprobe = 16;
-const passageMaxTokenIds = 4096;
-const passageRequestFields = new Set([
-  'dataset',
-  'limit',
-  'query',
-  'queryVector',
-  'queryVectorSpace',
-  'topK',
-  'nprobe',
-  'bm25Passages',
-  'tokenIds',
-  'audienceScope',
-  'audience_scope',
-]);
 const keyEncodings = new Set(['raw', 'at', 'hex', 'colon']);
 const graphDirections = new Set(['out', 'in', 'both']);
 const problemStatus: Record<RowProblemKind, number> = {
@@ -377,88 +364,22 @@ function isValidSearchV2Request(value: unknown): value is Record<string, unknown
     return false;
   if (value.cursor !== undefined && value.cursor !== null && typeof value.cursor !== 'string')
     return false;
+  if (
+    value.search_fields !== undefined &&
+    value.search_fields !== null &&
+    !isValidSearchFields(value.search_fields)
+  )
+    return false;
+  if (!validateQueryVectorPair(value).ok) return false;
   return true;
 }
-
-const isNonPublicAudience = (value: Record<string, unknown>): boolean =>
-  (value.audienceScope !== undefined && value.audienceScope !== 'public') ||
-  (value.audience_scope !== undefined && value.audience_scope !== 'public');
 
 const hasPassageConfig = (value: unknown): boolean =>
   (typeof value === 'string' && value.trim().length > 0) ||
   (isRecord(value) && Object.keys(value).length > 0);
 
 function isValidPassagesRequest(value: unknown): value is Record<string, unknown> {
-  if (!isRecord(value)) return false;
-  if (Object.keys(value).some((key) => !passageRequestFields.has(key))) return false;
-  if (value.dataset !== undefined && (typeof value.dataset !== 'string' || !value.dataset))
-    return false;
-  if (
-    typeof value.query !== 'string' ||
-    !value.query.trim() ||
-    value.query.length > passageMaxQuery ||
-    passageControlCharRe.test(value.query)
-  )
-    return false;
-  if (value.limit !== undefined && value.topK !== undefined) return false;
-  const topK = value.topK ?? value.limit;
-  if (
-    topK !== undefined &&
-    (typeof topK !== 'number' || !Number.isSafeInteger(topK) || topK < 1 || topK > passageMaxTopK)
-  )
-    return false;
-  if (
-    value.nprobe !== undefined &&
-    (typeof value.nprobe !== 'number' ||
-      !Number.isSafeInteger(value.nprobe) ||
-      value.nprobe < passageMinNprobe ||
-      value.nprobe > passageMaxNprobe)
-  )
-    return false;
-  if (value.bm25Passages !== undefined && value.bm25Passages !== null) {
-    if (!Array.isArray(value.bm25Passages) || value.bm25Passages.length > passageMaxTopK)
-      return false;
-    for (const item of value.bm25Passages) {
-      if (
-        !isRecord(item) ||
-        typeof item.passageId !== 'number' ||
-        !Number.isSafeInteger(item.passageId) ||
-        item.passageId < 0 ||
-        item.passageId > 0xffffffff ||
-        typeof item.score !== 'number' ||
-        !Number.isFinite(item.score)
-      )
-        return false;
-    }
-  }
-  if (value.tokenIds !== undefined && value.tokenIds !== null) {
-    if (!Array.isArray(value.tokenIds) || value.tokenIds.length > passageMaxTokenIds) return false;
-    for (const id of value.tokenIds) {
-      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id > 0xffffffff)
-        return false;
-    }
-  }
-  const hasQV =
-    Object.prototype.hasOwnProperty.call(value, 'queryVector') && value.queryVector !== undefined;
-  const hasQVS =
-    Object.prototype.hasOwnProperty.call(value, 'queryVectorSpace') &&
-    value.queryVectorSpace !== undefined;
-  if (hasQV) {
-    if (
-      !Array.isArray(value.queryVector) ||
-      value.queryVector.length === 0 ||
-      !value.queryVector.every((n) => typeof n === 'number' && Number.isFinite(n))
-    )
-      return false;
-  }
-  if (hasQVS) {
-    if (!hasQV) return false;
-    const space = value.queryVectorSpace;
-    const validSpace =
-      space === null || (typeof space === 'string' && space.trim().length > 0) || isRecord(space);
-    if (!validSpace) return false;
-  }
-  return true;
+  return isValidPassagesBody(value);
 }
 
 function isValidFacetsRequest(value: unknown): value is Record<string, unknown> {
@@ -471,6 +392,12 @@ function isValidFacetsRequest(value: unknown): value is Record<string, unknown> 
     return false;
   if (value.filters !== undefined && !isStringFilters(value.filters)) return false;
   if (value.facets !== undefined && !isStringList(value.facets, 64)) return false;
+  if (
+    value.search_fields !== undefined &&
+    value.search_fields !== null &&
+    !isValidSearchFields(value.search_fields)
+  )
+    return false;
   if (
     value.limit !== undefined &&
     (typeof value.limit !== 'number' ||
@@ -860,18 +787,17 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
         }
       }
 
+      // Fail closed with 403 disclosure_refused before 400 validation or any R2 read on every POST route.
+      if (expectedMethod === 'POST' && isRecord(parsedBody) && isNonPublicAudience(parsedBody)) {
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+
       // Validate request shape before reading R2 current.json.
       if (route === 'search_v1' && !questionOf(parsedBody)) return problem('question', 400);
       if (route === 'search_v2' && !isValidSearchV2Request(parsedBody))
         return problem('question', 400);
-      if (route === 'passages') {
-        if (!isRecord(parsedBody)) return problem('question', 400);
-        // Fail closed with 403 disclosure_refused before 400 validation or any R2 read.
-        if (isNonPublicAudience(parsedBody)) {
-          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-        }
-        if (!isValidPassagesRequest(parsedBody)) return problem('question', 400);
-      }
+      if (route === 'passages' && !isValidPassagesRequest(parsedBody))
+        return problem('question', 400);
       if (route === 'facets' && !isValidFacetsRequest(parsedBody)) return problem('question', 400);
       if (route === 'resolve' && !isValidResolveRequest(parsedBody))
         return problem('question', 400);
@@ -951,7 +877,10 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
             (body.mode === undefined || body.mode === 'sparse') &&
             (body.filters === undefined || Object.keys(body.filters as object).length === 0) &&
             (body.dateRange === undefined || body.dateRange === null) &&
-            (body.cursor === undefined || body.cursor === null);
+            (body.cursor === undefined || body.cursor === null) &&
+            (body.search_fields === undefined || body.search_fields === null) &&
+            body.queryVector === undefined &&
+            body.queryVectorSpace === undefined;
           if (!sparseOnly || !engine.search) return problem('unsupported', 501);
           const question = questionOf({
             query: body.query,

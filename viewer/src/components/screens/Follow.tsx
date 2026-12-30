@@ -24,6 +24,7 @@ import { cell, type Row, type RowColumn } from '../../lib/screens/rows';
 import type { ViewOffer } from '../../lib/offers';
 import { CombinedRows } from './CombinedRows';
 import { Values } from './OpenRow';
+import { RowNeighborsPanel, RowResolveLookup } from './RowNeighborsPanel';
 import { RowPathFinder } from './RowPathFinder';
 import { sourceOf } from './rowSources';
 import { useTitle } from './useTitle';
@@ -624,6 +625,19 @@ export function Follow() {
         )}
       </ol>
       {top?.source.graph && trail[0] && (
+        <RowNeighborsPanel
+          key={JSON.stringify(['neighbors', paths[0], top.source.graph.catalogSha256])}
+          catalog={top.source.place.catalog}
+          startStop={trail[0]}
+          startKeys={top.source.keys}
+          graph={top.source.graph}
+          onFollowTrail={(stops) => {
+            go(stops);
+            lane.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+        />
+      )}
+      {top?.source.graph && trail[0] && (
         <RowPathFinder
           key={JSON.stringify([paths[0], top.source.graph.catalogSha256])}
           catalog={top.source.place.catalog}
@@ -636,6 +650,13 @@ export function Follow() {
             go(stops);
             lane.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }}
+        />
+      )}
+      {top?.source.exactKey && (
+        <RowResolveLookup
+          key={JSON.stringify(['resolve', top.source.place.catalog])}
+          catalog={top.source.place.catalog}
+          exactKey={top.source.exactKey}
         />
       )}
       {closed.length > 0 && (

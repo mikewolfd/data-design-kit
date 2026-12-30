@@ -14,6 +14,17 @@ export type RowGraphMetadata = {
   edges: Record<string, string>;
 };
 
+/** Disclosed exact secondary-key lookup indexes exposed only when `/api/resolve` is configured. */
+export type RowExactKeyMetadata = {
+  datasets: Record<
+    string,
+    {
+      title: string;
+      lookupIndexes: Array<{ name: string; fields: string[] }>;
+    }
+  >;
+};
+
 /** What the catalog says about one table, sent to a page that opens single rows from it. */
 export type RowSource = {
   place: Place & { dataset: string };
@@ -32,4 +43,6 @@ export type RowSource = {
   closed: { key: string; title: string }[];
   /** Present when this catalog has a graph index supporting multi-step row paths. */
   graph?: RowGraphMetadata;
+  /** Present when this catalog has disclosed exact secondary-key lookup indexes. */
+  exactKey?: RowExactKeyMetadata;
 };

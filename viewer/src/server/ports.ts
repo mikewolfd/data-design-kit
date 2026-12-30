@@ -9,6 +9,7 @@ import type {
 import type { FsgxPolicy } from '../lib/graph-policy';
 import type { Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
+import type { QueryVectorSpaceRef, SearchFieldScopeInput } from '../lib/search-params';
 import type { FederationOntologyLoader } from './selected-federation';
 
 /** Minimal Cloudflare Workers R2Bucket structural interface (zero @cloudflare/workers-types runtime dependency). */
@@ -131,10 +132,30 @@ export interface SereneDbSearchRequestInput {
   configVersion?: string | null;
   configVersions?: Record<string, string>;
   hybrid?: { model: string; exact: boolean };
+  search_fields?: SearchFieldScopeInput | null;
+  queryVector?: number[];
+  queryVectorSpace?: QueryVectorSpaceRef | null;
+  audienceScope?: string;
+  audience_scope?: string;
   field?: string;
   prefix?: string;
   after?: string | null;
   include_values?: boolean;
+}
+
+export interface PassagesSearchRequestInput {
+  catalogId?: string;
+  dataset?: string;
+  query: string;
+  limit?: number;
+  topK?: number;
+  nprobe?: number;
+  queryVector?: number[];
+  queryVectorSpace?: QueryVectorSpaceRef | null;
+  bm25Passages?: Array<{ passageId: number; score: number }> | null;
+  tokenIds?: number[] | null;
+  audienceScope?: string;
+  audience_scope?: string;
 }
 
 export interface SearchEnginePort {
@@ -168,6 +189,10 @@ export interface SearchEnginePort {
   ): Promise<Record<string, unknown>>;
   facets(
     request: SereneDbSearchRequestInput,
+    options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>>;
+  passages?(
+    request: PassagesSearchRequestInput,
     options?: { snapshot?: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
   record(

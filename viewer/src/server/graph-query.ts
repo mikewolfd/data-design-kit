@@ -24,9 +24,9 @@ import {
   isFsgxPolicy,
   isGraphEdgeIds,
 } from '../lib/graph-policy';
-import { readCatalogIndexOffers } from '../lib/offers';
+import { readCatalogIndexOffers, type ExactKeyIndexOffer } from '../lib/offers';
 import { plainTitle } from '../lib/screens/names';
-import type { RowGraphMetadata } from '../lib/screens/row-source';
+import type { RowExactKeyMetadata, RowGraphMetadata } from '../lib/screens/row-source';
 import { resolveWorkerCatalogUrl, WORKER_ERROR_REASONS, workerErrorFromStatus } from './row-search';
 import { fail, LIMITS, readBoundedBody } from './shared';
 
@@ -156,6 +156,31 @@ export function disclosedGraphMetadata(snapshot: CatalogSnapshot): RowGraphMetad
     datasets,
     edges,
   };
+}
+
+/** Disclosed secondary-key lookup indexes safe to advertise on the Follow screen for `/api/resolve`. */
+export function disclosedExactKeyMetadata(
+  snapshot: CatalogSnapshot,
+  offer?: ExactKeyIndexOffer,
+): RowExactKeyMetadata {
+  const effective = offer ?? readCatalogIndexOffers(snapshot.catalog, snapshot.id).exactKeyIndex;
+  const datasets: RowExactKeyMetadata['datasets'] = {};
+  if (!effective) return { datasets };
+  for (const table of effective.tables) {
+    const dataset = findDatasetByAliasOrId(snapshot, table.dataset);
+    if (!dataset) continue;
+    const disclosed = disclosedDatasetColumns(snapshot, dataset.id, true);
+    if (disclosed && disclosed.size === 0) continue;
+    const safeIndexes = table.lookupIndexes
+      .filter((idx) => !disclosed || idx.fields.every((col) => disclosed.has(col)))
+      .map((idx) => ({ name: idx.name, fields: [...idx.fields] }));
+    if (!safeIndexes.length) continue;
+    datasets[dataset.alias] = {
+      title: plainTitle(snapshot, dataset).title,
+      lookupIndexes: safeIndexes,
+    };
+  }
+  return { datasets };
 }
 
 function validateNodeRef(

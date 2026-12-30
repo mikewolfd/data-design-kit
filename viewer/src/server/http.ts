@@ -7,6 +7,7 @@ let active = 0;
 const MAX_ACTIVE = 32;
 export const PUBLIC_CORS_PATHS = new Set([
   '/api/search',
+  '/api/passages',
   '/api/facets',
   '/api/resolve',
   '/api/graph',

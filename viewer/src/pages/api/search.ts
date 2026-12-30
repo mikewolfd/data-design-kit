@@ -1,6 +1,13 @@
 import { withSearchReadFallback } from '../../server/catalog-routes';
 import { loadCrossCatalogSnapshots } from '../../server/cross-catalog';
 import type { APIRoute } from 'astro';
+import { isObject } from '../../domain/exact';
+import {
+  isNonPublicAudience,
+  isWithinJsonByteCap,
+  normalizeFloatFields,
+  SEARCH_QUERY_BYTES_CAP,
+} from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
@@ -143,7 +150,31 @@ export const GET: APIRoute = ({ url, request, locals }) =>
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
     const container = await resolveRequestContainer(locals);
-    const payload = (await body(request)) as SereneDbSearchRequestInput & { recordId?: string };
+    const rawPayload: unknown = await body(request);
+    if (!isObject(rawPayload)) {
+      fail('invalid_search_request', 'Search request body must be a JSON object.', 400);
+    }
+    if (isNonPublicAudience(rawPayload)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
+    const payload = normalizeFloatFields(rawPayload) as SereneDbSearchRequestInput & {
+      recordId?: string;
+    };
+    if (
+      Object.prototype.hasOwnProperty.call(payload, 'queryVector') &&
+      payload.queryVector !== undefined &&
+      !isWithinJsonByteCap(payload, SEARCH_QUERY_BYTES_CAP)
+    ) {
+      fail(
+        'invalid_search_request',
+        `Search request with queryVector exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
+        413,
+      );
+    }
     const hasCatalogId = payload.catalogId !== undefined;
     const hasCatalogIds = payload.catalogIds !== undefined;
     if (hasCatalogId && hasCatalogIds) {

@@ -1,12 +1,33 @@
 import type { APIRoute } from 'astro';
+import { isObject } from '../../domain/exact';
+import { isNonPublicAudience, isValidSearchFields } from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
+import { fail } from '../../server/shared';
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
     const container = await resolveRequestContainer(locals);
-    const payload = (await body(request)) as SereneDbSearchRequestInput;
+    const rawPayload: unknown = await body(request);
+    if (!isObject(rawPayload)) {
+      fail('invalid_search_request', 'Facets request body must be a JSON object.', 400);
+    }
+    if (isNonPublicAudience(rawPayload)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
+    if (
+      rawPayload.search_fields !== undefined &&
+      rawPayload.search_fields !== null &&
+      !isValidSearchFields(rawPayload.search_fields)
+    ) {
+      fail('invalid_search_request', 'search_fields failed validation.', 400);
+    }
+    const payload = rawPayload as SereneDbSearchRequestInput;
     const catalogId =
       typeof payload.catalogId === 'string' && payload.catalogId.trim()
         ? payload.catalogId.trim()
@@ -22,7 +43,7 @@ export const POST: APIRoute = ({ request, locals }) =>
         400,
       );
     }
-    const snapshot = await container.catalogService.snapshot(catalogId);
+    const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     return json(

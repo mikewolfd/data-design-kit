@@ -5,6 +5,7 @@ import { whereOf, trailHref } from '../../lib/screens/follow';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count, firstTables } from '../../lib/screens/names';
 import type { Row } from '../../lib/screens/rows';
+import { RowFacets } from './RowFacets';
 import type { Shelf } from './SearchScreen';
 
 type Span = [number, number] | { start: number; end: number };
@@ -155,27 +156,100 @@ type Props = {
 };
 
 function List({
+  catalogId,
+  dataset,
+  query,
   hits,
   title,
   href,
   more,
 }: {
+  catalogId: string;
+  dataset: string;
+  query: string;
   hits: Hit[];
   title: string;
   href: string;
   more: boolean;
 }) {
   const [all, setAll] = useState(false);
+  const [filters, setFilters] = useState<Record<string, string[]>>({});
+  const [filtered, setFiltered] = useState<{ hits: Hit[]; hasMore: boolean }>();
+  const [filtering, setFiltering] = useState(false);
+  const [filterError, setFilterError] = useState('');
+  const filterAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => () => filterAbort.current?.abort(), []);
+
+  const applyFilters = useCallback(
+    async (next: Record<string, string[]>) => {
+      setFilters(next);
+      setFilterError('');
+      filterAbort.current?.abort();
+      if (Object.keys(next).length === 0) {
+        setFiltered(undefined);
+        setFiltering(false);
+        return;
+      }
+      const abort = new AbortController();
+      filterAbort.current = abort;
+      setFiltering(true);
+      try {
+        const answer = await request<Found>(
+          '/api/search',
+          abort.signal,
+          { catalogId, dataset, query, filters: next, limit: most },
+          undefined,
+          patience,
+        );
+        if (abort.signal.aborted) return;
+        if (!Array.isArray(answer.results)) {
+          setFilterError('Filtered rows didn’t arrive. Showing the previous results.');
+          return;
+        }
+        setFiltered({ hits: answer.results, hasMore: Boolean(answer.hasMore) });
+      } catch {
+        if (!abort.signal.aborted) {
+          setFilterError('We couldn’t filter these rows just now. Showing the previous results.');
+        }
+      } finally {
+        if (!abort.signal.aborted) setFiltering(false);
+      }
+    },
+    [catalogId, dataset, query],
+  );
+
+  const shownHits = filtered ? filtered.hits : hits;
+  const shownMore = filtered ? filtered.hasMore : more;
   return (
     <section style={{ marginTop: 32 }}>
       <div className="head">
         <h2 style={{ fontSize: 'var(--size-record)' }}>
-          {more ? `At least ${count(hits.length, 'row')}` : count(hits.length, 'row')} in{' '}
-          <a href={href}>{title}</a>
+          {shownMore ? `At least ${count(shownHits.length, 'row')}` : count(shownHits.length, 'row')}{' '}
+          in <a href={href}>{title}</a>
         </h2>
       </div>
+      {dataset && query && (
+        <RowFacets
+          catalogId={catalogId}
+          dataset={dataset}
+          query={query}
+          filters={filters}
+          onFiltersChange={(next) => void applyFilters(next)}
+        />
+      )}
+      {filtering && (
+        <p className="quiet small" role="status" style={{ marginTop: 8 }}>
+          Updating matching rows…
+        </p>
+      )}
+      {filterError && (
+        <p className="quiet small" role="alert" style={{ marginTop: 8 }}>
+          {filterError}
+        </p>
+      )}
       <ul className="rules begin">
-        {(all ? hits : hits.slice(0, few)).map((hit, at) => {
+        {(all ? shownHits : shownHits.slice(0, few)).map((hit, at) => {
           const to = hitHref(hit);
           const name = hit.title?.trim() || 'A row with no title';
           return (
@@ -193,9 +267,9 @@ function List({
           );
         })}
       </ul>
-      {hits.length > few && !all && (
+      {shownHits.length > few && !all && (
         <button type="button" className="link strong" onClick={() => setAll(true)}>
-          Show all {hits.length}
+          Show all {shownHits.length}
         </button>
       )}
     </section>
@@ -226,6 +300,8 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
     return [...Map.groupBy(results, (hit) => hit.locator?.dataset ?? '')].map(
       ([dataset, hits]) => ({
         key: `${shelf.id}/${dataset}`,
+        catalogId: shelf.id,
+        dataset,
         hits,
         more: Boolean(hasMore) || late.includes(shelf) || cut.includes(shelf),
         title:
@@ -243,6 +319,9 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
       {groups.map((group) => (
         <List
           key={`${query}|${group.key}`}
+          catalogId={group.catalogId}
+          dataset={group.dataset}
+          query={query}
           hits={group.hits}
           title={group.title}
           href={group.href}

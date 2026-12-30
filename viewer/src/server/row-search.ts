@@ -10,8 +10,17 @@ import { inTurn, limits, lookup } from '../../search-server/rows';
 import { isObject } from '../domain/exact';
 import type { CatalogSnapshot } from '../domain/types';
 import { isRowSearchUrl } from '../lib/offers';
+import {
+  isNonPublicAudience,
+  isValidPassagesBody,
+  isValidSearchFields,
+  isWithinJsonByteCap,
+  SEARCH_QUERY_BYTES_CAP,
+  validateQueryVectorPair,
+} from '../lib/search-params';
 import type {
   CloudflareServiceFetcherLike,
+  PassagesSearchRequestInput,
   SearchEnginePort,
   SereneDbSearchRequestInput,
 } from './ports';
@@ -124,7 +133,9 @@ const V1_UNDERSTOOD = new Set(
 );
 
 const V2_BASE_UNDERSTOOD = new Set(
-  'catalogId catalogIds dataset query identifier limit page matching searchMode'.split(' '),
+  'catalogId catalogIds dataset query identifier limit page matching searchMode search_fields audienceScope audience_scope'.split(
+    ' ',
+  ),
 );
 
 const asksForDates = (request: SereneDbSearchRequestInput) =>
@@ -184,7 +195,17 @@ function wordsAndPage(request: SereneDbSearchRequestInput) {
   return { query, matching: 'all', limit: limits.pageRows, page: 1, asked: checked };
 }
 
-const FACETS_UNDERSTOOD = new Set(['catalogId', 'dataset', 'query', 'filters', 'field', 'limit']);
+const FACETS_UNDERSTOOD = new Set([
+  'catalogId',
+  'dataset',
+  'query',
+  'filters',
+  'field',
+  'limit',
+  'search_fields',
+  'audienceScope',
+  'audience_scope',
+]);
 
 function checkBasicSearchFields(request: SereneDbSearchRequestInput) {
   if (request.query !== undefined && typeof request.query !== 'string')
@@ -256,9 +277,31 @@ function translateV2Request(
   caps: ReadonlySet<string>,
   datasetAlias?: string,
 ) {
+  if (isNonPublicAudience(request as unknown as Record<string, unknown>)) {
+    fail(
+      'disclosure_refused',
+      'Access to this index resource was refused by disclosure policy.',
+      403,
+    );
+  }
+  const qvCheck = validateQueryVectorPair(request as unknown as Record<string, unknown>);
+  if (!qvCheck.ok) {
+    fail('invalid_search_request', qvCheck.message);
+  }
+  if (
+    request.search_fields !== undefined &&
+    request.search_fields !== null &&
+    !isValidSearchFields(request.search_fields)
+  ) {
+    fail('invalid_search_request', 'search_fields failed validation.');
+  }
   if (asksForDates(request) && !caps.has('dates')) noDates();
   const allowed = new Set(V2_BASE_UNDERSTOOD);
-  if (caps.has('hybrid')) allowed.add('hybrid');
+  if (caps.has('hybrid')) {
+    allowed.add('hybrid');
+    allowed.add('queryVector');
+    allowed.add('queryVectorSpace');
+  }
   if (caps.has('dates')) {
     allowed.add('date_from');
     allowed.add('date_to');
@@ -289,6 +332,14 @@ function translateV2Request(
       typeof request.hybrid.exact !== 'boolean'
     )
       fail('invalid_search_request', 'hybrid must specify a non-empty model and boolean exact.');
+    const byMeaning = request.searchMode === undefined || request.searchMode === 'interpreted';
+    if (byMeaning && !identifierOf(request)) {
+      mode = 'hybrid';
+    }
+  }
+  if (qvCheck.hasQueryVector) {
+    if (!caps.has('hybrid'))
+      fail('invalid_search_request', 'This catalog does not support hybrid search.');
     const byMeaning = request.searchMode === undefined || request.searchMode === 'interpreted';
     if (byMeaning && !identifierOf(request)) {
       mode = 'hybrid';
@@ -333,10 +384,22 @@ function translateV2Request(
     ...(datasetAlias ? { dataset: datasetAlias } : {}),
     ...(filters ? { filters } : {}),
     ...(dateRange ? { dateRange } : {}),
+    ...(request.search_fields !== undefined && request.search_fields !== null
+      ? { search_fields: request.search_fields }
+      : {}),
+    ...(qvCheck.hasQueryVector ? { queryVector: request.queryVector } : {}),
+    ...(qvCheck.hasQueryVectorSpace ? { queryVectorSpace: request.queryVectorSpace } : {}),
     limit,
     page,
     ...(cursor !== null ? { cursor } : {}),
   };
+  if (qvCheck.hasQueryVector && !isWithinJsonByteCap(payload, SEARCH_QUERY_BYTES_CAP)) {
+    fail(
+      'invalid_search_request',
+      `Search request with queryVector exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
+      413,
+    );
+  }
   return { payload, asked, filters, dateRange };
 }
 
@@ -492,6 +555,13 @@ export class RowSearch implements SearchEnginePort {
     request: SereneDbSearchRequestInput,
     options?: Options,
   ): Promise<Record<string, unknown>> {
+    if (isNonPublicAudience(request as unknown as Record<string, unknown>)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
     const snapshot = options?.snapshot;
     const baseUrl = snapshot ? this.targetUrl(snapshot) : undefined;
     if (!snapshot || !baseUrl) return this.others.facets(request, options);
@@ -509,6 +579,14 @@ export class RowSearch implements SearchEnginePort {
         'invalid_search_request',
         `This catalog's facets endpoint does not support ${extra.map(([name]) => name).join(', ')}.`,
       );
+    }
+
+    if (
+      request.search_fields !== undefined &&
+      request.search_fields !== null &&
+      !isValidSearchFields(request.search_fields)
+    ) {
+      fail('invalid_search_request', 'search_fields failed validation.');
     }
 
     const datasetRef = typeof request.dataset === 'string' ? request.dataset.trim() : '';
@@ -566,6 +644,9 @@ export class RowSearch implements SearchEnginePort {
           ...(request.query ? { query: request.query } : {}),
           ...(filters ? { filters } : {}),
           ...(requestedFacets ? { facets: requestedFacets } : {}),
+          ...(request.search_fields !== undefined && request.search_fields !== null
+            ? { search_fields: request.search_fields }
+            : {}),
           limit,
         },
         options?.signal,
@@ -589,6 +670,9 @@ export class RowSearch implements SearchEnginePort {
       broken();
 
     const filteredFacets = projectDisclosedMap(raw.facets, undefined, disclosed) ?? {};
+    const filteredFacetStats = isObject(raw.facetStats)
+      ? projectDisclosedMap(raw.facetStats, undefined, disclosed)
+      : undefined;
     return {
       schema_version:
         typeof raw.schema_version === 'string' ? raw.schema_version : 'ddk-search-graph-v2',
@@ -596,8 +680,109 @@ export class RowSearch implements SearchEnginePort {
       dataset: dataset.alias,
       ...(typeof raw.totalMatching === 'number' ? { totalMatching: raw.totalMatching } : {}),
       facets: filteredFacets,
+      ...(filteredFacetStats ? { facetStats: filteredFacetStats } : {}),
+      ...(typeof raw.queryConditioned === 'boolean'
+        ? { queryConditioned: raw.queryConditioned }
+        : {}),
+      ...(typeof raw.matchedDocIds === 'number' && Number.isSafeInteger(raw.matchedDocIds)
+        ? { matchedDocIds: raw.matchedDocIds }
+        : {}),
+      ...(typeof raw.matchedComplete === 'boolean' ? { matchedComplete: raw.matchedComplete } : {}),
+      ...(typeof raw.unavailableShards === 'number' && Number.isSafeInteger(raw.unavailableShards)
+        ? { unavailableShards: raw.unavailableShards }
+        : {}),
       ...(typeof raw.subrequests === 'number' ? { subrequests: raw.subrequests } : {}),
     };
+  }
+
+  async passages(
+    request: PassagesSearchRequestInput,
+    options?: Options,
+  ): Promise<Record<string, unknown>> {
+    if (!isObject(request)) {
+      fail('invalid_search_request', 'Passages request body must be a JSON object.');
+    }
+    const record = request as unknown as Record<string, unknown>;
+    if (isNonPublicAudience(record)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
+    if (!isValidPassagesBody(record)) {
+      fail('invalid_search_request', 'Passages request failed validation.');
+    }
+    const hasQueryVector =
+      Object.prototype.hasOwnProperty.call(record, 'queryVector') &&
+      record.queryVector !== undefined;
+    if (hasQueryVector && !isWithinJsonByteCap(record, SEARCH_QUERY_BYTES_CAP)) {
+      fail(
+        'invalid_search_request',
+        `Passages request with queryVector exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
+        413,
+      );
+    }
+    const snapshot = options?.snapshot;
+    const baseUrl = snapshot ? this.targetUrl(snapshot) : undefined;
+    if (!snapshot || !baseUrl) {
+      fail(
+        'search_not_supported',
+        'This catalog does not have a passage search worker configured.',
+        501,
+      );
+    }
+    const dataset =
+      typeof request.dataset === 'string'
+        ? findDatasetByAliasOrId(snapshot, request.dataset)
+        : undefined;
+    if (request.dataset !== undefined && !dataset) fail(...WORKER_ERROR_REASONS.missing);
+    if (dataset) {
+      const disclosed = disclosedDatasetColumns(snapshot, dataset.id, true);
+      if (disclosed && disclosed.size === 0) {
+        fail('disclosure_refused', 'No columns of this dataset are disclosed.', 403);
+      }
+    }
+
+    const caps = await this.negotiateCapabilities(baseUrl, options?.signal);
+    if (
+      caps.version !== 'v2' ||
+      (!caps.capabilities.has('passages') && !caps.capabilities.has('hybrid'))
+    ) {
+      fail(
+        'search_not_supported',
+        "This catalog's search worker does not support passage search.",
+        501,
+      );
+    }
+    const payload = {
+      ...record,
+      ...(dataset ? { dataset: dataset.alias } : {}),
+    };
+    const ask = (pin?: string) =>
+      this.callPost(
+        `${baseUrl}/passages/search`,
+        payload,
+        options?.signal,
+        pin ? { 'x-ddk-catalog-sha256': pin } : undefined,
+      );
+    const snapshotPin =
+      caps.catalogSha256 &&
+      typeof snapshot.identity?.catalogSha256 === 'string' &&
+      SHA256_HEX_RE.test(snapshot.identity.catalogSha256)
+        ? snapshot.identity.catalogSha256
+        : undefined;
+    const raw = await (dataset && caps.catalogSha256
+      ? this.pins.ask(
+          baseUrl,
+          snapshot,
+          { plane: 'search', dataset: dataset.alias },
+          ask,
+          options?.signal,
+        )
+      : ask(snapshotPin));
+    if (!isObject(raw) || (raw.docs !== undefined && !Array.isArray(raw.docs))) broken();
+    return raw;
   }
 
   async record(
@@ -620,6 +805,13 @@ export class RowSearch implements SearchEnginePort {
     request: SereneDbSearchRequestInput,
     options: Options = {},
   ): Promise<Record<string, unknown>> {
+    if (isNonPublicAudience(request as unknown as Record<string, unknown>)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
     const { snapshot, signal } = options;
     return snapshot && this.targetUrl(snapshot)
       ? this.rowsOr(request, snapshot, () => this.others.search(request, options), signal)
@@ -862,6 +1054,8 @@ export class RowSearch implements SearchEnginePort {
     if (
       identifierOf(request) ||
       isSet(request.after) ||
+      (Object.prototype.hasOwnProperty.call(request, 'queryVector') &&
+        request.queryVector !== undefined) ||
       !isCode(code) ||
       !(until <= limits.pageRows)
     )
