@@ -11,6 +11,7 @@ from typing import Any, TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
 
+from .catalog_access import _norm_etag
 from .catalog_delivery import OUTPUT_SET
 from .catalog_review import review_shared_titles
 from .documents import CodedError, DocumentError, ResourceLimit, parse_json, read_json
@@ -342,7 +343,7 @@ def _refresh(
     prior_checks=None,
     drop_missing_offers=False,
 ):
-    from .federation_probe import CHECK_VERSION, probe_records
+    from .federation_probe import CHECK_VERSION, probe_records, reprobe_live_urls
     from .indexed_view import PublicFiles
 
     if public_files is None:
@@ -372,12 +373,21 @@ def _refresh(
         _require(link.get("url") == current and link.get("type") == "ddk-federation-pointer-v1",
                  f"Missing federation discovery on {k}")
 
-    def recheck():
-        for url, observation in (records or {}).get("liveObservations", {}).items():
-            _require(public_files.head(url)["etag"] == observation["etag"], f"Live file changed for {url}")
+    def _check_fresh(*, allow_live_retry: bool) -> dict[str, str]:
         for name, spec in specs.items():
             _require(fetch(spec["current"]) == inputs[name], f"Member selection changed for {name}")
         _require(fetch(current) == prior, "Federation changed during refresh")
+        changed_etags: dict[str, str] = {}
+        for url, observation in (records or {}).get("liveObservations", {}).items():
+            observed_etag = public_files.head(url)["etag"]
+            if observed_etag != observation["etag"]:
+                if not allow_live_retry or _norm_etag(observed_etag) is None:
+                    raise CodedError("CATALOG-FEDERATION", f"Live file changed for {url}")
+                changed_etags[url] = observed_etag
+        return changed_etags
+
+    def recheck():
+        _check_fresh(allow_live_retry=False)
 
     with TemporaryDirectory() as temp:
         peers = {name: Path(temp) / str(i) for i, name in enumerate(specs)}
@@ -478,12 +488,16 @@ def _refresh(
                             unchanged = True
 
         prior_release_id = parse_json(prior)["release_id"]
-        initial_derived = {e["id"] for e in graph["edges"] if e.get("origin") == "derived"}
+        initial_files = files
+        initial_candidate = candidate
+        initial_graph = graph
+        initial_joins = joins
+        initial_derived = {e["id"] for e in initial_graph["edges"] if e.get("origin") == "derived"}
         records = (
             None
             if unchanged
             else probe_records(
-                graph,
+                initial_graph,
                 profile,
                 public_files,
                 prior_checks=prior_checks,
@@ -492,82 +506,100 @@ def _refresh(
                 federation_id=base,
             )
         )
-        if records and records.get("droppedDerived"):
-            edges_by_id = {e["id"]: e for e in graph["edges"]}
-            dropped_edges = [edges_by_id[iri] for iri in sorted(records["droppedDerived"]) if iri in edges_by_id]
-            dropped_excludes = _pair_exclusions_for(dropped_edges, graph)
-            files = build_federation(
-                pinned,
-                peers,
-                derivation_candidate_sha256=cand_sha,
-                extra_exclude_derived=dropped_excludes,
-                drop_missing_offers=drop_missing_offers,
-            )
-            candidate = parse_json(files["current.json"])
-            graph = parse_json(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
-            joins = _joins(graph)
-            unchanged = prior == files["current.json"]
 
-        if records is not None:
-            probed_links = set(records["links"])
-            final_nodes = graph["nodes"]
-            final_derived = {e["id"] for e in graph["edges"] if e.get("origin") == "derived"}
-            expected_derived = initial_derived - set(records.get("droppedDerived", ()))
-            _require(
-                final_derived == expected_derived,
-                f"Final derived edge set diverged from probed set: {sorted(final_derived ^ expected_derived)}",
-            )
-            final_checked = {
-                e["id"]
-                for e in graph["edges"]
-                if e["origin"] in ("federation", "derived")
-                or final_nodes[e["source"]["node"]]["catalogId"] != final_nodes[e["target"]["node"]]["catalogId"]
-            }
-            _require(
-                final_checked <= probed_links,
-                f"Unprobed cross-catalog or federation edges present after rebuild: {sorted(final_checked - probed_links)}",
-            )
+        def finalize_candidate(current_records):
+            cur_files = initial_files
+            cur_candidate = initial_candidate
+            cur_graph = initial_graph
+            cur_joins = initial_joins
+            cur_unchanged = prior == cur_files["current.json"]
+            if current_records and current_records.get("droppedDerived"):
+                edges_by_id = {e["id"]: e for e in initial_graph["edges"]}
+                dropped_edges = [
+                    edges_by_id[iri]
+                    for iri in sorted(current_records["droppedDerived"])
+                    if iri in edges_by_id
+                ]
+                dropped_excludes = _pair_exclusions_for(dropped_edges, initial_graph)
+                cur_files = build_federation(
+                    pinned,
+                    peers,
+                    derivation_candidate_sha256=cand_sha,
+                    extra_exclude_derived=dropped_excludes,
+                    drop_missing_offers=drop_missing_offers,
+                )
+                cur_candidate = parse_json(cur_files["current.json"])
+                cur_graph = parse_json(next(v for k, v in cur_files.items() if k.endswith("/record-graph.json")))
+                cur_joins = _joins(cur_graph)
+                cur_unchanged = prior == cur_files["current.json"]
 
-        # Complete monotonicity check against the final graph (including derived edges).
-        removed = [k for k in old_joins if k not in joins]
-        modified = [k for k, v in old_joins.items() if k in joins and joins[k] != v]
-        unexpected_removed = [k for k in removed if k not in allowed]
-        _require(not unexpected_removed and not modified,
-                 f"Removed or changed joins need review: {unexpected_removed + modified}")
-        _require(allowed <= set(removed),
-                 f"allow_removed_joins includes joins that were not removed: {sorted(allowed - set(removed))}")
-        shown = parse_json(files[candidate["federation"]["url"].removeprefix(base)])
-        left_out = [f"{kind}: {pick_name(pick)}"
-                    for kind, chosen in profile.get("picks", {}).items()
-                    if isinstance(chosen, list)
-                    for pick in chosen if pick not in shown["picks"][kind]]
-        left_out += [
-            f"{field}: {offer.get('id') or offer['catalog']}"
-            for field in ("combinedViews", "feeds", "rowSearch", "exactKeyIndex", "graphIndex", "browserGraph")
-            for offer in profile.get(field, ()) if offer not in shown.get(field, ())
-        ]
-        receipt = {
-            "checkVersion": CHECK_VERSION,
-            "federationId": base,
-            "prior": prior_release_id,
-            "release": candidate["release_id"],
-            "members": {
-                k: {
-                    "pointerSha256": sha256(v).hexdigest(),
-                    "lockSha256": resolved[k]["lockSha256"],
-                    "release": parse_json(v)["release_id"],
+            if current_records is not None:
+                probed_links = set(current_records["links"])
+                final_nodes = cur_graph["nodes"]
+                final_derived = {e["id"] for e in cur_graph["edges"] if e.get("origin") == "derived"}
+                expected_derived = initial_derived - set(current_records.get("droppedDerived", ()))
+                _require(
+                    final_derived == expected_derived,
+                    f"Final derived edge set diverged from probed set: {sorted(final_derived ^ expected_derived)}",
+                )
+                final_checked = {
+                    e["id"]
+                    for e in cur_graph["edges"]
+                    if e["origin"] in ("federation", "derived")
+                    or final_nodes[e["source"]["node"]]["catalogId"] != final_nodes[e["target"]["node"]]["catalogId"]
                 }
-                for k, v in inputs.items()
-            },
-            "joins": len(joins),
-            "reusedCount": records["reusedCount"] if records is not None else 0,
-            "probedCount": records["probedCount"] if records is not None else 0,
-            "records": records,
-            **({"removedJoins": sorted(removed)} if removed else {}),
-            **({"leftOut": left_out} if left_out else {}),
-            "status": "unchanged" if unchanged else "checked",
-        }
-        recheck()
+                _require(
+                    final_checked <= probed_links,
+                    f"Unprobed cross-catalog or federation edges present after rebuild: {sorted(final_checked - probed_links)}",
+                )
+
+            # Complete monotonicity check against the final graph (including derived edges).
+            removed = [k for k in old_joins if k not in cur_joins]
+            modified = [k for k, v in old_joins.items() if k in cur_joins and cur_joins[k] != v]
+            unexpected_removed = [k for k in removed if k not in allowed]
+            _require(not unexpected_removed and not modified,
+                     f"Removed or changed joins need review: {unexpected_removed + modified}")
+            _require(allowed <= set(removed),
+                     f"allow_removed_joins includes joins that were not removed: {sorted(allowed - set(removed))}")
+            shown = parse_json(cur_files[cur_candidate["federation"]["url"].removeprefix(base)])
+            left_out = [f"{kind}: {pick_name(pick)}"
+                        for kind, chosen in profile.get("picks", {}).items()
+                        if isinstance(chosen, list)
+                        for pick in chosen if pick not in shown["picks"][kind]]
+            left_out += [
+                f"{field}: {offer.get('id') or offer['catalog']}"
+                for field in ("combinedViews", "feeds", "rowSearch", "exactKeyIndex", "graphIndex", "browserGraph")
+                for offer in profile.get(field, ()) if offer not in shown.get(field, ())
+            ]
+            cur_receipt = {
+                "checkVersion": CHECK_VERSION,
+                "federationId": base,
+                "prior": prior_release_id,
+                "release": cur_candidate["release_id"],
+                "members": {
+                    k: {
+                        "pointerSha256": sha256(v).hexdigest(),
+                        "lockSha256": resolved[k]["lockSha256"],
+                        "release": parse_json(v)["release_id"],
+                    }
+                    for k, v in inputs.items()
+                },
+                "joins": len(cur_joins),
+                "reusedCount": current_records["reusedCount"] if current_records is not None else 0,
+                "probedCount": current_records["probedCount"] if current_records is not None else 0,
+                "records": current_records,
+                **({"removedJoins": sorted(removed)} if removed else {}),
+                **({"leftOut": left_out} if left_out else {}),
+                "status": "unchanged" if cur_unchanged else "checked",
+            }
+            return cur_files, cur_graph, cur_unchanged, cur_receipt
+
+        changed_etags = _check_fresh(allow_live_retry=True)
+        if changed_etags:
+            records = reprobe_live_urls(initial_graph, profile, public_files, records, changed_etags)
+        files, graph, unchanged, receipt = finalize_candidate(records)
+        if changed_etags:
+            recheck()
         review_shared_titles(((f"{node['catalogId']}/{node['alias']}", node["datasetTitle"])
                               for node in graph["nodes"]), base)
         write_federation({**files, "resolved.json": _bytes(pinned), "checks.json": _bytes(receipt)}, output)

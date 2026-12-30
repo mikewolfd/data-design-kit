@@ -170,6 +170,19 @@ test('local credits and help replace their defaults without hiding inherited ter
   ]);
 });
 
+test('uppercase MAILTO support links stay clickable help entries', () => {
+  const snapshot = withRecords({
+    defaults: {
+      support: [{ label: 'Questions', url: 'MAILTO:HELP@RECORDS.EXAMPLE' }],
+    },
+  });
+  const view = open(snapshot, 'customers');
+  const dataset = snapshot.catalog.datasets.find(({ alias }) => alias === 'customers')!;
+  assert.deepEqual(sourcesView(snapshot, dataset, view).help, [
+    { title: 'Questions', url: 'MAILTO:HELP@RECORDS.EXAMPLE' },
+  ]);
+});
+
 test('the narrowest terms replace the whole list, independently of publishers and support', () => {
   const own = { terms: [{ label: 'No commercial use', scope: 'data' }] };
   const version = { terms: [{ label: 'Research only', scope: 'data' }] };

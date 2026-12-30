@@ -675,7 +675,7 @@ export function sourcesView(
     ]),
     help: once(
       (view.facts.attribution.support ?? []).map(({ label, url }) =>
-        url.startsWith('mailto:') ? { title: label, url } : line(label, url),
+        /^mailto:/i.test(url) ? { title: label, url } : line(label, url),
       ),
     ),
     checks: snapshot.catalog.checks

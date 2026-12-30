@@ -525,17 +525,19 @@ def _reuse_link(iri, edge, fp, prior_state):
     return None
 
 
-def probe_records(
-    graph: dict[str, Any],
-    profile: dict[str, Any],
-    files: Any,
-    *,
-    prior_checks: dict[str, Any] | None = None,
-    old_graph: dict[str, Any] | None = None,
-    prior_release_id: str | None = None,
-    federation_id: str | None = None,
-) -> dict[str, Any]:
-    """Check federation and cross-catalog edges, plus both independently seeded example directions."""
+def _node_urls(node):
+    return {
+        obj.get("path") or obj["location"]
+        for obj in node.get("members", [node])
+        if isinstance(obj, Mapping) and (obj.get("path") or obj.get("location"))
+    }
+
+
+def _side_touches(nodes, side, urls):
+    return bool(_node_urls(nodes[side["node"]]) & urls)
+
+
+def _check_edges_and_steps(graph, profile):
     nodes = graph["nodes"]
     edges = {e["id"]: e for e in graph["edges"]}
 
@@ -564,51 +566,23 @@ def probe_records(
     ]
     # Enforce parquetOrigins, missing digest/size, and cross-catalog pin consistency even when links are reused.
     _sources(graph, all_sides, profile)
+    return checks, example, steps
 
-    live_urls = _live_urls(graph)
-    prior_state = _reusable_prior_state(prior_checks, old_graph, prior_release_id, federation_id)
 
-    links, dropped_derived, link_checks = {}, {}, {}
-    reused_links, probed_links = [], []
-    to_probe = {}
-    def record_link(iri, *, reused, origin, status, live, fp):
-        (reused_links if reused else probed_links).append(iri)
-        link_checks[iri] = {
-            "reused": reused,
-            "origin": origin,
-            "status": status,
-            "checkVersion": CHECK_VERSION,
-            "live": live,
-            **({"fingerprint": fp} if fp is not None else {}),
-        }
-
-    for iri, edge in checks.items():
-        fp = _link_fingerprint(graph, edge, live_urls)
-        is_live = fp is None
-        reused = _reuse_link(iri, edge, fp, prior_state)
-        if reused is not None:
-            status, payload = reused
-            if status == "passed":
-                links[iri] = payload
-            else:
-                dropped_derived[iri] = payload
-            record_link(iri, reused=True, origin=edge["origin"], status=status, live=False, fp=fp)
-        else:
-            to_probe[iri] = (edge, fp, is_live)
-
-    example_fp = _example_fingerprint(graph, example, steps, live_urls) if steps else None
-    need_example = bool(steps)
-    example_reused = False
-    if steps and example_fp is not None and prior_state is not None:
-        prior_records = prior_state["records"]
-        if (
-            prior_records.get("exampleVerified") is True
-            and prior_records.get("exampleHops") == len(steps)
-            and prior_records.get("exampleFingerprint") == example_fp
-        ):
-            need_example = False
-            example_reused = True
-
+def _run_probe_pass(
+    graph,
+    profile,
+    files,
+    *,
+    to_probe,
+    example,
+    steps,
+    need_example,
+    links,
+    dropped_derived,
+    record_link,
+    prior_duckdb=None,
+):
     probe_sides = [
         side
         for side in (
@@ -621,14 +595,10 @@ def probe_records(
     try:
         import duckdb as duckdb_mod
     except ImportError as exc:
-        if probe_sides or not (prior_state and isinstance(prior_state["records"].get("duckdb"), str)):
+        if probe_sides or not isinstance(prior_duckdb, str):
             raise CodedError("EXEC-NATIVE-UNAVAILABLE", "Install DuckDB to check federation records") from exc
 
-    duckdb_version = (
-        duckdb_mod.__version__
-        if duckdb_mod is not None
-        else prior_state["records"]["duckdb"]
-    )
+    duckdb_version = duckdb_mod.__version__ if duckdb_mod is not None else prior_duckdb
 
     if probe_sides:
         with TemporaryDirectory() as tmp:
@@ -702,6 +672,80 @@ def probe_records(
             "liveObservations": {},
             "pinnedObservations": {},
         }
+    return duckdb_version, evidence
+
+
+def probe_records(
+    graph: dict[str, Any],
+    profile: dict[str, Any],
+    files: Any,
+    *,
+    prior_checks: dict[str, Any] | None = None,
+    old_graph: dict[str, Any] | None = None,
+    prior_release_id: str | None = None,
+    federation_id: str | None = None,
+) -> dict[str, Any]:
+    """Check federation and cross-catalog edges, plus both independently seeded example directions."""
+    checks, example, steps = _check_edges_and_steps(graph, profile)
+    live_urls = _live_urls(graph)
+    prior_state = _reusable_prior_state(prior_checks, old_graph, prior_release_id, federation_id)
+
+    links, dropped_derived, link_checks = {}, {}, {}
+    reused_links, probed_links = [], []
+
+    def record_link(iri, *, reused, origin, status, live, fp):
+        (reused_links if reused else probed_links).append(iri)
+        link_checks[iri] = {
+            "reused": reused,
+            "origin": origin,
+            "status": status,
+            "checkVersion": CHECK_VERSION,
+            "live": live,
+            **({"fingerprint": fp} if fp is not None else {}),
+        }
+
+    to_probe = {}
+    for iri, edge in checks.items():
+        fp = _link_fingerprint(graph, edge, live_urls)
+        is_live = fp is None
+        reused = _reuse_link(iri, edge, fp, prior_state)
+        if reused is not None:
+            status, payload = reused
+            if status == "passed":
+                links[iri] = payload
+            else:
+                dropped_derived[iri] = payload
+            record_link(iri, reused=True, origin=edge["origin"], status=status, live=False, fp=fp)
+        else:
+            to_probe[iri] = (edge, fp, is_live)
+
+    example_fp = _example_fingerprint(graph, example, steps, live_urls) if steps else None
+    need_example = bool(steps)
+    example_reused = False
+    if steps and example_fp is not None and prior_state is not None:
+        prior_records = prior_state["records"]
+        if (
+            prior_records.get("exampleVerified") is True
+            and prior_records.get("exampleHops") == len(steps)
+            and prior_records.get("exampleFingerprint") == example_fp
+        ):
+            need_example = False
+            example_reused = True
+
+    prior_duckdb = prior_state["records"].get("duckdb") if prior_state else None
+    duckdb_version, evidence = _run_probe_pass(
+        graph,
+        profile,
+        files,
+        to_probe=to_probe,
+        example=example,
+        steps=steps,
+        need_example=need_example,
+        links=links,
+        dropped_derived=dropped_derived,
+        record_link=record_link,
+        prior_duckdb=prior_duckdb,
+    )
 
     result = {
         "checkVersion": CHECK_VERSION,
@@ -721,6 +765,117 @@ def probe_records(
         result["exampleReused"] = example_reused
         if example_fp is not None:
             result["exampleFingerprint"] = example_fp
+    if dropped_derived:
+        result["droppedDerived"] = dropped_derived
+    return result
+
+
+def reprobe_live_urls(
+    graph: dict[str, Any],
+    profile: dict[str, Any],
+    files: Any,
+    previous_records: dict[str, Any],
+    expected_new_etags: Mapping[str, str],
+) -> dict[str, Any]:
+    """Re-probe only the checks and example hops referencing rotated live URLs within one refresh."""
+    _require(bool(expected_new_etags), "No changed live URLs supplied for retry")
+    checks, example, steps = _check_edges_and_steps(graph, profile)
+    nodes = graph["nodes"]
+    changed_urls = set(expected_new_etags)
+    live_urls = _live_urls(graph)
+
+    affected_iris = {
+        iri
+        for iri, edge in checks.items()
+        if _side_touches(nodes, edge["source"], changed_urls) or _side_touches(nodes, edge["target"], changed_urls)
+    }
+    example_affected = bool(steps) and any(
+        _side_touches(nodes, a, changed_urls) or _side_touches(nodes, b, changed_urls)
+        for a, b, _ in steps
+    )
+    _require(
+        bool(affected_iris or example_affected),
+        f"Changed live URLs are not referenced by any checked edge or example hop: {sorted(changed_urls)}",
+    )
+
+    links = {k: v for k, v in previous_records["links"].items() if k not in affected_iris}
+    dropped_derived = {
+        k: v for k, v in previous_records.get("droppedDerived", {}).items() if k not in affected_iris
+    }
+    link_checks = {k: v for k, v in previous_records["linkChecks"].items() if k not in affected_iris}
+    reused_links = [k for k in previous_records["reusedLinks"] if k not in affected_iris]
+    probed_links = [k for k in previous_records["probedLinks"] if k not in affected_iris]
+
+    def record_link(iri, *, reused, origin, status, live, fp):
+        (reused_links if reused else probed_links).append(iri)
+        link_checks[iri] = {
+            "reused": reused,
+            "origin": origin,
+            "status": status,
+            "checkVersion": CHECK_VERSION,
+            "live": live,
+            **({"fingerprint": fp} if fp is not None else {}),
+        }
+
+    to_probe = {
+        iri: (checks[iri], _link_fingerprint(graph, checks[iri], live_urls), _link_fingerprint(graph, checks[iri], live_urls) is None)
+        for iri in sorted(affected_iris)
+    }
+    duckdb_version, evidence = _run_probe_pass(
+        graph,
+        profile,
+        files,
+        to_probe=to_probe,
+        example=example,
+        steps=steps,
+        need_example=example_affected,
+        links=links,
+        dropped_derived=dropped_derived,
+        record_link=record_link,
+        prior_duckdb=previous_records.get("duckdb"),
+    )
+
+    prev_live = previous_records["liveObservations"]
+    new_live = evidence["liveObservations"]
+    for url, expected_etag in expected_new_etags.items():
+        _require(url in new_live, f"Changed live URL was not re-probed: {url}")
+        _require(new_live[url]["etag"] == expected_etag, f"Live file changed for {url}")
+    for url, obs in new_live.items():
+        if url not in changed_urls and url in prev_live:
+            _require(obs["etag"] == prev_live[url]["etag"], f"Live file changed for {url}")
+
+    prev_pinned = previous_records["pinnedObservations"]
+    for url, obs in evidence["pinnedObservations"].items():
+        if url in prev_pinned:
+            _require(obs["etag"] == prev_pinned[url]["etag"], f"Pinned file changed for {url}")
+
+    merged_reads = {
+        key: previous_records["reads"].get(key, 0) + evidence["reads"].get(key, 0)
+        for key in ("files", "repeatedFiles", "keyColumnBytes", "requests", "bytesFetched")
+    }
+    result = {
+        "checkVersion": CHECK_VERSION,
+        "duckdb": duckdb_version,
+        "bidirectional": sorted(links),
+        "links": links,
+        "reusedLinks": sorted(reused_links),
+        "probedLinks": sorted(probed_links),
+        "reusedCount": len(reused_links),
+        "probedCount": len(probed_links),
+        "linkChecks": link_checks,
+        "exampleHops": len(steps),
+        "integrity": INTEGRITY,
+        "reads": merged_reads,
+        "liveObservations": {**prev_live, **new_live},
+        "pinnedObservations": {**prev_pinned, **evidence["pinnedObservations"]},
+        "liveRetries": previous_records.get("liveRetries", 0) + 1,
+        "retriedLiveUrls": sorted(changed_urls),
+    }
+    if steps:
+        result["exampleVerified"] = True
+        result["exampleReused"] = False if example_affected else previous_records.get("exampleReused", False)
+        if not example_affected and "exampleFingerprint" in previous_records:
+            result["exampleFingerprint"] = previous_records["exampleFingerprint"]
     if dropped_derived:
         result["droppedDerived"] = dropped_derived
     return result
