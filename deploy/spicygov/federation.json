@@ -1491,6 +1491,19 @@
         "urn:spicy-regs:rel:congress_bills:bill_id:to:congressional-tech:bills:bill_id",
         "urn:spicy-regs:rel:members:bioguide_id:to:congressional-tech:members:bioguide_id"
       ]
+    },
+    "eavs-clc": {
+      "spicygov": [
+        "urn:eavs-clc:relationship:irs-990-election-grants-2021-2025-to-spicygov-irs-eo-bmf-funder-ein",
+        "urn:eavs-clc:relationship:irs-990-funder-filings-summary-to-spicygov-irs-eo-bmf-funder-ein",
+        "urn:eavs-clc:relationship:purcell-litigation-cases-to-spicygov-scdb-cases-source-case-id",
+        "urn:eavs-clc:relationship:dim-state-to-spicygov-cisa-dotgov-domains-state-abbr",
+        "urn:eavs-clc:relationship:dim-state-to-spicygov-openstates-people-state-abbr"
+      ],
+      "spicyentities": [
+        "urn:eavs-clc:relationship:irs-990-election-grants-2021-2025-to-spicyentities-entity-identifiers-funder-ein",
+        "urn:eavs-clc:relationship:irs-990-funder-filings-summary-to-spicyentities-entity-identifiers-funder-ein"
+      ]
     }
   },
   "requiredDiscovery": [

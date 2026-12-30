@@ -359,6 +359,31 @@ def _build_synthetic_six_catalog_peers(
                         add_import_rel(owner, peer, iri, src_table.replace("_", "-"), src_col,
                                        "entity-identifiers", "identifier_value",
                                        {"field": "scheme", "equals": IMPORT_SCHEMES[src_table]})
+                elif owner == "eavs-clc" and peer == "spicyentities":
+                    if se2_identifier_alias == "entity-identifiers":
+                        src_ds = (
+                            "irs-990-election-grants-2021-2025"
+                            if "election-grants" in iri
+                            else "irs-990-funder-filings-summary"
+                        )
+                        add_import_rel(owner, peer, iri, src_ds, "funder_ein",
+                                       "entity-identifiers", "identifier_value",
+                                       {"field": "scheme", "equals": "ein"})
+                elif owner == "eavs-clc" and peer == "spicygov":
+                    eavs_spicygov_map = {
+                        "urn:eavs-clc:relationship:irs-990-election-grants-2021-2025-to-spicygov-irs-eo-bmf-funder-ein":
+                            ("irs-990-election-grants-2021-2025", "funder_ein", "irs-eo-bmf", "ein"),
+                        "urn:eavs-clc:relationship:irs-990-funder-filings-summary-to-spicygov-irs-eo-bmf-funder-ein":
+                            ("irs-990-funder-filings-summary", "funder_ein", "irs-eo-bmf", "ein"),
+                        "urn:eavs-clc:relationship:purcell-litigation-cases-to-spicygov-scdb-cases-source-case-id":
+                            ("purcell-litigation-cases", "source_case_id", "scdb-cases", "case_id"),
+                        "urn:eavs-clc:relationship:dim-state-to-spicygov-cisa-dotgov-domains-state-abbr":
+                            ("dim-state", "State_Abbr", "cisa-dotgov-domains", "state"),
+                        "urn:eavs-clc:relationship:dim-state-to-spicygov-openstates-people-state-abbr":
+                            ("dim-state", "State_Abbr", "openstates-people", "state_code"),
+                    }
+                    src_ds, src_col, dst_ds, dst_col = eavs_spicygov_map[iri]
+                    add_import_rel(owner, peer, iri, src_ds, src_col, dst_ds, dst_col)
                 elif ":to:congressional-tech:" in iri:
                     parts = iri.split("urn:spicy-regs:rel:")[1].split(":")
                     add_import_rel(owner, peer, iri, parts[0].replace("_", "-"), parts[1],
@@ -391,7 +416,7 @@ def _build_synthetic_six_catalog_peers(
         })
 
     # Acyclic build order matching federatedImports DAG; keep deriveJoins=True and full 6-hop example.path.
-    build_order = ("congressional-tech", "eavs-clc", "spicyentities", "spicyregs", "spicygov", "refspec")
+    build_order = ("congressional-tech", "spicyentities", "spicyregs", "spicygov", "eavs-clc", "refspec")
     store = LocalFilesystemStorageAdapter(tmp_path / "store")
     test_profile = deepcopy(profile)
     test_profile.pop("feeds", None)
@@ -458,6 +483,8 @@ def test_live_profile_preserves_v1_spicyentities_and_adds_verified_dd5kt6_edges(
     assert len(v1_se_rels) == 13
     assert len(live["federatedImports"]["refspec"]["spicyentities"]) == 1
     assert len(live["federatedImports"]["spicygov"]["spicyentities"]) == 9
+    assert len(live["federatedImports"]["eavs-clc"]["spicygov"]) == 5
+    assert len(live["federatedImports"]["eavs-clc"]["spicyentities"]) == 2
 
 
 def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
@@ -505,6 +532,7 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     gov_se2_imports = se2["federatedImports"]["spicygov"]["spicyentities"]
     assert len(gov_se2_imports) == 9
     assert all(u.endswith(":to:spicyentities:entity-identifiers:identifier_value") for u in gov_se2_imports)
+    assert se2["federatedImports"]["eavs-clc"] == live["federatedImports"]["eavs-clc"]
 
     assert se2["picks"]["tablesToOpen"][4]["dataset"] == "entities"
     assert "organization crosswalk" not in se2["example"]["description"]
