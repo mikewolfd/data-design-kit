@@ -1789,6 +1789,13 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
               (view ? !hasScopedSiblingTerms : !publisher?.datasetsWithScopedTerms.has(d.id))
                 ? { terms }
                 : {}),
+              ...(publisher?.datasetsWithScopedTerms.has(d.id) && (!view || hasScopedSiblingTerms)
+                ? {
+                    termsNote: view
+                      ? 'Terms vary by version or file; see terms on any entry in versions or representations that overrides them. tableFacts describes the default copy only.'
+                      : 'Terms vary by version or file. Call catalog_browse with this dataset alias to see terms for each version and file.',
+                  }
+                : {}),
               ...(cautions ? { cautions } : {}),
               ...(citation ? { citation } : {}),
               ...(lookupKeys.length > 0 ? { lookupKeys } : {}),

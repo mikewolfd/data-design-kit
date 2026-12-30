@@ -436,15 +436,20 @@ def test_refresh_rejects_a_live_file_replaced_after_its_columns_were_read(federa
     profile["title"] = "Candidate"
     checked = refresh_federation(profile, tmp_path / "steady", fetch=fetch)
     assert list(checked["records"]["liveObservations"]) == [BASE + key]
-    original, newer = RangeFiles.head, pa.BufferOutputStream()
-    pq.write_table(pa.table({"code": ["A"], "kind": ["person"]}), newer)
+    original, calls = RangeFiles.head, 0
 
     def replaced(files, url):
+        nonlocal calls
+        calls += 1
+        newer = pa.BufferOutputStream()
+        pq.write_table(pa.table({"code": ["A"] * calls, "kind": ["person"] * calls}), newer)
         store.put_bytes(key, newer.getvalue().to_pybytes())
         return original(files, url)
     monkeypatch.setattr(RangeFiles, "head", replaced)
-    with pytest.raises(ValueError, match="Live file changed for " + BASE + key):
+    with pytest.raises(CodedError, match="Live file changed for " + BASE + key) as exc_info:
         refresh_federation(profile, tmp_path / "raced", storage=store, fetch=fetch)
+    assert exc_info.value.code == "CATALOG-FEDERATION"
+    assert calls == 2
     assert fetch(URL) == prior
 
 

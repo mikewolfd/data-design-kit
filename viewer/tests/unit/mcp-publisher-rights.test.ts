@@ -169,9 +169,15 @@ test('catalog_browse never pairs a file restriction with blanket catalog terms',
   };
   const list = await browse();
   assert.deepEqual(list.find((d) => d.alias === 'awards')?.terms, defaults.terms);
+  assert.equal(list.find((d) => d.alias === 'awards')?.termsNote, undefined);
   assert.equal(list.find((d) => d.alias === 'programs')?.terms, undefined);
+  assert.match(
+    String(list.find((d) => d.alias === 'programs')?.termsNote ?? ''),
+    /vary by version or file/i,
+  );
   const [programs] = await browse('programs');
   assert.deepEqual(programs.terms, terms);
+  assert.equal(programs.termsNote, undefined);
   assert.deepEqual(programs.publishers, defaults.publishers);
   const text = (programs.tableFacts as string[]).join('\n');
   assert.match(text, /Research only \(for the data\)/);
@@ -243,6 +249,8 @@ test('single-dataset catalog_browse scopes sibling version and representation te
   const representations = single.representations as Array<Record<string, unknown>>;
 
   assert.equal(awards.terms, undefined);
+  assert.match(String(awards.termsNote ?? ''), /vary by version or file/i);
+  assert.match(String(awards.termsNote ?? ''), /tableFacts describes the default copy only/i);
   assert.deepEqual(awards.publishers, defaults.publishers);
   assert.deepEqual(
     versions.find((v) => v.id === 'urn:ddk-viewer:fixture:grants:awards:v2')?.terms,

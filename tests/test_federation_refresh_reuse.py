@@ -10,6 +10,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from ddk.cli import main
+from ddk.documents import CodedError
 import ddk.federation_probe as probe
 from ddk.federation_publish import publish_federation
 import ddk.federation_refresh as federation_refresh
@@ -1189,3 +1190,220 @@ def test_old_graph_fingerprint_mismatch_and_multihop_example_intermediate_invali
                 public_files=files,
                 prior_checks=mh_out2,
             )
+
+
+def _setup_two_live_federation(tmp_path):
+    store = LocalFilesystemStorageAdapter(tmp_path / "store")
+    members = {
+        "authors": _publish_catalog(
+            store,
+            tmp_path / "authors-v1",
+            "authors",
+            [("authors", {"code": ["A", "B"]}, {"remote_key": "authors/v1.parquet"})],
+        ),
+        "works": _publish_catalog(
+            store,
+            tmp_path / "works-v1",
+            "works",
+            [("works", {"code": ["A", "C"]}, {"remote_key": "works/v1.parquet", "live": True})],
+        ),
+        "extra": _publish_catalog(
+            store,
+            tmp_path / "extra-v1",
+            "extra",
+            [("extra", {"code": ["A", "D"]}, {"remote_key": "extra/v1.parquet", "live": True})],
+        ),
+    }
+    peers = {name: tmp_path / f"{name}-v1" for name in members}
+    profile = {
+        "id": BASE + "federation/",
+        "title": "Two Live Fed",
+        "catalogs": members,
+        "relationships": [
+            {
+                "id": "urn:test:aw",
+                "source": {"catalog": "authors", "dataset": "authors", "fields": ["code"]},
+                "target": {"catalog": "works", "dataset": "works", "fields": ["code"]},
+            },
+            {
+                "id": "urn:test:ae",
+                "source": {"catalog": "authors", "dataset": "authors", "fields": ["code"]},
+                "target": {"catalog": "extra", "dataset": "extra", "fields": ["code"]},
+            },
+        ],
+    }
+
+    def fetch(url):
+        return store.get_bytes(url.removeprefix(BASE))
+
+    publish_federation(
+        {**profile, "title": "Two Live Fed Initial"},
+        peers,
+        storage=store,
+        expected_pointer=ExpectedPointer.absent(),
+        read_public=fetch,
+    )
+    return profile, store, fetch
+
+
+def test_refresh_recovers_from_single_live_etag_rotation_with_targeted_reprobe(tmp_path, monkeypatch):
+    from range_fixture import RangeFiles
+
+    profile, store, fetch = _setup_two_live_federation(tmp_path)
+    works_url = BASE + "works/v1.parquet"
+    rotated_bytes = _parquet_bytes({"code": ["A", "B", "Z"]})
+    original_head = RangeFiles.head
+    rotated = False
+
+    def rotate_once(files, url):
+        nonlocal rotated
+        if url == works_url and not rotated:
+            rotated = True
+            store.put_bytes("works/v1.parquet", rotated_bytes)
+        return original_head(files, url)
+
+    monkeypatch.setattr(RangeFiles, "head", rotate_once)
+    out = tmp_path / "recovered"
+    with serve(fetch) as files:
+        receipt = _refresh_federation(profile, out, fetch=fetch, storage=store, public_files=files)
+        reqs = list(files.requests)
+
+    assert rotated
+    assert receipt["status"] == "published"
+    assert receipt["records"]["liveRetries"] == 1
+    assert receipt["records"]["retriedLiveUrls"] == [works_url]
+    assert receipt["records"]["liveObservations"][works_url]["etag"] == RangeFiles.tag(rotated_bytes)
+    assert receipt["records"]["liveObservations"][works_url]["byteSize"] == len(rotated_bytes)
+    assert receipt["records"]["links"]["urn:test:aw"]["targetKeys"] == 3
+    assert receipt["records"]["links"]["urn:test:aw"]["sharedKeys"] == 2
+    assert receipt["records"]["links"]["urn:test:ae"]["targetKeys"] == 2
+    # Unaffected live file was NOT re-downloaded during the targeted retry.
+    assert len([r for r in reqs if r["path"] == "/extra/v1.parquet" and r["method"] == "GET"]) == 1
+    assert len([r for r in reqs if r["path"] == "/works/v1.parquet" and r["method"] == "GET"]) == 2
+    assert json.loads((out / "checks.json").read_bytes())["records"] == receipt["records"]
+
+
+def test_refresh_fails_closed_on_double_live_etag_rotation(tmp_path, monkeypatch):
+    from range_fixture import RangeFiles
+
+    profile, store, fetch = _setup_two_live_federation(tmp_path)
+    prior = fetch(URL)
+    works_url = BASE + "works/v1.parquet"
+    original_head = RangeFiles.head
+    head_calls = 0
+
+    def rotate_twice(files, url):
+        nonlocal head_calls
+        if url == works_url:
+            head_calls += 1
+            store.put_bytes("works/v1.parquet", _parquet_bytes({"code": ["A"] + [f"R{head_calls}_{i}" for i in range(head_calls)]}))
+        return original_head(files, url)
+
+    monkeypatch.setattr(RangeFiles, "head", rotate_twice)
+    out = tmp_path / "double-rotated"
+    with serve(fetch) as files:
+        with pytest.raises(CodedError, match=f"Live file changed for {works_url}") as exc_info:
+            _refresh_federation(profile, out, fetch=fetch, storage=store, public_files=files)
+
+    assert exc_info.value.code == "CATALOG-FEDERATION"
+    assert head_calls == 2
+    assert fetch(URL) == prior
+    assert not out.exists()
+
+
+def test_refresh_fails_closed_without_retry_when_member_pointer_changes(tmp_path, monkeypatch):
+    from range_fixture import RangeFiles
+
+    profile, store, fetch = _setup_two_live_federation(tmp_path)
+    prior = fetch(URL)
+    authors_current = profile["catalogs"]["authors"]["current"]
+    works_url = BASE + "works/v1.parquet"
+    original_head = RangeFiles.head
+    member_moved = False
+    reprobe_calls = 0
+
+    original_reprobe = probe.reprobe_live_urls
+
+    def spy_reprobe(*args, **kwargs):
+        nonlocal reprobe_calls
+        reprobe_calls += 1
+        return original_reprobe(*args, **kwargs)
+
+    def fetch_with_member_move(url):
+        data = fetch(url)
+        if member_moved and url == authors_current:
+            return data + b"\n"
+        return data
+
+    def head_and_move(files, url):
+        if url == works_url:
+            store.put_bytes("works/v1.parquet", _parquet_bytes({"code": ["A", "Z"]}))
+        return original_head(files, url)
+
+    monkeypatch.setattr(probe, "reprobe_live_urls", spy_reprobe)
+    monkeypatch.setattr(RangeFiles, "head", head_and_move)
+
+    real_authors_fetches = 0
+
+    def counting_fetch(url):
+        nonlocal real_authors_fetches, member_moved
+        if url == authors_current:
+            real_authors_fetches += 1
+            if real_authors_fetches >= 2:
+                member_moved = True
+        return fetch_with_member_move(url)
+
+    out = tmp_path / "member-moved"
+    with serve(fetch) as files:
+        with pytest.raises(CodedError, match="Member selection changed for authors") as exc_info:
+            _refresh_federation(profile, out, fetch=counting_fetch, storage=store, public_files=files)
+
+    assert exc_info.value.code == "CATALOG-FEDERATION"
+    assert reprobe_calls == 0
+    assert fetch(URL) == prior
+    assert not out.exists()
+
+
+def test_refresh_fails_closed_without_retry_when_federation_pointer_changes(tmp_path, monkeypatch):
+    from range_fixture import RangeFiles
+
+    profile, store, fetch = _setup_two_live_federation(tmp_path)
+    prior = fetch(URL)
+    works_url = BASE + "works/v1.parquet"
+    original_head = RangeFiles.head
+    fed_fetches = 0
+    reprobe_calls = 0
+
+    original_reprobe = probe.reprobe_live_urls
+
+    def spy_reprobe(*args, **kwargs):
+        nonlocal reprobe_calls
+        reprobe_calls += 1
+        return original_reprobe(*args, **kwargs)
+
+    def counting_fetch(url):
+        nonlocal fed_fetches
+        data = fetch(url)
+        if url == URL:
+            fed_fetches += 1
+            if fed_fetches >= 2:
+                return data + b"\n"
+        return data
+
+    def head_and_rotate(files, url):
+        if url == works_url:
+            store.put_bytes("works/v1.parquet", _parquet_bytes({"code": ["A", "Z"]}))
+        return original_head(files, url)
+
+    monkeypatch.setattr(probe, "reprobe_live_urls", spy_reprobe)
+    monkeypatch.setattr(RangeFiles, "head", head_and_rotate)
+
+    out = tmp_path / "fed-moved"
+    with serve(fetch) as files:
+        with pytest.raises(CodedError, match="Federation changed during refresh") as exc_info:
+            _refresh_federation(profile, out, fetch=counting_fetch, storage=store, public_files=files)
+
+    assert exc_info.value.code == "CATALOG-FEDERATION"
+    assert reprobe_calls == 0
+    assert fetch(URL) == prior
+    assert not out.exists()
