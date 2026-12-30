@@ -34,7 +34,19 @@ export function manifestIndexDirs(manifest) {
     const { search = [], exactKeys = [], graph } = manifest.planes;
     if (!Array.isArray(search) || !Array.isArray(exactKeys))
       throw new Error('Expected arrays for search and exactKeys.');
-    search.forEach(add);
+    const isHexDigest = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+    for (const table of search) {
+      add(table);
+      // Include relative 64-hex passage or shard directories without breaking external R2 key/prefix configs.
+      if (isHexDigest(table?.passages)) dirs.add(table.passages);
+      else if (isObject(table?.passages) && isHexDigest(table.passages.index))
+        dirs.add(table.passages.index);
+      if (Array.isArray(table?.shards)) {
+        for (const shard of table.shards) {
+          if (isObject(shard) && isHexDigest(shard.index)) dirs.add(shard.index);
+        }
+      }
+    }
     for (const table of exactKeys) {
       const shards = table?.shards ?? [];
       if (!Array.isArray(shards)) throw new Error('Expected an array of exact-key shards.');

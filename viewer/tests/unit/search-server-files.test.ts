@@ -236,3 +236,28 @@ test('retry a transient remote object failure, but send the pointer only once', 
   await assert.rejects(put('current.json', 'pointer.json'), /offline/);
   assert.equal(attempts.length, 3);
 });
+
+test('v2 upload includes 64-hex passages and search shard dirs while ignoring external keys', () => {
+  const searchDir = digest('a');
+  const passagesDir = digest('b');
+  const passageObjDir = digest('c');
+  const shardDir = digest('d');
+  assert.deepEqual(
+    manifestIndexDirs({
+      schema_version: 'ddk-search-graph-v2',
+      planes: {
+        search: [
+          { dataset: 'one', index: searchDir, passages: passagesDir },
+          { dataset: 'two', index: searchDir, passages: { index: passageObjDir } },
+          {
+            dataset: 'three',
+            index: searchDir,
+            passages: 'external/passages/passage_manifest.json',
+            shards: [{ index: shardDir }, { index: 'external/shard-0' }],
+          },
+        ],
+      },
+    }),
+    [searchDir, passagesDir, passageObjDir, shardDir],
+  );
+});

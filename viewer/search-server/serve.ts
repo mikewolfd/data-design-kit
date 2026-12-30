@@ -78,6 +78,12 @@ export interface SearchGraphWorkerEngine {
     request: Record<string, unknown>,
     context: SearchGraphWorkerContext,
   ) => Promise<unknown>;
+  searchPassages?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
   facets?: (
     bucket: Bucket,
     manifest: AnyRowManifest,
@@ -108,6 +114,25 @@ export interface SearchGraphWorkerEngine {
 const freshFor = limits.manifestTtlMs;
 const maxCachedCatalogs = 64;
 const sha256HexRe = /^[a-f0-9]{64}$/;
+const passageControlCharRe = /[\x00-\x1f\x7f]/;
+const passageMaxQuery = 4096;
+const passageMaxTopK = 100;
+const passageMinNprobe = 8;
+const passageMaxNprobe = 16;
+const passageMaxTokenIds = 4096;
+const passageRequestFields = new Set([
+  'dataset',
+  'limit',
+  'query',
+  'queryVector',
+  'queryVectorSpace',
+  'topK',
+  'nprobe',
+  'bm25Passages',
+  'tokenIds',
+  'audienceScope',
+  'audience_scope',
+]);
 const keyEncodings = new Set(['raw', 'at', 'hex', 'colon']);
 const graphDirections = new Set(['out', 'in', 'both']);
 const problemStatus: Record<RowProblemKind, number> = {
@@ -352,6 +377,82 @@ function isValidSearchV2Request(value: unknown): value is Record<string, unknown
   return true;
 }
 
+const isNonPublicAudience = (value: Record<string, unknown>): boolean =>
+  (value.audienceScope !== undefined && value.audienceScope !== 'public') ||
+  (value.audience_scope !== undefined && value.audience_scope !== 'public');
+
+function isValidPassagesRequest(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  if (Object.keys(value).some((key) => !passageRequestFields.has(key))) return false;
+  if (value.dataset !== undefined && (typeof value.dataset !== 'string' || !value.dataset))
+    return false;
+  if (
+    typeof value.query !== 'string' ||
+    !value.query.trim() ||
+    value.query.length > passageMaxQuery ||
+    passageControlCharRe.test(value.query)
+  )
+    return false;
+  if (value.limit !== undefined && value.topK !== undefined) return false;
+  const topK = value.topK ?? value.limit;
+  if (
+    topK !== undefined &&
+    (typeof topK !== 'number' || !Number.isSafeInteger(topK) || topK < 1 || topK > passageMaxTopK)
+  )
+    return false;
+  if (
+    value.nprobe !== undefined &&
+    (typeof value.nprobe !== 'number' ||
+      !Number.isSafeInteger(value.nprobe) ||
+      value.nprobe < passageMinNprobe ||
+      value.nprobe > passageMaxNprobe)
+  )
+    return false;
+  if (value.bm25Passages !== undefined && value.bm25Passages !== null) {
+    if (!Array.isArray(value.bm25Passages) || value.bm25Passages.length > passageMaxTopK)
+      return false;
+    for (const item of value.bm25Passages) {
+      if (
+        !isRecord(item) ||
+        typeof item.passageId !== 'number' ||
+        !Number.isSafeInteger(item.passageId) ||
+        item.passageId < 0 ||
+        item.passageId > 0xffffffff ||
+        typeof item.score !== 'number' ||
+        !Number.isFinite(item.score)
+      )
+        return false;
+    }
+  }
+  if (value.tokenIds !== undefined && value.tokenIds !== null) {
+    if (!Array.isArray(value.tokenIds) || value.tokenIds.length > passageMaxTokenIds) return false;
+    for (const id of value.tokenIds) {
+      if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 0 || id > 0xffffffff)
+        return false;
+    }
+  }
+  const hasQV =
+    Object.prototype.hasOwnProperty.call(value, 'queryVector') && value.queryVector !== undefined;
+  const hasQVS =
+    Object.prototype.hasOwnProperty.call(value, 'queryVectorSpace') &&
+    value.queryVectorSpace !== undefined;
+  if (hasQV) {
+    if (
+      !Array.isArray(value.queryVector) ||
+      value.queryVector.length === 0 ||
+      !value.queryVector.every((n) => typeof n === 'number' && Number.isFinite(n))
+    )
+      return false;
+  }
+  if (hasQVS) {
+    if (!hasQV) return false;
+    const space = value.queryVectorSpace;
+    const validSpace = (typeof space === 'string' && space.trim().length > 0) || isRecord(space);
+    if (!validSpace) return false;
+  }
+  return true;
+}
+
 function isValidFacetsRequest(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value)) return false;
   if (typeof value.dataset !== 'string' || !value.dataset) return false;
@@ -487,6 +588,7 @@ type MatchedRoute = {
     | 'capabilities'
     | 'search_v1'
     | 'search_v2'
+    | 'passages'
     | 'facets'
     | 'resolve'
     | 'graph_neighbors'
@@ -495,7 +597,7 @@ type MatchedRoute = {
 
 function matchRoute(pathname: string): MatchedRoute | undefined {
   const match =
-    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|facets|resolve|graph\/neighbors|graph\/paths))?$/.exec(
+    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|passages\/search|facets|resolve|graph\/neighbors|graph\/paths))?$/.exec(
       pathname,
     );
   if (!match) return undefined;
@@ -504,6 +606,7 @@ function matchRoute(pathname: string): MatchedRoute | undefined {
   if (!tail) return { catalog, route: 'search_v1' };
   if (tail === 'capabilities') return { catalog, route: 'capabilities' };
   if (tail === 'search') return { catalog, route: 'search_v2' };
+  if (tail === 'passages/search') return { catalog, route: 'passages' };
   if (tail === 'facets') return { catalog, route: 'facets' };
   if (tail === 'resolve') return { catalog, route: 'resolve' };
   if (tail === 'graph/neighbors') return { catalog, route: 'graph_neighbors' };
@@ -563,18 +666,22 @@ function capabilitiesPayload(
       },
     };
   }
+  const searchTables = manifest.planes.search ?? [];
+  const hasPassages = searchTables.some((table) => Boolean(table.passages));
+  const hasVectorSpaces = searchTables.some((table) => Boolean(table.vectorSpace));
   const hasExplicitCaps = engine.capabilities !== undefined;
   const engineCaps = new Set<string>(engine.capabilities ?? []);
   const supported = new Set<string>();
-  if ((engine.search || engine.searchV2) && (manifest.planes.search?.length ?? 0) > 0) {
+  if ((engine.search || engine.searchV2) && searchTables.length > 0) {
     supported.add('sparse');
   }
-  if (engine.searchV2 && (manifest.planes.search?.length ?? 0) > 0) {
-    if (engineCaps.has('hybrid')) supported.add('hybrid');
+  if (engine.searchV2 && searchTables.length > 0) {
+    if (engineCaps.has('hybrid') && (hasVectorSpaces || hasPassages)) supported.add('hybrid');
     if (engineCaps.has('dates')) supported.add('dates');
     if (engineCaps.has('cursors')) supported.add('cursors');
   }
-  if (engine.facets && (manifest.planes.search?.length ?? 0) > 0) supported.add('facets');
+  if (engine.searchPassages && hasPassages) supported.add('passages');
+  if (engine.facets && searchTables.length > 0) supported.add('facets');
   if (engine.resolve && (manifest.planes.exactKeys?.length ?? 0) > 0) {
     supported.add('exact_resolve');
   }
@@ -586,11 +693,20 @@ function capabilitiesPayload(
       ? []
       : manifest.capabilities.filter((cap) => {
           if (!supported.has(cap)) return false;
+          // Engines may expose searchPassages without listing 'passages' in default capabilities.
+          if (cap === 'passages') return true;
           return hasExplicitCaps ? engineCaps.has(cap) : true;
         });
+  if (
+    !(hasExplicitCaps && engineCaps.size === 0) &&
+    supported.has('passages') &&
+    !capabilities.includes('passages')
+  ) {
+    capabilities.push('passages');
+  }
 
   const vectorSpaces: Record<string, { vectorSpaceId: string; dim: number; metric: string }> = {};
-  for (const table of manifest.planes.search ?? []) {
+  for (const table of searchTables) {
     if (table.vectorSpace) {
       vectorSpaces[table.dataset] = {
         vectorSpaceId: table.vectorSpace.vectorSpaceId,
@@ -599,6 +715,9 @@ function capabilitiesPayload(
       };
     }
   }
+  const passageTables = searchTables
+    .filter((table) => Boolean(table.passages))
+    .map((table) => table.dataset);
   const graphEdgeTypes = (manifest.planes.graph?.edgeTypes ?? [])
     .map((edge) => edge.id)
     .filter((id): id is string => typeof id === 'string');
@@ -609,9 +728,10 @@ function capabilitiesPayload(
     capabilities,
     ...(Object.keys(vectorSpaces).length > 0 ? { vectorSpaces } : {}),
     planes: {
-      searchTables: (manifest.planes.search ?? []).map((table) => table.dataset),
+      searchTables: searchTables.map((table) => table.dataset),
       exactKeyTables: (manifest.planes.exactKeys ?? []).map((table) => table.dataset),
       graphEdgeTypes,
+      ...(passageTables.length > 0 ? { passageTables } : {}),
     },
     ...(withTables ? { tables: indexedTables(manifest) } : {}),
   };
@@ -729,6 +849,12 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
       if (route === 'search_v1' && !questionOf(parsedBody)) return problem('question', 400);
       if (route === 'search_v2' && !isValidSearchV2Request(parsedBody))
         return problem('question', 400);
+      if (route === 'passages') {
+        if (!isRecord(parsedBody)) return problem('question', 400);
+        // Let non-public audienceScope/audience_scope reach disclosure refusal (403) before 400 validation.
+        if (!isNonPublicAudience(parsedBody) && !isValidPassagesRequest(parsedBody))
+          return problem('question', 400);
+      }
       if (route === 'facets' && !isValidFacetsRequest(parsedBody)) return problem('question', 400);
       if (route === 'resolve' && !isValidResolveRequest(parsedBody))
         return problem('question', 400);
@@ -826,6 +952,22 @@ export function searchGraphWorker(input: Engine | SearchGraphWorkerEngine) {
               nextCursor: null,
               degraded: false,
             },
+            route,
+            body,
+            subrequestBudget,
+            counted.count(),
+          );
+        }
+
+        if (route === 'passages') {
+          const body = parsedBody as Record<string, unknown>;
+          if (!engine.searchPassages) {
+            return isNonPublicAudience(body)
+              ? say({ problem: 'unsupported', code: 'disclosure_refused' }, 403)
+              : problem('unsupported', 501);
+          }
+          return sayWithinBudget(
+            await engine.searchPassages(counted.bucket, manifest, body, workerCtx),
             route,
             body,
             subrequestBudget,
