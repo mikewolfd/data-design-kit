@@ -55,6 +55,8 @@ export type ShardWorkerBinding = {
 };
 export type Env = {
   ROW_SEARCH_BUCKET: Bucket;
+  /** Optional deployment-wide audience scope; any value other than `public` fails closed with 403. */
+  AUDIENCE_SCOPE?: string;
   /** Optional manifest revalidation TTL in milliseconds, strictly capped at 30_000 ms. */
   MANIFEST_TTL_MS?: string;
   /** Single-table (Workers Free-safe) subrequest budget, integer in [1, 45]. */
@@ -67,7 +69,9 @@ export type Env = {
   CATALOG_ROOT_PREFIX?: string;
   /** Optional private multiplexed shard Worker Service Binding (`ddk-row-search-shard`). */
   SHARD_WORKERS?: ShardWorkerBinding;
-  /** Optional JSON map of shard ID -> Service Binding name for multi-shard dispatch. */
+  /** Optional shard ID -> Service Binding name mapping object expected by shard fanout transports. */
+  SHARD_BINDINGS?: Record<string, string>;
+  /** Optional JSON string form of `SHARD_BINDINGS` (parsed into a null-prototype object). */
   SHARD_BINDINGS_JSON?: string;
   /** Optional Workers AI binding for hybrid query embedding inside the injected adapter. */
   AI?: unknown;
@@ -142,6 +146,7 @@ export interface SearchGraphWorkerEngine {
     request: Record<string, unknown>,
     context: SearchGraphWorkerContext,
   ) => Promise<unknown>;
+  dispose?: () => void;
 }
 
 /** How long a copy of `current.json` is used before a new index is looked for (capped at 30s). */
@@ -227,6 +232,44 @@ function isSafeRelativePrefix(raw: unknown): raw is string {
   return raw.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
 }
 
+const forbiddenObjectKeys = new Set(['__proto__', 'constructor', 'prototype']);
+
+function parseShardBindings(env: Env): Record<string, string> | undefined {
+  if (env.SHARD_BINDINGS !== undefined) {
+    if (!isRecord(env.SHARD_BINDINGS)) {
+      throw new Error('SHARD_BINDINGS must be a plain object.');
+    }
+    const out = Object.create(null) as Record<string, string>;
+    for (const [shardId, binding] of Object.entries(env.SHARD_BINDINGS)) {
+      if (forbiddenObjectKeys.has(shardId) || typeof binding !== 'string' || !binding.trim()) {
+        throw new Error(`Invalid SHARD_BINDINGS entry for '${shardId}'.`);
+      }
+      out[shardId] = binding.trim();
+    }
+    return out;
+  }
+  if (typeof env.SHARD_BINDINGS_JSON !== 'string' || !env.SHARD_BINDINGS_JSON.trim()) {
+    return undefined;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(env.SHARD_BINDINGS_JSON);
+  } catch {
+    throw new Error('SHARD_BINDINGS_JSON must be valid JSON.');
+  }
+  if (!isRecord(raw)) {
+    throw new Error('SHARD_BINDINGS_JSON must be a JSON object.');
+  }
+  const out = Object.create(null) as Record<string, string>;
+  for (const [shardId, binding] of Object.entries(raw)) {
+    if (forbiddenObjectKeys.has(shardId) || typeof binding !== 'string' || !binding.trim()) {
+      throw new Error(`Invalid SHARD_BINDINGS_JSON entry for '${shardId}'.`);
+    }
+    out[shardId] = binding.trim();
+  }
+  return out;
+}
+
 export function resolveCatalogRegistryConfig(env: Env): {
   catalogRegistry?: Record<string, CatalogRegistryEntry>;
   catalogRootPrefix?: string;
@@ -251,9 +294,9 @@ export function resolveCatalogRegistryConfig(env: Env): {
     if (!isRecord(raw)) {
       throw new Error('CATALOG_REGISTRY_JSON must be a JSON object.');
     }
-    const parsed: Record<string, CatalogRegistryEntry> = {};
+    const parsed = Object.create(null) as Record<string, CatalogRegistryEntry>;
     for (const [catName, entry] of Object.entries(raw)) {
-      if (!catalogNameRe.test(catName) || !isRecord(entry)) {
+      if (forbiddenObjectKeys.has(catName) || !catalogNameRe.test(catName) || !isRecord(entry)) {
         throw new Error(`Invalid CATALOG_REGISTRY_JSON entry for '${catName}'.`);
       }
       if (entry.prefix !== undefined && !isSafeRelativePrefix(entry.prefix)) {
@@ -298,12 +341,10 @@ function isCatalogEntryNonPublic(
   registry: Record<string, CatalogRegistryEntry> | undefined,
   catalogName: string,
 ): boolean {
-  const entry = registry?.[catalogName];
+  if (!registry || !Object.hasOwn(registry, catalogName)) return false;
+  const entry = registry[catalogName];
   if (!entry) return false;
-  return (
-    (entry.audienceScope !== undefined && entry.audienceScope !== 'public') ||
-    (entry.audience_scope !== undefined && entry.audience_scope !== 'public')
-  );
+  return isNonPublicAudience(entry);
 }
 
 /** Resolve and fail-closed validate single-table (<= 45, Free-safe) and fanout (<= 180, Paid) subrequest caps. */
@@ -845,7 +886,15 @@ export function searchGraphWorker(
     );
     if (configuredEngines.size >= maxConfiguredEngines) {
       const oldest = configuredEngines.keys().next().value;
-      if (oldest !== undefined) configuredEngines.delete(oldest);
+      if (oldest !== undefined) {
+        const evicted = configuredEngines.get(oldest);
+        configuredEngines.delete(oldest);
+        try {
+          evicted?.dispose?.();
+        } catch {
+          // Best-effort cleanup during LRU eviction.
+        }
+      }
     }
     configuredEngines.set(config.cacheKey, created);
     return created;
@@ -936,9 +985,30 @@ export function searchGraphWorker(
       const expectedMethod = route === 'capabilities' ? 'GET' : 'POST';
       if (request.method !== expectedMethod) return problem('question', 405);
 
-      // Fail closed with 403 disclosure_refused strictly before shaPin 400, body 413, or any R2 read.
-      if (isNonPublicRequestScope(request, url)) {
+      // Fail closed with 403 disclosure_refused strictly before body 413, shaPin 400, schema 400, or any R2 read.
+      if (
+        (typeof env.AUDIENCE_SCOPE === 'string' &&
+          env.AUDIENCE_SCOPE.trim() !== '' &&
+          env.AUDIENCE_SCOPE.trim() !== 'public') ||
+        isNonPublicRequestScope(request, url)
+      ) {
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+
+      let preResolvedRegistry:
+        | ReturnType<typeof resolveCatalogRegistryConfig>
+        | undefined;
+      try {
+        preResolvedRegistry = resolveCatalogRegistryConfig(env);
+        if (isCatalogEntryNonPublic(preResolvedRegistry.catalogRegistry, name)) {
+          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        }
+      } catch (error) {
+        console.error(
+          'search graph worker failed',
+          error instanceof Error ? error.message : error,
+        );
+        return problem('broken', 503);
       }
 
       let parsedBody: unknown;
@@ -982,14 +1052,13 @@ export function searchGraphWorker(
         return problem('question', 400);
 
       try {
-        const registryConfig = resolveCatalogRegistryConfig(env);
-        if (isCatalogEntryNonPublic(registryConfig.catalogRegistry, name)) {
-          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-        }
+        const registryConfig = preResolvedRegistry;
+        const shardBindings = parseShardBindings(env);
+        const workerEnv: Env = shardBindings ? { ...env, SHARD_BINDINGS: shardBindings } : env;
         const engine = engineForRegistry(registryConfig);
-        const subrequestBudget = resolveSubrequestBudgets(env);
-        const counted = countBucketSubrequests(env.ROW_SEARCH_BUCKET);
-        const ttlMs = manifestTtlMs(env);
+        const subrequestBudget = resolveSubrequestBudgets(workerEnv);
+        const counted = countBucketSubrequests(workerEnv.ROW_SEARCH_BUCKET);
+        const ttlMs = manifestTtlMs(workerEnv);
         let loaded = await manifestOf(counted.bucket, name, ttlMs);
         if (!loaded) return problem('missing', 404);
 
@@ -1011,7 +1080,7 @@ export function searchGraphWorker(
 
         const manifest = loaded.manifest;
         const workerCtx: SearchGraphWorkerContext = {
-          env,
+          env: workerEnv,
           executionCtx: context,
           manifest,
           catalogName: name,

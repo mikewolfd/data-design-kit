@@ -19,6 +19,7 @@ from ddk.graph_index import (
     BLOCK_SHARDS_FORMAT,
     MAX_BLOCK_DIRECTORY_BYTES,
     _verify_block_shards_sidecar,
+    _verify_block_shards_with_fsgx,
     iter_graph_streams,
     resolve_graph_specs,
 )
@@ -26,6 +27,7 @@ from ddk.index_policy import (
     DEFAULT_EDGE_CAP,
     DEFAULT_MAX_BLOCK_SHARD_BYTES,
     MAX_BLOCK_SHARDED_EDGE_CAP,
+    MIN_BLOCK_SHARD_BYTES,
     IndexRoutingPolicy,
     resolve_catalog_planes,
 )
@@ -49,11 +51,17 @@ def _parquet_bytes(columns: dict[str, list[Any]]) -> bytes:
     return buf.getvalue()
 
 
-def _write_block_bundle(root: Path, *, audience: str = "public") -> dict[str, Any]:
+def _make_fsgx_bytes(graph_sha: str, *, audience: str = "public") -> bytes:
+    hdr_raw = json_dumps({"audienceScope": audience, "graphSha256": graph_sha}).encode("utf-8")
+    crc = row_search._crc32c(hdr_raw)
+    return row_search._FSGX_PREFIX.pack(row_search._FSGX_MAGIC, len(hdr_raw), crc) + hdr_raw
+
+
+def _write_block_bundle(root: Path, *, audience: str = "public", omit_dir_scope: bool = False) -> dict[str, Any]:
     subdir = root / "graph_blocks"
     subdir.mkdir(parents=True, exist_ok=True)
     block_bin = b"block-payload-bytes"
-    (subdir / "b0000.bin").write_bytes(block_bin)
+    (subdir / "b0000.csr").write_bytes(block_bin)
     block_sha = sha256(block_bin).hexdigest()
 
     nk_shard_bytes = json_dumps({"format": "node_key_range_shard_v1", "keys": ["A"], "nodeIds": [0]}).encode("utf-8")
@@ -75,7 +83,8 @@ def _write_block_bundle(root: Path, *, audience: str = "public") -> dict[str, An
     dir_doc: dict[str, Any] = {
         "format": BLOCK_SHARDS_FORMAT,
         "catalog": "urn:example:fleet",
-        "audienceScope": audience,
+        "nodes": 2,
+        "edges": 1,
         "nodeKeyRanges": {
             "url": "graph_blocks/node_key_ranges.json",
             "nbytes": len(nk_bytes),
@@ -84,13 +93,15 @@ def _write_block_bundle(root: Path, *, audience: str = "public") -> dict[str, An
         "blocks": [{
             "startNode": 0,
             "endNode": 2,
-            "graph": {
-                "url": "graph_blocks/b0000.bin",
+            "csr": {
+                "url": "graph_blocks/b0000.csr",
                 "nbytes": len(block_bin),
                 "sha256": f"sha256:{block_sha}",
             },
         }],
     }
+    if not omit_dir_scope:
+        dir_doc["audienceScope"] = audience
     dir_bytes = json_dumps(dir_doc).encode("utf-8")
     (subdir / "graph_block_shards.json").write_bytes(dir_bytes)
     dir_sha = sha256(dir_bytes).hexdigest()
@@ -249,7 +260,7 @@ def test_edge_cap_above_5m_requires_max_block_shard_bytes_and_caps_at_50m(tmp_pa
             edge_cap=DEFAULT_EDGE_CAP + 1,
         )
 
-    # resolve_graph_index validates optional maxBlockShardBytes strictly.
+    # resolve_graph_index validates optional maxBlockShardBytes strictly ([128, 200 MiB]).
     graph_offer = {
         "catalog": "alpha_cat",
         "url": "https://index.example/alpha_cat",
@@ -260,10 +271,18 @@ def test_edge_cap_above_5m_requires_max_block_shard_bytes_and_caps_at_50m(tmp_pa
     }
     offer_tables = {("alpha_cat", "alpha"): ({"alias": "alpha"}, {"a_id": None})}
     assert resolve_graph_index([graph_offer], offer_tables) == ([graph_offer], [])
-    for bad in (0, -1, True, "128", DEFAULT_MAX_BLOCK_SHARD_BYTES + 1):
+    assert resolve_graph_index([{**graph_offer, "maxBlockShardBytes": MIN_BLOCK_SHARD_BYTES}], offer_tables)
+    for bad in (0, -1, 1, 127, True, "128", DEFAULT_MAX_BLOCK_SHARD_BYTES + 1):
         with pytest.raises(CodedError) as bad_err:
             resolve_graph_index([{**graph_offer, "maxBlockShardBytes": bad}], offer_tables)
         assert bad_err.value.code == "CATALOG-FEDERATION"
+    with pytest.raises(CodedError) as policy_127:
+        resolve_catalog_planes(
+            cat,
+            public_tables,
+            policy=IndexRoutingPolicy(edge_cap=10_000_000, max_block_shard_bytes=127),
+        )
+    assert policy_127.value.code == "CATALOG-INDEX-POLICY"
 
 
 def test_verify_block_shards_sidecar_and_planted_negative_controls(tmp_path: Path) -> None:
@@ -295,7 +314,7 @@ def test_verify_block_shards_sidecar_and_planted_negative_controls(tmp_path: Pat
     # 3. Corrupted block bytes (sha256 mismatch) rejected.
     bad_sha = tmp_path / "bad_sha"
     bs_manifest = _write_block_bundle(bad_sha)
-    (bad_sha / "graph_blocks/b0000.bin").write_bytes(b"TAMPERED-payload-19")
+    (bad_sha / "graph_blocks/b0000.csr").write_bytes(b"TAMPERED-payload-19")
     with pytest.raises(CodedError, match="SHA-256"):
         _verify_block_shards_sidecar(bad_sha, bs_manifest)
 
@@ -334,6 +353,173 @@ def test_verify_block_shards_sidecar_and_planted_negative_controls(tmp_path: Pat
     (extra / "rogue/graph_block_shards.json").write_text("{}", encoding="utf-8")
     with pytest.raises(CodedError, match="undeclared"):
         _verify_block_shards_sidecar(extra, ex_manifest)
+
+    # 8. Omitted audienceScope on block directory fails closed (never defaults to public).
+    no_scope = tmp_path / "no_scope"
+    ns_manifest = _write_block_bundle(no_scope, omit_dir_scope=True)
+    with pytest.raises(CodedError, match="audienceScope"):
+        _verify_block_shards_sidecar(no_scope, ns_manifest)
+
+    # 9. Non-public nested fsgxAudienceScope / macroAtlas / wcc / audit fails closed.
+    for section, patch_fn in (
+        ("fsgxAudienceScope", lambda d: d.update(fsgxAudienceScope="enclave_private")),
+        ("macroAtlas", lambda d: d.update(macroAtlas={"audienceScope": "enclave_private"})),
+        ("wcc", lambda d: d.update(wcc={"audienceScope": "enclave_private"})),
+    ):
+        bad_sec = tmp_path / f"bad_sec_{section}"
+        m = _write_block_bundle(bad_sec)
+        p = bad_sec / "graph_blocks/graph_block_shards.json"
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        patch_fn(doc)
+        raw = json_dumps(doc).encode("utf-8")
+        p.write_bytes(raw)
+        m["blockShards"]["nbytes"] = len(raw)
+        m["blockShards"]["sha256"] = f"sha256:{sha256(raw).hexdigest()}"
+        with pytest.raises(CodedError, match="public"):
+            _verify_block_shards_sidecar(bad_sec, m)
+
+    bad_audit = tmp_path / "bad_audit"
+    ba_manifest = _write_block_bundle(bad_audit)
+    ba_manifest["blockShardsMetaCapAudit"] = [{"label": "x", "audienceScope": "enclave_private"}]
+    with pytest.raises(CodedError, match="public"):
+        _verify_block_shards_sidecar(bad_audit, ba_manifest)
+
+    # 10. Empty blocks[] with nodes > 0 and missing block.csr both fail closed.
+    empty_blocks = tmp_path / "empty_blocks"
+    eb_manifest = _write_block_bundle(empty_blocks)
+    p = empty_blocks / "graph_blocks/graph_block_shards.json"
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["blocks"] = []
+    raw = json_dumps(doc).encode("utf-8")
+    p.write_bytes(raw)
+    eb_manifest["blockShards"]["nbytes"] = len(raw)
+    eb_manifest["blockShards"]["sha256"] = f"sha256:{sha256(raw).hexdigest()}"
+    with pytest.raises(CodedError, match="non-empty"):
+        _verify_block_shards_sidecar(empty_blocks, eb_manifest)
+
+    no_csr = tmp_path / "no_csr"
+    nc_manifest = _write_block_bundle(no_csr)
+    p = no_csr / "graph_blocks/graph_block_shards.json"
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["blocks"][0].pop("csr")
+    raw = json_dumps(doc).encode("utf-8")
+    p.write_bytes(raw)
+    nc_manifest["blockShards"]["nbytes"] = len(raw)
+    nc_manifest["blockShards"]["sha256"] = f"sha256:{sha256(raw).hexdigest()}"
+    with pytest.raises(CodedError, match="csr"):
+        _verify_block_shards_sidecar(no_csr, nc_manifest)
+
+    # 11. Symlinked intermediate directory (graph_blocks -> outside_dir) fails closed.
+    outside_dir = tmp_path / "outside_blocks"
+    outside_dir.mkdir()
+    sym_parent = tmp_path / "sym_parent"
+    sp_manifest = _write_block_bundle(sym_parent)
+    src_dir = sym_parent / "graph_blocks"
+    for f in src_dir.iterdir():
+        (outside_dir / f.name).write_bytes(f.read_bytes())
+        f.unlink()
+    src_dir.rmdir()
+    src_dir.symlink_to(outside_dir)
+    with pytest.raises(CodedError, match="symlink"):
+        _verify_block_shards_sidecar(sym_parent, sp_manifest)
+
+    # 12. Corrupt node_key_ranges.json raises CodedError (not bare JSONDecodeError).
+    bad_nk = tmp_path / "bad_nk"
+    bn_manifest = _write_block_bundle(bad_nk)
+    corrupt_nk = b"{not-json"
+    (bad_nk / "graph_blocks/node_key_ranges.json").write_bytes(corrupt_nk)
+    p = bad_nk / "graph_blocks/graph_block_shards.json"
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["nodeKeyRanges"]["nbytes"] = len(corrupt_nk)
+    doc["nodeKeyRanges"]["sha256"] = f"sha256:{sha256(corrupt_nk).hexdigest()}"
+    raw = json_dumps(doc).encode("utf-8")
+    p.write_bytes(raw)
+    bn_manifest["blockShards"]["nbytes"] = len(raw)
+    bn_manifest["blockShards"]["sha256"] = f"sha256:{sha256(raw).hexdigest()}"
+    with pytest.raises(CodedError, match="Corrupt nodeKeyRanges"):
+        _verify_block_shards_sidecar(bad_nk, bn_manifest)
+
+    # 13. Tampered wcc.buildLive fails closed.
+    bad_wcc = tmp_path / "bad_wcc"
+    bw_manifest = _write_block_bundle(bad_wcc)
+    (bad_wcc / "graph_blocks/wcc_build_live.bin").write_bytes(b"livebits")
+    p = bad_wcc / "graph_blocks/graph_block_shards.json"
+    doc = json.loads(p.read_text(encoding="utf-8"))
+    doc["wcc"] = {
+        "audienceScope": "public",
+        "buildLive": {
+            "url": "graph_blocks/wcc_build_live.bin",
+            "nbytes": 8,
+            "sha256": "sha256:" + "0" * 64,
+        },
+    }
+    raw = json_dumps(doc).encode("utf-8")
+    p.write_bytes(raw)
+    bw_manifest["blockShards"]["nbytes"] = len(raw)
+    bw_manifest["blockShards"]["sha256"] = f"sha256:{sha256(raw).hexdigest()}"
+    with pytest.raises(CodedError, match="SHA-256"):
+        _verify_block_shards_sidecar(bad_wcc, bw_manifest)
+
+
+def test_block_local_fsgx_coexists_with_root_fsgx_and_rejects_rogue(tmp_path: Path) -> None:
+    bundle = tmp_path / "bundle"
+    manifest = _write_block_bundle(bundle)
+    csr_bytes = (bundle / "graph_blocks/b0000.csr").read_bytes()
+    csr_sha = sha256(csr_bytes).hexdigest()
+    graph_bin = b"root-graph"
+    (bundle / "graph.bin").write_bytes(graph_bin)
+    graph_sha = sha256(graph_bin).hexdigest()
+    root_fsgx = _make_fsgx_bytes(graph_sha)
+    (bundle / "graph_ext_meta.fsgx").write_bytes(root_fsgx)
+    block_fsgx = _make_fsgx_bytes(csr_sha)
+    (bundle / "graph_blocks/b0000.fsgx").write_bytes(block_fsgx)
+
+    p = bundle / "graph_blocks/graph_block_shards.json"
+    dir_doc = json.loads(p.read_text(encoding="utf-8"))
+    dir_doc["blocks"][0]["fsgx"] = {
+        "url": "graph_blocks/b0000.fsgx",
+        "nbytes": len(block_fsgx),
+        "sha256": f"sha256:{sha256(block_fsgx).hexdigest()}",
+    }
+    raw_dir = json_dumps(dir_doc).encode("utf-8")
+    p.write_bytes(raw_dir)
+    manifest["blockShards"]["nbytes"] = len(raw_dir)
+    manifest["blockShards"]["sha256"] = f"sha256:{sha256(raw_dir).hexdigest()}"
+    manifest["fsgxAudienceScope"] = "public"
+    manifest["fsgxHeaderBytes"] = len(root_fsgx)
+    manifest["assets"] = {
+        "graph": {"url": "graph.bin", "sha256": f"sha256:{graph_sha}"},
+        "graphExtMeta": {"url": "graph_ext_meta.fsgx", "sha256": f"sha256:{sha256(root_fsgx).hexdigest()}"},
+    }
+
+    bs_fields, block_fsgx_map = _verify_block_shards_with_fsgx(bundle, manifest)
+    assert bs_fields["blockShards"]["format"] == BLOCK_SHARDS_FORMAT
+    fsgx_fields = row_search._verify_fsgx_sidecar(bundle, manifest, allowed_block_fsgx=block_fsgx_map)
+    assert fsgx_fields["fsgxAudienceScope"] == "public"
+
+    # Block-only fsgx (no root graphExtMeta) also passes cleanly.
+    block_only_manifest = {k: v for k, v in manifest.items() if k not in ("fsgxAudienceScope", "fsgxHeaderBytes", "assets")}
+    (bundle / "graph_ext_meta.fsgx").unlink()
+    assert row_search._verify_fsgx_sidecar(bundle, block_only_manifest, allowed_block_fsgx=block_fsgx_map) == {}
+
+    # Rogue undeclared .fsgx fails closed.
+    (bundle / "graph_blocks/rogue.fsgx").write_bytes(_make_fsgx_bytes(csr_sha))
+    with pytest.raises(CodedError, match="undeclared"):
+        row_search._verify_fsgx_sidecar(bundle, block_only_manifest, allowed_block_fsgx=block_fsgx_map)
+    (bundle / "graph_blocks/rogue.fsgx").unlink()
+
+    # Mismatched block .fsgx graphSha256 fails closed.
+    bad_blk = _make_fsgx_bytes("f" * 64)
+    (bundle / "graph_blocks/b0000.fsgx").write_bytes(bad_blk)
+    dir_doc["blocks"][0]["fsgx"]["nbytes"] = len(bad_blk)
+    dir_doc["blocks"][0]["fsgx"]["sha256"] = f"sha256:{sha256(bad_blk).hexdigest()}"
+    raw_dir = json_dumps(dir_doc).encode("utf-8")
+    p.write_bytes(raw_dir)
+    block_only_manifest["blockShards"]["nbytes"] = len(raw_dir)
+    block_only_manifest["blockShards"]["sha256"] = f"sha256:{sha256(raw_dir).hexdigest()}"
+    _, bad_map = _verify_block_shards_with_fsgx(bundle, block_only_manifest)
+    with pytest.raises(CodedError, match="graphSha256"):
+        row_search._verify_fsgx_sidecar(bundle, block_only_manifest, allowed_block_fsgx=bad_map)
 
 
 def test_build_catalog_indexes_forwards_block_shards_compat_and_fail_closed(
@@ -503,6 +689,144 @@ def test_build_catalog_indexes_forwards_block_shards_compat_and_fail_closed(
             files=_MemFiles(blobs),
             policy=IndexRoutingPolicy(edge_cap=10_000_000, max_block_shard_bytes=16 << 20),
         )
+
+    # 4. P1-1: Profile graphIndex.maxBlockShardBytes satisfies edge_cap > 5M without policy override,
+    #    edge_cap participates in source digest, and cache hits re-verify blockShards on disk.
+    prof_with_bs = {
+        **profile,
+        "graphIndex": [{
+            "catalog": "fleet",
+            "url": "https://index.example/fleet",
+            "schemaVersion": "ddk-graph-index-v1",
+            "maxBlockShardBytes": 16 << 20,
+            "nodeTables": [
+                {"nodeIndex": 0, "external": False, "dataset": "alpha", "key": ["a_id"]},
+                {"nodeIndex": 1, "external": False, "dataset": "beta", "key": ["b_id"]},
+            ],
+            "edgeTypes": [{
+                "edgeTypeId": 0,
+                "id": "urn:example:rel:ab",
+                "origin": "catalog",
+                "sourceNode": 0,
+                "targetNode": 1,
+                "sourceWhen": None,
+                "targetWhen": None,
+                "crossCatalogStub": False,
+            }],
+        }],
+    }
+    packer_prof = _BlockPacker(emit_blocks=True)
+    built_prof = row_search.build_catalog_indexes(
+        prof_with_bs,
+        {"fleet": tmp_path},
+        "fleet",
+        tmp_path / "out-prof",
+        graph_packer=packer_prof,
+        files=_MemFiles(blobs),
+        policy=IndexRoutingPolicy(edge_cap=10_000_000),
+    )
+    assert packer_prof.seen_max_shard_bytes == [16 << 20]
+    g_idx_dir = tmp_path / "out-prof" / "fleet" / built_prof["planes"]["graph"]["index"]
+    (g_idx_dir / "graph_blocks/b0000.csr").write_bytes(b"TAMPERED-cache-hit!")
+    with pytest.raises(CodedError, match="SHA-256"):
+        row_search.build_catalog_indexes(
+            prof_with_bs,
+            {"fleet": tmp_path},
+            "fleet",
+            tmp_path / "out-prof",
+            graph_packer=packer_prof,
+            files=_MemFiles(blobs),
+            policy=IndexRoutingPolicy(edge_cap=10_000_000),
+        )
+
+
+def test_standalone_spicygov_profile_resolves_graph_specs_with_target_when() -> None:
+    prof_path = ROOT / "deploy/spicygov/spicygov-index-profile.json"
+    prof = json.loads(prof_path.read_text(encoding="utf-8"))
+    assert len(prof["relationships"]) == 8
+    graph_offer = prof["graphIndex"][0]
+    assert graph_offer["maxBlockShardBytes"] == 209715200
+
+    # Build a synthetic catalog matching the internal datasets, PKs, and catalog-origin edges.
+    pub_tables: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {}
+    identities: list[dict[str, Any]] = []
+    datasets: list[dict[str, Any]] = []
+    for nt in graph_offer["nodeTables"]:
+        if nt["external"]:
+            continue
+        ds = nt["dataset"]
+        cols = dict.fromkeys(nt["key"])
+        pub_tables[ds] = ({"alias": ds}, cols)
+        datasets.append({"alias": ds, "id": f"urn:test:{ds}"})
+        identities.append({
+            "dataset": ds,
+            "kind": "key",
+            "scope": "dataset_version",
+            "fields": [{"path": [{"field": c}]} for c in nt["key"]],
+        })
+    fed_rel_ids = {r["id"] for r in prof["relationships"]}
+    synthetic_cat_rels: list[dict[str, Any]] = []
+    for et in graph_offer["edgeTypes"]:
+        if et["id"] in fed_rel_ids:
+            continue
+        src = graph_offer["nodeTables"][et["sourceNode"]]
+        dst = graph_offer["nodeTables"][et["targetNode"]]
+        if not src["external"]:
+            pub_tables[src["dataset"]][1].setdefault(src["key"][0], None)
+        if not dst["external"]:
+            pub_tables[dst["dataset"]][1].setdefault(dst["key"][0], None)
+        src_field = "sponsor_bioguide_id" if et["edgeTypeId"] == 37 else (
+            "agency_code" if et["edgeTypeId"] == 39 else (
+                "uei" if et["edgeTypeId"] == 42 else src["key"][0]
+            )
+        )
+        pub_tables[src["dataset"]][1].setdefault(src_field, None)
+        if et.get("sourceWhen"):
+            pub_tables[src["dataset"]][1].setdefault(et["sourceWhen"]["field"], None)
+        synthetic_cat_rels.append({
+            "id": et["id"],
+            "match": "equal",
+            "nulls": "skip",
+            "source": {"dataset": src["dataset"], "fields": [src_field]},
+            "target": {
+                "dataset": dst["dataset"],
+                "fields": list(dst["key"]),
+                **({"catalog": dst["catalog"], "external": True} if dst["external"] else {}),
+                **({"when": et["targetWhen"]} if et.get("targetWhen") is not None else {}),
+            },
+        })
+    # Ensure federation rel source columns exist on synthetic public tables too.
+    for rel in prof["relationships"]:
+        src = rel["source"]
+        for f in src["fields"]:
+            pub_tables[src["dataset"]][1].setdefault(f, None)
+    cat = {"id": prof["catalogs"]["spicygov"]["id"], "datasets": datasets, "identities": identities, "relationships": synthetic_cat_rels}
+    node_tables, edge_specs = resolve_graph_specs(
+        cat,
+        pub_tables,
+        catalog_alias="spicygov",
+        federation_links=prof["relationships"],
+        graph_offer=graph_offer,
+    )
+    assert len(node_tables) == 45 and len(edge_specs) == 44
+    for eid in range(37, 44):
+        es = edge_specs[eid]
+        assert es.cross_catalog_stub is True
+        assert es.target_when is not None and "all" in es.target_when
+        assert {item["field"] for item in es.target_when["all"]} == {"entity_kind", "source_system"}
+
+
+def test_refresh_workflow_uses_safe_env_and_entry_point() -> None:
+    refresh = (ROOT / ".github/workflows/refresh-search-indexes.yml").read_text(encoding="utf-8")
+    assert "${{ matrix.catalog }}" not in refresh.split("run:")[1]
+    assert "fast_search.ddk_adapter:FastSearchIndexEngine" not in refresh
+    assert "'fast-search'" in refresh
+    assert "--extra s3" in refresh
+    assert "--no-deps" not in refresh
+    assert "urn:ddk:catalog:output-set" in refresh
+    deploy = (ROOT / ".github/workflows/deploy-row-search.yml").read_text(encoding="utf-8")
+    assert "paths:" not in deploy
+    assert "tests/unit/juice-w2b-ddk-scale.test.ts" in deploy
 
 
 def test_new_github_workflows_parse_cleanly() -> None:

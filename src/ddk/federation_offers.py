@@ -366,8 +366,8 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
         if "maxBlockShardBytes" in entry:
             shard_bytes = entry["maxBlockShardBytes"]
             _require(
-                type(shard_bytes) is int and 1 <= shard_bytes <= (200 << 20),
-                f"graphIndex maxBlockShardBytes must be an integer in [1, {200 << 20}]",
+                type(shard_bytes) is int and 128 <= shard_bytes <= (200 << 20),
+                f"graphIndex maxBlockShardBytes must be an integer in [128, {200 << 20}]",
             )
         _require(entry["catalog"] not in seen, f"Repeated graphIndex for {entry['catalog']}")
         seen.add(entry["catalog"])

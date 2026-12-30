@@ -28,6 +28,7 @@ ConduitMode = Literal["fsgx_conduit", "exclude_from_graph"]
 
 DEFAULT_EDGE_CAP = 5_000_000
 MAX_BLOCK_SHARDED_EDGE_CAP = 50_000_000
+MIN_BLOCK_SHARD_BYTES = 128
 DEFAULT_MAX_BLOCK_SHARD_BYTES = 200 << 20
 DEFAULT_CONDUIT_IN_REL_THRESHOLD = 12
 CONDUIT_MODES: tuple[str, ...] = ("fsgx_conduit", "exclude_from_graph")
@@ -463,11 +464,11 @@ def resolve_catalog_planes(
         raise CodedError("CATALOG-INDEX-POLICY", "edge_cap must be a non-negative integer.")
     if active_policy.max_block_shard_bytes is not None and (
         type(active_policy.max_block_shard_bytes) is not int
-        or not (1 <= active_policy.max_block_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES)
+        or not (MIN_BLOCK_SHARD_BYTES <= active_policy.max_block_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES)
     ):
         raise CodedError(
             "CATALOG-INDEX-POLICY",
-            f"max_block_shard_bytes must be an integer in [1, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
+            f"max_block_shard_bytes must be an integer in [{MIN_BLOCK_SHARD_BYTES}, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
             f"(got {active_policy.max_block_shard_bytes!r}).",
         )
     if active_policy.edge_cap > MAX_BLOCK_SHARDED_EDGE_CAP:

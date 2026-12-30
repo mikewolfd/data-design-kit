@@ -21,10 +21,6 @@ on:
   push:
     tags:
       - 'row-search-v*'
-    paths:
-      - 'viewer/search-server/**'
-      - 'viewer/src/lib/graph-policy.ts'
-      - 'viewer/src/lib/search-params.ts'
 
 permissions:
   contents: read
@@ -110,7 +106,7 @@ jobs:
         working-directory: viewer
         run: |
           npm run check
-          npx tsx --test tests/unit/search-server-files.test.ts tests/unit/row-search.test.ts tests/unit/graph-query.test.ts tests/unit/search-graph-v2-contract.test.ts tests/unit/juice-w1b-ddk-wiring.test.ts
+          npx tsx --test tests/unit/juice-w2b-ddk-scale.test.ts tests/unit/search-server-files.test.ts tests/unit/row-search.test.ts tests/unit/graph-query.test.ts tests/unit/search-graph-v2-contract.test.ts tests/unit/juice-w1b-ddk-wiring.test.ts
           npx tsx --test search-server/.engine/engine.test.ts
 
       - name: Deploy private shard Worker first (optional)
@@ -141,9 +137,20 @@ jobs:
           fi
           CATALOGS="$(python3 -c 'import json; print(" ".join(sorted(json.load(open("deploy/spicygov/federation.json"))["catalogs"])))')"
           for cat in $CATALOGS; do
-            STATUS="$(curl -sS -o /dev/null -w '%{http_code}' -H 'User-Agent: ddk-deploy-row-search/1.0' "${BASE_URL%/}/${cat}/capabilities")"
-            echo "${cat}: HTTP ${STATUS}"
-            test "$STATUS" -eq 200
+            OK="false"
+            LAST_STATUS="000"
+            for attempt in 1 2 3 4 5 6; do
+              LAST_STATUS="$(curl -sS --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' -H 'User-Agent: ddk-deploy-row-search/1.0' "${BASE_URL%/}/${cat}/capabilities" || echo 000)"
+              if [[ "$LAST_STATUS" -eq 200 ]]; then
+                OK="true"
+                break
+              fi
+              if [[ "$attempt" -lt 6 ]]; then
+                sleep 8
+              fi
+            done
+            echo "${cat}: HTTP ${LAST_STATUS}"
+            test "$OK" = "true"
           done
 
       - name: Remove installed engine artifacts from runner

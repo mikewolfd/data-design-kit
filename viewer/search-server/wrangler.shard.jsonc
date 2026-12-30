@@ -15,6 +15,7 @@
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "ddk-row-search-shard",
   "main": "shard-worker.ts",
+  // Kept aligned with viewer/search-server/wrangler.jsonc compatibility_date.
   "compatibility_date": "2026-03-01",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,

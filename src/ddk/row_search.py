@@ -31,7 +31,7 @@ from .federation_offers import (
 from .graph_index import (
     _accepts_kwarg,
     _edge_spec_lookup_map,
-    _verify_block_shards_sidecar,
+    _verify_block_shards_with_fsgx,
     detect_conduit_node_indices,
     edge_state_columns,
     graph_row_columns,
@@ -46,6 +46,7 @@ from .index_policy import (
     DEFAULT_MAX_BLOCK_SHARD_BYTES,
     IndexRoutingPolicy,
     MAX_BLOCK_SHARDED_EDGE_CAP,
+    MIN_BLOCK_SHARD_BYTES,
     RowKeyCodec,
     SearchDescriptorResolver,
     _dataset_alias_map,
@@ -243,14 +244,72 @@ def _strip_sha256_prefix(raw: Any) -> str | None:
     return val if _HEX64_RE.fullmatch(val) else None
 
 
-def _verify_fsgx_sidecar(packed_dir: Path, packed_manifest: Mapping[str, Any]) -> dict[str, Any]:
-    """Fail-closed validation for any emitted ``FSGX0001`` graph metadata sidecar."""
+def _validate_fsgx_header(fsgx_path: Path, *, expected_graph_sha: str | None, expected_hdr_bytes: int | None = None) -> int:
+    """Validate one ``FSGX0001`` sidecar binary header (magic, length, CRC32C, public scope, graphSha256)."""
+    file_size = fsgx_path.stat().st_size
+    with fsgx_path.open("rb") as fp:
+        prefix = fp.read(_FSGX_PREFIX.size)
+        _require(len(prefix) == _FSGX_PREFIX.size, "Truncated FSGX0001 prefix.", "CATALOG-GRAPH-INDEX")
+        magic, header_len, header_crc = _FSGX_PREFIX.unpack(prefix)
+        _require(magic == _FSGX_MAGIC, f"Invalid FSGX0001 magic {magic!r}.", "CATALOG-GRAPH-INDEX")
+        hdr_bytes = _FSGX_PREFIX.size + header_len
+        _require(
+            0 < header_len <= _FSGX_MAX_HEADER_BYTES and hdr_bytes <= file_size,
+            f"FSGX0001 header length out of bounds: {hdr_bytes} > {file_size}.",
+            "CATALOG-GRAPH-INDEX",
+        )
+        if expected_hdr_bytes is not None:
+            _require(
+                hdr_bytes == expected_hdr_bytes,
+                f"FSGX0001 header length mismatch: prefix={header_len}, manifest={expected_hdr_bytes}.",
+                "CATALOG-GRAPH-INDEX",
+            )
+        hdr_raw = fp.read(header_len)
+    _require(_crc32c(hdr_raw) == header_crc, "FSGX0001 header CRC32C mismatch.", "CATALOG-GRAPH-INDEX")
+    try:
+        hdr = parse_json(hdr_raw)
+    except (DocumentError, ResourceLimit, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CodedError("CATALOG-GRAPH-INDEX", f"Corrupt FSGX0001 header JSON: {exc}") from exc
+    _require(
+        isinstance(hdr, Mapping) and hdr.get("audienceScope") == "public",
+        f"Binary FSGX0001 header audienceScope must be 'public' (got {hdr.get('audienceScope') if isinstance(hdr, Mapping) else None!r}).",
+        "CATALOG-GRAPH-INDEX",
+    )
+    if expected_graph_sha is not None:
+        hdr_graph_sha = hdr.get("graphSha256")
+        _require(
+            isinstance(hdr_graph_sha, str) and bool(hdr_graph_sha) and hdr_graph_sha == expected_graph_sha,
+            "FSGX0001 header graphSha256 does not match expected graph/block SHA-256.",
+            "CATALOG-GRAPH-INDEX",
+        )
+    return hdr_bytes
+
+
+def _verify_fsgx_sidecar(
+    packed_dir: Path,
+    packed_manifest: Mapping[str, Any],
+    *,
+    allowed_block_fsgx: Mapping[Path, str] | None = None,
+) -> dict[str, Any]:
+    """Fail-closed validation for root and block-local ``FSGX0001`` graph metadata sidecars."""
+    block_map = allowed_block_fsgx or {}
     assets = packed_manifest.get("assets")
     asset_meta = assets.get("graphExtMeta") if isinstance(assets, Mapping) else None
     disk_fsgx = sorted(p for p in packed_dir.rglob("*.fsgx") if p.is_file() or p.is_symlink())
     has_scope = "fsgxAudienceScope" in packed_manifest
     has_hdr_bytes = "fsgxHeaderBytes" in packed_manifest
-    if asset_meta is None and not disk_fsgx and not has_scope and not has_hdr_bytes:
+
+    if asset_meta is None and not has_scope and not has_hdr_bytes:
+        for extra_path in disk_fsgx:
+            _require(
+                not extra_path.is_symlink() and extra_path.resolve() in block_map,
+                f"Unexpected undeclared or symlinked .fsgx sidecar: {extra_path.name}.",
+                "CATALOG-GRAPH-INDEX",
+            )
+            _validate_fsgx_header(
+                extra_path.resolve(),
+                expected_graph_sha=block_map[extra_path.resolve()] or None,
+            )
         return {}
 
     scope = packed_manifest.get("fsgxAudienceScope")
@@ -282,54 +341,26 @@ def _verify_fsgx_sidecar(packed_dir: Path, packed_manifest: Mapping[str, Any]) -
     expected_sha = _strip_sha256_prefix(asset_meta.get("sha256"))
     _require(expected_sha is not None, "Graph sidecar assets.graphExtMeta.sha256 is missing or invalid.", "CATALOG-GRAPH-INDEX")
     for extra_path in disk_fsgx:
+        _require(not extra_path.is_symlink(), f"Unexpected undeclared or symlinked .fsgx sidecar: {extra_path.name}.", "CATALOG-GRAPH-INDEX")
+        resolved_extra = extra_path.resolve()
+        if resolved_extra == fsgx_path:
+            continue
         _require(
-            not extra_path.is_symlink() and extra_path.resolve() == fsgx_path,
+            resolved_extra in block_map,
             f"Unexpected undeclared or symlinked .fsgx sidecar: {extra_path.name}.",
             "CATALOG-GRAPH-INDEX",
         )
+        _validate_fsgx_header(resolved_extra, expected_graph_sha=block_map[resolved_extra] or None)
     actual_sha = _file_sha(fsgx_path)
     _require(
         actual_sha == expected_sha,
         f"Graph sidecar SHA-256 mismatch: expected {expected_sha}, got {actual_sha}.",
         "CATALOG-GRAPH-INDEX",
     )
-    file_size = fsgx_path.stat().st_size
-    _require(hdr_bytes <= file_size, "Graph sidecar fsgxHeaderBytes exceeds file size.", "CATALOG-GRAPH-INDEX")
-    with fsgx_path.open("rb") as fp:
-        prefix = fp.read(_FSGX_PREFIX.size)
-        _require(len(prefix) == _FSGX_PREFIX.size, "Truncated FSGX0001 prefix.", "CATALOG-GRAPH-INDEX")
-        magic, header_len, header_crc = _FSGX_PREFIX.unpack(prefix)
-        _require(magic == _FSGX_MAGIC, f"Invalid FSGX0001 magic {magic!r}.", "CATALOG-GRAPH-INDEX")
-        _require(
-            0 < header_len <= _FSGX_MAX_HEADER_BYTES and _FSGX_PREFIX.size + header_len == hdr_bytes,
-            f"FSGX0001 header length mismatch: prefix={header_len}, manifest={hdr_bytes}.",
-            "CATALOG-GRAPH-INDEX",
-        )
-        hdr_raw = fp.read(header_len)
-    _require(
-        _crc32c(hdr_raw) == header_crc,
-        "FSGX0001 header CRC32C mismatch.",
-        "CATALOG-GRAPH-INDEX",
-    )
-
-    try:
-        hdr = parse_json(hdr_raw)
-    except (DocumentError, ResourceLimit, UnicodeDecodeError, ValueError, RecursionError) as exc:
-        raise CodedError("CATALOG-GRAPH-INDEX", f"Corrupt FSGX0001 header JSON: {exc}") from exc
-    _require(
-        isinstance(hdr, Mapping) and hdr.get("audienceScope") == "public",
-        f"Binary FSGX0001 header audienceScope must be 'public' (got {hdr.get('audienceScope') if isinstance(hdr, Mapping) else None!r}).",
-        "CATALOG-GRAPH-INDEX",
-    )
-    hdr_graph_sha = hdr.get("graphSha256")
     graph_asset = assets.get("graph") if isinstance(assets, Mapping) else None
+    expected_graph_sha: str | None = None
     if isinstance(graph_asset, Mapping):
         expected_graph_sha = _strip_sha256_prefix(graph_asset.get("sha256"))
-        _require(
-            isinstance(hdr_graph_sha, str) and bool(hdr_graph_sha) and hdr_graph_sha == expected_graph_sha,
-            "FSGX0001 header graphSha256 does not match assets.graph.sha256.",
-            "CATALOG-GRAPH-INDEX",
-        )
         graph_rel = graph_asset.get("url")
         if isinstance(graph_rel, str) and graph_rel and not Path(graph_rel).is_absolute():
             g_path = (resolved_root / graph_rel).resolve()
@@ -339,6 +370,7 @@ def _verify_fsgx_sidecar(packed_dir: Path, packed_manifest: Mapping[str, Any]) -
                     "Packed graph.bin SHA-256 does not match assets.graph.sha256.",
                     "CATALOG-GRAPH-INDEX",
                 )
+    _validate_fsgx_header(fsgx_path, expected_graph_sha=expected_graph_sha, expected_hdr_bytes=hdr_bytes)
     return {"fsgxAudienceScope": "public", "fsgxHeaderBytes": hdr_bytes}
 
 
@@ -550,11 +582,11 @@ def build_catalog_indexes(
     eff_policy_shard_bytes = base_policy.max_block_shard_bytes if max_block_shard_bytes is None else max_block_shard_bytes
     if eff_policy_shard_bytes is not None and (
         type(eff_policy_shard_bytes) is not int
-        or not (1 <= eff_policy_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES)
+        or not (MIN_BLOCK_SHARD_BYTES <= eff_policy_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES)
     ):
         raise CodedError(
             "CATALOG-INDEX-POLICY",
-            f"max_block_shard_bytes must be an integer in [1, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
+            f"max_block_shard_bytes must be an integer in [{MIN_BLOCK_SHARD_BYTES}, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
             f"(got {eff_policy_shard_bytes!r}).",
         )
     active_policy = (
@@ -582,6 +614,18 @@ def build_catalog_indexes(
     raw_search_entries = [e for e in profile.get("rowSearch", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
     raw_exact_entries = [e for e in profile.get("exactKeyIndex", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
     raw_graph_entries = [e for e in profile.get("graphIndex", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
+    # Adopt profile maxBlockShardBytes before resolve_catalog_planes when caller omitted policy override.
+    if active_policy.max_block_shard_bytes is None and raw_graph_entries:
+        offer_shard_bytes = raw_graph_entries[0].get("maxBlockShardBytes")
+        if offer_shard_bytes is not None:
+            _require(
+                type(offer_shard_bytes) is int
+                and MIN_BLOCK_SHARD_BYTES <= offer_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES,
+                f"maxBlockShardBytes must be an integer in [{MIN_BLOCK_SHARD_BYTES}, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
+                f"(got {offer_shard_bytes!r}).",
+                "CATALOG-INDEX-POLICY",
+            )
+            active_policy = replace(active_policy, max_block_shard_bytes=offer_shard_bytes)
     requested_tables: list[str] = []
     for entry in raw_search_entries:
         requested_tables.extend(
@@ -1065,8 +1109,9 @@ def build_catalog_indexes(
             offer_shard_bytes = graph_offer.get("maxBlockShardBytes")
             if offer_shard_bytes is not None:
                 _require(
-                    type(offer_shard_bytes) is int and 1 <= offer_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES,
-                    f"maxBlockShardBytes must be an integer in [1, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
+                    type(offer_shard_bytes) is int
+                    and MIN_BLOCK_SHARD_BYTES <= offer_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES,
+                    f"maxBlockShardBytes must be an integer in [{MIN_BLOCK_SHARD_BYTES}, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
                     f"(got {offer_shard_bytes!r}).",
                     "CATALOG-INDEX-POLICY",
                 )
@@ -1184,10 +1229,25 @@ def build_catalog_indexes(
                 "engineId": graph_packer.engine_id,
                 "capabilities": sorted(graph_packer.capabilities),
                 "sentinelCodes": sorted(active_policy.sentinel_codes),
+                "edgeCap": active_policy.edge_cap,
                 "meta": graph_meta,
                 "files": files_read,
             }))
             if kept_graph and kept_graph.get("source") == graph_source_digest and (folder / kept_graph["index"]).is_dir():
+                if (
+                    active_policy.edge_cap > DEFAULT_EDGE_CAP
+                    or int(kept_graph.get("edges", 0)) > DEFAULT_EDGE_CAP
+                ):
+                    reverified_bs, reverified_fsgx_map = _verify_block_shards_with_fsgx(
+                        folder / kept_graph["index"], kept_graph
+                    )
+                    _require(
+                        "blockShards" in reverified_bs,
+                        f"Cached graph output exceeding {DEFAULT_EDGE_CAP} edges must carry verified blockShards.",
+                        "CATALOG-GRAPH-INDEX",
+                    )
+                    for fsgx_path, expected_csr_sha in reverified_fsgx_map.items():
+                        _validate_fsgx_header(fsgx_path, expected_graph_sha=expected_csr_sha or None)
                 graph_manifest = dict(kept_graph)
             else:
                 with TemporaryDirectory(dir=folder, prefix=".building-graph-") as scratch:
@@ -1227,13 +1287,18 @@ def build_catalog_indexes(
                     if packed_manifest_path.is_file():
                         packed_manifest = parse_json(packed_manifest_path.read_bytes())
                         if isinstance(packed_manifest, Mapping):
-                            fsgx_fields = _verify_fsgx_sidecar(packed, packed_manifest)
-                            block_shard_fields = _verify_block_shards_sidecar(packed, packed_manifest)
+                            block_shard_fields, block_fsgx_map = _verify_block_shards_with_fsgx(
+                                packed, packed_manifest
+                            )
+                            fsgx_fields = _verify_fsgx_sidecar(
+                                packed, packed_manifest, allowed_block_fsgx=block_fsgx_map
+                            )
                         else:
-                            block_shard_fields = _verify_block_shards_sidecar(packed, {})
+                            block_shard_fields, block_fsgx_map = _verify_block_shards_with_fsgx(packed, {})
+                            fsgx_fields = _verify_fsgx_sidecar(packed, {}, allowed_block_fsgx=block_fsgx_map)
                     else:
-                        fsgx_fields = _verify_fsgx_sidecar(packed, {})
-                        block_shard_fields = _verify_block_shards_sidecar(packed, {})
+                        block_shard_fields, block_fsgx_map = _verify_block_shards_with_fsgx(packed, {})
+                        fsgx_fields = _verify_fsgx_sidecar(packed, {}, allowed_block_fsgx=block_fsgx_map)
                     if (
                         active_policy.edge_cap > DEFAULT_EDGE_CAP
                         or int(graph_res["edges"]) > DEFAULT_EDGE_CAP

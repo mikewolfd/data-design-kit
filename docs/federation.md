@@ -260,7 +260,7 @@ An entry of `rowSearch` lets a viewer look for words inside the rows of one cata
 }]
 ```
 
-`title` is the column a hit is called by, and `text` lists other columns to search. `date` and `link` are optional and only shown. Every column must be public, and at most 12 tables can be named.
+`title` is the column a hit is called by, and `text` lists other columns to search. `date` and `link` are optional and only shown. Every column must be public, and at most 24 tables can be named.
 
 A build or refresh treats a row search with a missing table or column the way it treats a pick. A DDK version older than this feature drops `rowSearch` when it refreshes a federation.
 

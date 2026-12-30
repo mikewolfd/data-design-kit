@@ -206,14 +206,14 @@ jobs:
       - name: Install DDK and search packer dependencies
         run: |
           set -euo pipefail
-          uv sync --frozen
-          uv pip install --no-deps ./_engine_src/packages/fast-search
+          uv sync --frozen --extra s3
+          uv pip install ./_engine_src/packages/fast-search
 
       - name: Re-read live catalog, rebuild stale index, publish with --replace-all, and verify readback
         env:
           CATALOG: ${{ matrix.catalog }}
           PROFILE: ${{ inputs.profile || 'deploy/spicygov/federation.json' }}
-          ENGINE: ${{ vars.DDK_INDEX_ENGINE || 'fast_search.ddk_adapter:FastSearchIndexEngine' }}
+          ENGINE: ${{ vars.DDK_INDEX_ENGINE || 'fast-search' }}
           EDGE_CAP: ${{ inputs.edge_cap || '5000000' }}
           MAX_BLOCK_SHARD_BYTES: ${{ inputs.max_block_shard_bytes }}
           R2_BUCKET: ${{ vars.DDK_ROW_SEARCH_BUCKET }}
@@ -229,13 +229,32 @@ jobs:
 
           uv run --no-sync python - "$PROFILE" "$CATALOG" "$STAGE_DIR" <<'PY'
           import json
+          import re
           import sys
           import urllib.request
           from pathlib import Path
 
+          ENCODED_TRAVERSAL_RE = re.compile(r"%(?:2e|2f|5c|00)", re.IGNORECASE)
+
+          def safe_rel_path(raw: str) -> str:
+              if (
+                  not isinstance(raw, str)
+                  or not raw
+                  or raw.startswith("/")
+                  or raw.endswith("/")
+                  or "\\" in raw
+                  or "?" in raw
+                  or "#" in raw
+                  or ENCODED_TRAVERSAL_RE.search(raw)
+                  or any(ord(ch) <= 0x20 or ord(ch) == 0x7F for ch in raw)
+                  or any(seg in ("", ".", "..") for seg in raw.split("/"))
+              ):
+                  raise SystemExit(f"Unsafe output-set relative path: {raw!r}")
+              return raw
+
           profile = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
           cat_name = sys.argv[2]
-          dest = Path(sys.argv[3])
+          dest = Path(sys.argv[3]).resolve()
           entry = profile["catalogs"][cat_name]
           headers = {"User-Agent": "ddk-refresh-search-indexes/1.0"}
 
@@ -245,10 +264,27 @@ jobs:
                   return resp.read()
 
           cat_url = entry["url"]
-          lock_url = cat_url.rsplit("/", 1)[0] + "/catalog.lock.json"
-          (dest / "catalog.ddk.json").write_bytes(fetch_bytes(cat_url))
-          (dest / "catalog.lock.json").write_bytes(fetch_bytes(lock_url))
-          print(f"Staged {cat_name} from {cat_url}")
+          base_url = cat_url.rsplit("/", 1)[0]
+          lock_raw = fetch_bytes(f"{base_url}/catalog.lock.json")
+          (dest / "catalog.lock.json").write_bytes(lock_raw)
+          lock_doc = json.loads(lock_raw.decode("utf-8"))
+          output_set = (lock_doc.get("extensions") or {}).get("urn:ddk:catalog:output-set") or []
+          if not isinstance(output_set, list) or not output_set:
+              raise SystemExit(f"catalog.lock.json for {cat_name} lacks urn:ddk:catalog:output-set entries")
+
+          downloaded = []
+          for item in output_set:
+              rel = safe_rel_path(item.get("path", "") if isinstance(item, dict) else "")
+              target = (dest / rel).resolve()
+              if not target.is_relative_to(dest):
+                  raise SystemExit(f"Output-set path escapes staging root: {rel!r}")
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(fetch_bytes(f"{base_url}/{rel}"))
+              downloaded.append(rel)
+          if "catalog.ddk.json" not in downloaded:
+              (dest / "catalog.ddk.json").write_bytes(fetch_bytes(cat_url))
+              downloaded.append("catalog.ddk.json")
+          print(f"Staged {cat_name} ({len(downloaded)} artifacts) from {base_url}")
           PY
 
           BUILD_ARGS=(
@@ -271,25 +307,40 @@ jobs:
             --replace-all
 
           if [[ -n "$INDEX_BASE_URL" ]]; then
-            BODY="$(curl -fsS -H 'User-Agent: ddk-refresh-search-indexes/1.0' "${INDEX_BASE_URL%/}/${CATALOG}/capabilities")"
-            python3 - "$BODY" "$CATALOG" "$OUT_DIR" <<'PY'
+            LOCAL_SHA="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["catalogSha256"])' "${OUT_DIR}/${CATALOG}/current.json")"
+            OK="false"
+            for attempt in 1 2 3 4 5 6; do
+              BODY="$(curl -fsS --connect-timeout 10 --max-time 30 -H 'User-Agent: ddk-refresh-search-indexes/1.0' "${INDEX_BASE_URL%/}/${CATALOG}/capabilities" || true)"
+              if [[ -n "$BODY" ]] && python3 - "$BODY" "$CATALOG" "$LOCAL_SHA" <<'PY'
           import json
           import sys
-          from pathlib import Path
 
           live = json.loads(sys.argv[1])
           catalog = sys.argv[2]
-          local = json.loads((Path(sys.argv[3]) / catalog / "current.json").read_text(encoding="utf-8"))
-          if live.get("catalogSha256") != local.get("catalogSha256"):
-              raise SystemExit(
-                  f"Live readback mismatch for {catalog}: "
-                  f"live={live.get('catalogSha256')} local={local.get('catalogSha256')}"
-              )
-          print(f"Verified live readback for {catalog}: {live.get('catalogSha256')}")
+          expected = sys.argv[3]
+          if live.get("catalogSha256") == expected:
+              print(f"Verified live readback for {catalog}: {expected}")
+              raise SystemExit(0)
+          print(f"Attempt saw stale/mismatched {catalog}: live={live.get('catalogSha256')} expected={expected}")
+          raise SystemExit(1)
           PY
+              then
+                OK="true"
+                break
+              fi
+              if [[ "$attempt" -lt 6 ]]; then
+                sleep 8
+              fi
+            done
+            if [[ "$OK" != "true" ]]; then
+              echo "::error::Live /capabilities readback for ${CATALOG} did not converge to ${LOCAL_SHA}."
+              exit 1
+            fi
           fi
 
       - name: Clean up temporary staged files and engine checkout
         if: always()
+        env:
+          CATALOG: ${{ matrix.catalog }}
         run: |
-          rm -rf "$RUNNER_TEMP/stage-${{ matrix.catalog }}" "$RUNNER_TEMP/indexes" _engine_src
+          rm -rf "$RUNNER_TEMP/stage-${CATALOG}" "$RUNNER_TEMP/indexes" _engine_src

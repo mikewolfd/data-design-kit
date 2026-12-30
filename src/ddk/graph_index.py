@@ -9,13 +9,14 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .documents import CodedError, DocumentError, json_dumps, parse_json
+from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json
 from .index_policy import (
     CONDUIT_MODES,
     DEFAULT_CONDUIT_MODE,
     DEFAULT_EDGE_CAP,
     DEFAULT_MAX_BLOCK_SHARD_BYTES,
     MAX_BLOCK_SHARDED_EDGE_CAP,
+    MIN_BLOCK_SHARD_BYTES,
     RowKeyCodec,
     _dataset_alias_map,
 )
@@ -38,6 +39,14 @@ _ENCODED_TRAVERSAL_RE = re.compile(r"%(?:2e|2f|5c|00)", re.IGNORECASE)
 _MAX_U32 = 0xFFFFFFFF
 BLOCK_SHARDS_FORMAT = "graph_block_shards_v1"
 MAX_BLOCK_DIRECTORY_BYTES = 1 << 20
+_AUDIENCE_SCOPE_KEYS = (
+    "audienceScope",
+    "audience_scope",
+    "fsgxAudienceScope",
+    "fsgx_audience_scope",
+    "macroAtlasAudienceScope",
+    "macro_atlas_audience_scope",
+)
 _IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 _ORIGINS = frozenset({"catalog", "federation", "derived"})
 _NULL_MODES = frozenset({"skip", "reject"})
@@ -711,8 +720,8 @@ def _validate_edge_cap_and_block_shard(edge_cap: int, max_block_shard_bytes: int
     if max_block_shard_bytes is not None:
         _require(
             type(max_block_shard_bytes) is int
-            and 1 <= max_block_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES,
-            f"max_block_shard_bytes must be an integer in [1, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
+            and MIN_BLOCK_SHARD_BYTES <= max_block_shard_bytes <= DEFAULT_MAX_BLOCK_SHARD_BYTES,
+            f"max_block_shard_bytes must be an integer in [{MIN_BLOCK_SHARD_BYTES}, {DEFAULT_MAX_BLOCK_SHARD_BYTES}] "
             f"(got {max_block_shard_bytes!r}).",
             "CATALOG-INDEX-POLICY",
         )
@@ -1074,7 +1083,7 @@ def _file_sha256_hex(path: Path) -> str:
 
 
 def _assert_public_audience(obj: Mapping[str, Any], label: str) -> None:
-    for key in ("audienceScope", "audience_scope"):
+    for key in _AUDIENCE_SCOPE_KEYS:
         if key in obj and obj[key] is not None:
             _require(
                 obj[key] == "public",
@@ -1096,9 +1105,12 @@ def _safe_block_asset_path(packed_dir: Path, resolved_root: Path, rel_url: Any, 
         and all(seg not in {"", ".", ".."} for seg in rel_url.split("/")),
         f"Unsafe {label} url {rel_url!r}.",
     )
-    raw_path = packed_dir / rel_url
-    _require(not raw_path.is_symlink(), f"Block shard {label} {rel_url!r} must not be a symlink.")
-    candidate = raw_path.resolve()
+    # Walk every intermediate segment so symlinked directories (e.g. graph_blocks -> /elsewhere) fail closed.
+    cur = packed_dir
+    for seg in rel_url.split("/"):
+        cur = cur / seg
+        _require(not cur.is_symlink(), f"Block shard {label} {rel_url!r} must not traverse a symlink.")
+    candidate = cur.resolve()
     _require(
         candidate.is_relative_to(resolved_root) and candidate.is_file(),
         f"Block shard {label} {rel_url!r} is missing or escapes output_dir.",
@@ -1126,7 +1138,10 @@ def _verify_block_asset_entry(
     expected_sha = _strip_sha256_prefix(asset.get("sha256"))
     _require(expected_sha is not None, f"Block shard {label}.sha256 is missing or invalid.")
     actual_sha = _file_sha256_hex(path)
-    _require(actual_sha == expected_sha, f"Block shard {label} SHA-256 mismatch: expected {expected_sha}, got {actual_sha}.")
+    _require(
+        actual_sha == expected_sha,
+        f"Block shard {label} SHA-256 mismatch: expected {expected_sha}, got {actual_sha}.",
+    )
     return {
         "url": asset["url"],
         "nbytes": nbytes,
@@ -1134,13 +1149,16 @@ def _verify_block_asset_entry(
     }
 
 
-def _verify_block_shards_sidecar(packed_dir: Path, packed_manifest: Mapping[str, Any]) -> dict[str, Any]:
-    """Fail-closed validation for any emitted ``graph_block_shards_v1`` directory and shard assets."""
+def _verify_block_shards_with_fsgx(
+    packed_dir: Path,
+    packed_manifest: Mapping[str, Any],
+) -> tuple[dict[str, Any], dict[Path, str]]:
+    """Validate ``graph_block_shards_v1`` and return ``(manifest_fields, verified_block_fsgx_map)``."""
     bs = packed_manifest.get("blockShards")
     audit = packed_manifest.get("blockShardsMetaCapAudit")
     disk_dirs = sorted(p for p in packed_dir.rglob("graph_block_shards.json") if p.is_file() or p.is_symlink())
     if bs is None and audit is None and not disk_dirs:
-        return {}
+        return {}, {}
 
     _assert_public_audience(packed_manifest, "graph_manifest")
     _require(isinstance(bs, Mapping), "blockShards descriptor must be an object.")
@@ -1164,18 +1182,35 @@ def _verify_block_shards_sidecar(packed_dir: Path, packed_manifest: Mapping[str,
         )
     try:
         directory = parse_json(dir_path.read_bytes())
-    except (DocumentError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+    except (DocumentError, ResourceLimit, UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise CodedError("CATALOG-GRAPH-INDEX", f"Corrupt block shard directory JSON: {exc}") from exc
     _require(isinstance(directory, Mapping), "Block shard directory must be a JSON object.")
+    # Require explicit audienceScope == "public" on block directory (never omitted or null).
+    _require(
+        directory.get("audienceScope") == "public",
+        f"Block shard directory audienceScope must be 'public' (got {directory.get('audienceScope')!r}).",
+        "CATALOG-GRAPH-INDEX",
+    )
     _assert_public_audience(directory, "graph_block_shards.json")
     _require(
         directory.get("format") == BLOCK_SHARDS_FORMAT,
         f"Block shard directory format must be {BLOCK_SHARDS_FORMAT!r}.",
     )
+    macro_atlas = directory.get("macroAtlas")
+    if isinstance(macro_atlas, Mapping):
+        _assert_public_audience(macro_atlas, "macroAtlas")
+    wcc = directory.get("wcc")
+    if isinstance(wcc, Mapping):
+        _assert_public_audience(wcc, "wcc")
+        if wcc.get("buildLive") is not None:
+            _verify_block_asset_entry(packed_dir, resolved_root, wcc["buildLive"], "wcc.buildLive")
     node_key_ranges = directory.get("nodeKeyRanges")
     if node_key_ranges is not None:
         nk_meta = _verify_block_asset_entry(packed_dir, resolved_root, node_key_ranges, "nodeKeyRanges")
-        nk_doc = parse_json((resolved_root / nk_meta["url"]).resolve().read_bytes())
+        try:
+            nk_doc = parse_json((resolved_root / nk_meta["url"]).resolve().read_bytes())
+        except (DocumentError, ResourceLimit, UnicodeDecodeError, ValueError, RecursionError) as exc:
+            raise CodedError("CATALOG-GRAPH-INDEX", f"Corrupt nodeKeyRanges JSON: {exc}") from exc
         _require(isinstance(nk_doc, Mapping), "nodeKeyRanges file must be a JSON object.")
         _assert_public_audience(nk_doc, "nodeKeyRanges")
         nk_shards = nk_doc.get("shards")
@@ -1184,19 +1219,33 @@ def _verify_block_shards_sidecar(packed_dir: Path, packed_manifest: Mapping[str,
             for s_idx, shard in enumerate(nk_shards):
                 _verify_block_asset_entry(packed_dir, resolved_root, shard, f"nodeKeyRanges.shards[{s_idx}]")
     blocks = directory.get("blocks")
-    if blocks is not None:
-        _require(isinstance(blocks, list), "Block shard directory 'blocks' must be a list.")
-        for idx, block in enumerate(blocks):
-            _require(isinstance(block, Mapping), f"Block shard directory blocks[{idx}] must be an object.")
-            _assert_public_audience(block, f"blocks[{idx}]")
-            for asset_key, asset_val in block.items():
-                if isinstance(asset_val, Mapping) and "url" in asset_val:
-                    _verify_block_asset_entry(
-                        packed_dir,
-                        resolved_root,
-                        asset_val,
-                        f"blocks[{idx}].{asset_key}",
-                    )
+    _require(isinstance(blocks, list), "Block shard directory 'blocks' must be a list.")
+    if (type(directory.get("nodes")) is int and directory["nodes"] > 0) or (
+        type(directory.get("edges")) is int and directory["edges"] > 0
+    ):
+        _require(bool(blocks), "Block shard directory 'blocks' must be non-empty when nodes or edges > 0.")
+    block_fsgx_map: dict[Path, str] = {}
+    for idx, block in enumerate(blocks):
+        _require(isinstance(block, Mapping), f"Block shard directory blocks[{idx}] must be an object.")
+        _assert_public_audience(block, f"blocks[{idx}]")
+        _require(
+            isinstance(block.get("csr"), Mapping),
+            f"Block shard directory blocks[{idx}].csr asset is required.",
+        )
+        csr_meta = _verify_block_asset_entry(packed_dir, resolved_root, block["csr"], f"blocks[{idx}].csr")
+        csr_sha = _strip_sha256_prefix(csr_meta["sha256"]) or ""
+        for asset_key, asset_val in block.items():
+            if asset_key == "csr":
+                continue
+            if isinstance(asset_val, Mapping) and "url" in asset_val:
+                verified = _verify_block_asset_entry(
+                    packed_dir,
+                    resolved_root,
+                    asset_val,
+                    f"blocks[{idx}].{asset_key}",
+                )
+                if asset_key == "fsgx":
+                    block_fsgx_map[(resolved_root / verified["url"]).resolve()] = csr_sha
     out: dict[str, Any] = {
         "blockShards": {**dir_meta, "format": BLOCK_SHARDS_FORMAT},
     }
@@ -1205,8 +1254,18 @@ def _verify_block_shards_sidecar(packed_dir: Path, packed_manifest: Mapping[str,
             isinstance(audit, list) and all(isinstance(entry, Mapping) for entry in audit),
             "blockShardsMetaCapAudit must be a list of objects.",
         )
-        out["blockShardsMetaCapAudit"] = [dict(entry) for entry in audit]
-    return out
+        clean_audit: list[dict[str, Any]] = []
+        for a_idx, entry in enumerate(audit):
+            _assert_public_audience(entry, f"blockShardsMetaCapAudit[{a_idx}]")
+            clean_audit.append(dict(entry))
+        out["blockShardsMetaCapAudit"] = clean_audit
+    return out, block_fsgx_map
+
+
+def _verify_block_shards_sidecar(packed_dir: Path, packed_manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Fail-closed validation for any emitted ``graph_block_shards_v1`` directory and shard assets."""
+    fields, _ = _verify_block_shards_with_fsgx(packed_dir, packed_manifest)
+    return fields
 
 
 def _accepts_kwarg(fn: Any, kwarg: str) -> bool:

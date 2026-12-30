@@ -474,842 +474,110 @@
       "catalog": "spicygov",
       "url": "https://row-search.internal/spicygov",
       "schemaVersion": "ddk-graph-index-v1",
+      "maxBlockShardBytes": 209715200,
       "nodeTables": [
-        {
-          "nodeIndex": 0,
-          "external": false,
-          "dataset": "crs-reports",
-          "key": [
-            "report_id",
-            "update_date"
-          ]
-        },
-        {
-          "nodeIndex": 1,
-          "external": false,
-          "dataset": "crs-report-files",
-          "key": [
-            "report_id",
-            "metadata_update_date",
-            "rendition",
-            "source_url",
-            "association_receipt_sha256"
-          ]
-        },
-        {
-          "nodeIndex": 2,
-          "external": false,
-          "dataset": "agency-stats",
-          "key": [
-            "agency_code"
-          ]
-        },
-        {
-          "nodeIndex": 3,
-          "external": false,
-          "dataset": "agency-monthly-volume",
-          "key": [
-            "agency_code",
-            "year",
-            "month",
-            "document_type"
-          ]
-        },
-        {
-          "nodeIndex": 4,
-          "external": false,
-          "dataset": "comments-index",
-          "key": [
-            "agency_code",
-            "docket_id",
-            "year",
-            "month"
-          ]
-        },
-        {
-          "nodeIndex": 5,
-          "external": false,
-          "dataset": "dockets",
-          "key": [
-            "docket_id"
-          ]
-        },
-        {
-          "nodeIndex": 6,
-          "external": false,
-          "dataset": "court-courts",
-          "key": [
-            "court_id"
-          ]
-        },
-        {
-          "nodeIndex": 7,
-          "external": false,
-          "dataset": "court-courthouses",
-          "key": [
-            "courthouse_id"
-          ]
-        },
-        {
-          "nodeIndex": 8,
-          "external": false,
-          "dataset": "court-dockets",
-          "key": [
-            "cl_docket_id"
-          ]
-        },
-        {
-          "nodeIndex": 9,
-          "external": false,
-          "dataset": "fec-committees",
-          "key": [
-            "committee_id"
-          ]
-        },
-        {
-          "nodeIndex": 10,
-          "external": false,
-          "dataset": "fec-account-transfers",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 11,
-          "external": false,
-          "dataset": "fec-allocated-disbursements",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 12,
-          "external": false,
-          "dataset": "fec-allocation-bases",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 13,
-          "external": false,
-          "dataset": "fec-contribution-profiles",
-          "key": [
-            "profile_id"
-          ]
-        },
-        {
-          "nodeIndex": 14,
-          "external": false,
-          "dataset": "fec-debts",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 15,
-          "external": false,
-          "dataset": "fec-filing-report-observations",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 16,
-          "external": false,
-          "dataset": "fec-filing-text-observations",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 17,
-          "external": false,
-          "dataset": "fec-filings",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 18,
-          "external": false,
-          "dataset": "fec-historical-ie-statistics",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 19,
-          "external": false,
-          "dataset": "fec-lobbyist-registrations",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 20,
-          "external": false,
-          "dataset": "fec-outside-spending-spenders",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 21,
-          "external": false,
-          "dataset": "fec-reference-filing-feed-items",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 22,
-          "external": false,
-          "dataset": "sector-classification-evidence",
-          "key": [
-            "record_id"
-          ]
-        },
-        {
-          "nodeIndex": 23,
-          "external": false,
-          "dataset": "congress-bills",
-          "key": [
-            "bill_id"
-          ]
-        },
-        {
-          "nodeIndex": 24,
-          "external": false,
-          "dataset": "bill-vote-references",
-          "key": [
-            "bill_id",
-            "chamber",
-            "congress",
-            "session",
-            "roll_number",
-            "action_index"
-          ]
-        },
-        {
-          "nodeIndex": 25,
-          "external": false,
-          "dataset": "roll-call-votes",
-          "key": [
-            "vote_id"
-          ]
-        },
-        {
-          "nodeIndex": 26,
-          "external": false,
-          "dataset": "members",
-          "key": [
-            "bioguide_id"
-          ]
-        },
-        {
-          "nodeIndex": 27,
-          "external": false,
-          "dataset": "gao-reports",
-          "key": [
-            "report_id"
-          ]
-        },
-        {
-          "nodeIndex": 28,
-          "external": false,
-          "dataset": "gao-recommendations",
-          "key": [
-            "recommendation_id"
-          ]
-        },
-        {
-          "nodeIndex": 29,
-          "external": false,
-          "dataset": "laws",
-          "key": [
-            "congress",
-            "law_type",
-            "number"
-          ]
-        },
-        {
-          "nodeIndex": 30,
-          "external": false,
-          "dataset": "org-committee-links",
-          "key": [
-            "organization",
-            "committee_id"
-          ]
-        },
-        {
-          "nodeIndex": 31,
-          "external": false,
-          "dataset": "committees",
-          "key": [
-            "system_code"
-          ]
-        },
-        {
-          "nodeIndex": 32,
-          "external": false,
-          "dataset": "person-identity-decisions",
-          "key": [
-            "event_id"
-          ]
-        },
-        {
-          "nodeIndex": 33,
-          "external": false,
-          "dataset": "openstates-organizations",
-          "key": [
-            "ocd_organization_id"
-          ]
-        },
-        {
-          "nodeIndex": 34,
-          "external": false,
-          "dataset": "cisa-dotgov-domains",
-          "key": [
-            "domain_name"
-          ]
-        },
-        {
-          "nodeIndex": 35,
-          "external": false,
-          "dataset": "epa-tri-facilities",
-          "key": [
-            "facility_year_id"
-          ]
-        },
-        {
-          "nodeIndex": 36,
-          "external": true,
-          "catalog": "congressional-tech",
-          "dataset": "bills",
-          "key": [
-            "bill_id"
-          ]
-        },
-        {
-          "nodeIndex": 37,
-          "external": true,
-          "catalog": "congressional-tech",
-          "dataset": "members",
-          "key": [
-            "bioguide_id"
-          ]
-        },
-        {
-          "nodeIndex": 38,
-          "external": true,
-          "catalog": "congressional-tech",
-          "dataset": "committees",
-          "key": [
-            "system_code"
-          ]
-        },
-        {
-          "nodeIndex": 39,
-          "external": true,
-          "catalog": "congressional-tech",
-          "dataset": "witnesses",
-          "key": [
-            "witness_key"
-          ]
-        },
-        {
-          "nodeIndex": 40,
-          "external": true,
-          "catalog": "refspec",
-          "dataset": "agency-projection",
-          "key": [
-            "source_value"
-          ]
-        },
-        {
-          "nodeIndex": 41,
-          "external": true,
-          "catalog": "eavs-clc",
-          "dataset": "dim-state",
-          "key": [
-            "State_Abbr"
-          ]
-        },
-        {
-          "nodeIndex": 42,
-          "external": false,
-          "dataset": "usaspending-recipients",
-          "key": [
-            "recipient_id"
-          ]
-        },
-        {
-          "nodeIndex": 43,
-          "external": false,
-          "dataset": "sec-dera-form345-owners",
-          "key": [
-            "quarter",
-            "accession_number",
-            "owner_cik"
-          ]
-        },
-        {
-          "nodeIndex": 44,
-          "external": true,
-          "catalog": "spicyentities",
-          "dataset": "entity-identifiers",
-          "key": [
-            "source_identifier"
-          ]
-        }
+        {"nodeIndex": 0, "external": false, "dataset": "crs-reports", "key": ["report_id", "update_date"]},
+        {"nodeIndex": 1, "external": false, "dataset": "crs-report-files", "key": ["report_id", "metadata_update_date", "rendition", "source_url", "association_receipt_sha256"]},
+        {"nodeIndex": 2, "external": false, "dataset": "agency-stats", "key": ["agency_code"]},
+        {"nodeIndex": 3, "external": false, "dataset": "agency-monthly-volume", "key": ["agency_code", "year", "month", "document_type"]},
+        {"nodeIndex": 4, "external": false, "dataset": "comments-index", "key": ["agency_code", "docket_id", "year", "month"]},
+        {"nodeIndex": 5, "external": false, "dataset": "dockets", "key": ["docket_id"]},
+        {"nodeIndex": 6, "external": false, "dataset": "court-courts", "key": ["court_id"]},
+        {"nodeIndex": 7, "external": false, "dataset": "court-courthouses", "key": ["courthouse_id"]},
+        {"nodeIndex": 8, "external": false, "dataset": "court-dockets", "key": ["cl_docket_id"]},
+        {"nodeIndex": 9, "external": false, "dataset": "fec-committees", "key": ["committee_id"]},
+        {"nodeIndex": 10, "external": false, "dataset": "fec-account-transfers", "key": ["record_id"]},
+        {"nodeIndex": 11, "external": false, "dataset": "fec-allocated-disbursements", "key": ["record_id"]},
+        {"nodeIndex": 12, "external": false, "dataset": "fec-allocation-bases", "key": ["record_id"]},
+        {"nodeIndex": 13, "external": false, "dataset": "fec-contribution-profiles", "key": ["profile_id"]},
+        {"nodeIndex": 14, "external": false, "dataset": "fec-debts", "key": ["record_id"]},
+        {"nodeIndex": 15, "external": false, "dataset": "fec-filing-report-observations", "key": ["record_id"]},
+        {"nodeIndex": 16, "external": false, "dataset": "fec-filing-text-observations", "key": ["record_id"]},
+        {"nodeIndex": 17, "external": false, "dataset": "fec-filings", "key": ["record_id"]},
+        {"nodeIndex": 18, "external": false, "dataset": "fec-historical-ie-statistics", "key": ["record_id"]},
+        {"nodeIndex": 19, "external": false, "dataset": "fec-lobbyist-registrations", "key": ["record_id"]},
+        {"nodeIndex": 20, "external": false, "dataset": "fec-outside-spending-spenders", "key": ["record_id"]},
+        {"nodeIndex": 21, "external": false, "dataset": "fec-reference-filing-feed-items", "key": ["record_id"]},
+        {"nodeIndex": 22, "external": false, "dataset": "sector-classification-evidence", "key": ["record_id"]},
+        {"nodeIndex": 23, "external": false, "dataset": "congress-bills", "key": ["bill_id"]},
+        {"nodeIndex": 24, "external": false, "dataset": "bill-vote-references", "key": ["bill_id", "chamber", "congress", "session", "roll_number", "action_index"]},
+        {"nodeIndex": 25, "external": false, "dataset": "roll-call-votes", "key": ["vote_id"]},
+        {"nodeIndex": 26, "external": false, "dataset": "members", "key": ["bioguide_id"]},
+        {"nodeIndex": 27, "external": false, "dataset": "gao-reports", "key": ["report_id"]},
+        {"nodeIndex": 28, "external": false, "dataset": "gao-recommendations", "key": ["recommendation_id"]},
+        {"nodeIndex": 29, "external": false, "dataset": "laws", "key": ["congress", "law_type", "number"]},
+        {"nodeIndex": 30, "external": false, "dataset": "org-committee-links", "key": ["organization", "committee_id"]},
+        {"nodeIndex": 31, "external": false, "dataset": "committees", "key": ["system_code"]},
+        {"nodeIndex": 32, "external": false, "dataset": "person-identity-decisions", "key": ["event_id"]},
+        {"nodeIndex": 33, "external": false, "dataset": "openstates-organizations", "key": ["ocd_organization_id"]},
+        {"nodeIndex": 34, "external": false, "dataset": "cisa-dotgov-domains", "key": ["domain_name"]},
+        {"nodeIndex": 35, "external": false, "dataset": "epa-tri-facilities", "key": ["facility_year_id"]},
+        {"nodeIndex": 36, "external": true, "catalog": "congressional-tech", "dataset": "bills", "key": ["bill_id"]},
+        {"nodeIndex": 37, "external": true, "catalog": "congressional-tech", "dataset": "members", "key": ["bioguide_id"]},
+        {"nodeIndex": 38, "external": true, "catalog": "congressional-tech", "dataset": "committees", "key": ["system_code"]},
+        {"nodeIndex": 39, "external": true, "catalog": "congressional-tech", "dataset": "witnesses", "key": ["witness_key"]},
+        {"nodeIndex": 40, "external": true, "catalog": "refspec", "dataset": "agency-projection", "key": ["source_value"]},
+        {"nodeIndex": 41, "external": true, "catalog": "eavs-clc", "dataset": "dim-state", "key": ["State_Abbr"]},
+        {"nodeIndex": 42, "external": false, "dataset": "usaspending-recipients", "key": ["recipient_id"]},
+        {"nodeIndex": 43, "external": false, "dataset": "sec-dera-form345-owners", "key": ["quarter", "accession_number", "owner_cik"]},
+        {"nodeIndex": 44, "external": true, "catalog": "spicyentities", "dataset": "entity-identifiers", "key": ["source_identifier"]}
       ],
       "edgeTypes": [
-        {
-          "edgeTypeId": 0,
-          "id": "urn:spicy-regs:rel:crs_report_files:report_id:to:crs_reports:report_id",
-          "origin": "catalog",
-          "sourceNode": 1,
-          "targetNode": 0,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 1,
-          "id": "urn:spicy-regs:rel:agency_monthly_volume:agency_code:to:agency_stats:agency_code",
-          "origin": "catalog",
-          "sourceNode": 3,
-          "targetNode": 2,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 2,
-          "id": "urn:spicy-regs:rel:comments_index:agency_code:to:agency_stats:agency_code",
-          "origin": "catalog",
-          "sourceNode": 4,
-          "targetNode": 2,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 3,
-          "id": "urn:spicy-regs:rel:comments_index:docket_id:to:dockets:docket_id",
-          "origin": "catalog",
-          "sourceNode": 4,
-          "targetNode": 5,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 4,
-          "id": "urn:spicy-regs:rel:court_courthouses:court_id:to:court_courts:court_id",
-          "origin": "catalog",
-          "sourceNode": 7,
-          "targetNode": 6,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 5,
-          "id": "urn:spicy-regs:rel:court_courts:parent_court_id:to:court_courts:court_id",
-          "origin": "catalog",
-          "sourceNode": 6,
-          "targetNode": 6,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 6,
-          "id": "urn:spicy-regs:rel:court_dockets:court_id:to:court_courts:court_id",
-          "origin": "catalog",
-          "sourceNode": 8,
-          "targetNode": 6,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 7,
-          "id": "urn:spicy-regs:rel:fec_account_transfers:reporting_committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 10,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 8,
-          "id": "urn:spicy-regs:rel:fec_allocated_disbursements:reporting_committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 11,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 9,
-          "id": "urn:spicy-regs:rel:fec_allocation_bases:reporting_committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 12,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 10,
-          "id": "urn:spicy-regs:rel:fec_contribution_profiles:committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 13,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 11,
-          "id": "urn:spicy-regs:rel:fec_debts:reporting_committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 14,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 12,
-          "id": "urn:spicy-regs:rel:fec_filing_report_observations:reporting_committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 15,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 13,
-          "id": "urn:spicy-regs:rel:fec_filing_text_observations:reporting_committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 16,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 14,
-          "id": "urn:spicy-regs:rel:fec_filings:reporting_committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 17,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 15,
-          "id": "urn:spicy-regs:rel:fec_historical_ie_statistics:reporting_native_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 18,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 16,
-          "id": "urn:spicy-regs:rel:fec_lobbyist_registrations:committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 19,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 17,
-          "id": "urn:spicy-regs:rel:fec_outside_spending_spenders:spender_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 20,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 18,
-          "id": "urn:spicy-regs:rel:fec_reference_filing_feed_items:committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 21,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 19,
-          "id": "urn:spicy-regs:rel:sector_classification_evidence:native_entity_id:to:fec_committees:committee_id:when:source_namespace",
-          "origin": "catalog",
-          "sourceNode": 22,
-          "targetNode": 9,
-          "sourceWhen": {
-            "equals": "fec_committee",
-            "field": "source_namespace"
-          },
-          "crossCatalogStub": false,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 20,
-          "id": "urn:spicy-regs:rel:bill_vote_references:bill_id:to:congress_bills:bill_id",
-          "origin": "catalog",
-          "sourceNode": 24,
-          "targetNode": 23,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 21,
-          "id": "urn:spicy-regs:rel:bill_vote_references:congress.chamber.session.roll_number:to:roll_call_votes:congress.chamber.session.roll_number",
-          "origin": "catalog",
-          "sourceNode": 24,
-          "targetNode": 25,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 22,
-          "id": "urn:spicy-regs:rel:congress_bills:sponsor_bioguide_id:to:members:bioguide_id",
-          "origin": "catalog",
-          "sourceNode": 23,
-          "targetNode": 26,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 23,
-          "id": "urn:spicy-regs:rel:gao_recommendations:report_id:to:gao_reports:report_id",
-          "origin": "catalog",
-          "sourceNode": 28,
-          "targetNode": 27,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 24,
-          "id": "urn:spicy-regs:rel:laws:bill_id:to:congress_bills:bill_id",
-          "origin": "catalog",
-          "sourceNode": 29,
-          "targetNode": 23,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 25,
-          "id": "urn:spicy-regs:rel:org_committee_links:committee_id:to:fec_committees:committee_id",
-          "origin": "catalog",
-          "sourceNode": 30,
-          "targetNode": 9,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 26,
-          "id": "urn:spicy-regs:rel:roll_call_votes:bill_id:to:congress_bills:bill_id",
-          "origin": "catalog",
-          "sourceNode": 25,
-          "targetNode": 23,
-          "crossCatalogStub": false,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 27,
-          "id": "urn:spicy-regs:rel:congress_bills:bill_id:to:congressional-tech:bills:bill_id",
-          "origin": "catalog",
-          "sourceNode": 23,
-          "targetNode": 36,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 28,
-          "id": "urn:spicy-regs:rel:members:bioguide_id:to:congressional-tech:members:bioguide_id",
-          "origin": "catalog",
-          "sourceNode": 26,
-          "targetNode": 37,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 29,
-          "id": "urn:spicy-regs:rel:committees:system_code:to:congressional-tech:committees:system_code",
-          "origin": "catalog",
-          "sourceNode": 31,
-          "targetNode": 38,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 30,
-          "id": "urn:ddk:viewer:spicygov:spicygov-person-identity-decisions-hearing-witness",
-          "origin": "federation",
-          "sourceNode": 32,
-          "targetNode": 39,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 31,
-          "id": "urn:ddk:viewer:spicygov:spicygov-agency-stats-agency-name",
-          "origin": "federation",
-          "sourceNode": 2,
-          "targetNode": 40,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 32,
-          "id": "urn:ddk:viewer:spicygov:spicygov-agency-monthly-volume-agency-name",
-          "origin": "federation",
-          "sourceNode": 3,
-          "targetNode": 40,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 33,
-          "id": "urn:ddk:viewer:spicygov:spicygov-comments-index-agency-name",
-          "origin": "federation",
-          "sourceNode": 4,
-          "targetNode": 40,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 34,
-          "id": "urn:ddk:viewer:spicygov:spicygov-openstates-organizations-state",
-          "origin": "federation",
-          "sourceNode": 33,
-          "targetNode": 41,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 35,
-          "id": "urn:ddk:viewer:spicygov:spicygov-cisa-dotgov-domains-state",
-          "origin": "federation",
-          "sourceNode": 34,
-          "targetNode": 41,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 36,
-          "id": "urn:ddk:viewer:spicygov:spicygov-epa-tri-facilities-state",
-          "origin": "federation",
-          "sourceNode": 35,
-          "targetNode": 41,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 37,
-          "id": "urn:spicy-regs:rel:congress_bills:sponsor_bioguide_id:to:spicyentities:entity-identifiers:source_identifier",
-          "origin": "catalog",
-          "sourceNode": 23,
-          "targetNode": 44,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 38,
-          "id": "urn:spicy-regs:rel:court_courts:court_id:to:spicyentities:entity-identifiers:source_identifier",
-          "origin": "catalog",
-          "sourceNode": 6,
-          "targetNode": 44,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 39,
-          "id": "urn:spicy-regs:rel:dockets:agency_code:to:spicyentities:entity-identifiers:source_identifier",
-          "origin": "catalog",
-          "sourceNode": 5,
-          "targetNode": 44,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 40,
-          "id": "urn:spicy-regs:rel:fec_committees:committee_id:to:spicyentities:entity-identifiers:source_identifier",
-          "origin": "catalog",
-          "sourceNode": 9,
-          "targetNode": 44,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 41,
-          "id": "urn:spicy-regs:rel:members:bioguide_id:to:spicyentities:entity-identifiers:source_identifier",
-          "origin": "catalog",
-          "sourceNode": 26,
-          "targetNode": 44,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 42,
-          "id": "urn:spicy-regs:rel:usaspending_recipients:uei:to:spicyentities:entity-identifiers:source_identifier",
-          "origin": "catalog",
-          "sourceNode": 42,
-          "targetNode": 44,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        },
-        {
-          "edgeTypeId": 43,
-          "id": "urn:ddk:viewer:spicygov:spicygov-sec-dera-form345-owners-issuer",
-          "origin": "federation",
-          "sourceNode": 43,
-          "targetNode": 44,
-          "crossCatalogStub": true,
-          "sourceWhen": null,
-          "targetWhen": null
-        }
-      ],
-      "maxBlockShardBytes": 209715200
+        {"edgeTypeId": 0, "id": "urn:spicy-regs:rel:crs_report_files:report_id:to:crs_reports:report_id", "origin": "catalog", "sourceNode": 1, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 1, "id": "urn:spicy-regs:rel:agency_monthly_volume:agency_code:to:agency_stats:agency_code", "origin": "catalog", "sourceNode": 3, "targetNode": 2, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 2, "id": "urn:spicy-regs:rel:comments_index:agency_code:to:agency_stats:agency_code", "origin": "catalog", "sourceNode": 4, "targetNode": 2, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 3, "id": "urn:spicy-regs:rel:comments_index:docket_id:to:dockets:docket_id", "origin": "catalog", "sourceNode": 4, "targetNode": 5, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 4, "id": "urn:spicy-regs:rel:court_courthouses:court_id:to:court_courts:court_id", "origin": "catalog", "sourceNode": 7, "targetNode": 6, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 5, "id": "urn:spicy-regs:rel:court_courts:parent_court_id:to:court_courts:court_id", "origin": "catalog", "sourceNode": 6, "targetNode": 6, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 6, "id": "urn:spicy-regs:rel:court_dockets:court_id:to:court_courts:court_id", "origin": "catalog", "sourceNode": 8, "targetNode": 6, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 7, "id": "urn:spicy-regs:rel:fec_account_transfers:reporting_committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 10, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 8, "id": "urn:spicy-regs:rel:fec_allocated_disbursements:reporting_committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 11, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 9, "id": "urn:spicy-regs:rel:fec_allocation_bases:reporting_committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 12, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 10, "id": "urn:spicy-regs:rel:fec_contribution_profiles:committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 13, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 11, "id": "urn:spicy-regs:rel:fec_debts:reporting_committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 14, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 12, "id": "urn:spicy-regs:rel:fec_filing_report_observations:reporting_committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 15, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 13, "id": "urn:spicy-regs:rel:fec_filing_text_observations:reporting_committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 16, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 14, "id": "urn:spicy-regs:rel:fec_filings:reporting_committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 17, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 15, "id": "urn:spicy-regs:rel:fec_historical_ie_statistics:reporting_native_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 18, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 16, "id": "urn:spicy-regs:rel:fec_lobbyist_registrations:committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 19, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 17, "id": "urn:spicy-regs:rel:fec_outside_spending_spenders:spender_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 20, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 18, "id": "urn:spicy-regs:rel:fec_reference_filing_feed_items:committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 21, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 19, "id": "urn:spicy-regs:rel:sector_classification_evidence:native_entity_id:to:fec_committees:committee_id:when:source_namespace", "origin": "catalog", "sourceNode": 22, "targetNode": 9, "sourceWhen": {"equals": "fec_committee", "field": "source_namespace"}, "crossCatalogStub": false, "targetWhen": null},
+        {"edgeTypeId": 20, "id": "urn:spicy-regs:rel:bill_vote_references:bill_id:to:congress_bills:bill_id", "origin": "catalog", "sourceNode": 24, "targetNode": 23, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 21, "id": "urn:spicy-regs:rel:bill_vote_references:congress.chamber.session.roll_number:to:roll_call_votes:congress.chamber.session.roll_number", "origin": "catalog", "sourceNode": 24, "targetNode": 25, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 22, "id": "urn:spicy-regs:rel:congress_bills:sponsor_bioguide_id:to:members:bioguide_id", "origin": "catalog", "sourceNode": 23, "targetNode": 26, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 23, "id": "urn:spicy-regs:rel:gao_recommendations:report_id:to:gao_reports:report_id", "origin": "catalog", "sourceNode": 28, "targetNode": 27, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 24, "id": "urn:spicy-regs:rel:laws:bill_id:to:congress_bills:bill_id", "origin": "catalog", "sourceNode": 29, "targetNode": 23, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 25, "id": "urn:spicy-regs:rel:org_committee_links:committee_id:to:fec_committees:committee_id", "origin": "catalog", "sourceNode": 30, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 26, "id": "urn:spicy-regs:rel:roll_call_votes:bill_id:to:congress_bills:bill_id", "origin": "catalog", "sourceNode": 25, "targetNode": 23, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 27, "id": "urn:spicy-regs:rel:congress_bills:bill_id:to:congressional-tech:bills:bill_id", "origin": "catalog", "sourceNode": 23, "targetNode": 36, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 28, "id": "urn:spicy-regs:rel:members:bioguide_id:to:congressional-tech:members:bioguide_id", "origin": "catalog", "sourceNode": 26, "targetNode": 37, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 29, "id": "urn:spicy-regs:rel:committees:system_code:to:congressional-tech:committees:system_code", "origin": "catalog", "sourceNode": 31, "targetNode": 38, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 30, "id": "urn:ddk:viewer:spicygov:spicygov-person-identity-decisions-hearing-witness", "origin": "federation", "sourceNode": 32, "targetNode": 39, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 31, "id": "urn:ddk:viewer:spicygov:spicygov-agency-stats-agency-name", "origin": "federation", "sourceNode": 2, "targetNode": 40, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 32, "id": "urn:ddk:viewer:spicygov:spicygov-agency-monthly-volume-agency-name", "origin": "federation", "sourceNode": 3, "targetNode": 40, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 33, "id": "urn:ddk:viewer:spicygov:spicygov-comments-index-agency-name", "origin": "federation", "sourceNode": 4, "targetNode": 40, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 34, "id": "urn:ddk:viewer:spicygov:spicygov-openstates-organizations-state", "origin": "federation", "sourceNode": 33, "targetNode": 41, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 35, "id": "urn:ddk:viewer:spicygov:spicygov-cisa-dotgov-domains-state", "origin": "federation", "sourceNode": 34, "targetNode": 41, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 36, "id": "urn:ddk:viewer:spicygov:spicygov-epa-tri-facilities-state", "origin": "federation", "sourceNode": 35, "targetNode": 41, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 37, "id": "urn:spicy-regs:rel:congress_bills:sponsor_bioguide_id:to:spicyentities:entity-identifiers:source_identifier", "origin": "catalog", "sourceNode": 23, "targetNode": 44, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": {"all": [{"field": "entity_kind", "equals": "person"}, {"field": "source_system", "equals": "bioguide"}]}},
+        {"edgeTypeId": 38, "id": "urn:spicy-regs:rel:court_courts:court_id:to:spicyentities:entity-identifiers:source_identifier", "origin": "catalog", "sourceNode": 6, "targetNode": 44, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": {"all": [{"field": "entity_kind", "equals": "organization"}, {"field": "source_system", "equals": "courtlistener_court"}]}},
+        {"edgeTypeId": 39, "id": "urn:spicy-regs:rel:dockets:agency_code:to:spicyentities:entity-identifiers:source_identifier", "origin": "catalog", "sourceNode": 5, "targetNode": 44, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": {"all": [{"field": "entity_kind", "equals": "organization"}, {"field": "source_system", "equals": "regulations_gov_agency"}]}},
+        {"edgeTypeId": 40, "id": "urn:spicy-regs:rel:fec_committees:committee_id:to:spicyentities:entity-identifiers:source_identifier", "origin": "catalog", "sourceNode": 9, "targetNode": 44, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": {"all": [{"field": "entity_kind", "equals": "organization"}, {"field": "source_system", "equals": "fec_committee"}]}},
+        {"edgeTypeId": 41, "id": "urn:spicy-regs:rel:members:bioguide_id:to:spicyentities:entity-identifiers:source_identifier", "origin": "catalog", "sourceNode": 26, "targetNode": 44, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": {"all": [{"field": "entity_kind", "equals": "person"}, {"field": "source_system", "equals": "bioguide"}]}},
+        {"edgeTypeId": 42, "id": "urn:spicy-regs:rel:usaspending_recipients:uei:to:spicyentities:entity-identifiers:source_identifier", "origin": "catalog", "sourceNode": 42, "targetNode": 44, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": {"all": [{"field": "entity_kind", "equals": "organization"}, {"field": "source_system", "equals": "sam"}]}},
+        {"edgeTypeId": 43, "id": "urn:ddk:viewer:spicygov:spicygov-sec-dera-form345-owners-issuer", "origin": "federation", "sourceNode": 43, "targetNode": 44, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": {"all": [{"field": "entity_kind", "equals": "organization"}, {"field": "source_system", "equals": "sec"}]}}
+      ]
     }
+  ],
+  "relationships": [
+    {"id": "urn:ddk:viewer:spicygov:spicygov-person-identity-decisions-hearing-witness", "source": {"catalog": "spicygov", "dataset": "person-identity-decisions", "fields": ["witness_key"]}, "target": {"catalog": "congressional-tech", "dataset": "witnesses", "fields": ["witness_key"]}},
+    {"id": "urn:ddk:viewer:spicygov:spicygov-agency-monthly-volume-agency-name", "source": {"catalog": "spicygov", "dataset": "agency-monthly-volume", "fields": ["agency_code"]}, "target": {"catalog": "refspec", "dataset": "agency-projection", "fields": ["source_value"]}},
+    {"id": "urn:ddk:viewer:spicygov:spicygov-agency-stats-agency-name", "source": {"catalog": "spicygov", "dataset": "agency-stats", "fields": ["agency_code"]}, "target": {"catalog": "refspec", "dataset": "agency-projection", "fields": ["source_value"]}},
+    {"id": "urn:ddk:viewer:spicygov:spicygov-comments-index-agency-name", "source": {"catalog": "spicygov", "dataset": "comments-index", "fields": ["agency_code"]}, "target": {"catalog": "refspec", "dataset": "agency-projection", "fields": ["source_value"]}},
+    {"id": "urn:ddk:viewer:spicygov:spicygov-sec-dera-form345-owners-issuer", "source": {"catalog": "spicygov", "dataset": "sec-dera-form345-owners", "fields": ["issuer_cik"]}, "target": {"catalog": "spicyentities", "dataset": "entity-identifiers", "fields": ["source_identifier"], "when": {"all": [{"equals": "organization", "field": "entity_kind"}, {"equals": "sec", "field": "source_system"}]}}},
+    {"id": "urn:ddk:viewer:spicygov:spicygov-cisa-dotgov-domains-state", "source": {"catalog": "spicygov", "dataset": "cisa-dotgov-domains", "fields": ["state"]}, "target": {"catalog": "eavs-clc", "dataset": "dim-state", "fields": ["State_Abbr"]}},
+    {"id": "urn:ddk:viewer:spicygov:spicygov-openstates-organizations-state", "source": {"catalog": "spicygov", "dataset": "openstates-organizations", "fields": ["state_code"]}, "target": {"catalog": "eavs-clc", "dataset": "dim-state", "fields": ["State_Abbr"]}},
+    {"id": "urn:ddk:viewer:spicygov:spicygov-epa-tri-facilities-state", "source": {"catalog": "spicygov", "dataset": "epa-tri-facilities", "fields": ["state"]}, "target": {"catalog": "eavs-clc", "dataset": "dim-state", "fields": ["State_Abbr"]}}
   ]
 }
