@@ -2,6 +2,7 @@
 import { isBinaryField } from '../domain/exact';
 import type { CatalogSnapshot } from '../domain/types';
 import type { RowHit, RowsFound } from '../lib/screens/assistant';
+import { mergeCrossCatalogResults } from '../lib/unified-merge';
 import type { CatalogServicePort, SearchEnginePort } from './ports';
 import { MAX_FEDERATED_COLLECTIONS } from './serenedb-policy';
 import { fail, isHttpErrorLike } from './shared';
@@ -124,14 +125,6 @@ export function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** The best row of each catalog, then the second of each. Scores from separate searches can't be compared. */
-function inTurn(lists: RowHit[][]): RowHit[] {
-  const longest = Math.max(0, ...lists.map((list) => list.length));
-  return Array.from({ length: longest }, (_, place) =>
-    lists.flatMap((list) => list.slice(place, place + 1)),
-  ).flat();
-}
-
 /** Says which rows have bytes in their key. The search writes such a key as plain text, so only the catalog can tell. */
 function withByteKeys(hits: RowHit[], { catalog, definitions }: CatalogSnapshot): RowHit[] {
   const isBytes = (dataset: string, name: string) =>
@@ -192,10 +185,16 @@ export async function rowsMentioning(
         )) as {
           results?: RowHit[];
           hasMore?: boolean;
+          exactMatch?: boolean;
+          degraded?: boolean;
           skippedCatalogs?: { catalogId?: string; reason?: string }[];
         };
         if (!Array.isArray(found.results)) throw new Error('The search gave no list of rows.');
-        return { ...found, results: withByteKeys(found.results, snapshot) };
+        return {
+          ...found,
+          catalogId: snapshot.id,
+          results: withByteKeys(found.results, snapshot),
+        };
       }),
     );
     asker?.throwIfAborted();
@@ -208,7 +207,14 @@ export async function rowsMentioning(
       );
       return { outcome: closed ? 'closed' : 'failed' };
     }
-    const hits = inTurn(found.map(({ results }) => results));
+    const { results: hits } = mergeCrossCatalogResults(
+      found.map((entry) => ({
+        catalogId: entry.catalogId,
+        results: entry.results,
+        exactMatch: entry.exactMatch,
+        degraded: entry.degraded,
+      })),
+    );
     const unread = [
       ...preSkipped.map(({ catalogId }) => catalogId),
       ...snapshots.flatMap(({ id }, place) => (answers[place]?.status === 'rejected' ? [id] : [])),

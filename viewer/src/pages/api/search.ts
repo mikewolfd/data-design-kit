@@ -18,16 +18,16 @@ import type { SereneDbSearchRequestInput } from '../../server/ports';
 import { fail } from '../../server/shared';
 
 function readSearchMode(params: URLSearchParams): Pick<SereneDbSearchRequestInput, 'searchMode'> {
-  if (!params.has('searchMode')) return {};
-  const raw = params.get('searchMode');
-  if (!isValidSearchMode(raw)) {
+  const values = params.getAll('searchMode');
+  if (values.length === 0) return {};
+  if (values.length > 1 || !isValidSearchMode(values[0])) {
     fail(
       'invalid_search_request',
       'searchMode must be "interpreted", "literal", or "identifier".',
       400,
     );
   }
-  return { searchMode: raw };
+  return { searchMode: values[0] };
 }
 
 function readSearchScope(params: URLSearchParams): Partial<SereneDbSearchRequestInput> {
@@ -37,7 +37,6 @@ function readSearchScope(params: URLSearchParams): Partial<SereneDbSearchRequest
     ...(collection !== null ? { collection } : {}),
     ...(collections !== null ? { collections: collections === 'all' ? 'all' : collections.split(',').map(id => id.trim()) } : {}),
     ...(params.has('resultMode') ? { resultMode: params.get('resultMode') as SereneDbSearchRequestInput['resultMode'] } : {}),
-    ...readSearchMode(params),
   };
 }
 
@@ -63,6 +62,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       );
     }
     const container = await resolveRequestContainer(locals);
+    const searchModeScope = readSearchMode(url.searchParams);
     const catalogId = url.searchParams.get('catalogId')?.trim() || undefined;
     const rawCatalogIds = url.searchParams.get('catalogIds')?.trim() || undefined;
     if (catalogId && rawCatalogIds) {
@@ -97,6 +97,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? '',
         identifier: url.searchParams.get('identifier')?.trim() || null,
         ...readSearchScope(url.searchParams),
+        ...searchModeScope,
         limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
         page: url.searchParams.get('page') ? Number(url.searchParams.get('page')) : 1,
         sort: url.searchParams.get('sort'),
@@ -152,6 +153,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? '',
       identifier: url.searchParams.get('identifier')?.trim() || null,
       ...readSearchScope(url.searchParams),
+      ...searchModeScope,
       limit: url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : undefined,
       page: url.searchParams.get('page') ? Number(url.searchParams.get('page')) : 1,
       sort: url.searchParams.get('sort'),

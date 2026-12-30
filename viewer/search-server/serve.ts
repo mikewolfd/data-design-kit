@@ -541,6 +541,14 @@ const hasPassageConfig = (value: unknown): boolean =>
   (typeof value === 'string' && value.trim().length > 0) ||
   (isRecord(value) && Object.keys(value).length > 0);
 
+/** Valid v2 graph manifests nest past depth 8 (`planes.graph.edgeTypes[].link...`); check full manifest with depth 32 while keeping default 8 on `passages`. */
+const MANIFEST_AUDIENCE_MAX_DEPTH = 32;
+const isManifestNonPublic = (manifest: AnyRowManifest): boolean =>
+  isNonPublicAudience(manifest, MANIFEST_AUDIENCE_MAX_DEPTH) ||
+  (manifest.schema_version === 'ddk-search-graph-v2' &&
+    (isNonPublicAudience(manifest.passages) ||
+      (manifest.planes.search ?? []).some((table) => isNonPublicAudience(table.passages))));
+
 function isValidPassagesRequest(value: unknown): value is Record<string, unknown> {
   return isValidPassagesBody(value);
 }
@@ -765,9 +773,14 @@ function capabilitiesPayload(
     };
   }
   const searchTables = manifest.planes.search ?? [];
-  const hasTopLevelPassages = hasPassageConfig(manifest.passages);
-  const hasPassages =
-    hasTopLevelPassages || searchTables.some((table) => hasPassageConfig(table.passages));
+  const manifestIsPublic = !isManifestNonPublic(manifest);
+  const hasTopLevelPassages =
+    manifestIsPublic &&
+    hasPassageConfig(manifest.passages) &&
+    !isNonPublicAudience(manifest.passages);
+  const hasTablePassages = (table: RowTable) =>
+    manifestIsPublic && hasPassageConfig(table.passages) && !isNonPublicAudience(table.passages);
+  const hasPassages = hasTopLevelPassages || searchTables.some(hasTablePassages);
   const hasVectorSpaces = searchTables.some((table) => Boolean(table.vectorSpace));
   const hasExplicitCaps = engine.capabilities !== undefined;
   const engineCaps = new Set<string>(engine.capabilities ?? []);
@@ -822,9 +835,7 @@ function capabilitiesPayload(
       };
     }
   }
-  const passageTables = searchTables
-    .filter((table) => hasPassageConfig(table.passages))
-    .map((table) => table.dataset);
+  const passageTables = searchTables.filter(hasTablePassages).map((table) => table.dataset);
   const graphEdgeTypes = (manifest.planes.graph?.edgeTypes ?? [])
     .map((edge) => edge.id)
     .filter((id): id is string => typeof id === 'string');
@@ -1081,6 +1092,9 @@ export function searchGraphWorker(
         }
 
         const manifest = loaded.manifest;
+        if (isManifestNonPublic(manifest)) {
+          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        }
         const workerCtx: SearchGraphWorkerContext = {
           env: workerEnv,
           executionCtx: context,
@@ -1116,6 +1130,13 @@ export function searchGraphWorker(
 
         if (route === 'search_v2') {
           const body = parsedBody as Record<string, unknown>;
+          if (
+            manifest.schema_version === 'ddk-search-graph-v2' &&
+            body.mode === 'hybrid' &&
+            isNonPublicAudience(manifest.passages)
+          ) {
+            return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+          }
           if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
             return sayWithinBudget(
               await engine.searchV2(
@@ -1132,6 +1153,7 @@ export function searchGraphWorker(
           }
           const sparseOnly =
             (body.mode === undefined || body.mode === 'sparse') &&
+            body.searchMode !== 'identifier' &&
             (body.filters === undefined || Object.keys(body.filters as object).length === 0) &&
             (body.dateRange === undefined || body.dateRange === null) &&
             (body.cursor === undefined || body.cursor === null) &&
@@ -1164,6 +1186,12 @@ export function searchGraphWorker(
 
         if (route === 'passages') {
           const body = parsedBody as Record<string, unknown>;
+          if (
+            manifest.schema_version === 'ddk-search-graph-v2' &&
+            isNonPublicAudience(manifest.passages)
+          ) {
+            return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+          }
           if (!engine.searchPassages) return problem('unsupported', 501);
           return sayWithinBudget(
             await engine.searchPassages(counted.bucket, manifest, body, workerCtx),

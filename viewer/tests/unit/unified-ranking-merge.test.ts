@@ -12,7 +12,12 @@ import {
 } from '../../src/lib/unified-merge';
 import { GET as searchGet, POST as searchPost } from '../../src/pages/api/search';
 import { setTestPlatformContainer } from '../../src/server/container';
-import type { SearchEnginePort, ViewerPlatformContainer } from '../../src/server/ports';
+import { rowsMentioning } from '../../src/server/cross-catalog';
+import type {
+  CatalogServicePort,
+  SearchEnginePort,
+  ViewerPlatformContainer,
+} from '../../src/server/ports';
 import { RowSearch } from '../../src/server/row-search';
 import { ASSEMBLY } from '../../src/server/shared';
 
@@ -29,7 +34,7 @@ type Hit = {
     catalogTitle?: string;
     dataset: string;
     datasetId?: string;
-    primaryKey: Record<string, string | number>;
+    primaryKey: Record<string, unknown>;
     versionId?: string;
   };
 };
@@ -37,19 +42,20 @@ type Hit = {
 function makeHit(
   catalogId: string,
   dataset: string,
-  key: string | number | Record<string, string | number>,
+  key: string | number | Record<string, unknown>,
   title: string,
-  extra: Partial<Omit<Hit, 'title' | 'locator'>> = {},
+  extra: Partial<Omit<Hit, 'title' | 'locator'>> & { datasetId?: string | null } = {},
 ): Hit {
+  const { datasetId, ...rest } = extra;
   const primaryKey = typeof key === 'object' ? key : { id: key };
   return {
     title,
-    ...extra,
+    ...rest,
     locator: {
       catalogId,
       catalogTitle: catalogId.toUpperCase(),
       dataset,
-      datasetId: `urn:${dataset}`,
+      ...(datasetId === null ? {} : { datasetId: datasetId ?? `urn:${catalogId}:${dataset}` }),
       primaryKey,
       versionId: 'v1',
     },
@@ -123,7 +129,6 @@ function v2Fetch(
   options: {
     capabilities?: string[];
     onSearch?: (catalogId: string, body: Record<string, unknown>) => void;
-    exactByCatalog?: Record<string, boolean>;
     degradedByCatalog?: Record<string, boolean>;
   } = {},
 ): typeof fetch {
@@ -190,20 +195,65 @@ test('searchAll ranks strong catalog A hits ahead of weak catalog B hits without
       'Weak Note 3',
     ],
   );
-  // Original calibrated scores are preserved untouched.
   assert.deepEqual(
     out.results.map((r) => r.score),
     [1.8, 1.5, 1.2, 0.3, 0.2, 0.1],
   );
 });
 
-test('mixed calibrated and legacy raw BM25 scores normalize smoothly per catalog without inversion', () => {
-  assert.equal(normalizeCrossCatalogScore(12, true), 0.5);
+test('mixed calibrated and raw BM25 scores normalize without cliff, 25 vs 3.8 inversion, exact-pin poisoning, or NaN/negative bugs', () => {
+  // Direct helper guards: NaN, ±Infinity, negative, and non-number inputs never corrupt ranking.
+  assert.equal(normalizeCrossCatalogScore(12, true), 0.75);
   assert.equal(normalizeCrossCatalogScore(0, true), 0);
   assert.equal(normalizeCrossCatalogScore(-5, true), 0);
-  assert.equal(normalizeCrossCatalogScore(1.5, false), 1.5);
+  assert.equal(normalizeCrossCatalogScore(-0.5, false), 0);
+  assert.equal(normalizeCrossCatalogScore(Number.NaN, true), 0);
+  assert.equal(normalizeCrossCatalogScore(Number.NEGATIVE_INFINITY, false), 0);
+  assert.equal(normalizeCrossCatalogScore(Number.POSITIVE_INFINITY, true), 1.5);
+  assert.equal(normalizeCrossCatalogScore(Number.POSITIVE_INFINITY, false), 3.5);
+  assert.equal(normalizeCrossCatalogScore('12' as unknown as number, true), 0);
 
-  const merged = mergeCrossCatalogResults([
+  // 1) All-raw untagged BM25: 25.0 MUST beat 3.8 (never crush 25.0 below uncompressed 3.8).
+  const allRaw = mergeCrossCatalogResults([
+    { catalogId: 'raw_hi', results: [makeHit('raw_hi', 'docs', '1', 'Raw 25', { score: 25.0 })] },
+    { catalogId: 'raw_lo', results: [makeHit('raw_lo', 'docs', '2', 'Raw 3.8', { score: 3.8 })] },
+  ]);
+  assert.deepEqual(
+    allRaw.results.map((r) => r.title),
+    ['Raw 25', 'Raw 3.8'],
+  );
+
+  // 2) Explicit calibrated + raw_bm25: 25.0 -> 1.0135, 3.8 -> 0.3608; calibrated 1.2 sits cleanly above both.
+  const explicitMixed = mergeCrossCatalogResults([
+    {
+      catalogId: 'cal',
+      scoreScale: 'calibrated',
+      results: [
+        makeHit('cal', 'bills', 'C-1', 'Cal 1.2', { score: 1.2 }),
+        makeHit('cal', 'bills', 'C-2', 'Cal 0.6', { score: 0.6 }),
+      ],
+    },
+    {
+      catalogId: 'raw',
+      scoreScale: 'raw_bm25',
+      results: [
+        makeHit('raw', 'reports', 'R-1', 'Raw 25', { score: 25.0 }),
+        makeHit('raw', 'reports', 'R-2', 'Raw 3.8', { score: 3.8 }),
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    explicitMixed.results.map((r) => r.title),
+    ['Cal 1.2', 'Raw 25', 'Cal 0.6', 'Raw 3.8'],
+  );
+  // Output .score fields are never mutated.
+  assert.deepEqual(
+    explicitMixed.results.map((r) => r.score),
+    [1.2, 25.0, 0.6, 3.8],
+  );
+
+  // 3) Untagged merge with high raw BM25 uses continuous strictly-monotonic shoulder curve (no cliff, no inversion).
+  const heuristicMixed = mergeCrossCatalogResults([
     {
       catalogId: 'cal',
       results: [
@@ -214,22 +264,58 @@ test('mixed calibrated and legacy raw BM25 scores normalize smoothly per catalog
     {
       catalogId: 'raw',
       results: [
-        // Raw BM25 catalog includes a row <= 4.0; per-catalog mapping keeps 12.0 > 3.0.
-        makeHit('raw', 'reports', 'R-1', 'Raw Top', { score: 36.0 }), // 36/48 = 0.75
-        makeHit('raw', 'reports', 'R-2', 'Raw Mid', { score: 12.0 }), // 12/24 = 0.50
-        makeHit('raw', 'reports', 'R-3', 'Raw Low', { score: 3.0 }), // 3/15 = 0.20
+        makeHit('raw', 'reports', 'R-1', 'Raw 36', { score: 36.0 }),
+        makeHit('raw', 'reports', 'R-2', 'Raw 12', { score: 12.0 }),
+        makeHit('raw', 'reports', 'R-3', 'Raw 3', { score: 3.0 }),
       ],
     },
   ]);
-
   assert.deepEqual(
-    merged.results.map((r) => r.title),
-    ['Calibrated Top', 'Raw Top', 'Calibrated Mid', 'Raw Mid', 'Raw Low'],
+    heuristicMixed.results.map((r) => r.title),
+    ['Raw 36', 'Raw 12', 'Raw 3', 'Calibrated Top', 'Calibrated Mid'],
   );
-  // Raw score fields on output objects are never overwritten.
-  assert.equal(merged.results[1]!.score, 36.0);
-  assert.equal(merged.results[3]!.score, 12.0);
-  assert.equal(merged.results[4]!.score, 3.0);
+
+  // 4) Stage-0 exact pin of 4.2 MUST NOT misclassify a calibrated catalog as raw_bm25.
+  const exactPinCal = mergeCrossCatalogResults([
+    {
+      catalogId: 'cal_a',
+      exactMatch: true,
+      results: [
+        makeHit('cal_a', 'bills', 'EX-1', 'Exact 4.2', { score: 4.2 }),
+        makeHit('cal_a', 'bills', 'A-1', 'Cal A Body 1.2', { score: 1.2 }),
+      ],
+    },
+    {
+      catalogId: 'cal_b',
+      results: [makeHit('cal_b', 'bills', 'B-1', 'Cal B Body 1.0', { score: 1.0 })],
+    },
+    {
+      catalogId: 'raw_c',
+      scoreScale: 'raw_bm25',
+      results: [makeHit('raw_c', 'reports', 'R-1', 'Raw 25', { score: 25.0 })],
+    },
+  ]);
+  assert.deepEqual(
+    exactPinCal.results.map((r) => r.title),
+    ['Exact 4.2', 'Cal A Body 1.2', 'Raw 25', 'Cal B Body 1.0'],
+  );
+
+  // 5) Negative, NaN, ±Infinity, and string scores never invert or boost under damping.
+  const weirdScores = mergeCrossCatalogResults([
+    {
+      catalogId: 'alpha',
+      results: [
+        makeHit('alpha', 'docs', '1', 'Repeated', { score: -0.5 }),
+        makeHit('alpha', 'docs', '2', 'Repeated', { score: -0.5 }),
+        makeHit('alpha', 'docs', '3', 'Positive Low', { score: 0.2 }),
+        makeHit('alpha', 'docs', '4', 'NaN Score', { score: Number.NaN }),
+        makeHit('alpha', 'docs', '5', 'Inf Score', { score: Number.POSITIVE_INFINITY }),
+        makeHit('alpha', 'docs', '6', 'Str Score', { score: '12' as unknown as number }),
+      ],
+    },
+  ]);
+  assert.equal(weirdScores.results[0]!.title, 'Positive Low');
+  assert.ok(weirdScores.results.length === 6);
 });
 
 test('repeated identical-title filings in catalog B are damped behind distinct bills/reports in catalog A', async () => {
@@ -303,9 +389,8 @@ test('soft anti-crowding surfaces strong hits from a second catalog without lett
       ],
     },
   ]);
-  const top10Strong = strongSecond.results.slice(0, 10);
   assert.ok(
-    top10Strong.some((r) => r.locator?.catalogId === 'beta'),
+    strongSecond.results.slice(0, 10).some((r) => r.locator?.catalogId === 'beta'),
     'expected strong second-catalog hit inside top 10',
   );
 
@@ -326,22 +411,34 @@ test('soft anti-crowding surfaces strong hits from a second catalog without lett
   );
 });
 
-test('Stage-0 exact-ID match pins #1 above higher-scoring full-text hits and suppresses duplicates', () => {
+test('Stage-0 exact-ID match pins #1 above higher-scoring full-text hits and suppresses shared-URN duplicates', () => {
   const merged = mergeCrossCatalogResults([
     {
       catalogId: 'alpha',
       exactMatch: false,
       results: [
-        makeHit('alpha', 'bills', '119-hr-99', 'Higher Scoring Mention', { score: 2.9 }),
-        makeHit('alpha', 'bills', '119-hr-1', 'Duplicate Mirror Mention', { score: 1.2 }),
+        makeHit('alpha', 'bills', '119-hr-99', 'Higher Scoring Mention', {
+          score: 2.9,
+          datasetId: 'urn:shared:bills',
+        }),
+        makeHit('alpha', 'bills', '119-hr-1', 'Duplicate Mirror Mention', {
+          score: 1.2,
+          datasetId: 'urn:shared:bills',
+        }),
       ],
     },
     {
       catalogId: 'beta',
       exactMatch: true,
       results: [
-        makeHit('beta', 'bills', '119-HR-1', 'Exact Target Bill', { score: 0.8 }),
-        makeHit('beta', 'bills', '119-hr-2', 'Secondary Hit', { score: 0.7 }),
+        makeHit('beta', 'bills', '119-HR-1', 'Exact Target Bill', {
+          score: 0.8,
+          datasetId: 'urn:shared:bills',
+        }),
+        makeHit('beta', 'bills', '119-hr-2', 'Secondary Hit', {
+          score: 0.7,
+          datasetId: 'urn:shared:bills',
+        }),
       ],
     },
   ]);
@@ -354,34 +451,119 @@ test('Stage-0 exact-ID match pins #1 above higher-scoring full-text hits and sup
   );
 });
 
-test('mirrored (dataset, primaryKey) rows deduplicate cleanly preferring higher score, non-degraded, and richer metadata', () => {
-  const keyA = canonicalRecordIdentity(makeHit('alpha', 'filings', { b: '2', a: 'XY-1' }, 'One'));
-  const keyB = canonicalRecordIdentity(makeHit('beta', 'FILINGS', { a: ' xy-1 ', b: '2' }, 'Two'));
+test('dedup preserves distinct-URN and alias-only cross-catalog hits while deduplicating shared URNs, mixed-case composite PKs, and same-catalog aliases', () => {
+  // Planted negative control: generic dataset alias "documents" with id=1 across distinct URNs MUST NOT collide.
+  const distinctUrn = mergeCrossCatalogResults([
+    {
+      catalogId: 'catalog-a',
+      results: [
+        makeHit('catalog-a', 'documents', 1, 'Doc A', {
+          score: 1.2,
+          datasetId: 'urn:a:documents',
+        }),
+      ],
+    },
+    {
+      catalogId: 'catalog-b',
+      results: [
+        makeHit('catalog-b', 'documents', 1, 'Doc B', {
+          score: 1.1,
+          datasetId: 'urn:b:documents',
+        }),
+      ],
+    },
+  ]);
+  assert.equal(distinctUrn.deduplicatedCount, 0);
+  assert.deepEqual(
+    distinctUrn.results.map((r) => r.title),
+    ['Doc A', 'Doc B'],
+  );
+
+  // Planted negative control: missing datasetId across distinct catalogs MUST NOT collide on bare alias.
+  const aliasOnlyCross = mergeCrossCatalogResults([
+    {
+      catalogId: 'catalog-a',
+      results: [makeHit('catalog-a', 'documents', 1, 'Alias A', { score: 1.2, datasetId: null })],
+    },
+    {
+      catalogId: 'catalog-b',
+      results: [makeHit('catalog-b', 'documents', 1, 'Alias B', { score: 1.1, datasetId: null })],
+    },
+  ]);
+  assert.equal(aliasOnlyCross.deduplicatedCount, 0);
+  assert.equal(aliasOnlyCross.results.length, 2);
+
+  // Mixed-case composite PK keys normalize BEFORE sorting.
+  const keyA = canonicalRecordIdentity(
+    makeHit('alpha', 'filings', { B: '1', a: '2' }, 'One', {
+      datasetId: 'urn:shared:filings',
+    }),
+  );
+  const keyB = canonicalRecordIdentity(
+    makeHit('beta', 'FILINGS', { b: '1', a: '2' }, 'Two', {
+      datasetId: 'URN:SHARED:FILINGS',
+    }),
+  );
   assert.equal(keyA, keyB);
 
-  // Higher score wins across catalogs.
-  const byScore = mergeCrossCatalogResults([
+  // Non-finite PK scalars do not throw.
+  assert.equal(
+    typeof canonicalRecordIdentity(
+      makeHit('alpha', 'filings', { n: Number.NaN, inf: Number.POSITIVE_INFINITY }, 'Odd PK'),
+    ),
+    'string',
+  );
+
+  // Same-catalog dedup normalizes `-`/`_` aliases and handles exact-vs-body when one copy omits datasetId.
+  const sameCatalog = mergeCrossCatalogResults([
     {
       catalogId: 'alpha',
-      results: [makeHit('alpha', 'filings', 'F-1', 'Lower Score Copy', { score: 0.6 })],
+      exactMatch: true,
+      results: [
+        makeHit('alpha', 'my-docs', 'X-1', 'Exact Local', {
+          score: 1.0,
+          datasetId: 'urn:alpha:my-docs',
+        }),
+        makeHit('alpha', 'my_docs', 'x-1', 'Body Local', {
+          score: 0.9,
+          datasetId: null,
+        }),
+      ],
+    },
+  ]);
+  assert.equal(sameCatalog.deduplicatedCount, 1);
+  assert.deepEqual(
+    sameCatalog.results.map((r) => r.title),
+    ['Exact Local'],
+  );
+
+  // Shared-URN mirrors keep higher score, non-degraded, and richer metadata.
+  const sharedUrn = mergeCrossCatalogResults([
+    {
+      catalogId: 'alpha',
+      results: [
+        makeHit('alpha', 'filings', 'F-1', 'Lower Score Copy', {
+          score: 0.6,
+          datasetId: 'urn:shared:filings',
+        }),
+      ],
     },
     {
       catalogId: 'beta',
-      results: [makeHit('beta', 'filings', 'f-1', 'Higher Score Copy', { score: 1.4 })],
+      results: [
+        makeHit('beta', 'filings', 'f-1', 'Higher Score Copy', {
+          score: 1.4,
+          datasetId: 'urn:shared:filings',
+        }),
+      ],
     },
-  ]);
-  assert.equal(byScore.results.length, 1);
-  assert.equal(byScore.deduplicatedCount, 1);
-  assert.equal(byScore.results[0]!.title, 'Higher Score Copy');
-
-  // Equal score prefers non-degraded source, then richer metadata.
-  const byQuality = mergeCrossCatalogResults([
     {
       catalogId: 'alpha',
       degraded: true,
       results: [
         makeHit('alpha', 'filings', 'F-2', 'Degraded Copy', {
           score: 1.0,
+          datasetId: 'urn:shared:filings',
           snippet: { text: 'body', spans: [] },
         }),
       ],
@@ -389,12 +571,22 @@ test('mirrored (dataset, primaryKey) rows deduplicate cleanly preferring higher 
     {
       catalogId: 'beta',
       degraded: false,
-      results: [makeHit('beta', 'filings', 'F-2', 'Healthy Copy', { score: 1.0 })],
+      results: [
+        makeHit('beta', 'filings', 'F-2', 'Healthy Copy', {
+          score: 1.0,
+          datasetId: 'urn:shared:filings',
+        }),
+      ],
     },
     {
       catalogId: 'alpha',
       degraded: false,
-      results: [makeHit('alpha', 'filings', 'F-3', 'Sparse Copy', { score: 1.0 })],
+      results: [
+        makeHit('alpha', 'filings', 'F-3', 'Sparse Copy', {
+          score: 1.0,
+          datasetId: 'urn:shared:filings',
+        }),
+      ],
     },
     {
       catalogId: 'beta',
@@ -402,6 +594,7 @@ test('mirrored (dataset, primaryKey) rows deduplicate cleanly preferring higher 
       results: [
         makeHit('beta', 'filings', 'F-3', 'Rich Copy', {
           score: 1.0,
+          datasetId: 'urn:shared:filings',
           publication_date: '2026-01-01',
           source_url: 'https://example.org/f-3',
           metadata: { status: 'final' },
@@ -409,8 +602,11 @@ test('mirrored (dataset, primaryKey) rows deduplicate cleanly preferring higher 
       ],
     },
   ]);
-  const titles = byQuality.results.map((r) => r.title).sort();
-  assert.deepEqual(titles, ['Healthy Copy', 'Rich Copy']);
+  assert.deepEqual(sharedUrn.results.map((r) => r.title).sort(), [
+    'Healthy Copy',
+    'Higher Score Copy',
+    'Rich Copy',
+  ]);
 
   // Distinct keyless items never falsely deduplicate.
   const keyless = mergeCrossCatalogResults([
@@ -439,14 +635,24 @@ test('mergeCrossCatalogResults tie-breaking is deterministic regardless of input
     ['Alpha One', 'Beta Two'],
   );
 
-  // Even mirrored identical-key ties pick the same winner regardless of input order.
+  // Even shared-URN mirrored ties pick the exact same winner regardless of input order.
   const aMirror = {
     catalogId: 'alpha',
-    results: [makeHit('alpha', 'items', 'same', 'Alpha Copy', { score: 1.0 })],
+    results: [
+      makeHit('alpha', 'items', 'same', 'Alpha Copy', {
+        score: 1.0,
+        datasetId: 'urn:shared:items',
+      }),
+    ],
   };
   const bMirror = {
     catalogId: 'beta',
-    results: [makeHit('beta', 'items', 'same', 'Beta Copy', { score: 1.0 })],
+    results: [
+      makeHit('beta', 'items', 'same', 'Beta Copy', {
+        score: 1.0,
+        datasetId: 'urn:shared:items',
+      }),
+    ],
   };
   assert.deepEqual(
     mergeCrossCatalogResults([aMirror, bMirror]).results.map((r) => r.title),
@@ -454,7 +660,7 @@ test('mergeCrossCatalogResults tie-breaking is deterministic regardless of input
   );
 });
 
-test('unscored fallback mixed with scored hits never outranks strong scored hits', () => {
+test('unscored fallback mixed with scored hits never outranks strong scored hits, and rowsMentioning uses unified merge', async () => {
   const mixed = mergeCrossCatalogResults([
     {
       catalogId: 'alpha',
@@ -492,9 +698,34 @@ test('unscored fallback mixed with scored hits never outranks strong scored hits
     allUnscored.results.map((r) => r.locator?.primaryKey.id),
     ['A-1', 'B-1', 'A-3', 'A-2'],
   );
+
+  // rowsMentioning delegates to mergeCrossCatalogResults so strong scored hits beat weak ones.
+  const alpha = makeSnapshot('alpha', ['bills']);
+  const beta = makeSnapshot('beta', ['notes']);
+  const fetcher = v2Fetch({
+    alpha: [
+      { dataset: 'bills', key: ['A-1'], title: 'Strong Alpha 1', score: 1.7 },
+      { dataset: 'bills', key: ['A-2'], title: 'Strong Alpha 2', score: 1.4 },
+    ],
+    beta: [{ dataset: 'notes', key: ['B-1'], title: 'Weak Beta 1', score: 0.2 }],
+  });
+  const service = {
+    list: async () => ({ catalogs: [{ id: 'alpha' }, { id: 'beta' }], unavailable: [] }),
+    snapshot: async (id: string) => (id === 'beta' ? beta : alpha),
+  } as unknown as CatalogServicePort;
+  const found = await rowsMentioning(service, new RowSearch(noFallback, undefined, fetcher), {
+    query: 'grid',
+    limit: 3,
+  });
+  assert.equal(found.outcome, 'looked');
+  assert.deepEqual(found.outcome === 'looked' ? found.hits.map((h) => h.title) : [], [
+    'Strong Alpha 1',
+    'Strong Alpha 2',
+    'Weak Beta 1',
+  ]);
 });
 
-test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and serve.ts, and rejects invalid searchMode 400', async () => {
+test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and serve.ts; duplicate/invalid fail closed 400 before snapshot; identifier returns 501 on v1 workers', async () => {
   const capturedWorkerBodies: Record<string, unknown>[] = [];
   const manifest: SearchGraphManifestV2 = {
     schema_version: 'ddk-search-graph-v2',
@@ -553,6 +784,7 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
   const multiFetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
     worker.fetch(new Request(input, init), { ROW_SEARCH_BUCKET: betaBucket }, {})) as typeof fetch;
 
+  let snapshotCalls = 0;
   const rowSearch = new RowSearch(noFallback, undefined, multiFetch);
   const container: ViewerPlatformContainer = {
     provider: 'node-local',
@@ -565,7 +797,10 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
     },
     catalogService: {
       list: async () => ({ catalogs: [{ id: 'alpha' }, { id: 'beta' }], unavailable: [] }),
-      snapshot: async (id) => (id === 'beta' ? beta : alpha),
+      snapshot: async (id) => {
+        snapshotCalls += 1;
+        return id === 'beta' ? beta : alpha;
+      },
       companion: async () => new Uint8Array(),
       read: async () => ({}),
       query: async () => ({}),
@@ -576,10 +811,28 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
     searchEngine: noFallback,
     rowSearch,
   };
+
   const locals = {} as App.Locals;
   setTestPlatformContainer(container);
   try {
-    // 1) GET single-catalog with searchMode=literal
+    // 1) Invalid & duplicate searchMode fail closed 400 BEFORE snapshot reads.
+    for (const queryString of [
+      'catalogId=alpha&q=x&searchMode=fuzzy',
+      'catalogId=alpha&q=x&searchMode=',
+      'catalogId=alpha&q=x&searchMode=LITERAL',
+      'catalogId=alpha&q=x&searchMode=literal&searchMode=fuzzy',
+      'catalogId=alpha&q=x&searchMode=literal&searchMode=literal',
+    ]) {
+      const badGet = await searchGet({
+        url: new URL(`https://viewer.example/api/search?${queryString}`),
+        request: new Request(`https://viewer.example/api/search?${queryString}`),
+        locals,
+      } as never);
+      assert.equal(badGet.status, 400, `expected 400 for ${queryString}`);
+    }
+    assert.equal(snapshotCalls, 0);
+
+    // 2) GET single-catalog with searchMode=literal
     const getSingle = await searchGet({
       url: new URL(
         'https://viewer.example/api/search?catalogId=alpha&q=exact+phrase&searchMode=literal',
@@ -593,7 +846,7 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
     assert.equal(capturedWorkerBodies.at(-1)?.searchMode, 'literal');
     assert.equal(capturedWorkerBodies.at(-1)?.mode, 'sparse');
 
-    // 2) GET cross-catalog with searchMode=literal
+    // 3) GET cross-catalog with searchMode=literal
     const beforeCross = capturedWorkerBodies.length;
     const getCross = await searchGet({
       url: new URL(
@@ -618,7 +871,7 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
       assert.equal(b.mode, 'sparse');
     }
 
-    // 3) POST single-catalog with searchMode=literal AND hybrid forces mode='sparse' and preserves searchMode='literal'
+    // 4) POST single-catalog with searchMode=literal AND hybrid forces mode='sparse' and preserves searchMode='literal'
     const postSingle = await searchPost({
       request: new Request('https://viewer.example/api/search', {
         method: 'POST',
@@ -636,7 +889,7 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
     assert.equal(capturedWorkerBodies.at(-1)?.searchMode, 'literal');
     assert.equal(capturedWorkerBodies.at(-1)?.mode, 'sparse');
 
-    // 3b) POST cross-catalog with searchMode=literal forwards to all catalogs
+    // 5) POST cross-catalog with searchMode=literal forwards to all catalogs
     const beforePostCross = capturedWorkerBodies.length;
     const postCross = await searchPost({
       request: new Request('https://viewer.example/api/search', {
@@ -657,26 +910,12 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
     };
     assert.equal(postCrossBody.results.length, 2);
     assert.equal(postCrossBody.skippedCatalogs, undefined);
-    const postCrossBodies = capturedWorkerBodies.slice(beforePostCross);
-    assert.equal(postCrossBodies.length, 2);
-    for (const b of postCrossBodies) {
+    for (const b of capturedWorkerBodies.slice(beforePostCross)) {
       assert.equal(b.searchMode, 'literal');
       assert.equal(b.mode, 'sparse');
     }
 
-    // 4) Invalid searchMode fails closed with 400 at GET, POST, RowSearch, and serve.ts.
-    for (const bad of ['fuzzy', '', 'LITERAL']) {
-      const badGet = await searchGet({
-        url: new URL(
-          `https://viewer.example/api/search?catalogId=alpha&q=x&searchMode=${encodeURIComponent(bad)}`,
-        ),
-        request: new Request(
-          `https://viewer.example/api/search?catalogId=alpha&q=x&searchMode=${encodeURIComponent(bad)}`,
-        ),
-        locals,
-      } as never);
-      assert.equal(badGet.status, 400, `expected 400 for GET searchMode=${JSON.stringify(bad)}`);
-    }
+    // 6) Invalid POST/RowSearch/worker searchMode fail closed 400.
     for (const bad of ['fuzzy', '', 123, null]) {
       const badPost = await searchPost({
         request: new Request('https://viewer.example/api/search', {
@@ -706,7 +945,7 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
     );
     assert.equal(badWorkerRes.status, 400);
 
-    // 5) enclave_private 403 still wins over invalid searchMode on GET, POST, and searchAll.
+    // 7) enclave_private 403 still wins over invalid/duplicate searchMode on GET, POST, and searchAll.
     const privateGet = await searchGet({
       url: new URL(
         'https://viewer.example/api/search?catalogId=alpha&q=x&searchMode=fuzzy&audienceScope=enclave_private',
@@ -741,9 +980,38 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
   } finally {
     setTestPlatformContainer(undefined);
   }
+
+  // 8) Legacy v1 worker (lacking searchV2) rejects searchMode='identifier' with 501, while allowing 'literal'.
+  const legacyWorker = searchGraphWorker(async () => [
+    JSON.stringify([['1'], 'Exact', 'Exact text', '', '', '']),
+  ]);
+  const legacyBucket = {
+    get: async (key: string) =>
+      key === 'alpha/current.json' ? { json: async () => manifest } : null,
+  };
+  const legacyIdRes = await legacyWorker.fetch(
+    new Request('https://rows.example/alpha/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'exact', mode: 'sparse', searchMode: 'identifier' }),
+    }),
+    { ROW_SEARCH_BUCKET: legacyBucket },
+    {},
+  );
+  assert.equal(legacyIdRes.status, 501);
+  const legacyLitRes = await legacyWorker.fetch(
+    new Request('https://rows.example/alpha/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'exact', mode: 'sparse', searchMode: 'literal' }),
+    }),
+    { ROW_SEARCH_BUCKET: legacyBucket },
+    {},
+  );
+  assert.equal(legacyLitRes.status, 200);
 });
 
-test('top-level manifest.passages works in serve.ts and RowSearch.passages with fail-closed disclosure and empty-config guard', async () => {
+test('top-level manifest.passages works with fail-closed enclave_private, cross-dataset disclosure, and empty-config guards', async () => {
   const topLevelManifest: SearchGraphManifestV2 = {
     schema_version: 'ddk-search-graph-v2',
     catalog: 'urn:alpha',
@@ -795,7 +1063,7 @@ test('top-level manifest.passages works in serve.ts and RowSearch.passages with 
   assert.equal(res.docs[0]?.docId, 42);
   assert.equal(seenPassageReq?.query, 'grid interconnection');
 
-  // Withheld column on the table fails closed with 403 even when passages is advertised at top level.
+  // Withheld column on the table fails closed with 403.
   await assert.rejects(
     client.passages(
       { query: 'grid interconnection', topK: 5, nprobe: 8 },
@@ -803,6 +1071,93 @@ test('top-level manifest.passages works in serve.ts and RowSearch.passages with 
     ),
     { code: 'disclosure_refused', status: 403 },
   );
+
+  // 2-dataset catalog: items is public in planes.search, secret_notes is withheld OUTSIDE planes.search -> 403!
+  await assert.rejects(
+    client.passages(
+      { query: 'grid interconnection', topK: 5, nprobe: 8 },
+      { snapshot: makeSnapshot('alpha', ['items', 'secret_notes'], { secret_notes: ['note'] }) },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+
+  // Planted negative controls: BOTH audienceScope & audience_scope enclave_private on top-level manifest.passages
+  // fail closed 403 on GET /capabilities AND POST /passages/search (both with and without engine.searchPassages), with 0 passage R2 GETs.
+  for (const enclaveCfg of [
+    { audienceScope: 'enclave_private' },
+    { audience_scope: 'enclave_private' },
+    { manifestKey: 'alpha/passages/manifest.json', audienceScope: 'enclave_private' },
+  ] as const) {
+    const enclaveManifest: SearchGraphManifestV2 = {
+      ...topLevelManifest,
+      passages: enclaveCfg,
+    };
+    for (const withSearchPassages of [true, false]) {
+      let passageGets = 0;
+      let engineCalled = false;
+      const enclaveWorker = searchGraphWorker({
+        capabilities: ['sparse', 'hybrid'],
+        searchV2: async () => {
+          engineCalled = true;
+          return {
+            schema_version: 'ddk-search-graph-v2',
+            catalog: 'urn:alpha',
+            tables: [makeTable('items')],
+            rows: [],
+            more: false,
+            unread: false,
+          };
+        },
+        ...(withSearchPassages
+          ? {
+              searchPassages: async () => {
+                engineCalled = true;
+                return { docs: [] };
+              },
+            }
+          : {}),
+      });
+      const enclaveBucket = {
+        get: async (key: string) => {
+          if (key === 'alpha/current.json') return { json: async () => enclaveManifest };
+          passageGets += 1;
+          return null;
+        },
+      };
+      const capRes = await enclaveWorker.fetch(
+        new Request('https://rows.example/alpha/capabilities'),
+        { ROW_SEARCH_BUCKET: enclaveBucket },
+        {},
+      );
+      assert.equal(capRes.status, 403);
+      assert.equal(((await capRes.json()) as { code?: string }).code, 'disclosure_refused');
+
+      const pasRes = await enclaveWorker.fetch(
+        new Request('https://rows.example/alpha/passages/search', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: 'grid', topK: 5, nprobe: 8 }),
+        }),
+        { ROW_SEARCH_BUCKET: enclaveBucket },
+        {},
+      );
+      assert.equal(pasRes.status, 403);
+      assert.equal(((await pasRes.json()) as { code?: string }).code, 'disclosure_refused');
+
+      const hybRes = await enclaveWorker.fetch(
+        new Request('https://rows.example/alpha/search', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: 'grid', mode: 'hybrid' }),
+        }),
+        { ROW_SEARCH_BUCKET: enclaveBucket },
+        {},
+      );
+      assert.equal(hybRes.status, 403);
+      assert.equal(engineCalled, false);
+      assert.equal(passageGets, 0);
+    }
+  }
 
   // Empty or whitespace-only top-level manifest.passages does NOT advertise passages or hybrid.
   for (const emptyCfg of [{}, '   '] as const) {

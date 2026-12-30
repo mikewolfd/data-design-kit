@@ -29,7 +29,7 @@ import type {
 } from './ports';
 import { IndexPins, isCurrent, showsEveryColumn } from './index-match';
 import { findDatasetByAliasOrId } from './read-binding';
-import { disclosedDatasetColumns } from './read-disclosure';
+import { disclosedDatasetColumns, withheldDatasetColumns } from './read-disclosure';
 import { fail, isHttpErrorLike, LIMITS, readBoundedBody } from './shared';
 
 type Skipped = { catalogId: string; reason: string };
@@ -352,9 +352,6 @@ function translateV2Request(
     if (byMeaning && !identifierOf(request)) {
       mode = 'hybrid';
     }
-  }
-  if (request.searchMode !== undefined && !isValidSearchMode(request.searchMode)) {
-    fail('invalid_search_request', 'searchMode must be "interpreted", "literal", or "identifier".');
   }
   if (request.searchMode === 'literal' || request.searchMode === 'identifier') {
     mode = 'sparse';
@@ -851,6 +848,36 @@ export class RowSearch implements SearchEnginePort {
               'Indexed columns of a passage table are withheld from this view.',
               403,
             );
+          }
+        }
+        if (passageTables.length === 0) {
+          // Top-level manifest.passages carries no per-table provenance; require every catalog dataset to be fully disclosed.
+          for (const entry of snapshot.catalog.datasets) {
+            if (
+              (entry as Record<string, unknown>).disclosure === 'withheld' ||
+              withheldDatasetColumns(snapshot, entry.id).size > 0
+            ) {
+              fail(
+                'disclosure_refused',
+                'Top-level passage search refused because a catalog dataset has withheld columns.',
+                403,
+              );
+            }
+            const cols = disclosedDatasetColumns(snapshot, entry.id, true);
+            if (cols !== undefined) {
+              const props = snapshot.definitions?.[entry.alias]?.properties;
+              if (
+                cols.size === 0 ||
+                !props?.length ||
+                !props.every((prop) => cols.has(prop.name))
+              ) {
+                fail(
+                  'disclosure_refused',
+                  'Top-level passage search refused because a catalog dataset is not fully disclosed.',
+                  403,
+                );
+              }
+            }
           }
         }
         if (passageTables.length === 1) unscopedPassageDataset = passageTables[0];

@@ -4,11 +4,15 @@
  * Dependency tier: browser- and Worker-safe pure TypeScript (zero Node or server imports).
  */
 
+export type ScoreScale = 'calibrated' | 'raw_bm25';
+
 export type CrossCatalogGroup<T = unknown> = {
   catalogId?: string;
   results: readonly T[];
   exactMatch?: boolean;
   degraded?: boolean;
+  /** Optional explicit score scale when the caller knows whether the group uses calibrated or raw BM25 scores. */
+  scoreScale?: ScoreScale;
 };
 
 export type UnifiedMergeResult<T = unknown> = {
@@ -17,9 +21,12 @@ export type UnifiedMergeResult<T = unknown> = {
   deduplicatedCount: number;
 };
 
-/** Calibrated scores live in `[0, ~3]`; catalogs whose max score exceeds this are mapped as raw BM25 when mixed. */
-const RAW_BM25_THRESHOLD = 4.0;
+/** Calibrated body scores stay within `[0, ~3.5]`; untagged body max above `4.0` triggers raw-BM25 handling. */
+const RAW_BM25_HEURISTIC_THRESHOLD = 4.0;
+const UNTAGGED_SHOULDER = 2.5;
 const RAW_BM25_K = 12.0;
+const RAW_TO_CALIBRATED_SCALE = 1.5;
+const MAX_CALIBRATED_SCORE = 3.5;
 const UNSCORED_FALLBACK_CAP = 0.25;
 /** Occurrence-indexed damping within `(catalogId, dataset, normalizedTitle)` groups. */
 const TITLE_DAMPING = [1.0, 0.6, 0.4, 0.28] as const;
@@ -31,8 +38,12 @@ type Candidate<T> = {
   sourceIndex: number;
   itemIndex: number;
   catalogId: string;
+  scaleKey: string;
+  scoreScale: ScoreScale | undefined;
   dataset: string;
   normalizedTitle: string;
+  urnKey: string | undefined;
+  localKey: string | undefined;
   canonicalKey: string | undefined;
   rawScore: number | undefined;
   degraded: boolean;
@@ -45,19 +56,45 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
+const normalizeDatasetAlias = (value: string): string =>
+  value.trim().toLowerCase().replace(/[-_]+/g, '_');
+
+const normalizePkKey = (key: string): string => key.trim().toLowerCase();
+
 function stableKeyValue(value: unknown): unknown {
   if (typeof value === 'string') return value.trim().toLowerCase();
-  if (typeof value === 'number' || typeof value === 'boolean' || value === null) return value;
-  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : { $nonFinite: String(value) };
+  }
+  if (typeof value === 'boolean' || value === null) return value;
+  if (typeof value === 'bigint') return { $bigint: value.toString() };
   if (Array.isArray(value)) return value.map(stableKeyValue);
   if (isRecord(value)) {
     const out: Record<string, unknown> = {};
-    for (const key of Object.keys(value).sort(compareText)) {
-      out[key] = stableKeyValue(value[key]);
+    const entries = Object.keys(value)
+      .map((rawKey) => ({ rawKey, normKey: normalizePkKey(rawKey) }))
+      .sort((a, b) => compareText(a.normKey, b.normKey) || compareText(a.rawKey, b.rawKey));
+    for (const { rawKey, normKey } of entries) {
+      out[normKey] = stableKeyValue(value[rawKey]);
     }
     return out;
   }
   return String(value);
+}
+
+function canonicalPrimaryKey(pk: unknown): string | undefined {
+  if (!isRecord(pk)) return undefined;
+  const rawKeys = Object.keys(pk);
+  if (rawKeys.length === 0) return undefined;
+  const entries = rawKeys
+    .map((rawKey) => ({
+      rawKey,
+      normKey: normalizePkKey(rawKey),
+      val: stableKeyValue(pk[rawKey]),
+    }))
+    .sort((a, b) => compareText(a.normKey, b.normKey) || compareText(a.rawKey, b.rawKey))
+    .map(({ normKey, val }) => [normKey, val]);
+  return JSON.stringify(entries);
 }
 
 /** Lowercases text, strips combining accents, and collapses punctuation and whitespace. */
@@ -71,24 +108,67 @@ export function normalizeTitleKey(title: unknown): string {
     .trim();
 }
 
-/** Canonical `(dataset, primaryKey)` identity for deduplicating mirrored rows across catalogs. */
-export function canonicalRecordIdentity(item: unknown): string | undefined {
-  if (!isRecord(item) || !isRecord(item.locator)) return undefined;
-  const dataset =
-    typeof item.locator.dataset === 'string' ? item.locator.dataset.trim().toLowerCase() : '';
-  const pk = item.locator.primaryKey;
-  if (!dataset || !isRecord(pk)) return undefined;
-  const keys = Object.keys(pk).sort(compareText);
-  if (keys.length === 0) return undefined;
-  const entries = keys.map((key) => [key.trim().toLowerCase(), stableKeyValue(pk[key])]);
-  return JSON.stringify([dataset, entries]);
+function identityKeys(
+  item: unknown,
+  fallbackCatalogId?: string,
+): { urnKey: string | undefined; localKey: string | undefined } {
+  if (!isRecord(item) || !isRecord(item.locator)) {
+    return { urnKey: undefined, localKey: undefined };
+  }
+  const pk = canonicalPrimaryKey(item.locator.primaryKey);
+  if (!pk) return { urnKey: undefined, localKey: undefined };
+  const datasetId =
+    typeof item.locator.datasetId === 'string' ? item.locator.datasetId.trim().toLowerCase() : '';
+  const urnKey = datasetId ? JSON.stringify(['urn', datasetId, pk]) : undefined;
+  const rawCatalogId =
+    typeof item.locator.catalogId === 'string' && item.locator.catalogId.trim()
+      ? item.locator.catalogId.trim()
+      : fallbackCatalogId?.trim();
+  const rawDataset =
+    typeof item.locator.dataset === 'string' ? normalizeDatasetAlias(item.locator.dataset) : '';
+  const localKey =
+    rawCatalogId && rawDataset
+      ? JSON.stringify(['local', rawCatalogId.toLowerCase(), rawDataset, pk])
+      : undefined;
+  return { urnKey, localKey };
 }
 
-/** Smoothly compresses raw BM25 scores into `[0, 1)` without changing ordering. */
+/**
+ * Canonical record identity used for duplicate suppression.
+ * Cross-catalog deduplication requires a shared non-empty `locator.datasetId` URN;
+ * when `datasetId` is absent, identity is scoped to `(catalogId, normalizedDataset, canonicalPrimaryKey)`
+ * so distinct catalogs sharing generic aliases never collide.
+ */
+export function canonicalRecordIdentity(
+  item: unknown,
+  fallbackCatalogId?: string,
+): string | undefined {
+  const { urnKey, localKey } = identityKeys(item, fallbackCatalogId);
+  return urnKey ?? localKey;
+}
+
+/** Smoothly maps raw BM25 scores into `[0, 1.5)` while clamping invalid/negative inputs to `>= 0`. */
 export function normalizeCrossCatalogScore(score: number, isRawBm25: boolean): number {
+  if (typeof score !== 'number' || Number.isNaN(score)) return 0;
+  if (score === Number.NEGATIVE_INFINITY || score <= 0) return 0;
+  if (score === Number.POSITIVE_INFINITY) {
+    return isRawBm25 ? RAW_TO_CALIBRATED_SCALE : MAX_CALIBRATED_SCORE;
+  }
   if (!isRawBm25) return score;
-  if (score <= 0) return 0;
-  return score / (score + RAW_BM25_K);
+  return (RAW_TO_CALIBRATED_SCALE * score) / (score + RAW_BM25_K);
+}
+
+/**
+ * Continuous strictly-monotonic shoulder curve for untagged multi-catalog merges when at least one
+ * catalog exceeds the raw-BM25 threshold (`> 4.0`) and no group declares `scoreScale: 'calibrated'`.
+ * Leaves `[0, 2.5]` unchanged and smoothly compresses `(2.5, ∞)` into `(2.5, 4.0)` with zero cliff
+ * and zero inversion (e.g. `25.0 -> 3.48 > 3.8 -> 2.65 > 2.9 -> 2.55 > 0.7`).
+ */
+function compressUntaggedScore(score: number): number {
+  const clamped = normalizeCrossCatalogScore(score, false);
+  if (clamped <= UNTAGGED_SHOULDER) return clamped;
+  const excess = clamped - UNTAGGED_SHOULDER;
+  return UNTAGGED_SHOULDER + (RAW_TO_CALIBRATED_SCALE * excess) / (excess + RAW_BM25_K);
 }
 
 function itemRichness(item: unknown): number {
@@ -126,14 +206,19 @@ function makeCandidate<T>(
   const catalogId = locatorField(item, 'catalogId') ?? group.catalogId ?? `source:${sourceIndex}`;
   const dataset = (locatorField(item, 'dataset') ?? '').toLowerCase();
   const title = isRecord(item) ? item.title : undefined;
+  const { urnKey, localKey } = identityKeys(item, catalogId);
   return {
     item,
     sourceIndex,
     itemIndex,
     catalogId,
+    scaleKey: JSON.stringify([sourceIndex, catalogId]),
+    scoreScale: group.scoreScale,
     dataset,
     normalizedTitle: normalizeTitleKey(title),
-    canonicalKey: canonicalRecordIdentity(item),
+    urnKey,
+    localKey,
+    canonicalKey: urnKey ?? localKey,
     rawScore: finiteScore(item),
     degraded: Boolean(group.degraded),
     richness: itemRichness(item),
@@ -168,31 +253,49 @@ function isBetterDuplicate<T>(
 function deduplicateByIdentity<T>(
   candidates: readonly Candidate<T>[],
   baseScoreOf: (c: Candidate<T>) => number | undefined,
-  blockedKeys?: ReadonlySet<string>,
+  blockedUrns?: ReadonlySet<string>,
+  blockedLocals?: ReadonlySet<string>,
 ): { kept: Candidate<T>[]; dropped: number } {
   const kept: Candidate<T>[] = [];
-  const winnerIndexByKey = new Map<string, number>();
+  const winnerByUrn = new Map<string, number>();
+  const winnerByLocal = new Map<string, number>();
   let dropped = 0;
+
   for (const candidate of candidates) {
-    const key = candidate.canonicalKey;
-    if (!key) {
+    if (!candidate.urnKey && !candidate.localKey) {
       kept.push(candidate);
       continue;
     }
-    if (blockedKeys?.has(key)) {
+    if (
+      (candidate.urnKey && blockedUrns?.has(candidate.urnKey)) ||
+      (candidate.localKey && blockedLocals?.has(candidate.localKey))
+    ) {
       dropped += 1;
       continue;
     }
-    const existingIdx = winnerIndexByKey.get(key);
+    const existingIdx =
+      (candidate.urnKey ? winnerByUrn.get(candidate.urnKey) : undefined) ??
+      (candidate.localKey ? winnerByLocal.get(candidate.localKey) : undefined);
     if (existingIdx === undefined) {
-      winnerIndexByKey.set(key, kept.length);
+      const idx = kept.length;
       kept.push(candidate);
+      if (candidate.urnKey) winnerByUrn.set(candidate.urnKey, idx);
+      if (candidate.localKey) winnerByLocal.set(candidate.localKey, idx);
       continue;
     }
     dropped += 1;
     const incumbent = kept[existingIdx]!;
     if (isBetterDuplicate(candidate, baseScoreOf(candidate), incumbent, baseScoreOf(incumbent))) {
       kept[existingIdx] = candidate;
+      if (candidate.urnKey) winnerByUrn.set(candidate.urnKey, existingIdx);
+      if (candidate.localKey) winnerByLocal.set(candidate.localKey, existingIdx);
+    } else {
+      if (candidate.urnKey && !winnerByUrn.has(candidate.urnKey)) {
+        winnerByUrn.set(candidate.urnKey, existingIdx);
+      }
+      if (candidate.localKey && !winnerByLocal.has(candidate.localKey)) {
+        winnerByLocal.set(candidate.localKey, existingIdx);
+      }
     }
   }
   return { kept, dropped };
@@ -221,9 +324,9 @@ function dampingForOccurrence(occurrence: number): number {
 /**
  * Merges multi-catalog search results without blind round-robin interleaving:
  * 1. Pins Stage-0 exact-ID matches strictly first (deduplicated by canonical record identity).
- * 2. Deduplicates mirrored `(dataset, primaryKey)` records, keeping the best representative.
- * 3. Smoothly normalizes raw BM25 (`> 4.0`) via `raw / (raw + 12)` only when mixed with calibrated catalogs.
- * 4. Damps repeated `(catalogId, dataset, normalizedTitle)` records (`1.0 / 0.60 / 0.40 / 0.28`).
+ * 2. Deduplicates shared-URN cross-catalog mirrors and same-catalog duplicates, keeping the best representative.
+ * 3. Smoothly normalizes raw BM25 (`raw_bm25` or body max `> 4.0`) via `1.5 * raw / (raw + 12)` when paired with explicit scale tags, or applies a continuous monotonic shoulder curve (`> 2.5`) across all untagged groups when any exceeds `4.0`; exact pins are excluded from scale estimation.
+ * 4. Clamps invalid/negative scores to `>= 0` before damping repeated `(catalogId, dataset, normalizedTitle)` records (`1.0 / 0.60 / 0.40 / 0.28`).
  * 5. Applies gentle per-catalog decay `1 / (1 + 0.06 * rankInCatalog)` only when multiple catalogs contribute hits.
  */
 export function mergeCrossCatalogResults<T = unknown>(
@@ -249,33 +352,52 @@ export function mergeCrossCatalogResults<T = unknown>(
   }
 
   const allCandidates = [...exactCandidates, ...bodyCandidates];
-  const maxByCatalog = new Map<string, number>();
+  const explicitScaleByKey = new Map<string, ScoreScale | undefined>();
+  const scoredKeys = new Set<string>();
+  const maxBodyByKey = new Map<string, number>();
   let anyScored = false;
+
   for (const c of allCandidates) {
+    if (!explicitScaleByKey.has(c.scaleKey)) explicitScaleByKey.set(c.scaleKey, c.scoreScale);
     if (c.rawScore === undefined) continue;
     anyScored = true;
-    const prev = maxByCatalog.get(c.catalogId);
-    if (prev === undefined || c.rawScore > prev) maxByCatalog.set(c.catalogId, c.rawScore);
+    scoredKeys.add(c.scaleKey);
+    // Exclude Stage-0 exact pins from raw-BM25 heuristic detection so a pin never poisons a calibrated catalog.
+    if (c.exact) continue;
+    const prev = maxBodyByKey.get(c.scaleKey);
+    if (prev === undefined || c.rawScore > prev) maxBodyByKey.set(c.scaleKey, c.rawScore);
   }
 
   let hasRaw = false;
   let hasCalibrated = false;
-  const isRawByCatalog = new Map<string, boolean>();
-  for (const [catalogId, maxScore] of maxByCatalog) {
-    const isRaw = maxScore > RAW_BM25_THRESHOLD;
-    isRawByCatalog.set(catalogId, isRaw);
+  let hasExplicitScale = false;
+  const isRawByKey = new Map<string, boolean>();
+  for (const scaleKey of scoredKeys) {
+    const explicit = explicitScaleByKey.get(scaleKey);
+    if (explicit !== undefined) hasExplicitScale = true;
+    const isRaw =
+      explicit === 'raw_bm25'
+        ? true
+        : explicit === 'calibrated'
+          ? false
+          : (maxBodyByKey.get(scaleKey) ?? 0) > RAW_BM25_HEURISTIC_THRESHOLD;
+    isRawByKey.set(scaleKey, isRaw);
     if (isRaw) hasRaw = true;
     else hasCalibrated = true;
   }
-  const mixScales = hasRaw && hasCalibrated;
+  const mixExplicitOrAnchored = hasRaw && hasCalibrated && hasExplicitScale;
+  const compressAllUntagged = hasRaw && !hasExplicitScale;
 
-  const rawNormalized = (c: Candidate<T>): number | undefined =>
-    c.rawScore === undefined
-      ? undefined
-      : normalizeCrossCatalogScore(
-          c.rawScore,
-          mixScales && isRawByCatalog.get(c.catalogId) === true,
-        );
+  const rawNormalized = (c: Candidate<T>): number | undefined => {
+    if (c.rawScore === undefined) return undefined;
+    if (mixExplicitOrAnchored) {
+      return normalizeCrossCatalogScore(c.rawScore, isRawByKey.get(c.scaleKey) === true);
+    }
+    if (compressAllUntagged) {
+      return compressUntaggedScore(c.rawScore);
+    }
+    return normalizeCrossCatalogScore(c.rawScore, false);
+  };
 
   let minPositive: number | undefined;
   for (const c of allCandidates) {
@@ -293,11 +415,13 @@ export function mergeCrossCatalogResults<T = unknown>(
   };
 
   const dedupExact = deduplicateByIdentity(exactCandidates, baseScoreOf);
-  const pinnedKeys = new Set<string>();
+  const pinnedUrns = new Set<string>();
+  const pinnedLocals = new Set<string>();
   for (const c of dedupExact.kept) {
-    if (c.canonicalKey) pinnedKeys.add(c.canonicalKey);
+    if (c.urnKey) pinnedUrns.add(c.urnKey);
+    if (c.localKey) pinnedLocals.add(c.localKey);
   }
-  const dedupBody = deduplicateByIdentity(bodyCandidates, baseScoreOf, pinnedKeys);
+  const dedupBody = deduplicateByIdentity(bodyCandidates, baseScoreOf, pinnedUrns, pinnedLocals);
   const deduplicatedCount = dedupExact.dropped + dedupBody.dropped;
 
   const orderedExact = anyScored
