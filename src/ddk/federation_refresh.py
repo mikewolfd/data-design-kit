@@ -11,6 +11,7 @@ from typing import Any, TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
 
+from .catalog_access import _norm_etag
 from .catalog_delivery import OUTPUT_SET
 from .catalog_review import review_shared_titles
 from .documents import CodedError, DocumentError, ResourceLimit, parse_json, read_json
@@ -380,7 +381,7 @@ def _refresh(
         for url, observation in (records or {}).get("liveObservations", {}).items():
             observed_etag = public_files.head(url)["etag"]
             if observed_etag != observation["etag"]:
-                if not allow_live_retry or not observed_etag:
+                if not allow_live_retry or _norm_etag(observed_etag) is None:
                     raise CodedError("CATALOG-FEDERATION", f"Live file changed for {url}")
                 changed_etags[url] = observed_etag
         return changed_etags
@@ -593,11 +594,11 @@ def _refresh(
             }
             return cur_files, cur_graph, cur_unchanged, cur_receipt
 
-        files, graph, unchanged, receipt = finalize_candidate(records)
         changed_etags = _check_fresh(allow_live_retry=True)
         if changed_etags:
             records = reprobe_live_urls(initial_graph, profile, public_files, records, changed_etags)
-            files, graph, unchanged, receipt = finalize_candidate(records)
+        files, graph, unchanged, receipt = finalize_candidate(records)
+        if changed_etags:
             recheck()
         review_shared_titles(((f"{node['catalogId']}/{node['alias']}", node["datasetTitle"])
                               for node in graph["nodes"]), base)
