@@ -23,7 +23,6 @@ export const POST: APIRoute = ({ request, locals }) =>
         403,
       );
     }
-    const container = await resolveRequestContainer(locals);
     const rawPayload: unknown = await body(request);
     if (!isObject(rawPayload)) {
       fail('invalid_search_request', 'Passages request body must be a JSON object.', 400);
@@ -49,17 +48,16 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (!catalogId) {
       fail('invalid_search_request', 'Passages request requires a non-empty catalogId.', 400);
     }
-    const prepared = await prepareSearchSnapshot(
+    if (!isValidPassagesBody(passageFields)) {
+      fail('invalid_search_request', 'Passages request failed validation.', 400);
+    }
+    const container = await resolveRequestContainer(locals);
+    const snapshot = await prepareSearchSnapshot(
       container.catalogService,
       catalogId,
       request.signal,
       rawPayload,
     );
-    if (!isValidPassagesBody(passageFields)) {
-      fail('invalid_search_request', 'Passages request failed validation.', 400);
-    }
-    const snapshot =
-      prepared ?? (await container.catalogService.snapshot(catalogId, request.signal));
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     if (typeof engine.passages !== 'function') {

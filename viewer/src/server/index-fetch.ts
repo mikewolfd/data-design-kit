@@ -9,13 +9,14 @@ export async function fetchIndex(
   url: string,
   init: RequestInit,
   caller?: AbortSignal,
+  timeoutMs: number = LIMITS.rowSearchMs,
 ) {
   caller?.throwIfAborted();
   const timeout = new AbortController();
   const signal = caller ? AbortSignal.any([caller, timeout.signal]) : timeout.signal;
   const timer = setTimeout(
     () => timeout.abort(new DOMException('Index request timed out.', 'TimeoutError')),
-    LIMITS.rowSearchMs,
+    timeoutMs,
   );
   let stop: (() => void) | undefined;
   const aborted = new Promise<never>((_, reject) => {

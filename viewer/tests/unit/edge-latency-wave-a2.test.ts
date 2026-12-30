@@ -10,6 +10,7 @@ import { POST as facets } from '../../src/pages/api/facets';
 import { POST as passages } from '../../src/pages/api/passages';
 import { CloudflareEdgeCatalogService } from '../../src/server/cloudflare-platform';
 import { createPlatformContainer, setTestPlatformContainer } from '../../src/server/container';
+import { ExactResolveClient, GraphQueryClient } from '../../src/server/graph-query';
 import { withApi } from '../../src/server/http';
 import { fetchIndex } from '../../src/server/index-fetch';
 import { datasetKeyColumns, isCurrent, showsEveryColumn } from '../../src/server/index-match';
@@ -356,7 +357,87 @@ async function problem(response: Response, status: number, code: string) {
   return body.error;
 }
 
-test('private scopes and withheld targets are refused before malformed fields or upstream calls', async () => {
+test('Cloudflare rejects malformed requests before list, snapshot, routing or R2 reads', async (t) => {
+  const hidden = { ...routeDataset, disclosure: 'withheld', disclosedColumns: [] };
+  for (const routing of [undefined, {}, { datasets: [hidden] }]) {
+    const f = fixture(routing);
+    const service = f.service();
+    const list = t.mock.method(service, 'list');
+    const snapshot = t.mock.method(service, 'snapshot');
+    const routingRead = t.mock.method(service, 'searchSnapshot');
+    const reach = t.mock.fn(responder(f.catalogSha256));
+    setup(service, reach);
+    for (const scope of ['catalogId=harbor', 'catalogIds=harbor', 'catalogIds=all']) {
+      await problem(
+        await get(scope + '&dataset=vessels&q=x&searchMode=fuzzy'),
+        400,
+        'invalid_search_request',
+      );
+      await problem(
+        await get(scope + '&searchMode=literal&searchMode=literal'),
+        400,
+        'invalid_search_request',
+      );
+    }
+    await problem(
+      await get('catalogId=harbor&dataset=unknown&searchMode=bad'),
+      400,
+      'invalid_search_request',
+    );
+    for (const selection of [
+      { catalogId: 'harbor' },
+      { catalogIds: ['harbor'] },
+      { catalogIds: 'all' },
+    ]) {
+      for (const invalid of [
+        { queryVector: null },
+        { search_fields: { bad: true } },
+        { searchMode: 'bad' },
+      ]) {
+        await problem(
+          await post(search, { ...selection, dataset: 'vessels', query: 'x', ...invalid }),
+          400,
+          'invalid_search_request',
+        );
+      }
+    }
+    await problem(
+      await post(facets, { ...requestBody, search_fields: { bad: true } }),
+      400,
+      'invalid_search_request',
+    );
+    await problem(
+      await post(passages, { ...requestBody, query: '' }),
+      400,
+      'invalid_search_request',
+    );
+    await problem(
+      await post(passages, { ...requestBody, limit: -1 }),
+      400,
+      'invalid_search_request',
+    );
+    await problem(
+      await get('catalogIds=all&audienceScope=enclave_private&searchMode=bad'),
+      403,
+      'disclosure_refused',
+    );
+    for (const route of [search, facets, passages]) {
+      await problem(
+        await post(route, {
+          ...requestBody,
+          audienceScope: 'enclave_private',
+          search_fields: { bad: true },
+        }),
+        403,
+        'disclosure_refused',
+      );
+    }
+    assert.deepEqual(f.reads, []);
+    for (const call of [list, snapshot, routingRead, reach]) assert.equal(call.mock.callCount(), 0);
+  }
+});
+
+test('private routing and withheld targets are refused before engine paging checks or upstream calls', async () => {
   const hidden = { ...routeDataset, disclosure: 'withheld', disclosedColumns: [] };
   for (const routing of [
     { audience: 'enclave_private' },
@@ -370,16 +451,17 @@ test('private scopes and withheld targets are refused before malformed fields or
       calls++;
       return Response.json({});
     });
-    for (const route of [search, facets, passages]) {
+    for (const route of [search, facets]) {
       await problem(await post(route, { ...requestBody, limit: -1 }), 403, 'disclosure_refused');
     }
+    await problem(await post(passages), 403, 'disclosure_refused');
     await problem(
-      await get('catalogId=harbor&dataset=vessels&searchMode=bad'),
+      await get('catalogId=harbor&dataset=vessels&limit=-1'),
       403,
       'disclosure_refused',
     );
     await problem(
-      await post(search, { catalogIds: ['harbor'], dataset: 'vessels', searchMode: 'bad' }),
+      await post(search, { catalogIds: ['harbor'], dataset: 'vessels', page: -1 }),
       403,
       'disclosure_refused',
     );
@@ -610,6 +692,59 @@ test('worker refusals win even when the body stalls, with timers and listeners r
     assert.equal(getEventListeners(signal, 'abort').length, 0);
   }
   assert.deepEqual(f.reads, ['current', 'manifest', routingKey]);
+});
+
+test('exact and graph calls release API slots on their own deadlines and client abort', async (t) => {
+  const snapshot = {
+    ...(await fixture().service().snapshot('harbor')),
+    exactKeyUrl: rowSearchUrl,
+    graphIndexUrl: rowSearchUrl,
+  };
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const signals = new Map<string, AbortSignal>();
+  const stalled: typeof fetch = async (url, init) => {
+    assert.ok(init?.signal);
+    signals.set(String(url).slice(rowSearchUrl.length), init.signal);
+    return new Promise<Response>(() => {});
+  };
+  const exact = new ExactResolveClient({ service: { fetch: stalled } });
+  const graph = new GraphQueryClient({ service: { fetch: stalled } });
+  const node = { dataset: 'vessels', key: ['1'] };
+  const caller = new AbortController();
+  const resolving = withApi(async () =>
+    Response.json(
+      await exact.resolve(
+        { catalogId: 'harbor', dataset: 'vessels', fields: ['id'], key: '1' },
+        { snapshot },
+      ),
+    ),
+  );
+  const neighbors = withApi(async () =>
+    Response.json(await graph.neighbors({ catalogId: 'harbor', node }, { snapshot })),
+  );
+  const paths = withApi(async () =>
+    Response.json(
+      await graph.paths({ catalogId: 'harbor', start: node }, { snapshot, signal: caller.signal }),
+    ),
+  );
+  assert.deepEqual([...signals.keys()], ['/resolve', '/graph/neighbors', '/graph/paths']);
+  caller.abort();
+  assert.equal(signals.get('/graph/paths')!.aborted, true);
+  t.mock.timers.tick(LIMITS.exactResolveMs - 1);
+  assert.equal(signals.get('/resolve')!.aborted, false);
+  t.mock.timers.tick(1);
+  assert.equal(signals.get('/resolve')!.aborted, true);
+  assert.equal(signals.get('/graph/neighbors')!.aborted, false);
+  await problem(await resolving, 504, 'search_interrupted');
+  assert.equal((await paths).ok, false);
+  t.mock.timers.tick(LIMITS.graphQueryMs - LIMITS.exactResolveMs);
+  assert.equal(signals.get('/graph/neighbors')!.aborted, true);
+  await problem(await neighbors, 504, 'search_interrupted');
+  for (const signal of signals.values()) assert.equal(getEventListeners(signal, 'abort').length, 0);
+  const recovered = await Promise.all(
+    Array.from({ length: 32 }, () => withApi(async () => new Response())),
+  );
+  assert.ok(recovered.every((response) => response.ok));
 });
 
 test('32 stuck binding calls release every active slot on client abort or deadline', async (t) => {

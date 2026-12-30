@@ -785,6 +785,7 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
     worker.fetch(new Request(input, init), { ROW_SEARCH_BUCKET: betaBucket }, {})) as typeof fetch;
 
   let snapshotCalls = 0;
+  let listCalls = 0;
   const rowSearch = new RowSearch(noFallback, undefined, multiFetch);
   const container: ViewerPlatformContainer = {
     provider: 'node-local',
@@ -796,7 +797,10 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
       buildRolloutPlan: () => ({}),
     },
     catalogService: {
-      list: async () => ({ catalogs: [{ id: 'alpha' }, { id: 'beta' }], unavailable: [] }),
+      list: async () => {
+        listCalls += 1;
+        return { catalogs: [{ id: 'alpha' }, { id: 'beta' }], unavailable: [] };
+      },
       snapshot: async (id) => {
         snapshotCalls += 1;
         return id === 'beta' ? beta : alpha;
@@ -822,6 +826,9 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
       'catalogId=alpha&q=x&searchMode=LITERAL',
       'catalogId=alpha&q=x&searchMode=literal&searchMode=fuzzy',
       'catalogId=alpha&q=x&searchMode=literal&searchMode=literal',
+      'catalogIds=alpha,beta&q=x&searchMode=fuzzy',
+      'catalogIds=all&q=x&searchMode=fuzzy',
+      'catalogIds=all&q=x&searchMode=literal&searchMode=literal',
     ]) {
       const badGet = await searchGet({
         url: new URL(`https://viewer.example/api/search?${queryString}`),
@@ -830,6 +837,7 @@ test('searchMode=literal forwards through GET/POST /api/search, RowSearch, and s
       } as never);
       assert.equal(badGet.status, 400, `expected 400 for ${queryString}`);
     }
+    assert.equal(listCalls, 0);
     assert.equal(snapshotCalls, 0);
 
     // 2) GET single-catalog with searchMode=literal

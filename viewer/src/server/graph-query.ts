@@ -1,5 +1,4 @@
 /** Clients for exact secondary-key resolution and bounded CSR graph traversal via the index Worker. */
-import { limits, type RowProblemKind } from '../../search-server/rows';
 import { isObject } from '../domain/exact';
 import type {
   CatalogSnapshot,
@@ -15,6 +14,7 @@ import type {
   GraphPathsRequestInput,
   GraphQueryPort,
 } from './ports';
+import { fetchIndex } from './index-fetch';
 import { datasetKeyColumns, IndexPins, linkIsHidden } from './index-match';
 import { findDatasetByAliasOrId } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
@@ -27,8 +27,8 @@ import {
 import { readCatalogIndexOffers, type ExactKeyIndexOffer } from '../lib/offers';
 import { plainTitle } from '../lib/screens/names';
 import type { RowExactKeyMetadata, RowGraphMetadata } from '../lib/screens/row-source';
-import { resolveWorkerCatalogUrl, WORKER_ERROR_REASONS, workerErrorFromStatus } from './row-search';
-import { fail, LIMITS, readBoundedBody } from './shared';
+import { resolveWorkerCatalogUrl, WORKER_ERROR_REASONS, workerReply } from './row-search';
+import { fail, LIMITS } from './shared';
 
 const KEY_ENCODINGS = new Set<KeyEncoding>(['raw', 'at', 'hex', 'colon']);
 const GRAPH_DIRECTIONS = new Set<GraphDirection>(['out', 'in', 'both']);
@@ -70,8 +70,6 @@ async function postWorkerJson(
   signal?: AbortSignal,
   catalogSha256?: string,
 ): Promise<unknown> {
-  const late = AbortSignal.timeout(timeoutMs);
-  const effectiveSignal = signal ? AbortSignal.any([signal, late]) : late;
   const headers: Record<string, string> = { 'content-type': 'application/json' };
   if (typeof catalogSha256 === 'string' && SHA256_HEX_RE.test(catalogSha256)) {
     headers['x-ddk-catalog-sha256'] = catalogSha256;
@@ -80,29 +78,25 @@ async function postWorkerJson(
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
-    signal: effectiveSignal,
   };
-  let response: Response;
-  let said: unknown;
+  let reply: Awaited<ReturnType<typeof fetchIndex>>;
   try {
-    response = await (transport.service
-      ? transport.service.fetch(url, init)
-      : transport.fetchImpl(url, init));
-    const bytes = await readBoundedBody(response.body, limits.answerBytes, effectiveSignal);
-    said = JSON.parse(new TextDecoder().decode(bytes));
+    reply = await fetchIndex(
+      (input, options) =>
+        transport.service
+          ? transport.service.fetch(input, options)
+          : transport.fetchImpl(input, options),
+      url,
+      init,
+      signal,
+      timeoutMs,
+    );
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
     return broken();
   }
-  if (response.status === 403) return fail(...workerErrorFromStatus(403));
-  if (response.status === 409) return fail(...workerErrorFromStatus(409));
-  if (isObject(said) && 'problem' in said) {
-    const kind = said.problem as RowProblemKind;
-    return fail(...(WORKER_ERROR_REASONS[kind] ?? WORKER_ERROR_REASONS.broken));
-  }
-  if (!response.ok) return fail(...workerErrorFromStatus(response.status));
-  return said;
+  return workerReply(reply);
 }
 
 function isDisclosedLocalDataset(

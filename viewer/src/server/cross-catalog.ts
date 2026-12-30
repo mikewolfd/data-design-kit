@@ -44,9 +44,7 @@ export async function loadCrossCatalogSnapshots(
   preSkipped: Array<{ catalogId: string; reason: string }>;
 }> {
   const parsed = parseCatalogIdsInput(rawCatalogIds);
-  const load = async (id: string) =>
-    (await prepareSearchSnapshot(catalogService, id, signal, request)) ??
-    catalogService.snapshot(id, signal);
+  const load = (id: string) => prepareSearchSnapshot(catalogService, id, signal, request);
   if (parsed === 'all') {
     const listed = await catalogService.list(signal);
     const allListed = listed.catalogs ?? [];

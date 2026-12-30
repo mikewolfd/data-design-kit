@@ -117,7 +117,7 @@ export function workerErrorFromStatus(status: number): [string, string, number] 
   return WORKER_ERROR_REASONS.broken;
 }
 
-function workerReply({ response, text }: Awaited<ReturnType<typeof fetchIndex>>): unknown {
+export function workerReply({ response, text }: Awaited<ReturnType<typeof fetchIndex>>): unknown {
   if (!text && !response.ok) return fail(...workerErrorFromStatus(response.status));
   let said: unknown;
   try {

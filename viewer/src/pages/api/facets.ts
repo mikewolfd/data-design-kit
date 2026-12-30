@@ -20,7 +20,6 @@ export const POST: APIRoute = ({ request, locals }) =>
         403,
       );
     }
-    const container = await resolveRequestContainer(locals);
     const rawPayload: unknown = await body(request);
     if (!isObject(rawPayload)) {
       fail('invalid_search_request', 'Facets request body must be a JSON object.', 400);
@@ -48,12 +47,6 @@ export const POST: APIRoute = ({ request, locals }) =>
         400,
       );
     }
-    const prepared = await prepareSearchSnapshot(
-      container.catalogService,
-      catalogId,
-      request.signal,
-      rawPayload,
-    );
     if (
       rawPayload.search_fields !== undefined &&
       rawPayload.search_fields !== null &&
@@ -61,8 +54,13 @@ export const POST: APIRoute = ({ request, locals }) =>
     ) {
       fail('invalid_search_request', 'search_fields failed validation.', 400);
     }
-    const snapshot =
-      prepared ?? (await container.catalogService.snapshot(catalogId, request.signal));
+    const container = await resolveRequestContainer(locals);
+    const snapshot = await prepareSearchSnapshot(
+      container.catalogService,
+      catalogId,
+      request.signal,
+      rawPayload,
+    );
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     return json(

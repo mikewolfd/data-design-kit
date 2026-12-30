@@ -156,15 +156,15 @@ export function parseSearchRouting(
   };
 }
 
-/** Check an explicit target before validating other parameters, including an invalid limit. */
+/** After route syntax checks, refuse withheld targets before the engine checks paging or sends a query. */
 export async function prepareSearchSnapshot(
   service: CatalogServicePort,
   id: string,
   signal: AbortSignal | undefined,
   request: Record<string, unknown>,
-): Promise<SearchSnapshot | undefined> {
-  const snapshot = await service.searchSnapshot?.(id, signal);
-  if (!snapshot || !('fullSnapshot' in snapshot)) return snapshot;
+): Promise<SearchSnapshot> {
+  const snapshot = await (service.searchSnapshot?.(id, signal) ?? service.snapshot(id, signal));
+  if (!('fullSnapshot' in snapshot)) return snapshot;
   const ref = typeof request.dataset === 'string' ? request.dataset.trim() : '';
   const dataset = ref ? findDatasetByAliasOrId(snapshot, ref) : undefined;
   if (ref && !dataset) return snapshot;
