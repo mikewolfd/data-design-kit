@@ -14,6 +14,8 @@
     "DDK_FEDERATION_URL": "https://data.spicygov.ai/ddk-catalogs/federation/current.json",
     // The address search engines should list. Give your own site's, or remove the line.
     "DDK_SITE_URL": "https://ddk.spicygov.ai",
+    // Default cross-catalog (`catalogIds=all`) super-index plane served over the private ROW_SEARCH binding.
+    "DDK_SUPER_INDEX_URL": "https://row-search.internal/all-titles",
     // What ddk.spicygov.ai adds to that list, mainly which catalogs the ROW_SEARCH server below can search.
     // One JSON array, written as a string. A deploy replaces all of it, so keep every catalog here.
     // Give your own catalogs, or remove the line.
