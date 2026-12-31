@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { parse } from 'jsonc-parser';
 import {
   createEncoder,
   createEncoderWorker,
@@ -174,4 +176,16 @@ test('a busy encoder cannot be freed while another configuration loads', async (
   for (const result of await Promise.all(pending)) assert.equal(result.status, 200);
   assert.equal((await ask({ MODEL_KEY: 'c' })).status, 200);
   assert.equal(freed.length, 1);
+});
+
+test('the default encoder pin rejects substituted model bytes before loading WASM', async () => {
+  const { vars } = parse(
+    readFileSync(new URL('../../query-encoder/wrangler.jsonc', import.meta.url), 'utf8'),
+  );
+  assert.match(vars.MODEL_SHA256, /^[a-f0-9]{64}$/);
+  const { ask, keys } = workerFixture();
+  // Keep the fixture's valid dimension to rule out a dimension mismatch as the cause of refusal.
+  assert.equal((await ask({ MODEL_SHA256: vars.MODEL_SHA256 })).status, 503);
+  assert.deepEqual(keys, ['a']);
+  assert.deepEqual((await (await ask()).json()).queryVector, [1, 1]);
 });

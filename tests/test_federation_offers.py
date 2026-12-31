@@ -529,3 +529,23 @@ def test_public_federation_excludes_internal_binding(federation, field):
         private["url"] = "https://row-search.internal/works"
         files = build_federation({**profile, field: [private]}, peers, drop_missing_offers=True)
         assert all(b"row-search.internal" not in value for value in files.values())
+
+
+def test_publisher_rejects_internal_profile_before_public_reads_or_writes(federation, monkeypatch):
+    from ddk.federation_publish import _publish_files
+    from ddk.publication import ExpectedPointer
+
+    profile, peers, storage = federation
+    files = build_federation(profile, peers)
+    path = next(name for name in files if name.endswith("/profile.json"))
+    document = json.loads(files[path])
+    document["graphIndex"] = [{"catalog": "works", "url": "https://graph.internal/works"}]
+    files[path] = json.dumps(document).encode()
+
+    def unexpected_io(*args, **kwargs):
+        pytest.fail("A private profile reached publication")
+
+    monkeypatch.setattr(storage, "put_bytes", unexpected_io)
+    with pytest.raises(CodedError, match="Private endpoint"):
+        _publish_files(profile["id"], files, storage=storage, expected_pointer=ExpectedPointer.absent(),
+                       read_public=unexpected_io)

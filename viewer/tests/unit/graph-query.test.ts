@@ -2695,3 +2695,40 @@ test('the block adapter maps refused, unsupported and failed handler responses t
   }
   assert.equal(h.calls.length, 6);
 });
+
+test('an expired capability refresh survives cancellation by either waiting search', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const h = createV2Harness();
+  let probes = 0;
+  let resume!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const engine = new RowSearch(noFallbackSearch, undefined, async (url, init) => {
+    if (String(url).endsWith('/capabilities') && ++probes > 1) {
+      await stalled;
+      init?.signal?.throwIfAborted();
+    }
+    return h.fetcher(url, init);
+  });
+  const run = (signal?: AbortSignal) =>
+    engine.search(
+      { query: 'icebreaker hull', dataset: 'vessels' },
+      { snapshot: harborSnapshot(), signal },
+    );
+  const expected = await run();
+  now += LIMITS.maxStaleMs;
+  const first = new AbortController();
+  const last = new AbortController();
+  const cancelled = run(first.signal);
+  const waiting = run();
+  const joined = run(last.signal);
+  last.abort();
+  await assert.rejects(joined, { name: 'AbortError' });
+  first.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  resume();
+  assert.deepEqual(await waiting, expected);
+  assert.equal(probes, 2);
+});

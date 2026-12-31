@@ -120,3 +120,12 @@ def test_routing_inherits_the_frozen_search_offer_and_preserves_withheld_columns
     assert row["disclosedColumns"] == ["code"] and row["withheldColumns"] == ["kind"]
     with pytest.raises(CatalogError, match="exact frozen catalog digest"):
         _plan(replace(release, catalog_sha256="0" * 64), None)
+
+
+@pytest.mark.parametrize("url", ["http://search.example/works", "https://search.example:65536/works"])
+def test_malformed_routing_url_is_a_publication_error(federation, url):
+    _, peers, _ = federation
+    release = export_frozen_catalog_release(peers["works"])
+    with pytest.raises(CatalogError, match="Search routing requires an HTTPS endpoint") as err:
+        _plan(release, url)
+    assert err.value.code == "CATALOG-PUBLICATION"

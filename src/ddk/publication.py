@@ -994,7 +994,11 @@ def _search_routing_artifact(
     url = row_search_url if row_search_url is not None else offer.get("url")
     if url is None:
         return None
-    _require_https_endpoint(url, "Search routing requires an HTTPS endpoint with a path")
+    message = "Search routing requires an HTTPS endpoint with a path"
+    try:
+        _require_https_endpoint(url, message)
+    except CodedError as exc:
+        raise CatalogError("CATALOG-PUBLICATION", message) from exc
     host = urlsplit(url).hostname or ""
     _need(len(host) <= 253 and not host.endswith(".internal")
           and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split("."))

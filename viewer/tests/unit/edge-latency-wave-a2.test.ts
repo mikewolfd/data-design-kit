@@ -1014,3 +1014,38 @@ test('GET and POST pass only validated grouping and super-index options to searc
   assert.equal(captured.length, 2);
   for (const req of captured) for (const [k, v] of Object.entries(opts)) assert.equal(req[k], v);
 });
+
+test('an expired release refresh survives cancellation by its first caller', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const f = fixture({});
+  const service = f.service();
+  const snapshot = await service.searchSnapshot('harbor');
+  now += LIMITS.maxStaleMs;
+  let resume!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const read = f.store.getBytes.bind(f.store);
+  let probes = 0;
+  f.store.getBytes = async (key, options) => {
+    if (key === 'current') {
+      probes++;
+      await stalled;
+      options?.signal?.throwIfAborted();
+    }
+    return read(key, options);
+  };
+  const first = new AbortController();
+  const second = new AbortController();
+  const cancelled = service.searchSnapshot('harbor', first.signal);
+  const waiting = service.searchSnapshot('harbor', second.signal);
+  first.abort();
+  await assert.rejects(cancelled, { name: 'AbortError' });
+  assert.equal(getEventListeners(first.signal, 'abort').length, 0);
+  resume();
+  assert.equal(await waiting, snapshot);
+  assert.equal(getEventListeners(second.signal, 'abort').length, 0);
+  assert.equal(await service.searchSnapshot('harbor'), snapshot);
+  assert.equal(probes, 1);
+});

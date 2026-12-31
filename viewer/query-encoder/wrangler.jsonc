@@ -11,6 +11,7 @@
     "AUDIENCE_SCOPE": "public",
     "MODEL_KEY": "models/query-encoder/bge-small-en-v1.5.fsq1",
     "MODEL_SPACE": "bge-small-en-v1.5",
-    "MODEL_DIM": "384"
+    "MODEL_DIM": "384",
+    "MODEL_SHA256": "e24d59cb0a23cd523a18673d4da9a00f790a371b4098ef173770fa84eb5098cd"
   }
 }

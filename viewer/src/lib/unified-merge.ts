@@ -230,10 +230,10 @@ function makeCandidate<T>(
   };
 }
 
-// Keep legacy scores on their own scale. Exact identifier matches remain pinned above the body.
-function compareRank<T>(a: Candidate<T>, b: Candidate<T>) {
-  if (!a.rank || !b.rank) return Number(!!b.rank) - Number(!!a.rank);
-  return a.rank.tier - b.rank.tier || b.rank.effectiveScore - a.rank.effectiveScore;
+// The engine assigns legacy body hits to the partial/semantic tier. Use the same tier for
+// every comparison (including duplicate selection) so mixed-fleet ordering stays transitive.
+function compareTier<T>(a: Candidate<T>, b: Candidate<T>) {
+  return (a.rank?.tier ?? (a.exact ? 0 : 3)) - (b.rank?.tier ?? (b.exact ? 0 : 3));
 }
 
 function isBetterDuplicate<T>(
@@ -242,7 +242,7 @@ function isBetterDuplicate<T>(
   incumbent: Candidate<T>,
   incumbentScore: number | undefined,
 ): boolean {
-  const ranked = compareRank(challenger, incumbent);
+  const ranked = compareTier(challenger, incumbent);
   if (ranked) return ranked < 0;
   const cHas = challengerScore !== undefined;
   const iHas = incumbentScore !== undefined;
@@ -338,7 +338,7 @@ function dampingForOccurrence(occurrence: number): number {
  * 1. Pins Stage-0 exact-ID matches strictly first (deduplicated by canonical record identity).
  * 2. Deduplicates shared-URN cross-catalog mirrors and same-catalog duplicates, keeping the best representative.
  * 3. Smoothly normalizes raw BM25 (`raw_bm25` or body max `> 4.0`) via `1.5 * raw / (raw + 12)` when paired with explicit scale tags, or applies a continuous monotonic shoulder curve (`> 2.5`) across all untagged groups when any exceeds `4.0`; exact pins are excluded from scale estimation.
- * 4. Clamps invalid/negative scores to `>= 0` before damping repeated `(catalogId, dataset, normalizedTitle)` records (`1.0 / 0.60 / 0.40 / 0.28`).
+ * 4. Within each tier, uses rank.effectiveScore when provided. Clamps invalid/negative scores to `>= 0` before damping repeated `(catalogId, dataset, normalizedTitle)` records (`1.0 / 0.60 / 0.40 / 0.28`).
  * 5. Applies gentle per-catalog decay `1 / (1 + 0.06 * rankInCatalog)` only when multiple catalogs contribute hits.
  */
 export function mergeCrossCatalogResults<T = unknown>(
@@ -367,9 +367,13 @@ export function mergeCrossCatalogResults<T = unknown>(
   const explicitScaleByKey = new Map<string, ScoreScale | undefined>();
   const scoredKeys = new Set<string>();
   const maxBodyByKey = new Map<string, number>();
-  let anyScored = false;
+  const rankedBody = bodyCandidates.some((c) => c.rank);
+  const rankedExact = exactCandidates.some((c) => c.rank);
+  let anyScored = rankedBody || rankedExact;
 
   for (const c of allCandidates) {
+    // A ranked row's top-level score may be raw. Keep it out of legacy scale detection.
+    if (c.rank) continue;
     if (!explicitScaleByKey.has(c.scaleKey)) explicitScaleByKey.set(c.scaleKey, c.scoreScale);
     if (c.rawScore === undefined) continue;
     anyScored = true;
@@ -401,7 +405,13 @@ export function mergeCrossCatalogResults<T = unknown>(
   const compressAllUntagged = hasRaw && !hasExplicitScale;
 
   const rawNormalized = (c: Candidate<T>): number | undefined => {
+    if (c.rank) return c.rank.effectiveScore;
     if (c.rawScore === undefined) return undefined;
+    if (c.exact ? rankedExact : rankedBody) {
+      // Match score_contract.mjs upgradeLegacyScore for untagged and raw BM25 hits.
+      const score = Math.max(0, c.rawScore);
+      return c.scoreScale === 'calibrated' ? score : score / (score + 4);
+    }
     if (mixExplicitOrAnchored) {
       return normalizeCrossCatalogScore(c.rawScore, isRawByKey.get(c.scaleKey) === true);
     }
@@ -436,21 +446,20 @@ export function mergeCrossCatalogResults<T = unknown>(
   const dedupBody = deduplicateByIdentity(bodyCandidates, baseScoreOf, pinnedUrns, pinnedLocals);
   const deduplicatedCount = dedupExact.dropped + dedupBody.dropped;
 
-  const orderedExact =
-    anyScored || dedupExact.kept.some((c) => c.rank)
-      ? [...dedupExact.kept].sort(
-          (a, b) =>
-            compareRank(a, b) ||
-            (baseScoreOf(b) ?? 0) - (baseScoreOf(a) ?? 0) ||
-            compareText(a.catalogId, b.catalogId) ||
-            compareText(a.dataset, b.dataset) ||
-            compareText(a.canonicalKey ?? '', b.canonicalKey ?? '') ||
-            a.sourceIndex - b.sourceIndex ||
-            a.itemIndex - b.itemIndex,
-        )
-      : dedupExact.kept;
+  const orderedExact = anyScored
+    ? [...dedupExact.kept].sort(
+        (a, b) =>
+          compareTier(a, b) ||
+          (baseScoreOf(b) ?? 0) - (baseScoreOf(a) ?? 0) ||
+          compareText(a.catalogId, b.catalogId) ||
+          compareText(a.dataset, b.dataset) ||
+          compareText(a.canonicalKey ?? '', b.canonicalKey ?? '') ||
+          a.sourceIndex - b.sourceIndex ||
+          a.itemIndex - b.itemIndex,
+      )
+    : dedupExact.kept;
 
-  if (!anyScored && !dedupBody.kept.some((c) => c.rank)) {
+  if (!anyScored) {
     // Legacy unscored catalogs keep round-robin interleaving, while still pushing duplicate titles back.
     const byCatalog = new Map<string, Candidate<T>[]>();
     for (const c of dedupBody.kept) {
@@ -506,6 +515,7 @@ export function mergeCrossCatalogResults<T = unknown>(
   for (const group of titleGroups.values()) {
     group.sort(
       (a, b) =>
+        compareTier(a, b) ||
         b.baseScore - a.baseScore ||
         a.itemIndex - b.itemIndex ||
         a.sourceIndex - b.sourceIndex ||
@@ -526,6 +536,7 @@ export function mergeCrossCatalogResults<T = unknown>(
   for (const list of byCatalog.values()) {
     list.sort(
       (a, b) =>
+        compareTier(a, b) ||
         b.dampedScore - a.dampedScore ||
         b.baseScore - a.baseScore ||
         a.sourceIndex - b.sourceIndex ||
@@ -543,7 +554,7 @@ export function mergeCrossCatalogResults<T = unknown>(
 
   scored.sort(
     (a, b) =>
-      compareRank(a, b) ||
+      compareTier(a, b) ||
       b.finalScore - a.finalScore ||
       b.dampedScore - a.dampedScore ||
       b.baseScore - a.baseScore ||

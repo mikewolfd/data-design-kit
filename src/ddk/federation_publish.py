@@ -69,6 +69,9 @@ def _publish_files(base, files, *, storage, expected_pointer, read_public, befor
     selected = parse_json(pointer)
     federation = parse_json(files[selected["federation"]["url"].removeprefix(base)])
     require_public_endpoints(federation)
+    for path, data in files.items():
+        if path.rsplit("/", 1)[-1] == "profile.json":
+            require_public_endpoints(parse_json(data))
     for member in federation["catalogs"].values():
         _verify(read_public(member["lockUrl"]), member["lockSha256"])
         _verify(read_public(member["url"]), member["catalogSha256"])

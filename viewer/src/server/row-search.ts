@@ -1199,14 +1199,14 @@ export class RowSearch implements SearchEnginePort {
     signal?: AbortSignal,
   ): Promise<NegotiatedCaps> {
     const cached = this.capabilityCache.get(baseUrl);
-    signal?.throwIfAborted();
     return this.capabilityRefresh.read(
       baseUrl,
       cached,
       cached?.checkedAt,
       LIMITS.manifestRevalidationTtlMs,
-      (background) => this.readCapabilities(baseUrl, background ? undefined : signal),
+      (_, requestSignal) => this.readCapabilities(baseUrl, requestSignal),
       this.waitUntil,
+      signal,
     );
   }
 

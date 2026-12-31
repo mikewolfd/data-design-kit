@@ -80,7 +80,7 @@ import {
   ViewerError,
 } from './shared';
 
-import { Revalidation, forBackgroundWork, type WaitUntil } from './revalidation';
+import { Revalidation, awaitWithAbort, forBackgroundWork, type WaitUntil } from './revalidation';
 
 const ASSEMBLY_EXT = 'urn:ddk:catalog:assembly';
 const OUTPUT_MANIFEST_EXT = 'urn:ddk:catalog:output-set';
@@ -281,29 +281,6 @@ function validateRegistrationConfig(
     searchSourceMap: normalizeSearchSourceMap(reg.searchSourceMap),
     ...(reg.allowInsecureRemoteHttp === true ? { allowInsecureRemoteHttp: true } : {}),
   };
-}
-
-async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return await promise;
-  if (signal.aborted) {
-    promise.catch(() => {});
-    signal.throwIfAborted();
-  }
-  let onAbort: (() => void) | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<never>((_resolve, reject) => {
-        onAbort = () => {
-          promise.catch(() => {});
-          reject(signal.reason);
-        };
-        signal.addEventListener('abort', onAbort, { once: true });
-      }),
-    ]);
-  } finally {
-    if (onAbort) signal.removeEventListener('abort', onAbort);
-  }
 }
 
 function encodeObjectKeyPath(cleanKey: string): string {
@@ -846,14 +823,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         existing,
         existing.pointerCheckedAt,
         this.pointerTtlMs,
-        async (background) => {
-          const fresh = await this.readRelease(
-            id,
-            reg,
-            store,
-            existing,
-            background ? undefined : signal,
-          );
+        async (background, requestSignal) => {
+          const fresh = await this.readRelease(id, reg, store, existing, requestSignal);
           // A new manifest alone cannot replace a verified snapshot. Admit the corresponding bytes first.
           if (background && fresh !== existing) {
             if (existing.search) await this.readSearch(id, fresh, undefined, false);
@@ -864,6 +835,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           return fresh;
         },
         this.waitUntil,
+        signal,
       );
     }
     return this.readRelease(id, reg, store, existing, signal);

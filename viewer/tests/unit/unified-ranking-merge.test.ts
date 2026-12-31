@@ -1253,3 +1253,50 @@ test('calibrated_v1 tiers and effective scores order searchAll and preserve grou
   assert.equal(sent.length, 2);
   for (const req of sent) for (const [k, v] of Object.entries(opts)) assert.deepEqual(req[k], v);
 });
+
+function rankedHit(catalog: string, id: string, title: string, effectiveScore: number, tier = 3) {
+  return {
+    ...makeHit(catalog, 'items', id, title),
+    rank: {
+      scoreScale: 'calibrated_v1',
+      tier,
+      score: effectiveScore,
+      effectiveScore,
+      rawScore: 99,
+      plane: 'hybrid',
+      authorityWeight: 1,
+    },
+  };
+}
+
+test('calibrated title damping and catalog decay use effective scores within each tier', () => {
+  const strongest = rankedHit('alpha', '1', 'Report', 1);
+  const repeat = rankedHit('alpha', '2', 'REPORT!', 0.99);
+  const distinct = rankedHit('alpha', '3', 'Brief', 0.91);
+  const other = rankedHit('beta', '4', 'Other', 0.89);
+  const merged = mergeCrossCatalogResults([
+    { results: [repeat, distinct, strongest] },
+    { results: [other] },
+  ]);
+  // 0.91 / 1.06 falls behind 0.89. The repeated title is damped to 0.99 * 0.60 before decay.
+  assert.deepEqual(merged.results, [strongest, other, distinct, repeat]);
+  assert.equal(repeat.rank.effectiveScore, 0.99);
+});
+
+test('mixed catalogs compare legacy BM25 with tier 3 hits and keep exact pins and stronger tiers first', () => {
+  const pin = makeHit('legacy', 'items', '0', 'Pinned', { score: 0 });
+  const legacy = makeHit('legacy', 'items', '1', 'Legacy', { score: 4 });
+  const body = rankedHit('beta', '2', 'All concepts', 0.1, 2);
+  const strong = rankedHit('beta', '3', 'Strong', 0.8);
+  const weak = rankedHit('beta', '4', 'Weak', 0.2);
+  const mirror = rankedHit('legacy', '1', 'Weak mirror', 0.01);
+  const groups = [
+    { results: [pin, legacy], exactMatch: true },
+    { results: [weak, strong, body, mirror] },
+  ];
+  for (const input of [groups, [...groups].reverse()]) {
+    const merged = mergeCrossCatalogResults(input);
+    assert.deepEqual(merged.results, [pin, body, strong, legacy, weak]);
+    assert.equal(merged.deduplicatedCount, 1);
+  }
+});
