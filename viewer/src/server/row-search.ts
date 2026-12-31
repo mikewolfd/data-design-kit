@@ -569,26 +569,33 @@ function shownTable(snapshot: SearchSnapshot, table: AnswerTable) {
   const dataset = snapshot.catalog.datasets.find(({ id }) => id === table.datasetId);
   if (!dataset || dataset.alias !== table.dataset) return undefined;
   const public_ = disclosedDatasetColumns(snapshot, dataset.id, true);
-  const used =
-    'title' in table
-      ? [
-          ...table.key,
-          table.title,
-          ...table.text,
-          ...(table.identifiers ?? []),
-          ...(table.date ? [table.date] : []),
-          ...(table.link ? [table.link] : []),
-          ...(table.group_by ? [table.group_by] : []),
-          ...(table.facets ?? []),
-          ...(table.metadataFields ?? []),
-        ]
-      : [
-          ...table.key,
-          ...table.lookupIndexes.flatMap((idx) => idx.fields),
-          ...(table.payloadFields ?? []),
-          ...(typeof table.statusField === 'string' ? [table.statusField] : []),
-          ...(typeof table.successorField === 'string' ? [table.successorField] : []),
-        ];
+  const isSearch = typeof (table as RowTable).title === 'string';
+  if (!isSearch && public_ && !Array.isArray((table as ExactKeyTableMeta).payloadFields)) {
+    return undefined;
+  }
+  const used = isSearch
+    ? [
+        ...table.key,
+        (table as RowTable).title,
+        ...(table as RowTable).text,
+        ...((table as RowTable).identifiers ?? []),
+        ...((table as RowTable).date ? [(table as RowTable).date!] : []),
+        ...((table as RowTable).link ? [(table as RowTable).link!] : []),
+        ...((table as RowTable).group_by ? [(table as RowTable).group_by!] : []),
+        ...((table as RowTable).facets ?? []),
+        ...((table as RowTable).metadataFields ?? []),
+      ]
+    : [
+        ...table.key,
+        ...(table as ExactKeyTableMeta).lookupIndexes.flatMap((idx) => idx.fields),
+        ...((table as ExactKeyTableMeta).payloadFields ?? []),
+        ...(typeof (table as ExactKeyTableMeta).statusField === 'string'
+          ? [(table as ExactKeyTableMeta).statusField!]
+          : []),
+        ...(typeof (table as ExactKeyTableMeta).successorField === 'string'
+          ? [(table as ExactKeyTableMeta).successorField!]
+          : []),
+      ];
   return public_ && !used.every((column) => public_.has(column))
     ? undefined
     : { dataset, disclosed: public_ };
@@ -1636,11 +1643,16 @@ export class RowSearch implements SearchEnginePort {
       const from = shown.get(row.dataset);
       if (!from) return [];
       if (row.key.length !== from.table.key.length) broken();
-      const searchTable = 'title' in from.table ? from.table : undefined;
-      const facets = projectDisclosedMap(row.facets, searchTable?.facets, from.disclosed);
+      const searchTable =
+        typeof (from.table as RowTable).title === 'string' ? (from.table as RowTable) : undefined;
+      const facets = projectDisclosedMap(
+        row.facets,
+        searchTable ? searchTable.facets : [],
+        from.disclosed,
+      );
       const metadata = projectDisclosedMap(
         row.metadata,
-        'title' in from.table ? from.table.metadataFields : from.table.payloadFields,
+        searchTable ? searchTable.metadataFields : (from.table as ExactKeyTableMeta).payloadFields,
         from.disclosed,
       );
       return [

@@ -1272,17 +1272,18 @@ test('explicit title requests use the bound prefix or one common origin and neve
 
 test('code queries returning exactKeys-only tables in answer.tables succeed and enforce payloadFields disclosure', async () => {
   const catalog = snapshot('sea', ['ships', 'sam-entities'], true, 'note');
-  const exactTable = (payloadFields: string[]) => ({
+  const exactTable = (overrides: Record<string, unknown> = {}) => ({
     dataset: 'sam-entities',
     datasetId: 'urn:sam-entities',
     versionId: 'v1',
     key: ['id'],
     lookupIndexes: [{ name: 'by_id', fields: ['id'], keyEncoding: 'raw', cardinality: 'one-to-one' }],
-    payloadFields,
+    payloadFields: ['id', 'name'],
     index: 'sam-exact-index',
     rows: 10,
+    ...overrides,
   });
-  const searchWith = (payloadFields: string[]) =>
+  const searchWith = (overrides: Record<string, unknown> = {}, rowExtra: Record<string, unknown> = {}) =>
     new RowSearch(none, undefined, async (url) => {
       if (String(url).includes('/capabilities')) {
         return Response.json({
@@ -1294,13 +1295,14 @@ test('code queries returning exactKeys-only tables in answer.tables succeed and 
       return Response.json({
         schema_version: 'ddk-search-graph-v2',
         catalog: 'urn:sea',
-        tables: [describe('ships'), exactTable(payloadFields)],
+        tables: [describe('ships'), exactTable(overrides)],
         rows: [
           {
             dataset: 'sam-entities',
             key: ['CMS-2442-F'],
             title: 'CMS Entity',
             score: 1,
+            ...rowExtra,
           },
         ],
         more: false,
@@ -1308,13 +1310,21 @@ test('code queries returning exactKeys-only tables in answer.tables succeed and 
       });
     }).search({ catalogId: 'sea', query: 'CMS-2442-F', limit: 5 }, { snapshot: catalog });
 
-  const allowed = await searchWith(['id', 'name']);
+  const allowed = await searchWith({ payloadFields: ['id', 'name'] }, { facets: { name: 'secret-facet' } });
   const allowedHits = allowed.results as Answer['results'];
   assert.equal(allowedHits.length, 1);
   assert.equal(allowedHits[0]?.title, 'CMS Entity');
+  assert.equal((allowedHits[0] as Record<string, unknown>)?.facets, undefined);
 
-  // Negative control: exactKeys table exposing a withheld payloadField is filtered fail-closed.
-  const withheld = await searchWith(['id', 'note']);
-  const withheldHits = withheld.results as Answer['results'];
-  assert.equal(withheldHits.length, 0);
+  // Negative controls: withheld payloadFields, omitted payloadFields, withheld status/successor/lookupIndexes fail closed.
+  for (const bad of [
+    { payloadFields: ['id', 'note'] },
+    { payloadFields: undefined },
+    { statusField: 'note' },
+    { successorField: 'note' },
+    { lookupIndexes: [{ name: 'by_note', fields: ['note'], keyEncoding: 'raw', cardinality: 'one-to-one' }] },
+  ]) {
+    const withheld = await searchWith(bad);
+    assert.equal((withheld.results as Answer['results']).length, 0, JSON.stringify(bad));
+  }
 });
