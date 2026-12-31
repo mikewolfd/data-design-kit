@@ -1,6 +1,7 @@
 {
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "ddk-query-encoder",
+  "keep_vars": true,
   "main": "worker.ts",
   "workers_dev": false,
   "preview_urls": false,
@@ -9,9 +10,9 @@
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
   "vars": {
     "AUDIENCE_SCOPE": "public",
-    "MODEL_KEY": "models/query-encoder/bge-small-en-v1.5.fsq1",
-    "MODEL_SPACE": "bge-small-en-v1.5",
-    "MODEL_DIM": "384",
-    "MODEL_SHA256": "e24d59cb0a23cd523a18673d4da9a00f790a371b4098ef173770fa84eb5098cd"
+    "MODEL_KEY": "models/query-encoder/champion_bge_4l_h384_256d.fsq1",
+    "MODEL_SPACE": "champion-bge-4l-h384-e256-int8body-emb4-256d-v1",
+    "MODEL_DIM": "256",
+    "MODEL_SHA256": "d558f98bab192b01ed1ba5b134691f35a35e03682508ebc094ef79d851ae955a"
   }
 }

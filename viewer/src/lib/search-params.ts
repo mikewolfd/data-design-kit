@@ -43,6 +43,8 @@ export type QueryVectorSpaceObject = {
   vectorSpaceId?: string;
   dim?: number;
   metric?: string;
+  projectionBasis?: string;
+  pcaBasisSha256?: string;
 };
 
 export type QueryVectorSpaceRef = string | QueryVectorSpaceObject;
@@ -65,7 +67,14 @@ const FLAT_SEARCH_FIELD_KEYS = new Set([
   'include_cited_reference',
 ]);
 const ALL_SEARCH_FIELD_KEYS = new Set([...FLAT_SEARCH_FIELD_KEYS, 'by_source']);
-const QUERY_VECTOR_SPACE_KEYS = new Set(['encoderModel', 'vectorSpaceId', 'dim', 'metric']);
+const QUERY_VECTOR_SPACE_KEYS = new Set([
+  'encoderModel',
+  'vectorSpaceId',
+  'dim',
+  'metric',
+  'projectionBasis',
+  'pcaBasisSha256',
+]);
 const SOURCE_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
@@ -193,11 +202,18 @@ export function isValidQueryVectorSpace(value: unknown): value is QueryVectorSpa
   if (!isPlainRecord(value)) return false;
   const keys = Object.keys(value);
   if (keys.length === 0 || keys.some((key) => !QUERY_VECTOR_SPACE_KEYS.has(key))) return false;
-  for (const key of ['encoderModel', 'vectorSpaceId', 'metric'] as const) {
+  for (const key of ['encoderModel', 'vectorSpaceId', 'metric', 'projectionBasis'] as const) {
     if (hasOwn(value, key) && value[key] !== undefined) {
       if (typeof value[key] !== 'string' || !value[key].trim()) return false;
     }
   }
+  if (
+    hasOwn(value, 'pcaBasisSha256') &&
+    value.pcaBasisSha256 !== undefined &&
+    (typeof value.pcaBasisSha256 !== 'string' ||
+      !/^(?:sha256:)?[a-f0-9]{64}$/i.test(value.pcaBasisSha256))
+  )
+    return false;
   if (hasOwn(value, 'dim') && value.dim !== undefined) {
     if (typeof value.dim !== 'number' || !Number.isSafeInteger(value.dim) || value.dim < 1) {
       return false;
@@ -359,8 +375,10 @@ export function validSearchOptions(value: {
   collapseGroups?: unknown;
   groupCollapseStage?: unknown;
   useSuperIndex?: unknown;
+  mode?: unknown;
 }): boolean {
   return (
+    (value.mode === undefined || value.mode === 'sparse' || value.mode === 'hybrid') &&
     (value.collapseGroups === undefined || typeof value.collapseGroups === 'boolean') &&
     (value.useSuperIndex === undefined || typeof value.useSuperIndex === 'boolean') &&
     (value.groupCollapseStage === undefined ||

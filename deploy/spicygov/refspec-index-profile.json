@@ -244,7 +244,10 @@
         {"nodeIndex": 15, "external": true, "catalog": "spicyentities", "dataset": "organization-crosswalk", "key": ["agency_id"]},
         {"nodeIndex": 16, "external": true, "catalog": "spicygov", "dataset": "agency-stats", "key": ["agency_code"]},
         {"nodeIndex": 17, "external": true, "catalog": "spicyregs", "dataset": "agency-stats", "key": ["agency_code"]},
-        {"nodeIndex": 18, "external": true, "catalog": "congressional-tech", "dataset": "organizations", "key": ["anchor"]}
+        {"nodeIndex": 18, "external": true, "catalog": "congressional-tech", "dataset": "organizations", "key": ["anchor"]},
+        {"nodeIndex": 19, "external": false, "dataset": "cfr-parts", "key": ["cfr_title", "cfr_part"], "label": "heading"},
+        {"nodeIndex": 20, "external": false, "dataset": "cfr-part-authorities", "key": ["cfr_title", "cfr_part", "usc_title", "usc_section"], "label": "basis"},
+        {"nodeIndex": 21, "external": false, "dataset": "usc-section-names", "key": ["title", "section"], "label": "heading"}
       ],
       "edgeTypes": [
         {"edgeTypeId": 0, "id": "urn:refspec:rel:agency-registry-organizations:slug:spicyentities:organization-crosswalk", "origin": "federation", "sourceNode": 0, "targetNode": 15, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
@@ -267,7 +270,9 @@
         {"edgeTypeId": 17, "id": "urn:refspec:rel:agency-anchors:anchor:congressional-tech:organizations", "origin": "federation", "sourceNode": 1, "targetNode": 18, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
         {"edgeTypeId": 18, "id": "urn:refspec:rel:agency-registry-organizations:resource_iri:local:agency-anchors", "origin": "catalog", "sourceNode": 0, "targetNode": 1, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
         {"edgeTypeId": 19, "id": "urn:refspec:rel:atlas-concepts:resource:local:atlas-labels", "origin": "catalog", "sourceNode": 7, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 20, "id": "urn:refspec:rel:atlas-concepts:resource:local:atlas-relations", "origin": "catalog", "sourceNode": 7, "targetNode": 10, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null}
+        {"edgeTypeId": 20, "id": "urn:refspec:rel:atlas-concepts:resource:local:atlas-relations", "origin": "catalog", "sourceNode": 7, "targetNode": 10, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 21, "id": "urn:refspec:rel:cfr-part-authorities:cfr_title-cfr_part:local:cfr-parts", "origin": "catalog", "sourceNode": 20, "targetNode": 19, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 22, "id": "urn:refspec:rel:cfr-part-authorities:usc_title-usc_section:local:usc-section-names", "origin": "catalog", "sourceNode": 20, "targetNode": 21, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null}
       ]
     }
   ]

@@ -16,6 +16,8 @@ export type RowTable = {
   key: string[];
   title: string;
   text: string[];
+  identifiers?: string[];
+  recencyPolicy?: 'none' | 'hyperbolic';
   date?: string;
   link?: string;
   facets?: string[];
@@ -98,6 +100,7 @@ export type SearchGraphManifestV2 = {
   passages?: Record<string, unknown> | string;
   planes: {
     search?: RowTable[];
+    superIndex?: Record<string, unknown>;
     exactKeys?: ExactKeyTableMeta[];
     graph?: GraphManifestMeta;
   };
@@ -111,6 +114,7 @@ export type RowQuestion = {
   page: number;
 };
 export type FoundRow = import('../src/lib/search-rank').RowRanking & {
+  recencyPolicy?: 'none';
   dataset: string;
   key: (string | number)[];
   title: string;
@@ -194,6 +198,7 @@ type Document = [
   date: string,
   link: string,
   spellings: string,
+  identifiers?: string[],
 ];
 
 /** Best first from each list in turn, because scores from separate indexes can't be compared. */
@@ -212,8 +217,10 @@ export function pick(catalog: string, question: RowQuestion, found: Candidates[]
   const whole = words.join(' ');
   const ranked = found.map(({ table, texts }) =>
     texts.map((text) => {
-      const [key, title, body, date, link, spellings] = JSON.parse(text) as Document;
-      const has = new Set(wordsOf([...key, title, body, spellings].join(' ')));
+      const [key, title, body, date, link, spellings, identifiers = []] = JSON.parse(
+        text,
+      ) as Document;
+      const has = new Set(wordsOf([...key, title, body, spellings, ...identifiers].join(' ')));
       const exact = [title, ...key.map(String)].some((value) => wordsOf(value).join(' ') === whole);
       const rank = exact ? 0 : words.every((word) => has.has(word)) ? 1 : 2;
       const snippet = around(body, wanted);

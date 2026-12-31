@@ -6,6 +6,47 @@
 
 import { isCalibratedRank, type CalibratedRank } from './search-rank';
 
+export type RecencyOptions = {
+  nowDate?: string;
+  beta?: number;
+  halfLifeDays?: number;
+  recencyPolicy?: 'none' | 'hyperbolic';
+};
+
+const DATE_OR_TIMESTAMP =
+  /^(\d{4}-\d{2}-\d{2})(?:[T ]((?:[01]\d|2[0-3]):[0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+
+function utcDay(value: unknown): number {
+  if (typeof value !== 'string') return NaN;
+  const parts = DATE_OR_TIMESTAMP.exec(value.length === 4 ? value + '-01-01' : value);
+  if (!parts) return NaN;
+  const [, date, hourMinute, zone] = parts;
+  // Check the written calendar day before an offset can move it across midnight.
+  const midnight = Date.parse(date + 'T00:00:00Z');
+  if (!Number.isFinite(midnight) || !new Date(midnight).toISOString().startsWith(date)) return NaN;
+  // Parquet timestamps without a zone use UTC. Offsets have whole-minute precision.
+  if (!zone || zone === 'Z') return midnight / 86400000;
+  return Math.floor(Date.parse(`${date}T${hourMinute}:00${zone}`) / 86400000);
+}
+
+/** UTC-day hyperbolic recency, bounded by beta even for a future publication. */
+export function computeRecencyBoost(
+  date: unknown,
+  { nowDate, beta = 0.12, halfLifeDays = 365, recencyPolicy }: RecencyOptions = {},
+): number {
+  if (
+    recencyPolicy === 'none' ||
+    !Number.isFinite(beta) ||
+    beta <= 0 ||
+    !Number.isFinite(halfLifeDays) ||
+    halfLifeDays <= 0
+  )
+    return 0;
+  const now = nowDate === undefined ? Math.floor(Date.now() / 86400000) : utcDay(nowDate);
+  const age = Math.max(0, now - utcDay(date));
+  return Number.isFinite(age) ? beta / (1 + age / halfLifeDays) : 0;
+}
+
 export type ScoreScale = 'calibrated' | 'raw_bm25';
 
 export type CrossCatalogGroup<T = unknown> = {
@@ -31,14 +72,13 @@ const RAW_TO_CALIBRATED_SCALE = 1.5;
 const MAX_CALIBRATED_SCORE = 3.5;
 const UNSCORED_FALLBACK_CAP = 0.25;
 /** Occurrence-indexed damping within `(catalogId, dataset, normalizedTitle)` groups. */
-const TITLE_DAMPING = [1.0, 0.6, 0.4, 0.28] as const;
+const TITLE_DAMPING = [1.0, 0.62, 0.42, 0.3] as const;
 /** Gentle per-catalog decay applied only when multiple catalogs return non-exact hits. */
 const PER_CATALOG_DECAY = 0.06;
 
 type Candidate<T> = {
   item: T;
-  sourceIndex: number;
-  itemIndex: number;
+  idTier: boolean;
   catalogId: string;
   scaleKey: string;
   scoreScale: ScoreScale | undefined;
@@ -52,6 +92,7 @@ type Candidate<T> = {
   degraded: boolean;
   richness: number;
   exact: boolean;
+  boost: number;
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -150,6 +191,13 @@ export function canonicalRecordIdentity(
   return urnKey ?? localKey;
 }
 
+// Two reciprocals preserve ordering when x + scale would round across a binade.
+// At the small end, avoid overflow in scale / x. One is reserved for exact evidence.
+function saturate(x: number, scale: number): number {
+  if (x <= scale * 2 ** -53) return x / scale;
+  return Math.min(1 - Number.EPSILON / 2, 1 / (1 + scale / x));
+}
+
 /** Smoothly maps raw BM25 scores into `[0, 1.5)` while clamping invalid/negative inputs to `>= 0`. */
 export function normalizeCrossCatalogScore(score: number, isRawBm25: boolean): number {
   if (typeof score !== 'number' || Number.isNaN(score)) return 0;
@@ -158,11 +206,11 @@ export function normalizeCrossCatalogScore(score: number, isRawBm25: boolean): n
     return isRawBm25 ? RAW_TO_CALIBRATED_SCALE : MAX_CALIBRATED_SCORE;
   }
   if (!isRawBm25) return score;
-  return (RAW_TO_CALIBRATED_SCALE * score) / (score + RAW_BM25_K);
+  return RAW_TO_CALIBRATED_SCALE * saturate(score, RAW_BM25_K);
 }
 
 /**
- * Continuous strictly-monotonic shoulder curve for untagged multi-catalog merges when at least one
+ * Continuous, nondecreasing shoulder curve for untagged multi-catalog merges when at least one
  * catalog exceeds the raw-BM25 threshold (`> 4.0`) and no group declares `scoreScale: 'calibrated'`.
  * Leaves `[0, 2.5]` unchanged and smoothly compresses `(2.5, ∞)` into `(2.5, 4.0)` with zero cliff
  * and zero inversion (e.g. `25.0 -> 3.48 > 3.8 -> 2.65 > 2.9 -> 2.55 > 0.7`).
@@ -171,7 +219,10 @@ function compressUntaggedScore(score: number): number {
   const clamped = normalizeCrossCatalogScore(score, false);
   if (clamped <= UNTAGGED_SHOULDER) return clamped;
   const excess = clamped - UNTAGGED_SHOULDER;
-  return UNTAGGED_SHOULDER + (RAW_TO_CALIBRATED_SCALE * excess) / (excess + RAW_BM25_K);
+  return Math.min(
+    4 - 2 * Number.EPSILON,
+    UNTAGGED_SHOULDER + RAW_TO_CALIBRATED_SCALE * saturate(excess, RAW_BM25_K),
+  );
 }
 
 function itemRichness(item: unknown): number {
@@ -202,18 +253,23 @@ function locatorField(item: unknown, field: 'catalogId' | 'dataset'): string | u
 function makeCandidate<T>(
   item: T,
   sourceIndex: number,
-  itemIndex: number,
   group: CrossCatalogGroup<T>,
-  exact: boolean,
+  legacyPin: boolean,
+  options: RecencyOptions,
 ): Candidate<T> {
   const catalogId = locatorField(item, 'catalogId') ?? group.catalogId ?? `source:${sourceIndex}`;
   const dataset = (locatorField(item, 'dataset') ?? '').toLowerCase();
   const title = isRecord(item) ? item.title : undefined;
   const { urnKey, localKey } = identityKeys(item, catalogId);
+  const rank = isRecord(item) && isCalibratedRank(item.rank) ? item.rank : undefined;
+  const exact = rank ? rank.score > 0 && rank.tier === 0 && rank.plane === 'exact' : legacyPin;
+  const boost =
+    rank && rank.score > 0 && rank.tier !== 0 && isRecord(item) && item.recencyPolicy !== 'none'
+      ? computeRecencyBoost(item.date ?? item.publication_date, options)
+      : 0;
   return {
     item,
-    sourceIndex,
-    itemIndex,
+    idTier: rank ? rank.tier === 0 && rank.score > 0 : legacyPin,
     catalogId,
     scaleKey: JSON.stringify([sourceIndex, catalogId]),
     scoreScale: group.scoreScale,
@@ -222,7 +278,8 @@ function makeCandidate<T>(
     urnKey,
     localKey,
     canonicalKey: urnKey ?? localKey,
-    rank: isRecord(item) && isCalibratedRank(item.rank) ? item.rank : undefined,
+    rank,
+    boost,
     rawScore: finiteScore(item),
     degraded: Boolean(group.degraded),
     richness: itemRichness(item),
@@ -232,8 +289,14 @@ function makeCandidate<T>(
 
 // The engine assigns legacy body hits to the partial/semantic tier. Use the same tier for
 // every comparison (including duplicate selection) so mixed-fleet ordering stays transitive.
-function compareTier<T>(a: Candidate<T>, b: Candidate<T>) {
-  return (a.rank?.tier ?? (a.exact ? 0 : 3)) - (b.rank?.tier ?? (b.exact ? 0 : 3));
+function compareTierAndExact<T>(a: Candidate<T>, b: Candidate<T>) {
+  const tierA = tierOf(a);
+  const tierB = tierOf(b);
+  return (
+    Number(a.rank?.score === 0) - Number(b.rank?.score === 0) ||
+    tierA - tierB ||
+    (tierA === 0 ? Number(b.exact) - Number(a.exact) : 0)
+  );
 }
 
 function isBetterDuplicate<T>(
@@ -242,7 +305,7 @@ function isBetterDuplicate<T>(
   incumbent: Candidate<T>,
   incumbentScore: number | undefined,
 ): boolean {
-  const ranked = compareTier(challenger, incumbent);
+  const ranked = compareTierAndExact(challenger, incumbent);
   if (ranked) return ranked < 0;
   const cHas = challengerScore !== undefined;
   const iHas = incumbentScore !== undefined;
@@ -252,65 +315,62 @@ function isBetterDuplicate<T>(
   }
   if (challenger.degraded !== incumbent.degraded) return !challenger.degraded;
   if (challenger.richness !== incumbent.richness) return challenger.richness > incumbent.richness;
-  const catCmp = compareText(challenger.catalogId, incumbent.catalogId);
-  if (catCmp !== 0) return catCmp < 0;
-  const dsCmp = compareText(challenger.dataset, incumbent.dataset);
-  if (dsCmp !== 0) return dsCmp < 0;
-  if (challenger.sourceIndex !== incumbent.sourceIndex) {
-    return challenger.sourceIndex < incumbent.sourceIndex;
-  }
-  return challenger.itemIndex < incumbent.itemIndex;
+  return canonicalOrder(challenger, incumbent) < 0;
 }
 
+const tieValue = (value: unknown) =>
+  JSON.stringify(value, (_, part) =>
+    typeof part === 'bigint' ? { $bigint: part.toString() } : part,
+  ) ?? '';
+
+function canonicalOrder<T>(a: Candidate<T>, b: Candidate<T>): number {
+  return (
+    compareText(a.canonicalKey ?? '', b.canonicalKey ?? '') ||
+    compareText(a.catalogId, b.catalogId) ||
+    compareText(a.dataset, b.dataset) ||
+    compareText(a.normalizedTitle, b.normalizedTitle) ||
+    compareText(tieValue(a.item), tieValue(b.item))
+  );
+}
+
+// A mirror can join two earlier components even when the mirror itself loses.
+// Connect every key first, including aliases on both sides of an exact pin.
 function deduplicateByIdentity<T>(
   candidates: readonly Candidate<T>[],
   baseScoreOf: (c: Candidate<T>) => number | undefined,
-  blockedUrns?: ReadonlySet<string>,
-  blockedLocals?: ReadonlySet<string>,
-): { kept: Candidate<T>[]; dropped: number } {
-  const kept: Candidate<T>[] = [];
-  const winnerByUrn = new Map<string, number>();
-  const winnerByLocal = new Map<string, number>();
-  let dropped = 0;
-
-  for (const candidate of candidates) {
-    if (!candidate.urnKey && !candidate.localKey) {
-      kept.push(candidate);
-      continue;
+): Candidate<T>[] {
+  const parent = candidates.map((_, i) => i);
+  function root(i: number): number {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]!]!;
+      i = parent[i]!;
     }
-    if (
-      (candidate.urnKey && blockedUrns?.has(candidate.urnKey)) ||
-      (candidate.localKey && blockedLocals?.has(candidate.localKey))
-    ) {
-      dropped += 1;
-      continue;
-    }
-    const existingIdx =
-      (candidate.urnKey ? winnerByUrn.get(candidate.urnKey) : undefined) ??
-      (candidate.localKey ? winnerByLocal.get(candidate.localKey) : undefined);
-    if (existingIdx === undefined) {
-      const idx = kept.length;
-      kept.push(candidate);
-      if (candidate.urnKey) winnerByUrn.set(candidate.urnKey, idx);
-      if (candidate.localKey) winnerByLocal.set(candidate.localKey, idx);
-      continue;
-    }
-    dropped += 1;
-    const incumbent = kept[existingIdx]!;
-    if (isBetterDuplicate(candidate, baseScoreOf(candidate), incumbent, baseScoreOf(incumbent))) {
-      kept[existingIdx] = candidate;
-      if (candidate.urnKey) winnerByUrn.set(candidate.urnKey, existingIdx);
-      if (candidate.localKey) winnerByLocal.set(candidate.localKey, existingIdx);
-    } else {
-      if (candidate.urnKey && !winnerByUrn.has(candidate.urnKey)) {
-        winnerByUrn.set(candidate.urnKey, existingIdx);
-      }
-      if (candidate.localKey && !winnerByLocal.has(candidate.localKey)) {
-        winnerByLocal.set(candidate.localKey, existingIdx);
-      }
-    }
+    return i;
   }
-  return { kept, dropped };
+  const first = new Map<string, number>();
+  candidates.forEach((candidate, i) => {
+    for (const key of [candidate.urnKey, candidate.localKey]) {
+      if (!key) continue;
+      const previous = first.get(key);
+      if (previous === undefined) first.set(key, i);
+      else parent[root(i)] = root(previous);
+    }
+  });
+  const winners = new Map<number, Candidate<T>>();
+  candidates.forEach((candidate, i) => {
+    const id = root(i);
+    const incumbent = winners.get(id);
+    if (
+      !incumbent ||
+      isBetterDuplicate(candidate, baseScoreOf(candidate), incumbent, baseScoreOf(incumbent))
+    )
+      winners.set(id, candidate);
+  });
+  return [...winners.values()];
+}
+
+function tierOf(c: Candidate<unknown>): number {
+  return c.rank?.tier ?? (c.exact ? 0 : 3);
 }
 
 function roundRobin<T>(lists: T[][]): T[] {
@@ -325,8 +385,9 @@ function roundRobin<T>(lists: T[][]): T[] {
 }
 
 function groupTitleKey(c: Candidate<unknown>): string | undefined {
-  if (!c.normalizedTitle) return undefined;
-  return JSON.stringify([c.catalogId, c.dataset, c.normalizedTitle]);
+  if (!c.normalizedTitle || tierOf(c) === 0 || (isRecord(c.item) && Number(c.item.groupId) > 0))
+    return undefined;
+  return JSON.stringify([tierOf(c), c.catalogId, c.dataset, c.normalizedTitle]);
 }
 
 function dampingForOccurrence(occurrence: number): number {
@@ -337,13 +398,15 @@ function dampingForOccurrence(occurrence: number): number {
  * Merges multi-catalog search results without blind round-robin interleaving:
  * 1. Pins Stage-0 exact-ID matches strictly first (deduplicated by canonical record identity).
  * 2. Deduplicates shared-URN cross-catalog mirrors and same-catalog duplicates, keeping the best representative.
- * 3. Smoothly normalizes raw BM25 (`raw_bm25` or body max `> 4.0`) via `1.5 * raw / (raw + 12)` when paired with explicit scale tags, or applies a continuous monotonic shoulder curve (`> 2.5`) across all untagged groups when any exceeds `4.0`; exact pins are excluded from scale estimation.
- * 4. Within each tier, uses rank.effectiveScore when provided. Clamps invalid/negative scores to `>= 0` before damping repeated `(catalogId, dataset, normalizedTitle)` records (`1.0 / 0.60 / 0.40 / 0.28`).
+ * 3. Smoothly normalizes raw BM25 (`raw_bm25` or body max `> 4.0`) via `1.5 * saturate(raw, 12)` when paired with explicit scale tags, or applies a continuous monotonic shoulder curve (`> 2.5`) across all untagged groups when any exceeds `4.0`; exact pins are excluded from scale estimation.
+ * 4. Within each tier, adds bounded recency to rank.effectiveScore before damping. Clamps invalid/negative scores to `>= 0` before damping repeated `(catalogId, dataset, normalizedTitle)` records (`1.0 / 0.62 / 0.42 / 0.30`).
  * 5. Applies gentle per-catalog decay `1 / (1 + 0.06 * rankInCatalog)` only when multiple catalogs contribute hits.
  */
 export function mergeCrossCatalogResults<T = unknown>(
   groups: readonly CrossCatalogGroup<T>[],
+  options: RecencyOptions = {},
 ): UnifiedMergeResult<T> {
+  const recency = { ...options, nowDate: options.nowDate ?? new Date().toISOString().slice(0, 10) };
   const exactCandidates: Candidate<T>[] = [];
   const bodyCandidates: Candidate<T>[] = [];
 
@@ -354,11 +417,11 @@ export function mergeCrossCatalogResults<T = unknown>(
       const candidate = makeCandidate(
         group.results[itemIndex]!,
         sourceIndex,
-        itemIndex,
         group,
         itemIndex < exactCount,
+        recency,
       );
-      if (candidate.exact) exactCandidates.push(candidate);
+      if (candidate.idTier) exactCandidates.push(candidate);
       else bodyCandidates.push(candidate);
     }
   }
@@ -405,12 +468,12 @@ export function mergeCrossCatalogResults<T = unknown>(
   const compressAllUntagged = hasRaw && !hasExplicitScale;
 
   const rawNormalized = (c: Candidate<T>): number | undefined => {
-    if (c.rank) return c.rank.effectiveScore;
+    if (c.rank) return c.rank.effectiveScore + c.boost;
     if (c.rawScore === undefined) return undefined;
     if (c.exact ? rankedExact : rankedBody) {
       // Match score_contract.mjs upgradeLegacyScore for untagged and raw BM25 hits.
       const score = Math.max(0, c.rawScore);
-      return c.scoreScale === 'calibrated' ? score : score / (score + 4);
+      return c.scoreScale === 'calibrated' ? score : saturate(score, 4);
     }
     if (mixExplicitOrAnchored) {
       return normalizeCrossCatalogScore(c.rawScore, isRawByKey.get(c.scaleKey) === true);
@@ -436,33 +499,22 @@ export function mergeCrossCatalogResults<T = unknown>(
     return rawNormalized(c) ?? unscoredFallback;
   };
 
-  const dedupExact = deduplicateByIdentity(exactCandidates, baseScoreOf);
-  const pinnedUrns = new Set<string>();
-  const pinnedLocals = new Set<string>();
-  for (const c of dedupExact.kept) {
-    if (c.urnKey) pinnedUrns.add(c.urnKey);
-    if (c.localKey) pinnedLocals.add(c.localKey);
-  }
-  const dedupBody = deduplicateByIdentity(bodyCandidates, baseScoreOf, pinnedUrns, pinnedLocals);
-  const deduplicatedCount = dedupExact.dropped + dedupBody.dropped;
-
-  const orderedExact = anyScored
-    ? [...dedupExact.kept].sort(
-        (a, b) =>
-          compareTier(a, b) ||
-          (baseScoreOf(b) ?? 0) - (baseScoreOf(a) ?? 0) ||
-          compareText(a.catalogId, b.catalogId) ||
-          compareText(a.dataset, b.dataset) ||
-          compareText(a.canonicalKey ?? '', b.canonicalKey ?? '') ||
-          a.sourceIndex - b.sourceIndex ||
-          a.itemIndex - b.itemIndex,
-      )
-    : dedupExact.kept;
+  const winners = deduplicateByIdentity(allCandidates, baseScoreOf);
+  const deduplicatedCount = allCandidates.length - winners.length;
+  const orderedExact = winners.filter((c) => c.idTier);
+  const body = winners.filter((c) => !c.idTier);
+  if (anyScored)
+    orderedExact.sort(
+      (a, b) =>
+        compareTierAndExact(a, b) ||
+        (baseScoreOf(b) ?? 0) - (baseScoreOf(a) ?? 0) ||
+        canonicalOrder(a, b),
+    );
 
   if (!anyScored) {
     // Legacy unscored catalogs keep round-robin interleaving, while still pushing duplicate titles back.
     const byCatalog = new Map<string, Candidate<T>[]>();
-    for (const c of dedupBody.kept) {
+    for (const c of body) {
       const list = byCatalog.get(c.catalogId);
       if (list) list.push(c);
       else byCatalog.set(c.catalogId, [c]);
@@ -494,7 +546,7 @@ export function mergeCrossCatalogResults<T = unknown>(
   };
 
   const titleGroups = new Map<string, ScoredEntry[]>();
-  const scored: ScoredEntry[] = dedupBody.kept.map((c) => {
+  const scored: ScoredEntry[] = body.map((c) => {
     const baseScore = baseScoreOf(c) ?? 0;
     const entry: ScoredEntry = {
       ...c,
@@ -514,12 +566,7 @@ export function mergeCrossCatalogResults<T = unknown>(
 
   for (const group of titleGroups.values()) {
     group.sort(
-      (a, b) =>
-        compareTier(a, b) ||
-        b.baseScore - a.baseScore ||
-        a.itemIndex - b.itemIndex ||
-        a.sourceIndex - b.sourceIndex ||
-        compareText(a.canonicalKey ?? '', b.canonicalKey ?? ''),
+      (a, b) => compareTierAndExact(a, b) || b.baseScore - a.baseScore || canonicalOrder(a, b),
     );
     for (let occ = 0; occ < group.length; occ++) {
       group[occ]!.dampedScore = group[occ]!.baseScore * dampingForOccurrence(occ);
@@ -528,21 +575,25 @@ export function mergeCrossCatalogResults<T = unknown>(
 
   const byCatalog = new Map<string, ScoredEntry[]>();
   for (const entry of scored) {
-    const list = byCatalog.get(entry.catalogId);
+    const key = JSON.stringify([tierOf(entry), entry.catalogId]);
+    const list = byCatalog.get(key);
     if (list) list.push(entry);
-    else byCatalog.set(entry.catalogId, [entry]);
+    else byCatalog.set(key, [entry]);
   }
-  const applyCatalogDecay = byCatalog.size > 1;
+  const catalogsPerTier = new Map<number, number>();
+  for (const list of byCatalog.values()) {
+    const tier = tierOf(list[0]!);
+    catalogsPerTier.set(tier, (catalogsPerTier.get(tier) ?? 0) + 1);
+  }
   for (const list of byCatalog.values()) {
     list.sort(
       (a, b) =>
-        compareTier(a, b) ||
+        compareTierAndExact(a, b) ||
         b.dampedScore - a.dampedScore ||
         b.baseScore - a.baseScore ||
-        a.sourceIndex - b.sourceIndex ||
-        a.itemIndex - b.itemIndex ||
-        compareText(a.canonicalKey ?? '', b.canonicalKey ?? ''),
+        canonicalOrder(a, b),
     );
+    const applyCatalogDecay = catalogsPerTier.get(tierOf(list[0]!))! > 1;
     for (let rank = 0; rank < list.length; rank++) {
       const entry = list[rank]!;
       entry.rankInCatalog = rank;
@@ -554,16 +605,12 @@ export function mergeCrossCatalogResults<T = unknown>(
 
   scored.sort(
     (a, b) =>
-      compareTier(a, b) ||
+      compareTierAndExact(a, b) ||
       b.finalScore - a.finalScore ||
       b.dampedScore - a.dampedScore ||
       b.baseScore - a.baseScore ||
       a.rankInCatalog - b.rankInCatalog ||
-      compareText(a.catalogId, b.catalogId) ||
-      compareText(a.dataset, b.dataset) ||
-      compareText(a.canonicalKey ?? '', b.canonicalKey ?? '') ||
-      a.sourceIndex - b.sourceIndex ||
-      a.itemIndex - b.itemIndex,
+      canonicalOrder(a, b),
   );
 
   return {

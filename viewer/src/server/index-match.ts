@@ -103,7 +103,10 @@ function linkMatches(snapshot: CatalogMetadata, edge: unknown): boolean {
 function showsEdgeColumns(snapshot: CatalogMetadata, node: Record<string, unknown>): boolean {
   if (typeof node.datasetId !== 'string' || !Array.isArray(node.edgeColumns)) return false;
   const shown = disclosedDatasetColumns(snapshot, node.datasetId, true);
-  return !shown || node.edgeColumns.every((name) => shown.has(name));
+  return (
+    (!shown || node.edgeColumns.every((name) => shown.has(name))) &&
+    (node.label === undefined || (typeof node.label === 'string' && !!shown?.has(node.label)))
+  );
 }
 
 const listOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);

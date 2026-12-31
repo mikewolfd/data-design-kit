@@ -278,6 +278,12 @@ def _parser():
         default=12,
         help="Mark internal target tables with >= N distinct incoming graph edge types as conduits (0 disables)",
     )
+    idx_build.add_argument("--conduit-node-table", action="append", default=[], metavar="DATASET",
+                           help="Name an internal conduit instead of detecting hubs automatically (repeatable)")
+    idx_build.add_argument("--conduit-opt-out", action="append", default=[], metavar="DATASET",
+                           help="Never treat this table as a conduit (repeatable)")
+    idx_build.add_argument("--conduit-threshold", action="append", default=[], metavar="DATASET=N",
+                           help="Set the minimum distinct incoming edge types per table (repeatable)")
     idx_build.add_argument(
         "--conduit-mode",
         choices=("fsgx_conduit", "exclude_from_graph"),
@@ -306,7 +312,9 @@ def _parser():
     idx_publish.add_argument("--catalog", required=True, metavar="ALIAS")
     idx_publish.add_argument("--prefix", default="", help="Optional key prefix inside the index bucket")
     idx_publish.add_argument("--replace-all", action="store_true",
-                             help="Delete stale prior-release shard objects after updating current.json")
+                             help="Collect retired index releases after updating current.json")
+    idx_publish.add_argument("--keep-releases", type=int, default=2,
+                             help="Retain this many distinct releases including current (default 2)")
     idx_target = idx_publish.add_mutually_exclusive_group(required=True)
     idx_target.add_argument("--storage-root", help="Local directory root for LocalFilesystemStorageAdapter")
     idx_target.add_argument("--r2-bucket", help="Dedicated index bucket name for Cloudflare R2 storage")
@@ -964,6 +972,16 @@ def _index_build(args):
 
     if args.max_file_bytes <= 0 or args.max_rows <= 0 or args.edge_cap < 0 or args.conduit_in_rel_threshold < 0:
         raise UsageError("Expected positive file/row limits and non-negative edge/conduit caps")
+    thresholds = {}
+    for spec in args.conduit_threshold:
+        dataset, _, value = spec.rpartition("=")
+        try:
+            count = int(value)
+        except ValueError:
+            count = 0
+        if not dataset.strip() or dataset in thresholds or not value.isascii() or not value.isdecimal() or count < 1:
+            raise UsageError("Use --conduit-threshold DATASET=N once per dataset with a positive integer N")
+        thresholds[dataset] = count
     engine = load_index_engine(args.engine)
     search_packer = engine if isinstance(engine, SearchIndexPackerPort) else None
     exact_key_packer = engine if isinstance(engine, ExactKeyPackerPort) else None
@@ -978,6 +996,9 @@ def _index_build(args):
         max_block_shard_bytes=args.max_block_shard_bytes,
         conduit_in_rel_threshold=(None if args.conduit_in_rel_threshold == 0 else args.conduit_in_rel_threshold),
         conduit_mode=args.conduit_mode,
+        conduit_node_tables=frozenset(args.conduit_node_table),
+        conduit_opt_out=frozenset(args.conduit_opt_out),
+        conduit_thresholds=thresholds,
         include_external_graph_stubs=bool(args.include_external_stubs),
         explicit_planes={ds: ("olap_only",) for ds in args.olap_only},
         csr_exclude=frozenset(args.csr_exclude),
@@ -1027,6 +1048,7 @@ def _index_publish(args):
         storage,
         prefix=args.prefix,
         replace_all=bool(args.replace_all),
+        keep_releases=args.keep_releases,
     )
 
 

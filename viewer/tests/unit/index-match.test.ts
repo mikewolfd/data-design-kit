@@ -467,3 +467,13 @@ test('the search server says what each index was made from as the published exam
   assert.deepEqual((await say('?tables=1')).tables, contract.wire_examples.capabilities_tables);
   assert.equal('tables' in (await say('')), false);
 });
+
+test('a hidden node label invalidates a graph even when all edge columns remain public', async () => {
+  const manifest = madeFrom();
+  manifest.planes.graph!.nodeTables[1]!.label = 'port_name';
+  await answers(release(), () => harbor(manifest), KINDS);
+  const hidden = release((catalog) => {
+    catalog.datasets[1].withheldColumns = ['port_name'];
+  });
+  await answers(hidden, () => harbor(manifest), ['facets', 'resolve']);
+});

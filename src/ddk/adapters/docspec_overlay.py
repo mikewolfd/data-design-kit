@@ -131,15 +131,17 @@ class DocSpecOverlayAdapter:
         dataset_name = name or Path(target).stem
         fields_to_index = list(indexing_fields or ["comment_text", "title"])
         fields_to_include = list(include_fields or ["id", "posted_date"])
+        # DocSpec uses snake_case on the wire. Local inspection returns DDK field names.
+        footer_sha = inspect_result.get("footerSha256", inspect_result.get("footer_sha256"))
 
         descriptor = {
             "role": "external-observed",
             "name": dataset_name,
             "source": str(target),
-            "footerSha256": inspect_result.get("footerSha256"),
-            "statSig": inspect_result.get("statSig"),
+            "footerSha256": footer_sha,
+            "statSig": inspect_result.get("statSig", inspect_result.get("stat_sig")),
             "etag": inspect_result.get("etag"),
-            "partitionBounds": inspect_result.get("partitionBounds", {}),
+            "partitionBounds": inspect_result.get("partitionBounds", inspect_result.get("partition_bounds", {})),
             "columns": inspect_result.get("columns", []),
             "indexing": {
                 "serenedb": {
@@ -152,7 +154,7 @@ class DocSpecOverlayAdapter:
                 "name": dataset_name,
                 "role": "external-observed",
                 "sourcePath": str(target),
-                "footerSha256": inspect_result.get("footerSha256"),
+                "footerSha256": footer_sha,
                 "indexing": {
                     "serenedb": {
                         "using": "inverted",

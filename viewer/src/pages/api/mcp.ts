@@ -50,6 +50,7 @@ import { isNonPublicAudience } from '../../lib/search-params';
 import {
   graphClocks,
   validGraphClocks,
+  validEdgeTypeLimit,
   fsgxPolicySchema,
   graphEdgeIdsSchema,
   isFsgxPolicy,
@@ -1325,6 +1326,7 @@ export const MCP_GRAPH_TOOLS = [
         fsgxPolicy: fsgxPolicySchema,
         ...graphClocks,
         limit: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxNeighbors },
+        maxPerEdgeType: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxNeighbors },
         cursor: { type: ['string', 'null'] },
       },
       additionalProperties: false,
@@ -2285,6 +2287,8 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           !tool ||
           typeof args.catalogId !== 'string' ||
           !validateJsonSchema(tool.inputSchema, args) ||
+          (toolName === 'catalog_graph_neighbors' &&
+            !validEdgeTypeLimit(args, LIMITS.graphMaxNeighbors)) ||
           !(analytics ? validAnalytics(analytics, graphArgs) : validGraphClocks(args)) ||
           (args.fsgxPolicy !== undefined && !isFsgxPolicy(args.fsgxPolicy))
         ) {

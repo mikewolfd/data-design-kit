@@ -51,7 +51,7 @@ export async function loadCrossCatalogSnapshots(
     const preSkipped: Array<{ catalogId: string; reason: string }> = [];
     const searchable: typeof allListed = [];
     for (const entry of allListed) {
-      if (entry.capabilities?.search === false) {
+      if (request.useSuperIndex !== true && entry.capabilities?.search === false) {
         preSkipped.push({ catalogId: entry.id, reason: 'search_not_indexed' });
       } else {
         searchable.push(entry);
@@ -59,12 +59,16 @@ export async function loadCrossCatalogSnapshots(
     }
     const candidates = searchable.slice(0, MAX_FEDERATED_COLLECTIONS);
     const snapshots: SearchSnapshot[] = [];
+    const include = (snapshot: SearchSnapshot) => {
+      if (request.useSuperIndex !== true || snapshot.audience === 'public')
+        snapshots.push(snapshot);
+    };
     const settled = await Promise.allSettled(candidates.map((entry) => load(entry.id)));
     const busyRetries: string[] = [];
     settled.forEach((res, idx) => {
       const id = candidates[idx]!.id;
       if (res.status === 'fulfilled') {
-        snapshots.push(res.value);
+        include(res.value);
       } else if (isHttpErrorLike(res.reason) && res.reason.code === 'server_busy') {
         busyRetries.push(id);
       } else {
@@ -73,7 +77,7 @@ export async function loadCrossCatalogSnapshots(
     });
     for (const id of busyRetries) {
       try {
-        snapshots.push(await load(id));
+        include(await load(id));
       } catch {
         preSkipped.push({ catalogId: id, reason: 'snapshot_unavailable' });
       }

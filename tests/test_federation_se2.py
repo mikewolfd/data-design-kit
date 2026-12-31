@@ -241,6 +241,8 @@ def _build_synthetic_six_catalog_peers(
         types = ["integer" if f in ("title", "usc_title") else "string" for f in left["fields"]]
         for side in (left, right):
             for field, kind in zip(side["fields"], types):
+                if side["dataset"] == "cfr-parts" and field == "cfr_title":
+                    kind = "integer"
                 ensure_col(side["catalog"], side["dataset"], field, kind)
             for col in side.get("select", ()):
                 ensure_col(side["catalog"], side["dataset"], col)
@@ -279,6 +281,8 @@ def _build_synthetic_six_catalog_peers(
             for col in (
                 tbl["title"],
                 *tbl.get("text", ()),
+                *tbl.get("identifiers", ()),
+                *([tbl["group_by"]] if "group_by" in tbl else []),
                 *([tbl["date"]] if "date" in tbl else []),
                 *([tbl["link"]] if "link" in tbl else []),
                 *tbl.get("facets", ()),
@@ -304,7 +308,7 @@ def _build_synthetic_six_catalog_peers(
                     ensure_col(gi["catalog"], node["dataset"], when["field"], _logical_type_for_when(when["equals"]))
         for node in gi["nodeTables"]:
             if not node["external"]:
-                for col in node["key"]:
+                for col in [*node["key"], *([node["label"]] if "label" in node else [])]:
                     schemas[gi["catalog"]].setdefault(node["dataset"], {}).setdefault(col, "string")
     for view_def in profile["combinedViews"]:
         view = CombinedView(view_def)
@@ -569,12 +573,15 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
                     not (n.get("catalog") == "spicyentities" and n["key"] == ["source_identifier"])
                     for n in staged[name]["nodeTables"]
                 )
-                v1_idx = {n["nodeIndex"] for n in entry["nodeTables"] if n["nodeIndex"] >= 42}
-                assert staged[name]["nodeTables"] == [
-                    n for n in entry["nodeTables"] if n["nodeIndex"] not in v1_idx
-                ]
+                # Later internal tables survive the removal of the three v1-only nodes.
+                omitted = {"usaspending-recipients", "sec-dera-form345-owners", "entity-identifiers"}
+                kept = [n for n in entry["nodeTables"] if n["dataset"] not in omitted]
+                remap = {n["nodeIndex"]: i for i, n in enumerate(kept)}
+                assert staged[name]["nodeTables"] == [dict(n, nodeIndex=i) for i, n in enumerate(kept)]
+                edges = [e for e in entry["edgeTypes"] if e["sourceNode"] in remap and e["targetNode"] in remap]
                 assert staged[name]["edgeTypes"] == [
-                    e for e in entry["edgeTypes"] if e["targetNode"] not in v1_idx and e["sourceNode"] not in v1_idx
+                    dict(e, edgeTypeId=i, sourceNode=remap[e["sourceNode"]], targetNode=remap[e["targetNode"]])
+                    for i, e in enumerate(edges)
                 ]
                 assert staged[name]["maxBlockShardBytes"] == entry["maxBlockShardBytes"]
                 continue

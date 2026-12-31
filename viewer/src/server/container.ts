@@ -1,4 +1,4 @@
-import { isRowSearchBaseUrl } from '../lib/offers';
+import { isRowSearchBaseUrl, isRowSearchUrl } from '../lib/offers';
 import {
   CloudflareEdgeCatalogService,
   CloudflareR2ObjectStore,
@@ -18,7 +18,7 @@ import type {
   ViewerPlatformContainer,
 } from './ports';
 import { createMeaningFromEnv } from './meaning';
-import { forBackgroundWork, type WaitUntil } from './revalidation';
+import type { WaitUntil } from './revalidation';
 import { RowSearch } from './row-search';
 import { getCloudflareWorkerEnv, loadNodeCatalogService } from './runtime-target';
 import { SereneDbSearchClient } from './serenedb-search';
@@ -44,6 +44,12 @@ export interface CreatePlatformContainerOptions {
 function defaultRowSearchUrl(env: CloudflareWorkerEnv): string | undefined {
   const raw = typeof env.DDK_ROW_SEARCH_URL === 'string' ? env.DDK_ROW_SEARCH_URL.trim() : '';
   return raw && isRowSearchBaseUrl(raw) ? raw.replace(/\/+$/, '') : undefined;
+}
+
+function superIndexUrl(env: CloudflareWorkerEnv): string | undefined {
+  if (typeof env.DDK_SUPER_INDEX_URL !== 'string') return undefined;
+  const url = env.DDK_SUPER_INDEX_URL.trim().replace(/\/+$/, '');
+  return url && isRowSearchUrl(url) ? url : undefined;
 }
 
 function safeRegistrations(env: CloudflareWorkerEnv): CloudflareCatalogRegistrationConfig[] {
@@ -149,9 +155,23 @@ export function createPlatformContainer(
 
   const meaning = createMeaningFromEnv(env, options.fetchImpl);
   const workerBaseUrl = defaultRowSearchUrl(env);
-  const rowSearch =
-    options.rowSearch ??
-    new RowSearch(searchEngine, env.ROW_SEARCH, options.fetchImpl, workerBaseUrl);
+  function searches(catalogService: CatalogServicePort) {
+    const rowSearch =
+      options.rowSearch ??
+      new RowSearch(
+        searchEngine,
+        env.ROW_SEARCH,
+        options.fetchImpl,
+        workerBaseUrl,
+        undefined,
+        superIndexUrl(env),
+        catalogService,
+      );
+    const useRows =
+      !options.searchEngine &&
+      (workerBaseUrl || env.ROW_SEARCH || superIndexUrl(env) || catalogService.hasRowSearch?.());
+    return { rowSearch, searchEngine: useRows ? rowSearch : searchEngine };
+  }
   const exactResolve =
     options.exactResolve ??
     new ExactResolveClient({
@@ -167,11 +187,6 @@ export function createPlatformContainer(
       fetchImpl: options.fetchImpl,
     });
 
-  const effectiveSearchEngine =
-    !options.searchEngine && (workerBaseUrl || options.catalogService?.hasRowSearch?.())
-      ? rowSearch
-      : searchEngine;
-
   if (provider === 'node-local') {
     if (!options.catalogService) {
       throw new Error(
@@ -184,8 +199,7 @@ export function createPlatformContainer(
       objectStore: options.objectStore,
       searchHost,
       catalogService: options.catalogService,
-      searchEngine: effectiveSearchEngine,
-      rowSearch,
+      ...searches(options.catalogService),
       exactResolve,
       graphQuery,
       ...(meaning ? { meaning } : {}),
@@ -236,8 +250,7 @@ export function createPlatformContainer(
     objectStore: indexStore,
     searchHost,
     catalogService,
-    searchEngine: effectiveSearchEngine,
-    rowSearch,
+    ...searches(catalogService),
     exactResolve,
     graphQuery,
     ...(meaning ? { meaning } : {}),
@@ -265,6 +278,7 @@ function cloudflareCacheKey(env: CloudflareWorkerEnv): string {
     env.QUERY_SERVER ? 'query-server' : '',
     env.ROW_SEARCH ? 'row-search' : '',
     typeof env.DDK_ROW_SEARCH_URL === 'string' ? env.DDK_ROW_SEARCH_URL : '',
+    superIndexUrl(env) ?? '',
     env.AI ? 'ai' : (env.DDK_MEANING_URL ?? ''),
     typeof env.DO_DROPLET_ID === 'string' ? env.DO_DROPLET_ID : '',
     typeof env.DO_DROPLET_TAG === 'string' ? env.DO_DROPLET_TAG : '',
@@ -300,7 +314,7 @@ async function forRequest(container: ViewerPlatformContainer, locals?: unknown) 
   const catalogService = await service.forRequest(waitUntil);
   const rowSearch =
     container.rowSearch instanceof RowSearch
-      ? forBackgroundWork(container.rowSearch, waitUntil)
+      ? container.rowSearch.forRequest(catalogService, waitUntil)
       : container.rowSearch;
   /* Swap to rowSearch whenever any catalog declares rowSearchUrl OR a default Worker URL is active. */
   const searchEngine =
@@ -337,6 +351,7 @@ export async function resolveSearchConfigured(locals?: unknown): Promise<boolean
     createSereneDbSearchFromEnv(mergedEnv).isConfigured() ||
     mergedEnv.ROW_SEARCH ||
     defaultRowSearchUrl(mergedEnv) ||
+    superIndexUrl(mergedEnv) ||
     hasRegistrationRowSearchUrl(mergedEnv),
   );
 }
@@ -420,7 +435,15 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
     const catalogService = await loadNodeCatalogService(searchEngine);
     const meaning = createMeaningFromEnv(mergedEnv);
     const workerBaseUrl = defaultRowSearchUrl(mergedEnv);
-    const rowSearch = new RowSearch(searchEngine, mergedEnv.ROW_SEARCH, undefined, workerBaseUrl);
+    const rowSearch = new RowSearch(
+      searchEngine,
+      mergedEnv.ROW_SEARCH,
+      undefined,
+      workerBaseUrl,
+      undefined,
+      superIndexUrl(mergedEnv),
+      catalogService,
+    );
     const exactResolve = new ExactResolveClient({
       service: mergedEnv.ROW_SEARCH,
       baseUrl: workerBaseUrl,
@@ -435,7 +458,12 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
       searchHost,
       catalogService,
       searchEngine:
-        workerBaseUrl || hasRegistrationRowSearchUrl(mergedEnv) ? rowSearch : searchEngine,
+        workerBaseUrl ||
+        mergedEnv.ROW_SEARCH ||
+        superIndexUrl(mergedEnv) ||
+        hasRegistrationRowSearchUrl(mergedEnv)
+          ? rowSearch
+          : searchEngine,
       rowSearch,
       exactResolve,
       graphQuery,

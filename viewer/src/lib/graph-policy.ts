@@ -141,8 +141,22 @@ export function withGraphClockDefaults<T extends { currentOnly?: unknown; asOfYe
     : options;
 }
 
+export function validEdgeTypeLimit(
+  { maxPerEdgeType, cursor }: { maxPerEdgeType?: unknown; cursor?: unknown },
+  maximum: number,
+): boolean {
+  return (
+    maxPerEdgeType === undefined ||
+    (cursor == null &&
+      typeof maxPerEdgeType === 'number' &&
+      Number.isSafeInteger(maxPerEdgeType) &&
+      maxPerEdgeType >= 1 &&
+      maxPerEdgeType <= maximum)
+  );
+}
+
 const common = ['direction', 'edgeIds', 'fsgxPolicy', ...Object.keys(graphClocks), 'limit'];
 export const graphRequestFields = {
-  neighbors: new Set([...common, 'node', 'cursor']),
+  neighbors: new Set([...common, 'node', 'cursor', 'maxPerEdgeType']),
   paths: new Set([...common, 'start', 'target', 'targetDataset', 'minHops', 'maxHops']),
 };

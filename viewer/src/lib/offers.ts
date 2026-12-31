@@ -253,6 +253,7 @@ function suggestFilters(raw: unknown): Record<string, string[]> | undefined {
 function rowSearchTable(raw: unknown): RowSearchTableOffer | undefined {
   const own = texts(raw, 'dataset');
   if (!own || !isObject(raw)) return undefined;
+  const identifiers = raw.identifiers === undefined ? undefined : stringList(raw.identifiers);
   const textCols = raw.text === undefined ? undefined : stringList(raw.text);
   const facets = raw.facets === undefined ? undefined : stringList(raw.facets);
   const metadataFields =
@@ -261,6 +262,11 @@ function rowSearchTable(raw: unknown): RowSearchTableOffer | undefined {
   if (
     (raw.title !== undefined && !text(raw.title)) ||
     (raw.text !== undefined && !textCols) ||
+    (raw.identifiers !== undefined && !identifiers) ||
+    (raw.recencyPolicy !== undefined &&
+      raw.recencyPolicy !== 'none' &&
+      raw.recencyPolicy !== 'hyperbolic') ||
+    (raw.group_by !== undefined && !text(raw.group_by)) ||
     (raw.date !== undefined && !text(raw.date)) ||
     (raw.link !== undefined && !text(raw.link)) ||
     (raw.facets !== undefined && !facets) ||
@@ -272,6 +278,9 @@ function rowSearchTable(raw: unknown): RowSearchTableOffer | undefined {
     dataset: own.dataset,
     ...(text(raw.title) ? { title: raw.title } : {}),
     ...(textCols ? { text: textCols } : {}),
+    ...(identifiers ? { identifiers } : {}),
+    ...(text(raw.group_by) ? { group_by: raw.group_by } : {}),
+    ...(raw.recencyPolicy ? { recencyPolicy: raw.recencyPolicy } : {}),
     ...(text(raw.date) ? { date: raw.date } : {}),
     ...(text(raw.link) ? { link: raw.link } : {}),
     ...(facets ? { facets } : {}),
@@ -414,10 +423,12 @@ function graphNodeTable(raw: unknown, offerCatalog: string): GraphNodeTableOffer
   if (raw.versionId !== undefined && !text(raw.versionId)) return undefined;
   if (raw.catalog !== undefined && !text(raw.catalog)) return undefined;
   if (raw.external && raw.catalog === undefined) return undefined;
+  if (raw.label !== undefined && (raw.external || !text(raw.label))) return undefined;
   if (!raw.external && raw.catalog !== undefined && raw.catalog !== offerCatalog) return undefined;
   return {
     nodeIndex: raw.nodeIndex,
     external: raw.external,
+    ...(text(raw.label) ? { label: raw.label } : {}),
     dataset: own.dataset,
     ...(raw.datasetId !== undefined ? { datasetId: raw.datasetId as string } : {}),
     ...(raw.versionId !== undefined ? { versionId: raw.versionId as string } : {}),

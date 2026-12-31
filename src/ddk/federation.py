@@ -17,6 +17,7 @@ from .documents import CodedError, json_dumps
 from .federation_derive import derive_cross_catalog_joins
 from .federation_offers import (
     INDEX_OFFER_FIELDS,
+    _public_list_columns,
     resolve_browser_graph,
     resolve_catalog_index_offers,
     resolve_exact_key_index,
@@ -300,12 +301,23 @@ def _graph(catalogs, members, index, links, federated_imports=None, profile=None
     _require(not reviewed, f"Missing or unusable federated imports: {sorted(reviewed)}")
 
     for link in links:
-        _require(set(link) == {"id", "source", "target"}, "Invalid federation relationship")
+        graph_only = link.get("graphIndexOnly") is True
+        expected = {"id", "source", "target"} | ({"graphIndexOnly"} if graph_only else set())
+        _require(set(link) == expected, "Invalid federation relationship")
         left, right = link["source"], link["target"]
         for side in (left, right):
             _require(set(side) <= {"catalog", "dataset", "fields", "when", "select"}, "Unexpected endpoint field")
         source = _endpoint(index, left["catalog"], left)
         target = _endpoint(index, right["catalog"], right)
+        # CSR serializes each component as canonical text. Never expose that as
+        # a typed SQL join (e.g. DuckDB would otherwise equate "007" and 7).
+        if graph_only:
+            _require(source and target and len(source[2]) == len(target[2]) and any(
+                edge.get("id") == link["id"] and edge.get("origin") == "federation"
+                for offer in (profile or {}).get("graphIndex", ()) if offer["catalog"] == left["catalog"]
+                for edge in offer["edgeTypes"]
+            ), f"Unresolved graph index relationship {link['id']}")
+            continue
         _require(source and target and source[2] == target[2],
                  f"Unresolved or undisclosed federation keys for {link['id']}")
         add(link["id"], source, target, "federation", "skip")
@@ -733,7 +745,11 @@ def _build(
     )
     for field, resolve in offers:
         if field in profile:
-            federation[field], missing = resolve(profile[field], index)
+            if field == "rowSearch":
+                lists = {name: _public_list_columns(catalog) for name, catalog in catalogs.items()}
+                federation[field], missing = resolve_row_search(profile[field], index, lists)
+            else:
+                federation[field], missing = resolve(profile[field], index)
             _require(drop_missing_offers or not missing, f"Unpublished {field}: " + "; ".join(missing))
     # Inherit self-declared catalog index offers when the federation profile does not specify that catalog.
     profile_covered = {

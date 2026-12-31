@@ -345,6 +345,17 @@ def test_row_key_codec_handles_13_col_pk_keyless_table_and_exact_int64() -> None
     assert type(extracted[0]) is int
 
 
+def test_federation_only_graph_offer_routes_without_overriding_policy() -> None:
+    names = ["offered", "excluded", "huge", "explicit", "unrelated"]
+    catalog = {"datasets": [{"alias": name} for name in names]}
+    tables = {name: ({"alias": name}, {"id": {}}) for name in names}
+    plan = resolve_catalog_planes(
+        catalog, tables, graph_tables=names[:-1], edge_counts={"huge": DEFAULT_EDGE_CAP + 1},
+        policy=IndexRoutingPolicy(csr_exclude=frozenset({"excluded"}), explicit_planes={"explicit": ("olap_only",)}),
+    )
+    assert [r.dataset for r in plan.routes if "csr_graph" in r.planes] == ["offered"]
+
+
 def test_routing_policy_skips_unrepresented_fails_closed_on_unknown_and_caps_giant_tables() -> None:
     catalog = {
         "id": "urn:example:harbor:catalog:public",
@@ -663,7 +674,7 @@ def test_build_catalog_indexes_v2_end_to_end_caching_and_publish_replace_all(mon
     for uploaded_key in pub1["uploaded"]:
         assert bucket.cache_controls[uploaded_key] == "public, max-age=31536000, immutable"
 
-    # Mutate vessels and republish with replace_all=True -> old search digest purged.
+    # Mutate vessels and republish with replace_all=True -> the previous pointer remains readable until a later release.
     old_search_digest = res["planes"]["search"][0]["index"]
     files_map["vessels"] = _parquet(
         vessel_id=["V-1042"],
@@ -687,8 +698,8 @@ def test_build_catalog_indexes_v2_end_to_end_caching_and_publish_replace_all(mon
     )
     assert "vessels" in res2["rebuilt"]["search"]
     pub2 = publish_catalog_indexes(out_dir, "harbor", bucket, prefix="v2", replace_all=True)
-    assert any(old_search_digest in k for k in pub2["deleted"])
-    assert not any(old_search_digest in k for k in bucket.list_keys("v2/harbor/"))
+    assert not any(old_search_digest in k for k in pub2["deleted"])
+    assert any(old_search_digest in k for k in bucket.list_keys("v2/harbor/"))
 
     # Storage without list_keys/delete_object refuses replace_all when stale prior shards exist.
     class _MinimalStorage:
@@ -879,6 +890,10 @@ def test_cli_index_build_and_index_publish(monkeypatch: pytest.MonkeyPatch, tmp_
     captured_args: dict[str, Any] = {}
 
     def fake_build(profile: Any, peers: Any, name: str, output: Any, **kwargs: Any) -> dict[str, Any]:
+        policy = kwargs["policy"]
+        assert policy.conduit_node_tables == {"berths"}
+        assert policy.conduit_opt_out == {"visits"}
+        assert policy.conduit_thresholds == {"ports": 2}
         captured_args.update(name=name, has_search=kwargs["search_packer"] is not None, has_exact=kwargs["exact_key_packer"] is not None, has_graph=kwargs["graph_packer"] is not None)
         cat_dir = Path(output) / name
         idx = "1" * 64
@@ -902,6 +917,9 @@ def test_cli_index_build_and_index_publish(monkeypatch: pytest.MonkeyPatch, tmp_
         "--catalog", "harbor",
         "--peer-catalog", f"harbor={tmp_path}",
         "--engine", "cli_fake_v2_engine",
+        "--conduit-node-table", "berths",
+        "--conduit-opt-out", "visits",
+        "--conduit-threshold", "ports=2",
         "--output", str(out_dir),
     ])
     assert rc_build == 0
@@ -1654,6 +1672,24 @@ def test_wave1a_nits_opted_in_edge_cap_and_multicolumn_lookup_key_encoding(
     assert list((tmp_path / "put-fail-bucket").rglob(".put-*")) == []
 
 
+def test_reusing_primary_keys_keeps_filtered_and_secondary_targets_separate() -> None:
+    nodes = [GraphNodeTableSpec(i, False, name, ("id",)) for i, name in enumerate(("sources", "targets"))]
+    specs = [
+        GraphEdgeSpec(0, "urn:primary", "catalog", 0, 1, ("ref",), ("id",)),
+        GraphEdgeSpec(1, "urn:filtered", "catalog", 0, 1, ("ref",), ("id",),
+                      target_when={"field": "visible", "equals": True}),
+        GraphEdgeSpec(2, "urn:secondary", "catalog", 0, 1, ("ref",), ("group",)),
+    ]
+    rows = {
+        "sources": [{"id": "s", "ref": "a"}],
+        "targets": [{"id": value, "group": "a", "visible": False} for value in ("a", "b", "a", "b")],
+    }
+    registered, edges = build_graph_streams(nodes, specs, lambda name, cols: rows[name])
+    assert [(e.edge_type_id, registered[e.dst_node_id].key) for e in edges] == [
+        (0, ("a",)), (2, ("a",)), (2, ("b",)),
+    ]
+
+
 def test_a_graph_offer_joins_by_the_declared_columns_or_not_at_all() -> None:
     catalog = {
         "id": "urn:cat",
@@ -2127,3 +2163,227 @@ def test_conduit_guard_representation_row_counts_and_sentinel_weights(
     assert rc == 0
     cli_manifest = parse_json((tmp_path / "cli-out/fleet/current.json").read_bytes())
     assert cli_manifest["planes"]["graph"] is None
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_opted_in_search_tables_count_toward_the_per_query_cap(
+    explicit: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    names = [f"ships{i}" for i in range(25)]
+    catalog = {
+        "id": "urn:sea", "datasets": [{"alias": name} for name in names],
+        "identities": [{"dataset": name, "kind": "key", "scope": "dataset_version",
+                        "fields": [{"path": [{"field": "id"}]}]} for name in names],
+    }
+    monkeypatch.setattr(row_search, "_catalog_index", lambda *_: (
+        {"sea": catalog}, {"sea": {"catalogSha256": "a" * 64}},
+        {("sea", name): ({"alias": name}, {"id": "string", "title": "string"}) for name in names},
+    ))
+    offer = {"catalog": "sea", "url": "https://index.example/sea",
+             "tables": [{"dataset": name, "title": "title", "text": []} for name in names[:24]]}
+    policy = (IndexRoutingPolicy(explicit_planes={names[-1]: ("search_bundle",)}) if explicit
+              else IndexRoutingPolicy(include_alias_tables=frozenset({names[-1]})))
+    with pytest.raises(CodedError, match="at most 24 tables including opt-ins"):
+        row_search.build_catalog_indexes({"catalogs": {"sea": {}}, "rowSearch": [offer]},
+                                         {"sea": tmp_path}, "sea", tmp_path, search_packer=_FakeV2Engine(),
+                                         policy=policy)
+
+
+def test_list_ids_and_node_labels_are_disclosed_and_streamed_from_parquet(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    raw = _parquet(id=["A", "B"], name=["  " + "x" * 121, "  "], tags=[["CMS-2442-F"], []], home=["B", "A"])
+    link = {"id": "urn:rel:home", "match": "equal", "nulls": "skip",
+            "source": {"dataset": "ships", "fields": ["home"]}, "target": {"dataset": "ships", "fields": ["id"]}}
+    catalog = {
+        "id": "urn:sea", "audience": "public", "datasets": [{"alias": "ships"}],
+        "identities": [{"dataset": "ships", "kind": "key", "scope": "dataset_version",
+                        "fields": [{"path": [{"field": "id"}]}]}],
+        "relationships": [link],
+        "extensions": {"urn:ddk:catalog:assembly": {
+            "datasetDefinitions": {"ships": {"properties": [
+                {"name": "tags", "logicalType": "array", "items": {"logicalType": "string"}}]}},
+            "disclosedDefinitionPaths": {"ships": [[{"field": "tags"}], [{"field": "tags"}, {"each": True}]]},
+        }},
+    }
+    node = {"alias": "ships", "location": "ships", "sha256": sha256(raw).hexdigest(), "byteSize": len(raw),
+            "catalogSha256": "a" * 64, "binding": {"datasetId": "urn:ships", "versionId": "v1"}}
+    tables = {("sea", "ships"): (node, dict.fromkeys(("id", "home", "name"), "string"))}
+    monkeypatch.setattr(row_search, "_catalog_index", lambda *_: (
+        {"sea": catalog}, {"sea": {"catalogSha256": "a" * 64}}, tables,
+    ))
+    shared = {"catalog": "sea", "url": "https://index.example/sea"}
+    graph_node = {"nodeIndex": 0, "external": False, "dataset": "ships", "key": ["id"], "label": "name"}
+    graph_offer = {**shared, "nodeTables": [graph_node], "conduitThresholds": {"ships": 1},
+                   "edgeTypes": [{"edgeTypeId": 0, "sourceNode": 0, "targetNode": 0, "origin": "catalog",
+                                  "id": link["id"], "crossCatalogStub": False, "sourceWhen": None, "targetWhen": None}]}
+    search = {**shared, "tables": [{"dataset": "ships", "title": "name", "text": ["tags"], "identifiers": ["tags"]}]}
+    engine = _FakeV2Engine()
+    profile = {"catalogs": {"sea": {}}, "rowSearch": [search], "graphIndex": [graph_offer]}
+
+    def build() -> dict[str, Any]:
+        return row_search.build_catalog_indexes(profile, {"sea": tmp_path}, "sea", tmp_path, graph_packer=engine,
+                                                search_packer=engine, files=_MemoryFiles({"ships": raw}))
+
+    made = build()
+    assert made["planes"]["search"][0]["identifiers"] == ["tags"]
+    assert engine.search_calls[0][1][0].identifiers == ("CMS-2442-F",)
+    assert made["planes"]["graph"]["nodeTables"][0]["label"] == "name"
+    nodes = engine.graph_calls[0][2]
+    assert [n.label for n in nodes] == ["x" * 120, None]
+    assert all(n.hub_class for n in nodes)
+    graph_offer["conduitOptOut"] = ["ships"]
+    assert build()["rebuilt"]["graph"]
+    assert not any(n.hub_class for n in engine.graph_calls[-1][2])
+    graph_node["label"] = "private"
+    kept, missing = resolve_graph_index([graph_offer], tables)
+    assert not kept and missing
+    for override in ({"conduitThresholds": {"ships": True}}, {"conduitNodeTables": ["absent"]},
+                     {"conduitOptOut": ["absent"]}):
+        with pytest.raises(CodedError):
+            resolve_graph_index([{**graph_offer, **override}], tables)
+
+
+@pytest.mark.parametrize("keep", [2, 3])
+def test_replace_all_keeps_distinct_complete_releases_across_retries(tmp_path: Path, keep: int) -> None:
+    folder = tmp_path / "out" / "harbor"
+    bucket = LocalFilesystemStorageAdapter(tmp_path / "bucket")
+    shared = "a" * 64
+    pending = "harbor/" + "b" * 64 + "/uploading"
+    bucket.put_bytes(pending, b"in progress")
+    order = ["e", "2", "f", "1"]
+    for i, letter in enumerate(order):
+        digest = letter * 64
+        for index in (digest, shared):
+            (folder / index).mkdir(parents=True, exist_ok=True)
+            (folder / index / "part").write_text(index)
+        doc = {"schema_version": V2_MANIFEST_SCHEMA, "planes": {
+            "graph": {"index": digest}, "search": [{"index": shared}],
+        }}
+        (folder / "current.json").write_text(json_dumps(doc))
+        for _ in range(2):
+            publish_catalog_indexes(folder.parent, "harbor", bucket, replace_all=True,
+                                    **({"keep_releases": keep} if keep != 2 else {}))
+            expected = {shared, *(x * 64 for x in order[max(0, i + 1 - keep):i + 1])}
+            assert {k.split("/")[1] for k in bucket.list_keys("harbor/") if k.endswith("/part")} == expected
+            assert parse_json(bucket.get_bytes("harbor/current.json"))["planes"] == doc["planes"]
+            assert bucket.get_bytes(pending) == b"in progress"
+
+
+@pytest.mark.parametrize("root", ["", "staging/v2/"])
+def test_title_bundle_address_and_conditional_pointer_failure(tmp_path: Path, root: str) -> None:
+    folder = tmp_path / "out" / "all-titles"
+    (folder / "blocks").mkdir(parents=True)
+    doc = {"schemaVersion": "fs-all-titles-superindex-v1", "audienceScope": "public",
+           "planes": {"superIndex": {"audienceScope": "public"}}}
+    (folder / "current.json").write_text(json_dumps(doc))
+    data = folder / "blocks" / "part.bin"
+    data.write_bytes(b"one")
+
+    class Bucket(LocalFilesystemStorageAdapter):
+        conflict = False
+
+        def put_bytes(self, key, body, **kwargs):
+            if key == root + "all-titles/current.json":
+                prefix = parse_json(body)["planes"]["superIndex"]["prefix"]
+                assert self.get_bytes(prefix + "/blocks/part.bin") == data.read_bytes()
+                if self.conflict:
+                    assert kwargs["if_match"]
+                    raise CodedError("CATALOG-REMOTE-CONFLICT", "Another publisher won.")
+            return super().put_bytes(key, body, **kwargs)
+
+    bucket = Bucket(tmp_path / "bucket")
+    def publish():
+        return publish_catalog_indexes(folder.parent, "all-titles", bucket, prefix=root, replace_all=True)
+
+    publish()
+    key = root + "all-titles/current.json"
+    initial = bucket.get_bytes(key)
+    prefix = parse_json(initial)["planes"]["superIndex"]["prefix"]
+    assert re.fullmatch(root + "all-titles/[a-f0-9]{64}", prefix)
+    assert bucket.cache_controls[key] == "no-store"
+    data.write_bytes(b"two")
+    bucket.conflict = True
+    with pytest.raises(CodedError) as conflict:
+        publish()
+    assert conflict.value.code == "CATALOG-REMOTE-CONFLICT"
+    assert bucket.get_bytes(key) == initial
+    bucket.conflict = False
+    publish()
+    assert parse_json(bucket.get_bytes(key))["planes"]["superIndex"]["prefix"] != prefix
+    assert bucket.get_bytes(prefix + "/blocks/part.bin") == b"one"
+    doc["planes"]["superIndex"]["audienceScope"] = "private"
+    (folder / "current.json").write_text(json_dumps(doc))
+    with pytest.raises(CodedError) as private:
+        publish()
+    assert private.value.code == "DDK-INDEX-PUBLISH"
+
+
+def test_compact_shard_routing_preserves_the_legacy_algorithm() -> None:
+    compact = "sha256_compact_be_u32_mod"
+    expected = int.from_bytes(sha256(b"cms2442f").digest()[:4], "big") % 97
+    assert exact_key_shard_id("CMS-2442-F", 97, compact) == expected
+    assert exact_key_shard_id("CMS 2442 f", 97, compact) == expected
+    assert exact_key_shard_id("CMS-2442-F", 97) != expected
+    with pytest.raises(CodedError) as bad:
+        exact_key_shard_id("CMS", 97, "unknown")
+    assert bad.value.code == "CATALOG-EXACT-KEY"
+
+
+@pytest.mark.parametrize(("key", "folded"), [
+    ("café-1", "café1"), ("Straße", "strasse"), ("µ-1", "μ1"), ("１２３", "123"),
+])
+def test_compact_shard_routing_matches_fsek2_unicode(key: str, folded: str) -> None:
+    expected = int.from_bytes(sha256(folded.encode()).digest()[:4], "big") % 97
+    assert exact_key_shard_id(key, 97, "sha256_compact_be_u32_mod") == expected
+
+
+def test_parquet_cache_retries_failed_capture(tmp_path: Path) -> None:
+    raw = _parquet(id=[42])
+    files = _MemoryFiles({"rows": raw[:10]})
+    source = {"location": "rows", "sha256": sha256(raw).hexdigest()}
+    cache = row_search._ParquetCache(tmp_path, files, 4096)
+    with pytest.raises(CodedError, match="digest mismatch"):
+        list(cache.rows(source, ["id"]))
+    assert not list(tmp_path.iterdir()) and not cache.paths and cache.size == 0
+    files.data["rows"] = raw
+    assert list(cache.rows(source, ["id"])) == [{"id": 42}]
+
+
+def test_parquet_cache_reuses_only_verified_pins_across_planes(tmp_path: Path) -> None:
+    files = _MemoryFiles({"rows": _parquet(id=[1], title=["Boat"])})
+    cache = row_search._ParquetCache(tmp_path, files, 4096)
+    source = {"location": "rows", "sha256": sha256(files.data["rows"]).hexdigest()}
+    assert list(cache.rows(source, ["title"])) == [{"title": "Boat"}]
+    files.data.clear()
+    assert list(cache.rows(source, ["id"])) == [{"id": 1}]
+    files.data["rows"] = _parquet(id=[2])
+    changed = {**source, "sha256": sha256(files.data["rows"]).hexdigest()}
+    assert list(cache.rows(changed, ["id"])) == [{"id": 2}]
+
+
+def test_local_pointer_compare_and_swap_has_one_winner(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from ddk.catalog_access import CatalogError
+
+    bucket = LocalFilesystemStorageAdapter(tmp_path)
+    key = "all-titles/current.json"
+    etag = bucket.put_bytes(key, b"prior")["etag"]
+    ready = Barrier(2)
+
+    def swap(body: bytes):
+        writer = LocalFilesystemStorageAdapter(tmp_path)
+        ready.wait(timeout=10)
+        try:
+            writer.put_bytes(key, body, if_match=etag)
+        except CatalogError as error:
+            assert error.code == "CATALOG-REMOTE-CONFLICT"
+            return None
+        return body
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        winners = [body for body in pool.map(swap, (b"first", b"second")) if body is not None]
+    assert winners == [bucket.get_bytes(key)]
+    assert bucket.list_keys() == [key]

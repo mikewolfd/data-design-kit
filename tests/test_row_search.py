@@ -1,5 +1,7 @@
 """The indexes behind row search, on small made-up tables. A stand-in for the search engine keeps the documents it is given."""
 
+from datetime import date
+from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -169,3 +171,63 @@ def test_a_published_list_carries_the_row_search(federation):  # noqa: F811
         files = build_federation({**profile, **given}, peers)
         manifest = json.loads(next(v for k, v in files.items() if k.endswith("/federation.json")))
         assert manifest.get("rowSearch") == given.get("rowSearch")
+
+
+def test_official_codes_and_flat_lists_reach_both_index_formats():
+    row = {"id": 7, "name": "Notice", "tags": [" CMS-2442-F ", "", "  "], "ref": "0938-AU68"}
+    table = {"title": "name", "text": ["tags"], "identifiers": ["tags", "ref"]}
+    spec = row_search.SearchTableSpec("sea", "ships", "urn:ships", "v1", ("id",), "name", ("tags",),
+                                     identifiers=("tags", "ref"))
+    record = row_search._search_row_record(row, spec)
+    assert record.text == "CMS-2442-F"
+    assert record.identifiers == ("CMS-2442-F", "0938-AU68")
+    assert set(record.spellings.split()) == {"cms2442", "cms2442f", "0938au68", "CMS-2442-F", "0938-AU68"}
+    doc, long = row_search._document(row, table, ["id"])
+    assert not long
+    assert json.loads(doc)[6] == ["CMS-2442-F", "0938-AU68"]
+    assert "cms2442" in json.loads(doc)[5].split()
+    assert len(json.loads(row_search._document({**row, "tags": [], "ref": None}, table, ["id"])[0])) == 6
+    assert row_search._text(["a", "", 2, 3.5]) == "a 2 3.5"
+    assert row_search.other_spellings("word-part-A-2-B") == "wordparta2 wordparta2b"
+    assert row_search.other_spellings("A-1-" + "B" * 63) == "a1"
+
+
+def test_nullable_parquet_list_items_are_absent_from_text_and_identifiers(tmp_path):
+    path = tmp_path / "rows.parquet"
+    path.write_bytes(_parquet(id=[1, 2], name=["First", "Second"], tags=[["CMS-2442-F", None], [None]]))
+    rows = row_search._rows(path, ["id", "name", "tags"], {})
+    spec = row_search.SearchTableSpec("sea", "ships", "urn:ships", "v1", ("id",), "name", ("tags",),
+                                     identifiers=("tags",))
+    first, second = (row_search._search_row_record(row, spec) for row in rows)
+    assert first.text == "CMS-2442-F"
+    assert first.identifiers == ("CMS-2442-F",)
+    assert first.spellings == "cms2442 cms2442f CMS-2442-F"
+    assert (second.text, second.identifiers, second.spellings) == ("", (), "")
+
+
+def test_decimal_and_date_identifiers_preserve_their_scalar_text():
+    table = {"title": "name", "text": [], "identifiers": ["number", "day"]}
+    row = {"id": 1, "name": "First", "number": Decimal("123.40"), "day": date(2024, 2, 29)}
+    doc, _ = row_search._document(row, table, ["id"])
+    assert json.loads(doc)[6] == ["123.40", "2024-02-29"]
+
+
+@pytest.mark.parametrize("bad", [[{"code": "A-2"}], [["A-2"]], [b"A-2"], [True], {"code": "A-2"}, b"A-2", True])
+def test_no_nested_binary_or_boolean_search_values(bad):
+    with pytest.raises(CodedError):
+        row_search._text(bad)
+    with pytest.raises(CodedError):
+        tuple(row_search._values(bad))
+
+
+def test_only_whole_public_list_columns_can_supply_body_text_and_identifiers():
+    columns = {("sea", "ships"): ({"alias": "ships"}, {"name": {}, "id": {}})}
+    lists = {"sea": {"ships": {"codes"}}}
+    table = {"dataset": "ships", "title": "name", "text": ["codes"], "identifiers": ["codes"]}
+    offer = {**ENTRY, "tables": [table]}
+    assert resolve_row_search([offer], columns, lists) == ([offer], [])
+    for change in ({"identifiers": ["private"]}, {"title": "codes"}, {"facets": ["codes"]},
+                   {"date": "codes"}, {"group_by": "codes"}, {"metadataFields": ["codes"]}):
+        kept, missing = resolve_row_search([{**offer, "tables": [{**table, **change}]}], columns, lists)
+        assert not kept and missing
+    assert not resolve_row_search([offer], columns)[0]

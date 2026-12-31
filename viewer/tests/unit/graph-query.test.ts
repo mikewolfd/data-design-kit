@@ -2342,7 +2342,7 @@ test('Wave 3C graph MCP and API call all four pinned routes and expose only publ
     };
     assert.deepEqual(response.result.structuredContent, expected);
     assert.deepEqual(await (await askGraph(path, body, h.fetcher)).json(), expected);
-    assert.deepEqual(h.calls.at(-1), body);
+    assert.deepEqual(h.calls.at(-1), path === 'four-cycle' ? { ...body, limit: 100 } : body);
   }
   assert.equal(h.calls.length, 8);
 });
@@ -2464,6 +2464,9 @@ test('capabilities SWR shares a stalled refresh, retains verified v2 and fails c
   assert.equal(work.length, 1);
   resume();
   await work[0];
+  await run();
+  assert.equal(probes, 2);
+  now += 1000;
   await run();
   await work[1];
   assert.equal(probes, 3);
@@ -2648,7 +2651,7 @@ test('the block adapter derives legacy capabilities, isolates catalog keys and d
       assert.deepEqual(h.calls.at(-1), {
         key,
         path: '/' + name + '/graph/' + item.path,
-        body: item.body,
+        body: item.cap === 'graph_four_cycle' ? { ...item.body, limit: 100 } : item.body,
       });
     }
   }
@@ -2730,5 +2733,221 @@ test('an expired capability refresh survives cancellation by either waiting sear
   await assert.rejects(cancelled, { name: 'AbortError' });
   resume();
   assert.deepEqual(await waiting, expected);
-  assert.equal(probes, 2);
+  assert.equal(probes, 4);
+});
+
+test('/api/graph validates the per-edge cap before storage and only exposes a disclosed node label', async () => {
+  const sent: Record<string, unknown>[] = [];
+  const h = createV2Harness({
+    graphNeighbors: async (_b, _m, request) => {
+      sent.push(request);
+      return {
+        catalog: contract.bucket_manifest.catalog,
+        neighbors: [
+          {
+            ...contract.wire_examples.graph_neighbors_response.neighbors[0],
+            target: { dataset: 'berths', key: ['OSL', 14], label: '  ' + '⚓'.repeat(130) + '  ' },
+          },
+        ],
+      };
+    },
+  });
+  const berth = h.manifest.planes.graph!.nodeTables.find((node) => node.dataset === 'berths')!;
+  berth.label = 'status';
+  for (const extra of [
+    { maxPerEdgeType: 0 },
+    { maxPerEdgeType: 101 },
+    { maxPerEdgeType: 1.1 },
+    { maxPerEdgeType: true },
+    { maxPerEdgeType: 2, cursor: 'next' },
+    { maxPerEdgeType: 2, unknown: true },
+  ]) {
+    const body = { node: vessel, ...extra };
+    assert.equal((await askGraph('neighbors', body, h.fetcher)).status, 400);
+    assert.equal(
+      (
+        await h.fetcher('https://index.example/harbor/graph/neighbors', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+        })
+      ).status,
+      400,
+    );
+  }
+  assert.equal(
+    (await askGraph('paths', { start: vessel, maxPerEdgeType: 1 }, h.fetcher)).status,
+    400,
+  );
+  assert.equal(h.getManifestReads(), 0);
+  const get = async (opts: Parameters<typeof harborSnapshot>[0], maxPerEdgeType = 2) => {
+    const snap = harborSnapshot(opts);
+    const graphIndex = structuredClone(contract.federation_offers.graphIndex[0]);
+    graphIndex.nodeTables.find((node: { dataset: string }) => node.dataset === 'berths').label =
+      'status';
+    snap.catalog.extensions = {
+      ...snap.catalog.extensions,
+      [CATALOG_INDEX_OFFERS_EXT]: { graphIndex },
+    };
+    const res = await askGraph(
+      'neighbors',
+      { node: vessel, maxPerEdgeType },
+      h.fetcher,
+      async () => snap,
+    );
+    assert.equal(res.status, 200);
+    return (await res.json()).neighbors;
+  };
+  assert.equal((await get({}, 100))[0].target.label, '⚓'.repeat(120));
+  assert.equal(sent[0]!.maxPerEdgeType, 100);
+  assert.equal(Object.hasOwn(sent[0]!, 'cursor'), false);
+  assert.equal('label' in (await get({ withhold: { berths: ['status'] } }))[0].target, false);
+  assert.deepEqual(await get({ withholdDatasets: ['berths'] }), []);
+  assert.equal(sent.length, 3);
+});
+
+test('legacy block graphs with extended metadata only advertise executable analytics', async () => {
+  const h = blockHarness();
+  h.manifests.get('harbor')!.planes.graph!.hasExtMeta = true;
+  const caps = (await (await h.ask('harbor')).json()).capabilities;
+  assert.equal(caps.includes('graph_sparql'), false);
+  assert.equal(caps.includes('graph_four_cycle'), true);
+  assert.equal((await h.ask('harbor', analyticsCases[0])).status, 501);
+  h.dispose();
+});
+
+test('paths carry engine policy evidence without accepting a reply-selected label column', async () => {
+  for (const enforced of [true, false, undefined]) {
+    const h = createV2Harness({
+      graphPaths: async () => {
+        const answer = structuredClone(contract.wire_examples.graph_paths_response);
+        answer.paths[0].hops[0].target.label = 'untrusted label';
+        return {
+          ...answer,
+          labelColumns: { berths: 'status' },
+          metadata: { fsgxPolicy: { enforced, blockConduitTransit: true }, privateNote: 'hidden' },
+        };
+      },
+    });
+    const result = await askGraph('paths', { start: vessel, fsgxPolicy: defaultPolicy }, h.fetcher);
+    assert.equal(result.status, 200);
+    const value = await result.json();
+    assert.deepEqual(
+      value.metadata,
+      enforced === undefined ? undefined : { fsgxPolicy: { enforced, blockConduitTransit: true } },
+    );
+    assert.doesNotMatch(JSON.stringify(value), /untrusted label|privateNote/);
+  }
+});
+
+test('paths retain public enforcement evidence from a full engine policy receipt', async () => {
+  const fsgxPolicy = {
+    enforced: true,
+    blockConduitTransit: true,
+    allowConduitEndpoints: true,
+    excludeSentinels: true,
+    explicitExcludeSentinels: null,
+    explicitRejectPositive: false,
+    minSentinelCode: null,
+    maxSentinelCode: null,
+    requiredFlagsMask: 0,
+    forbiddenFlagsMask: 0,
+    neverTraverseMask: 0,
+    queryStartDay: null,
+    queryEndDay: null,
+    includePossibleOverlap: false,
+    useFsgxWeights: false,
+  };
+  const h = createV2Harness({
+    graphPaths: async () => ({
+      ...structuredClone(contract.wire_examples.graph_paths_response),
+      metadata: { fsgxPolicy },
+    }),
+  });
+  const result = await askGraph('paths', { start: vessel, fsgxPolicy: defaultPolicy }, h.fetcher);
+  assert.equal(result.status, 200);
+  assert.deepEqual((await result.json()).metadata.fsgxPolicy, {
+    enforced: true,
+    blockConduitTransit: true,
+    allowConduitEndpoints: true,
+    excludeSentinels: true,
+    requiredFlagsMask: 0,
+    forbiddenFlagsMask: 0,
+    neverTraverseMask: 0,
+    includePossibleOverlap: false,
+    useFsgxWeights: false,
+  });
+});
+
+test('different invalid SHA pins share a cooldown and stale manifests refresh once', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const h = createV2Harness();
+  const work: Promise<unknown>[] = [];
+  const ask = (sha?: string) =>
+    h.worker.fetch(
+      new Request('https://index.example/harbor/capabilities', {
+        headers: sha ? { 'x-ddk-catalog-sha256': sha } : {},
+      }),
+      { ROW_SEARCH_BUCKET: h.bucket },
+      { waitUntil: (p: Promise<unknown>) => work.push(p) },
+    );
+  assert.equal((await ask()).status, 200);
+  for (const char of ['e', 'f', 'd', 'b']) assert.equal((await ask(char.repeat(64))).status, 409);
+  assert.equal(h.getManifestReads(), 2);
+  now += 5000;
+  assert.equal((await ask('e'.repeat(64))).status, 409);
+  assert.equal(h.getManifestReads(), 3);
+  now += 30000;
+  await Promise.all([ask(), ask()]);
+  await Promise.all(work);
+  assert.equal(work.length, 1);
+  assert.equal(h.getManifestReads(), 4);
+});
+
+test('LRU retirement defers disposal until a blocked engine request finishes', async () => {
+  let start!: () => void;
+  let resume!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const closed: string[] = [];
+  const worker = searchGraphWorker(
+    {},
+    {
+      createEngineForEnv({ catalogRootPrefix }) {
+        return {
+          async graphNeighbors() {
+            start();
+            await blocked;
+            assert.deepEqual(closed, []);
+            return contract.wire_examples.graph_neighbors_response;
+          },
+          dispose() {
+            closed.push(catalogRootPrefix!);
+          },
+        };
+      },
+    },
+  );
+  const { bucket } = createV2Harness();
+  const ask = (prefix: string, block = false) =>
+    worker.fetch(
+      new Request(
+        'https://index.example/harbor/' + (block ? 'graph/neighbors' : 'capabilities'),
+        block ? { method: 'POST', body: JSON.stringify({ node: vessel }) } : {},
+      ),
+      { ROW_SEARCH_BUCKET: bucket, CATALOG_ROOT_PREFIX: prefix },
+      {},
+    );
+  const pending = ask('busy', true);
+  await entered;
+  for (let i = 0; i < 8; i++) assert.equal((await ask('other-' + i)).status, 200);
+  assert.deepEqual(closed, []);
+  resume();
+  assert.equal((await pending).status, 200);
+  assert.deepEqual(closed, ['busy']);
 });

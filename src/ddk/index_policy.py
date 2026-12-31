@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Container, Mapping, Sequence
 from dataclasses import dataclass, field
 import datetime
 from typing import Any, Literal
@@ -337,6 +337,8 @@ class IndexRoutingPolicy:
     conduit_in_rel_threshold: int | None = DEFAULT_CONDUIT_IN_REL_THRESHOLD
     conduit_mode: ConduitMode = DEFAULT_CONDUIT_MODE
     conduit_opt_out: frozenset[str] = field(default_factory=frozenset)
+    conduit_node_tables: frozenset[str] = field(default_factory=frozenset)
+    conduit_thresholds: Mapping[str, int] = field(default_factory=dict)
     sentinel_codes: frozenset[int] = field(default_factory=lambda: DEFAULT_SENTINEL_CODES)
     fail_closed_unknown_table: bool = DEFAULT_FAIL_CLOSED_UNKNOWN_TABLE
     skip_unrepresented_datasets: bool = DEFAULT_SKIP_UNREPRESENTED_DATASETS
@@ -345,6 +347,19 @@ class IndexRoutingPolicy:
     edge_cap_opt_in: frozenset[str] = field(default_factory=frozenset)
     csr_exclude: frozenset[str] = field(default_factory=frozenset)
     include_alias_tables: frozenset[str] = field(default_factory=frozenset)
+
+
+def conduit_threshold_for(
+    dataset: str, default: int | None, named: Container[str], thresholds: Mapping[str, int], opt_out: Container[str],
+) -> int | None:
+    """Opt-out wins. Explicit names replace automatic detection, with per-table thresholds taking precedence."""
+    if dataset in opt_out:
+        return None
+    if dataset in thresholds:
+        return thresholds[dataset]
+    if named:
+        return 0 if dataset in named else None
+    return default or None
 
 
 @dataclass(frozen=True)
@@ -458,6 +473,7 @@ def resolve_catalog_planes(
     policy: IndexRoutingPolicy | None = None,
     edge_counts: Mapping[str, int] | None = None,
     requested_tables: Sequence[str] | None = None,
+    graph_tables: Sequence[str] = (),
     descriptor: SearchDescriptor | None = None,
 ) -> RoutingPlan:
     """Route every represented public dataset across ``search_bundle``, ``exact_key``, ``csr_graph``, and ``olap_only``."""
@@ -507,8 +523,13 @@ def resolve_catalog_planes(
         if isinstance(ds, Mapping) and isinstance(ds.get("alias"), str) and ds["alias"]
     }
     graph_participants = _relationship_datasets(catalog, alias_map)
+    # Federation-only relationships need not appear in the publisher's catalog.
+    graph_participants.update(alias_map.get(name, name) for name in graph_tables)
     in_degrees = relationship_in_degrees(catalog, alias_map)
-    conduit_threshold = active_policy.conduit_in_rel_threshold or 0
+    named = {alias_map.get(ds, ds) for ds in active_policy.conduit_node_tables}
+    thresholds = {alias_map.get(ds, ds): n for ds, n in active_policy.conduit_thresholds.items()}
+    if any(type(n) is not int or n <= 0 for n in thresholds.values()):
+        raise CodedError("CATALOG-INDEX-POLICY", "Conduit thresholds must be positive integers.")
     excluded = {alias_map.get(name, name) for name in active_policy.csr_exclude}
     aliases = {alias_map.get(name, name) for name in active_policy.include_alias_tables}
     normalized_explicit: dict[str, tuple[Plane, ...]] = {}
@@ -534,12 +555,15 @@ def resolve_catalog_planes(
 
     checked_tables = list(dict.fromkeys([
         *(requested_tables or ()),
+        *graph_tables,
         *active_policy.explicit_planes.keys(),
         *sorted(active_policy.csr_exclude),
         *sorted(active_policy.include_alias_tables),
         *(edge_counts or {}).keys(),
         *active_policy.edge_cap_opt_in,
         *active_policy.conduit_opt_out,
+        *named,
+        *thresholds,
     ]))
     skipped: list[str] = []
     for name in checked_tables:
@@ -594,7 +618,10 @@ def resolve_catalog_planes(
         est = counts.get(alias)
         over_cap = est is not None and est > active_policy.edge_cap and alias not in opt_in
         in_deg = in_degrees.get(alias, 0)
-        is_conduit = bool(conduit_threshold and in_deg >= conduit_threshold and alias not in conduit_opt_out)
+        conduit_threshold = conduit_threshold_for(
+            alias, active_policy.conduit_in_rel_threshold, named, thresholds, conduit_opt_out,
+        )
+        is_conduit = conduit_threshold is not None and in_deg >= conduit_threshold
 
         reasons: list[str] = []
         if explicit_for_alias is not None:

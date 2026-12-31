@@ -34,13 +34,13 @@ function readSearchMode(params: URLSearchParams): Pick<SereneDbSearchRequestInpu
 
 function readIndexOptions(params: URLSearchParams): Partial<SereneDbSearchRequestInput> {
   const options: Record<string, unknown> = {};
-  for (const key of ['collapseGroups', 'groupCollapseStage', 'useSuperIndex', 'queryVector', 'queryVectorSpace']) {
+  for (const key of ['mode', 'collapseGroups', 'groupCollapseStage', 'useSuperIndex', 'queryVector', 'queryVectorSpace']) {
     const values = params.getAll(key);
     if (!values.length) continue;
     if (values.length > 1) fail('invalid_search_request', 'Specify each search option once.', 400);
     const value = values[0]!;
     if (value.length > SEARCH_QUERY_BYTES_CAP) fail('invalid_search_request', 'Search option too large.', 413);
-    if (key === 'groupCollapseStage' || (key === 'queryVectorSpace' && !value.startsWith('{'))) {
+    if (key === 'mode' || key === 'groupCollapseStage' || (key === 'queryVectorSpace' && !value.startsWith('{'))) {
       options[key] = value;
     } else {
       try { options[key] = JSON.parse(value); }
@@ -92,10 +92,11 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
     }
     const target = {
+      useSuperIndex: searchModeScope.useSuperIndex,
       dataset: url.searchParams.get('dataset'),
       date_field: url.searchParams.get('date_field'),
     };
-    if (rawCatalogIds) {
+    if (rawCatalogIds || searchModeScope.useSuperIndex === true) {
       if (url.searchParams.get('catalogs') === '1') {
         fail('invalid_search_request', 'Scoped catalog metadata requires a single catalogId.', 400);
       }
@@ -103,7 +104,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         fail('invalid_search_request', 'Record inspection requires a single catalogId.', 400);
       }
       const catalogIdsInput =
-        rawCatalogIds === 'all'
+        !rawCatalogIds || rawCatalogIds === 'all'
           ? 'all'
           : rawCatalogIds.split(',').map((item) => item.trim()).filter(Boolean);
       const container = await resolveRequestContainer(locals);
@@ -114,7 +115,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         target,
       );
       const engine =
-        snapshots.some((snap) => snap.rowSearchUrl) && container.rowSearch
+        (searchModeScope.useSuperIndex || snapshots.some((snap) => snap.rowSearchUrl)) && container.rowSearch
           ? container.rowSearch
           : container.searchEngine;
       if (!engine.searchAll) {
@@ -123,6 +124,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       const rawCitationRoles = url.searchParams.get('citation_roles')?.trim();
       const req: SereneDbSearchRequestInput = {
         catalogIds: catalogIdsInput,
+        ...(target.dataset && { dataset: target.dataset }),
         query: url.searchParams.get('q') ?? url.searchParams.get('query') ?? '',
         identifier: url.searchParams.get('identifier')?.trim() || null,
         ...readSearchScope(url.searchParams),
@@ -258,7 +260,11 @@ export const POST: APIRoute = ({ request, locals }) =>
         400,
       );
     }
-    if (hasCatalogIds) {
+    if (hasCatalogIds || payload.useSuperIndex === true) {
+      if (!hasCatalogIds) {
+        delete payload.catalogId;
+        payload.catalogIds = 'all';
+      }
       if (typeof payload.recordId === 'string' && payload.recordId.trim()) {
         fail('invalid_search_request', 'Record inspection requires a single catalogId.', 400);
       }
@@ -267,7 +273,7 @@ export const POST: APIRoute = ({ request, locals }) =>
         container.catalogService, payload.catalogIds, request.signal, rawPayload,
       );
       const engine =
-        snapshots.some((snap) => snap.rowSearchUrl) && container.rowSearch
+        (payload.useSuperIndex || snapshots.some((snap) => snap.rowSearchUrl)) && container.rowSearch
           ? container.rowSearch
           : container.searchEngine;
       if (!engine.searchAll) {

@@ -8,7 +8,7 @@ import type {
 } from '../../search-server/rows';
 import { limits, lookup } from '../../search-server/rows';
 import { isObject } from '../domain/exact';
-import { isRowSearchUrl } from '../lib/offers';
+import { isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
 import {
   isNonPublicAudience,
   isValidPassagesBody,
@@ -23,15 +23,18 @@ import {
 import { publicRanking, validRanking } from '../lib/search-rank';
 import { mergeCrossCatalogResults } from '../lib/unified-merge';
 import type {
+  CatalogMetadata,
+  CatalogServicePort,
   CloudflareServiceFetcherLike,
   SearchSnapshot,
   PassagesSearchRequestInput,
   SearchEnginePort,
   SereneDbSearchRequestInput,
 } from './ports';
+import { loadCrossCatalogSnapshots } from './cross-catalog';
 import { Revalidation, type WaitUntil } from './revalidation';
-import { IndexPins, isCurrent, showsEveryColumn } from './index-match';
-import { findDatasetByAliasOrId } from './read-binding';
+import { datasetKeyColumns, IndexPins, isCurrent, showsEveryColumn } from './index-match';
+import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from './read-binding';
 import { disclosedDatasetColumns, withheldDatasetColumns } from './read-disclosure';
 import { fail, isHttpErrorLike, LIMITS } from './shared';
 import { fetchIndex, type IndexFetch } from './index-fetch';
@@ -155,11 +158,11 @@ const isSet = (value: unknown) =>
   !(typeof value === 'object' && Object.keys(value).length === 0);
 
 const V1_UNDERSTOOD = new Set(
-  'catalogId catalogIds dataset query identifier limit page matching searchMode'.split(' '),
+  'catalogId catalogIds dataset query identifier limit page matching mode searchMode'.split(' '),
 );
 
 const V2_BASE_UNDERSTOOD = new Set(
-  'catalogId catalogIds dataset query identifier limit page matching searchMode search_fields audienceScope audience_scope collapseGroups groupCollapseStage useSuperIndex'.split(
+  'catalogId catalogIds dataset query identifier limit page matching mode searchMode search_fields audienceScope audience_scope collapseGroups groupCollapseStage useSuperIndex'.split(
     ' ',
   ),
 );
@@ -197,9 +200,6 @@ function identifierWords(identifier: string): string {
     );
   return words;
 }
-
-/** One word of several parts with a digit, such as 119-hr-1. */
-const isCode = (text: string) => /^\S+$/.test(text) && lookup(text).split(' ').length > 2;
 
 const identifierOf = (request: SereneDbSearchRequestInput) =>
   typeof request.identifier === 'string' ? request.identifier.trim() : '';
@@ -274,6 +274,10 @@ function checkBasicSearchFields(request: SereneDbSearchRequestInput) {
 
 function checkV1Request(request: SereneDbSearchRequestInput) {
   if (asksForDates(request)) noDates();
+  if (request.mode === 'hybrid')
+    fail('search_not_supported', 'This catalog does not support hybrid search.', 501);
+  if (request.mode !== undefined && request.mode !== 'sparse')
+    fail('invalid_search_request', 'Choose sparse or hybrid search.');
   const extra = Object.entries(request).filter(
     ([name, value]) => !V1_UNDERSTOOD.has(name) && isSet(value) && value !== 'ranked',
   );
@@ -354,7 +358,9 @@ function translateV2Request(
 
   const { query, limit, page, matching, asked } = wordsAndPage(request);
 
-  let mode: 'sparse' | 'hybrid' = 'sparse';
+  if (request.mode === 'hybrid' && !caps.has('hybrid'))
+    fail('search_not_supported', 'This catalog does not support hybrid search.', 501);
+  let mode: 'sparse' | 'hybrid' = request.mode ?? 'sparse';
   if (request.hybrid !== undefined) {
     if (!caps.has('hybrid'))
       fail('invalid_search_request', 'This catalog does not support hybrid search.');
@@ -376,7 +382,12 @@ function translateV2Request(
       mode = 'hybrid';
     }
   }
-  if (request.searchMode === 'literal' || request.searchMode === 'identifier') {
+  if (
+    request.mode === 'sparse' ||
+    identifierOf(request) ||
+    request.searchMode === 'literal' ||
+    request.searchMode === 'identifier'
+  ) {
     mode = 'sparse';
   }
 
@@ -483,6 +494,10 @@ const isTable = (value: unknown): value is RowTable =>
   texts([value.dataset, value.datasetId, value.versionId, value.title]) &&
   texts(value.key) &&
   texts(value.text) &&
+  (value.identifiers === undefined || texts(value.identifiers)) &&
+  (value.recencyPolicy === undefined ||
+    value.recencyPolicy === 'none' ||
+    value.recencyPolicy === 'hyperbolic') &&
   optional(value.date) &&
   optional(value.link) &&
   optional(value.group_by) &&
@@ -533,6 +548,7 @@ function shownTable(snapshot: SearchSnapshot, table: RowTable) {
     ...table.key,
     table.title,
     ...table.text,
+    ...(table.identifiers ?? []),
     ...(table.date ? [table.date] : []),
     ...(table.link ? [table.link] : []),
     ...(table.group_by ? [table.group_by] : []),
@@ -542,6 +558,150 @@ function shownTable(snapshot: SearchSnapshot, table: RowTable) {
   return public_ && !used.every((column) => public_.has(column))
     ? undefined
     : { dataset, disclosed: public_ };
+}
+
+function titleOffers(metadata: CatalogMetadata) {
+  return (
+    metadata.rowSearchTables ??
+    readCatalogIndexOffers(metadata.catalog, metadata.id).rowSearch?.tables
+  );
+}
+
+/** A title card can name a different catalog on every row. Its key names come from that catalog. */
+async function disclosedTitle(
+  hit: unknown,
+  snapshots: readonly SearchSnapshot[],
+  tables: readonly RowTable[],
+  hydrate: (snapshot: SearchSnapshot) => Promise<CatalogMetadata | undefined>,
+  filter?: string,
+) {
+  if (!isObject(hit) || typeof hit.catalog !== 'string' || typeof hit.dataset !== 'string') return;
+  const matching = snapshots.filter((s) => s.id === hit.catalog || s.catalog.id === hit.catalog);
+  if (matching.length !== 1 || matching[0]!.audience !== 'public') return;
+  const snapshot = matching[0]!;
+  const dataset = snapshot.catalog.datasets.find((d) => d.alias === hit.dataset);
+  if (
+    !dataset ||
+    (filter && dataset.alias !== filter) ||
+    (hit.datasetId !== undefined && dataset.id !== hit.datasetId)
+  )
+    return;
+  const columns = disclosedDatasetColumns(snapshot, dataset.id, true);
+  const keys = datasetKeyColumns(snapshot, dataset);
+  if (!columns?.size || !keys.length || !keys.every((k) => columns.has(k))) return;
+  if (
+    hit.columns !== undefined &&
+    (!texts(hit.columns) || !hit.columns.every((c) => columns.has(c)))
+  )
+    return;
+
+  const route =
+    'fullSnapshot' in snapshot
+      ? snapshot.catalog.datasets.find((d) => d.id === dataset.id)
+      : undefined;
+  let versionId;
+  try {
+    versionId =
+      'fullSnapshot' in snapshot
+        ? route?.versionId
+        : resolveCatalogDatasetBinding(snapshot, { datasetRef: dataset.id }).versionId;
+  } catch {
+    return;
+  }
+  if (!versionId || (hit.versionId !== undefined && hit.versionId !== versionId)) return;
+  const sources = tables.filter(
+    (t) =>
+      t.dataset === dataset.alias &&
+      t.datasetId === dataset.id &&
+      (!('catalog' in t) || t.catalog === snapshot.id || t.catalog === snapshot.catalog.id),
+  );
+  const table = sources[0];
+  if (
+    tables.length &&
+    (sources.length !== 1 ||
+      !table ||
+      !shownTable(snapshot, table) ||
+      table.versionId !== versionId ||
+      table.key.length !== keys.length ||
+      !keys.every((k, i) => table.key[i] === k))
+  )
+    return;
+
+  const whole =
+    (!('disclosure' in dataset) || dataset.disclosure === 'disclosed') &&
+    !withheldDatasetColumns(snapshot, dataset.id).size &&
+    ('fullSnapshot' in snapshot
+      ? route?.disclosure === 'disclosed'
+      : snapshot.definitions?.[dataset.alias]?.properties?.every((p) => columns.has(p.name)));
+  // A native bundle may omit tables. Resolve only partial hits against the same pinned release.
+  let metadata: CatalogMetadata | undefined = 'fullSnapshot' in snapshot ? undefined : snapshot;
+  if (!table && !whole) {
+    metadata = await hydrate(snapshot);
+    if (
+      !metadata ||
+      !metadata.catalog.datasets.some((d) => d.id === dataset.id && d.alias === dataset.alias) ||
+      !isCurrent(metadata, { datasetId: dataset.id, versionId })
+    )
+      return;
+    const fullColumns = disclosedDatasetColumns(metadata, dataset.id, true);
+    if (!fullColumns || !keys.every((k) => fullColumns.has(k))) return;
+    for (const column of columns) if (!fullColumns.has(column)) columns.delete(column);
+    if (texts(hit.columns) && !hit.columns.every((c) => columns.has(c))) return;
+  }
+  const offers = metadata && titleOffers(metadata);
+  const matchingOffers = offers?.filter((t) => t.dataset === dataset.alias);
+  const declared = table ?? (matchingOffers?.length === 1 ? matchingOffers[0] : undefined);
+  const date = hit.date ?? hit.publication_date ?? undefined;
+  const link = hit.link ?? hit.source_url ?? undefined;
+  if (declared?.title) {
+    const used = [
+      declared.title,
+      ...(declared.text ?? []),
+      ...(declared.identifiers ?? []),
+      declared.date,
+      declared.link,
+      declared.group_by,
+      ...(declared.facets ?? []),
+      ...(declared.metadataFields ?? []),
+    ];
+    if (used.some((c) => c !== undefined && !columns.has(c))) return;
+  } else if (!whole) return;
+  if (
+    !whole &&
+    ((date !== undefined && !declared?.date) || (link !== undefined && !declared?.link))
+  )
+    return;
+
+  // The packed positional key may be sorted by name and stringified. Preserve typed values from pk.
+  const pk = hit.pk;
+  if (
+    pk !== undefined &&
+    (!isObject(pk) ||
+      Object.keys(pk).length !== keys.length ||
+      !keys.every((k) => Object.hasOwn(pk, k)))
+  )
+    return;
+  const key = isObject(pk) ? keys.map((k) => pk[k]) : hit.key;
+  const row = { ...hit, key, date, link };
+  if (!isRow(row) || row.key.length !== keys.length) return;
+  return {
+    title: row.title,
+    ...(row.date ? { publication_date: row.date } : {}),
+    ...(row.link ? { source_url: row.link } : {}),
+    ...(row.score !== undefined ? { score: row.score } : {}),
+    ...publicRanking(row),
+    ...(row.recencyPolicy === 'none' || declared?.recencyPolicy === 'none'
+      ? { recencyPolicy: 'none' }
+      : {}),
+    locator: {
+      catalogId: snapshot.id,
+      catalogTitle: snapshot.title,
+      dataset: dataset.alias,
+      datasetId: dataset.id,
+      versionId,
+      primaryKey: Object.fromEntries(keys.map((k, i) => [k, row.key[i]!])),
+    },
+  };
 }
 
 function projectDisclosedMap(
@@ -572,7 +732,17 @@ export class RowSearch implements SearchEnginePort {
     private readonly fetchImpl: typeof fetch = (...request) => fetch(...request),
     private readonly defaultBaseUrl?: string,
     private readonly waitUntil?: WaitUntil,
+    private readonly superIndexUrl?: string,
+    private readonly catalogService?: CatalogServicePort,
   ) {}
+
+  forRequest(catalogService: CatalogServicePort, waitUntil?: WaitUntil): RowSearch {
+    if (catalogService === this.catalogService && waitUntil === this.waitUntil) return this;
+    return Object.create(this, {
+      catalogService: { value: catalogService },
+      waitUntil: { value: waitUntil },
+    });
+  }
 
   isConfigured(): boolean {
     return true;
@@ -580,6 +750,22 @@ export class RowSearch implements SearchEnginePort {
 
   private targetUrl(snapshot: SearchSnapshot): string | undefined {
     return resolveWorkerCatalogUrl(snapshot.rowSearchUrl, this.defaultBaseUrl, snapshot.id);
+  }
+
+  private titleIndexUrl(snapshots: readonly SearchSnapshot[]): string | undefined {
+    // A service binding routes by path and does not need a public origin.
+    let base = this.defaultBaseUrl ?? (this.service ? 'https://bound-worker.invalid' : undefined);
+    if (!this.superIndexUrl && !base) {
+      // Only derive a sibling path when every selected catalog uses the same registered Worker.
+      for (const snapshot of snapshots) {
+        const url = this.targetUrl(snapshot);
+        if (!url?.endsWith('/' + snapshot.id)) return;
+        const parent = url.slice(0, -(snapshot.id.length + 1));
+        if (base && base !== parent) return;
+        base = parent;
+      }
+    }
+    return resolveWorkerCatalogUrl(this.superIndexUrl, base, 'all-titles');
   }
 
   catalogs: SearchEnginePort['catalogs'] = (...request) => this.others.catalogs(...request);
@@ -993,6 +1179,18 @@ export class RowSearch implements SearchEnginePort {
       );
     }
     const { snapshot, signal } = options;
+    if (request.useSuperIndex === true) {
+      if (!this.catalogService)
+        fail('search_not_supported', 'Title search requires the active catalog list.', 501);
+      const { snapshots, explicitCatalogIds, preSkipped } = await loadCrossCatalogSnapshots(
+        this.catalogService,
+        request.catalogIds ?? 'all',
+        signal,
+        { ...request },
+      );
+      const result = await this.searchAll(request, { snapshots, explicitCatalogIds, signal });
+      return preSkipped.length ? { ...result, skippedCatalogs: preSkipped } : result;
+    }
     return snapshot && this.targetUrl(snapshot)
       ? this.rowsOr(request, snapshot, () => this.others.search(request, options), signal)
       : this.others.search(request, options);
@@ -1069,6 +1267,72 @@ export class RowSearch implements SearchEnginePort {
         'Access to this index resource was refused by disclosure policy.',
         403,
       );
+    }
+    const implicit =
+      request.useSuperIndex === undefined &&
+      request.catalogIds === 'all' &&
+      this.superIndexUrl &&
+      !request.dataset &&
+      !identifierOf(request) &&
+      !asksForDates(request) &&
+      !isSet(request.filters) &&
+      !isSet(request.after) &&
+      !isSet(request.search_fields) &&
+      (!request.searchMode || request.searchMode === 'interpreted');
+    if (request.useSuperIndex === true || implicit) {
+      const url = this.titleIndexUrl(options.snapshots);
+      if (!url) fail('search_not_supported', 'No public title index is configured.', 501);
+      if (request.search_fields != null || identifierOf(request))
+        fail(
+          'invalid_search_request',
+          'Title search does not support column or identifier filters.',
+        );
+      const {
+        payload,
+        asked: { limit, page },
+      } = translateV2Request(
+        { ...request, useSuperIndex: true },
+        new Set(['hybrid']),
+        request.dataset,
+      );
+      const answer = await this.callPost(url + '/search', payload, options.signal);
+      if (
+        !isObject(answer) ||
+        isNonPublicAudience(answer) ||
+        !Array.isArray(answer.rows) ||
+        answer.rows.length > limit ||
+        (answer.tables !== undefined &&
+          (!Array.isArray(answer.tables) || !answer.tables.every(isTable)))
+      )
+        broken();
+      // Keep pending metadata reads inside this request's I/O context.
+      const pending = new Map<SearchSnapshot, Promise<CatalogMetadata | undefined>>();
+      const hydrate = (route: SearchSnapshot) => {
+        let load = pending.get(route);
+        if (!load) {
+          load = this.titleMetadata(route, options.signal).catch(() => {
+            options.signal?.throwIfAborted();
+            return undefined;
+          });
+          pending.set(route, load);
+        }
+        return load;
+      };
+      const cards = await Promise.all(
+        answer.rows.map((hit) =>
+          disclosedTitle(hit, options.snapshots, answer.tables ?? [], hydrate, request.dataset),
+        ),
+      );
+      const results = cards.filter((card) => card !== undefined);
+      return {
+        results,
+        page,
+        limit,
+        hasMore: answer.more === true || (answer.unread === true && results.length > 0),
+        ...(answer.degraded === true || results.length !== answer.rows.length
+          ? { degraded: true }
+          : {}),
+      };
     }
     const own = options.snapshots.filter((snapshot) => this.targetUrl(snapshot));
     const rest = options.snapshots.filter((snapshot) => !this.targetUrl(snapshot));
@@ -1253,52 +1517,7 @@ export class RowSearch implements SearchEnginePort {
     };
   }
 
-  /**
-   * The rows a search finds. Someone who types only a code, such as 119-hr-1, most likely wants the row with that key,
-   * so it comes first when there is one. The server ranks by the words 119, hr and 1, which can leave it out.
-   */
   private async rows(
-    request: SereneDbSearchRequestInput,
-    snapshot: SearchSnapshot,
-    signal?: AbortSignal,
-  ): Promise<Record<string, unknown>> {
-    const code = typeof request.query === 'string' ? request.query.trim() : '';
-    const until = Number(request.limit ?? 20) * Number(request.page ?? 1);
-    if (
-      identifierOf(request) ||
-      isSet(request.after) ||
-      (Object.prototype.hasOwnProperty.call(request, 'queryVector') &&
-        request.queryVector !== undefined) ||
-      !isCode(code) ||
-      !(until <= limits.pageRows)
-    )
-      return this.rowsFrom(request, snapshot, signal);
-    const [words, one] = await Promise.all([
-      this.rowsFrom(request, snapshot, signal),
-      this.rowsFrom(
-        { ...request, query: '', identifier: code, limit: 1, page: 1 },
-        snapshot,
-        signal,
-      ).catch(() => undefined),
-    ]);
-    const exact = one?.exactMatch ? (one as Found).results[0] : undefined;
-    if (!exact) return words;
-    const page = Number(request.page ?? 1);
-    const all = (
-      page === 1
-        ? words
-        : await this.rowsFrom({ ...request, limit: until, page: 1 }, snapshot, signal)
-    ) as Found;
-    const place = (row: unknown) => JSON.stringify((row as { locator: unknown }).locator);
-    const list = [exact, ...all.results.filter((row) => place(row) !== place(exact))];
-    return {
-      ...words,
-      results: list.slice(until - Number(request.limit ?? 20), until),
-      hasMore: all.hasMore || list.length > until,
-    };
-  }
-
-  private async rowsFrom(
     request: SereneDbSearchRequestInput,
     snapshot: SearchSnapshot,
     signal?: AbortSignal,
@@ -1389,6 +1608,9 @@ export class RowSearch implements SearchEnginePort {
           ...(row.link ? { source_url: row.link } : {}),
           ...(row.snippet ? { snippet: row.snippet } : {}),
           ...publicRanking(row),
+          ...(row.recencyPolicy === 'none' || from.table.recencyPolicy === 'none'
+            ? { recencyPolicy: 'none' }
+            : {}),
           ...(typeof row.score === 'number' ? { score: row.score } : {}),
           ...(facets ? { facets } : {}),
           ...(metadata ? { metadata } : {}),
@@ -1443,16 +1665,47 @@ export class RowSearch implements SearchEnginePort {
     };
   }
 
+  private async titleMetadata(snapshot: SearchSnapshot, signal?: AbortSignal) {
+    const full = 'fullSnapshot' in snapshot ? await snapshot.fullSnapshot(signal) : snapshot;
+    if (
+      full.audience !== 'public' ||
+      full.id !== snapshot.id ||
+      full.catalog.id !== snapshot.catalog.id ||
+      ('fullSnapshot' in snapshot &&
+        (full.identity.catalogSha256 !== snapshot.identity.catalogSha256 ||
+          full.identity.lockSha256 !== snapshot.identity.lockSha256))
+    )
+      return;
+    const declared = titleOffers(full);
+    if (declared) return { ...full, rowSearchTables: declared };
+    if (!this.service) return;
+    // Public federation documents omit private Worker URLs and their table offers.
+    const base = this.targetUrl(snapshot);
+    const pin = snapshot.identity?.catalogSha256;
+    if (!base || !pin || !SHA256_HEX_RE.test(pin)) return;
+    const reply = await this.readCapabilitiesTables(base, signal, full);
+    const rowSearchTables = reply?.searchTables.filter(isTable).filter((table) => {
+      if (table.live !== false || !isCurrent(full, table)) return false;
+      const shown = shownTable(full, table);
+      if (!shown || !shownTable(snapshot, table)) return false;
+      const keys = datasetKeyColumns(snapshot, shown.dataset);
+      return keys.length === table.key.length && keys.every((key, i) => key === table.key[i]);
+    });
+    return { ...full, rowSearchTables };
+  }
+
   private async readCapabilitiesTables(
     baseUrl: string,
     signal?: AbortSignal,
+    titleFor?: CatalogMetadata,
   ): Promise<{ searchTables: unknown[]; passageTables: string[] } | undefined> {
+    const titlePin = titleFor?.identity.catalogSha256;
     let said: unknown;
     try {
       const { response, text } = await fetchIndex(
         this.reach,
-        `${baseUrl}/capabilities?tables=1`,
-        { method: 'GET' },
+        `${baseUrl}/capabilities?tables=${titlePin ? 'titles' : '1'}`,
+        { method: 'GET', ...(titlePin ? { headers: { 'x-ddk-catalog-sha256': titlePin } } : {}) },
         signal,
       );
       if (response.status === 403) return fail(...workerErrorFromStatus(403));
@@ -1465,7 +1718,14 @@ export class RowSearch implements SearchEnginePort {
       if (error instanceof Error && error.name === 'TimeoutError') return interrupted();
       return undefined;
     }
-    if (!isObject(said)) return undefined;
+    if (
+      !isObject(said) ||
+      (titleFor &&
+        (said.catalog !== titleFor.catalog.id ||
+          said.catalogSha256 !== titlePin ||
+          isNonPublicAudience(said)))
+    )
+      return undefined;
     const searchTables =
       isObject(said.tables) && Array.isArray(said.tables.search) ? said.tables.search : [];
     const passageTables =

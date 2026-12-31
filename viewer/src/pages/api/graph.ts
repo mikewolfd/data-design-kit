@@ -5,6 +5,7 @@ import type { GraphDirection, GraphNodeRefInput } from '../../domain/types';
 import {
   graphRequestFields,
   validGraphClocks,
+  validEdgeTypeLimit,
   isFsgxPolicy,
   isGraphEdgeIds,
 } from '../../lib/graph-policy';
@@ -141,6 +142,12 @@ export const POST: APIRoute = ({ request, locals }) =>
     const common = parseCommonGraphArgs(payload);
 
     if (action === 'neighbors') {
+      if (!validEdgeTypeLimit(payload, LIMITS.graphMaxNeighbors))
+        fail(
+          'invalid_search_request',
+          'Use a positive maxPerEdgeType within the neighbor limit and omit cursor.',
+          400,
+        );
       if (
         payload.cursor !== undefined &&
         payload.cursor !== null &&
@@ -152,6 +159,9 @@ export const POST: APIRoute = ({ request, locals }) =>
         catalogId,
         node: parseNodeRef(payload.node, 'node'),
         ...common,
+        ...(payload.maxPerEdgeType !== undefined
+          ? { maxPerEdgeType: payload.maxPerEdgeType as number }
+          : {}),
         ...(payload.cursor !== undefined ? { cursor: payload.cursor as string | null } : {}),
       };
       const snapshot = await container.catalogService.snapshot(catalogId, request.signal);

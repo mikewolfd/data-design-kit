@@ -1346,6 +1346,150 @@
           "State_Abbr"
         ]
       }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-rule-targets-cfr-parts",
+      "graphIndexOnly": true,
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "rule-targets",
+        "fields": [
+          "cfr_title",
+          "cfr_part"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "cfr-parts",
+        "fields": [
+          "cfr_title",
+          "cfr_part"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-federal-register-cfr-references-cfr-parts",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "federal-register-cfr-references",
+        "fields": [
+          "title",
+          "part"
+        ]
+      },
+      "target": {
+        "catalog": "refspec",
+        "dataset": "cfr-parts",
+        "fields": [
+          "cfr_title",
+          "cfr_part"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-federal-register-cfr-references-federal-register",
+      "graphIndexOnly": true,
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "federal-register-cfr-references",
+        "fields": [
+          "document_number",
+          "publication_date"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "federal-register",
+        "fields": [
+          "document_number",
+          "publication_date"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-rule-targets-regulatory-agenda-items",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "rule-targets",
+        "fields": [
+          "rin"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "regulatory-agenda-items",
+        "fields": [
+          "rin"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-dockets-regulatory-agenda-items",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "dockets",
+        "fields": [
+          "rin"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "regulatory-agenda-items",
+        "fields": [
+          "rin"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-federal-register-regulatory-agenda-items",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "federal-register",
+        "fields": [
+          "rin"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "regulatory-agenda-items",
+        "fields": [
+          "rin"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-house-communications-regulatory-agenda-items",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "house-communications",
+        "fields": [
+          "rin"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "regulatory-agenda-items",
+        "fields": [
+          "rin"
+        ]
+      }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-oira-meetings-regulatory-agenda-items",
+      "source": {
+        "catalog": "spicygov",
+        "dataset": "oira-meetings",
+        "fields": [
+          "rin"
+        ]
+      },
+      "target": {
+        "catalog": "spicygov",
+        "dataset": "regulatory-agenda-items",
+        "fields": [
+          "rin"
+        ]
+      }
     }
   ],
   "example": {
@@ -2222,6 +2366,10 @@
       "tables": [
         {
           "dataset": "congress-bills",
+          "identifiers": [
+            "bill_id",
+            "public_law_number"
+          ],
           "title": "title",
           "text": [
             "bill_id",
@@ -2249,6 +2397,11 @@
         },
         {
           "dataset": "roll-call-votes",
+          "identifiers": [
+            "vote_id",
+            "legis_num",
+            "bill_id"
+          ],
           "title": "question",
           "text": [
             "vote_desc",
@@ -2303,7 +2456,8 @@
           "text": [
             "docket_id",
             "agency_code",
-            "rin"
+            "rin",
+            "abstract"
           ],
           "date": "modify_date",
           "facets": [
@@ -2315,6 +2469,10 @@
             "agency_code",
             "docket_type",
             "rin"
+          ],
+          "identifiers": [
+            "docket_id",
+            "rin"
           ]
         },
         {
@@ -2323,7 +2481,10 @@
           "text": [
             "document_number",
             "rin",
-            "regulations_dot_gov_docket_id"
+            "regulations_dot_gov_docket_id",
+            "abstract",
+            "docket_ids",
+            "agency_slugs"
           ],
           "date": "publication_date",
           "link": "html_url",
@@ -2338,10 +2499,22 @@
             "publication_date",
             "rin",
             "regulations_dot_gov_docket_id"
+          ],
+          "identifiers": [
+            "document_number",
+            "docket_ids",
+            "regulation_id_numbers",
+            "rin"
           ]
         },
         {
           "dataset": "laws",
+          "identifiers": [
+            "law_id",
+            "law_number",
+            "bill_id",
+            "package_id"
+          ],
           "title": "title",
           "text": [
             "law_id",
@@ -2367,6 +2540,11 @@
         },
         {
           "dataset": "gao-reports",
+          "identifiers": [
+            "report_id",
+            "report_number",
+            "major_rule_rins"
+          ],
           "title": "title",
           "text": [
             "report_id",
@@ -2390,6 +2568,9 @@
         },
         {
           "dataset": "crs-reports",
+          "identifiers": [
+            "report_id"
+          ],
           "title": "title",
           "text": [
             "report_id",
@@ -2465,6 +2646,157 @@
             "document_count",
             "comment_count"
           ]
+        },
+        {
+          "dataset": "documents",
+          "title": "title",
+          "text": [
+            "document_id",
+            "docket_id",
+            "agency_code",
+            "fr_doc_num",
+            "document_type"
+          ],
+          "identifiers": [
+            "document_id",
+            "docket_id",
+            "fr_doc_num",
+            "additional_rins"
+          ],
+          "date": "posted_date",
+          "link": "file_url",
+          "facets": [
+            "agency_code",
+            "document_type"
+          ],
+          "metadataFields": [
+            "document_id",
+            "docket_id",
+            "agency_code",
+            "fr_doc_num"
+          ]
+        },
+        {
+          "dataset": "unified-agenda",
+          "title": "title",
+          "text": [
+            "rin",
+            "agency_name",
+            "agency_code",
+            "abstract",
+            "rule_stage"
+          ],
+          "identifiers": [
+            "rin"
+          ],
+          "group_by": "rin",
+          "facets": [
+            "agency_code",
+            "agenda_edition",
+            "rule_stage"
+          ],
+          "metadataFields": [
+            "rin",
+            "agenda_edition",
+            "agency_name",
+            "rule_stage"
+          ]
+        },
+        {
+          "dataset": "lobbying-filings",
+          "title": "client_name",
+          "text": [
+            "filing_uuid",
+            "registrant_name",
+            "filing_type_display",
+            "filing_period_display",
+            "filing_year"
+          ],
+          "identifiers": [
+            "filing_uuid"
+          ],
+          "date": "dt_posted",
+          "link": "url",
+          "facets": [
+            "filing_type",
+            "filing_year",
+            "filing_period"
+          ],
+          "metadataFields": [
+            "filing_uuid",
+            "registrant_id",
+            "registrant_name",
+            "client_id",
+            "client_name"
+          ]
+        },
+        {
+          "dataset": "lobbying-activities",
+          "title": "general_issue_code_display",
+          "text": [
+            "description",
+            "general_issue_code",
+            "filing_uuid",
+            "foreign_entity_issues"
+          ],
+          "identifiers": [
+            "filing_uuid"
+          ],
+          "facets": [
+            "general_issue_code"
+          ],
+          "metadataFields": [
+            "filing_uuid",
+            "activity_index",
+            "general_issue_code"
+          ]
+        },
+        {
+          "dataset": "regulatory-agenda-items",
+          "title": "rin",
+          "text": [
+            "agenda_item_id",
+            "scope_status"
+          ],
+          "identifiers": [
+            "rin",
+            "agenda_item_id"
+          ]
+        },
+        {
+          "dataset": "rule-targets",
+          "title": "cfr_ref",
+          "text": [
+            "docket_id",
+            "rin",
+            "cfr_title",
+            "cfr_part",
+            "cfr_section",
+            "fr_document_ids"
+          ],
+          "identifiers": [
+            "rule_target_id",
+            "docket_id",
+            "rin",
+            "cfr_ref"
+          ]
+        },
+        {
+          "dataset": "house-communications",
+          "title": "abstract",
+          "text": [
+            "submitting_agency",
+            "legal_authority",
+            "referral_committee_name",
+            "rin",
+            "rins"
+          ],
+          "identifiers": [
+            "communication_id",
+            "rin",
+            "rins"
+          ],
+          "date": "congressional_record_date"
         }
       ]
     },
@@ -4068,49 +4400,67 @@
       "url": "https://row-search.internal/spicygov",
       "schemaVersion": "ddk-graph-index-v1",
       "maxBlockShardBytes": 209715200,
+      "conduitOptOut": ["fec-committees"],
+      "conduitNodeTables": ["agency-stats"],
+      "hasExtMeta": true,
       "nodeTables": [
-        {"nodeIndex": 0, "external": false, "dataset": "crs-reports", "key": ["report_id", "update_date"]},
+        {"nodeIndex": 0, "external": false, "dataset": "crs-reports", "key": ["report_id", "update_date"], "label": "title"},
         {"nodeIndex": 1, "external": false, "dataset": "crs-report-files", "key": ["report_id", "metadata_update_date", "rendition", "source_url", "association_receipt_sha256"]},
-        {"nodeIndex": 2, "external": false, "dataset": "agency-stats", "key": ["agency_code"]},
+        {"nodeIndex": 2, "external": false, "dataset": "agency-stats", "key": ["agency_code"], "label": "agency_code"},
         {"nodeIndex": 3, "external": false, "dataset": "agency-monthly-volume", "key": ["agency_code", "year", "month", "document_type"]},
         {"nodeIndex": 4, "external": false, "dataset": "comments-index", "key": ["agency_code", "docket_id", "year", "month"]},
-        {"nodeIndex": 5, "external": false, "dataset": "dockets", "key": ["docket_id"]},
-        {"nodeIndex": 6, "external": false, "dataset": "court-courts", "key": ["court_id"]},
-        {"nodeIndex": 7, "external": false, "dataset": "court-courthouses", "key": ["courthouse_id"]},
-        {"nodeIndex": 8, "external": false, "dataset": "court-dockets", "key": ["cl_docket_id"]},
-        {"nodeIndex": 9, "external": false, "dataset": "fec-committees", "key": ["committee_id"]},
+        {"nodeIndex": 5, "external": false, "dataset": "dockets", "key": ["docket_id"], "label": "title"},
+        {"nodeIndex": 6, "external": false, "dataset": "court-courts", "key": ["court_id"], "label": "full_name"},
+        {"nodeIndex": 7, "external": false, "dataset": "court-courthouses", "key": ["courthouse_id"], "label": "building_name"},
+        {"nodeIndex": 8, "external": false, "dataset": "court-dockets", "key": ["cl_docket_id"], "label": "case_name"},
+        {"nodeIndex": 9, "external": false, "dataset": "fec-committees", "key": ["committee_id"], "label": "name"},
         {"nodeIndex": 10, "external": false, "dataset": "fec-account-transfers", "key": ["record_id"]},
         {"nodeIndex": 11, "external": false, "dataset": "fec-allocated-disbursements", "key": ["record_id"]},
         {"nodeIndex": 12, "external": false, "dataset": "fec-allocation-bases", "key": ["record_id"]},
-        {"nodeIndex": 13, "external": false, "dataset": "fec-contribution-profiles", "key": ["profile_id"]},
+        {"nodeIndex": 13, "external": false, "dataset": "fec-contribution-profiles", "key": ["profile_id"], "label": "committee_name"},
         {"nodeIndex": 14, "external": false, "dataset": "fec-debts", "key": ["record_id"]},
         {"nodeIndex": 15, "external": false, "dataset": "fec-filing-report-observations", "key": ["record_id"]},
         {"nodeIndex": 16, "external": false, "dataset": "fec-filing-text-observations", "key": ["record_id"]},
-        {"nodeIndex": 17, "external": false, "dataset": "fec-filings", "key": ["record_id"]},
+        {"nodeIndex": 17, "external": false, "dataset": "fec-filings", "key": ["record_id"], "label": "document_description"},
         {"nodeIndex": 18, "external": false, "dataset": "fec-historical-ie-statistics", "key": ["record_id"]},
         {"nodeIndex": 19, "external": false, "dataset": "fec-lobbyist-registrations", "key": ["record_id"]},
         {"nodeIndex": 20, "external": false, "dataset": "fec-outside-spending-spenders", "key": ["record_id"]},
         {"nodeIndex": 21, "external": false, "dataset": "fec-reference-filing-feed-items", "key": ["record_id"]},
         {"nodeIndex": 22, "external": false, "dataset": "sector-classification-evidence", "key": ["record_id"]},
-        {"nodeIndex": 23, "external": false, "dataset": "congress-bills", "key": ["bill_id"]},
+        {"nodeIndex": 23, "external": false, "dataset": "congress-bills", "key": ["bill_id"], "label": "title"},
         {"nodeIndex": 24, "external": false, "dataset": "bill-vote-references", "key": ["bill_id", "chamber", "congress", "session", "roll_number", "action_index"]},
-        {"nodeIndex": 25, "external": false, "dataset": "roll-call-votes", "key": ["vote_id"]},
-        {"nodeIndex": 26, "external": false, "dataset": "members", "key": ["bioguide_id"]},
-        {"nodeIndex": 27, "external": false, "dataset": "gao-reports", "key": ["report_id"]},
-        {"nodeIndex": 28, "external": false, "dataset": "gao-recommendations", "key": ["recommendation_id"]},
-        {"nodeIndex": 29, "external": false, "dataset": "laws", "key": ["congress", "law_type", "number"]},
+        {"nodeIndex": 25, "external": false, "dataset": "roll-call-votes", "key": ["vote_id"], "label": "question"},
+        {"nodeIndex": 26, "external": false, "dataset": "members", "key": ["bioguide_id"], "label": "name_official_full"},
+        {"nodeIndex": 27, "external": false, "dataset": "gao-reports", "key": ["report_id"], "label": "title"},
+        {"nodeIndex": 28, "external": false, "dataset": "gao-recommendations", "key": ["recommendation_id"], "label": "publication_title"},
+        {"nodeIndex": 29, "external": false, "dataset": "laws", "key": ["congress", "law_type", "number"], "label": "title"},
         {"nodeIndex": 30, "external": false, "dataset": "org-committee-links", "key": ["organization", "committee_id"]},
-        {"nodeIndex": 31, "external": false, "dataset": "committees", "key": ["system_code"]},
+        {"nodeIndex": 31, "external": false, "dataset": "committees", "key": ["system_code"], "label": "name"},
         {"nodeIndex": 32, "external": false, "dataset": "person-identity-decisions", "key": ["event_id"]},
-        {"nodeIndex": 33, "external": false, "dataset": "openstates-organizations", "key": ["ocd_organization_id"]},
-        {"nodeIndex": 34, "external": false, "dataset": "cisa-dotgov-domains", "key": ["domain_name"]},
-        {"nodeIndex": 35, "external": false, "dataset": "epa-tri-facilities", "key": ["facility_year_id"]},
+        {"nodeIndex": 33, "external": false, "dataset": "openstates-organizations", "key": ["ocd_organization_id"], "label": "name"},
+        {"nodeIndex": 34, "external": false, "dataset": "cisa-dotgov-domains", "key": ["domain_name"], "label": "organization_name"},
+        {"nodeIndex": 35, "external": false, "dataset": "epa-tri-facilities", "key": ["facility_year_id"], "label": "facility_name"},
         {"nodeIndex": 36, "external": true, "catalog": "congressional-tech", "dataset": "bills", "key": ["bill_id"]},
         {"nodeIndex": 37, "external": true, "catalog": "congressional-tech", "dataset": "members", "key": ["bioguide_id"]},
         {"nodeIndex": 38, "external": true, "catalog": "congressional-tech", "dataset": "committees", "key": ["system_code"]},
         {"nodeIndex": 39, "external": true, "catalog": "congressional-tech", "dataset": "witnesses", "key": ["witness_key"]},
         {"nodeIndex": 40, "external": true, "catalog": "refspec", "dataset": "agency-projection", "key": ["source_value"]},
-        {"nodeIndex": 41, "external": true, "catalog": "eavs-clc", "dataset": "dim-state", "key": ["State_Abbr"]}
+        {"nodeIndex": 41, "external": true, "catalog": "eavs-clc", "dataset": "dim-state", "key": ["State_Abbr"]},
+        {"nodeIndex": 42, "external": false, "dataset": "documents", "key": ["document_id"], "label": "title"},
+        {"nodeIndex": 43, "external": false, "dataset": "federal-register", "key": ["document_number", "publication_date"], "label": "title"},
+        {"nodeIndex": 44, "external": false, "dataset": "unified-agenda", "key": ["rin", "agenda_edition"], "label": "title"},
+        {"nodeIndex": 45, "external": false, "dataset": "lobbying-activities", "key": ["filing_uuid", "activity_index"], "label": "general_issue_code_display"},
+        {"nodeIndex": 46, "external": false, "dataset": "lobbying-filings", "key": ["filing_uuid"], "label": "client_name"},
+        {"nodeIndex": 47, "external": false, "dataset": "lobbying-registrants", "key": ["registrant_id"], "label": "name"},
+        {"nodeIndex": 48, "external": false, "dataset": "lobbying-clients", "key": ["client_id"], "label": "name"},
+        {"nodeIndex": 49, "external": false, "dataset": "regulatory-agenda-items", "key": ["rin"], "label": "rin"},
+        {"nodeIndex": 50, "external": false, "dataset": "rule-targets", "key": ["rule_target_id"], "label": "cfr_ref"},
+        {"nodeIndex": 51, "external": false, "dataset": "federal-register-cfr-references", "key": ["document_number", "publication_date", "position"]},
+        {"nodeIndex": 52, "external": false, "dataset": "house-communications", "key": ["communication_id"], "label": "abstract"},
+        {"nodeIndex": 53, "external": false, "dataset": "bill-committees", "key": ["bill_id", "system_code"], "label": "name"},
+        {"nodeIndex": 54, "external": false, "dataset": "bill-cosponsors", "key": ["bill_id", "cosponsor_index"], "label": "full_name"},
+        {"nodeIndex": 55, "external": false, "dataset": "oira-meetings", "key": ["rin", "meeting_date", "requestor_organization", "requestor_name"], "label": "title"},
+        {"nodeIndex": 56, "external": true, "dataset": "cfr-parts", "key": ["cfr_title", "cfr_part"], "catalog": "refspec"}
       ],
       "edgeTypes": [
         {"edgeTypeId": 0, "id": "urn:spicy-regs:rel:crs_report_files:report_id:to:crs_reports:report_id", "origin": "catalog", "sourceNode": 1, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
@@ -4149,7 +4499,27 @@
         {"edgeTypeId": 33, "id": "urn:ddk:viewer:spicygov:spicygov-comments-index-agency-name", "origin": "federation", "sourceNode": 4, "targetNode": 40, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
         {"edgeTypeId": 34, "id": "urn:ddk:viewer:spicygov:spicygov-openstates-organizations-state", "origin": "federation", "sourceNode": 33, "targetNode": 41, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
         {"edgeTypeId": 35, "id": "urn:ddk:viewer:spicygov:spicygov-cisa-dotgov-domains-state", "origin": "federation", "sourceNode": 34, "targetNode": 41, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 36, "id": "urn:ddk:viewer:spicygov:spicygov-epa-tri-facilities-state", "origin": "federation", "sourceNode": 35, "targetNode": 41, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null}
+        {"edgeTypeId": 36, "id": "urn:ddk:viewer:spicygov:spicygov-epa-tri-facilities-state", "origin": "federation", "sourceNode": 35, "targetNode": 41, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 37, "id": "urn:spicy-regs:rel:documents:docket_id:to:dockets:docket_id", "origin": "catalog", "sourceNode": 42, "targetNode": 5, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 38, "id": "urn:spicy-regs:rel:documents:fr_doc_num:to:federal_register:document_number", "origin": "catalog", "sourceNode": 42, "targetNode": 43, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 39, "id": "urn:ddk:viewer:spicygov:spicygov-dockets-regulatory-agenda-items", "origin": "federation", "sourceNode": 5, "targetNode": 49, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 40, "id": "urn:spicy-regs:rel:lobbying_activities:filing_uuid:to:lobbying_filings:filing_uuid", "origin": "catalog", "sourceNode": 45, "targetNode": 46, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 41, "id": "urn:spicy-regs:rel:lobbying_filings:registrant_id:to:lobbying_registrants:registrant_id", "origin": "catalog", "sourceNode": 46, "targetNode": 47, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 42, "id": "urn:spicy-regs:rel:lobbying_filings:client_id:to:lobbying_clients:client_id", "origin": "catalog", "sourceNode": 46, "targetNode": 48, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 43, "id": "urn:spicy-regs:rel:regulatory_agenda_items:rin:to:unified_agenda:rin", "origin": "catalog", "sourceNode": 49, "targetNode": 44, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 44, "id": "urn:spicy-regs:rel:rule_targets:docket_id:to:dockets:docket_id", "origin": "catalog", "sourceNode": 50, "targetNode": 5, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 45, "id": "urn:ddk:viewer:spicygov:spicygov-federal-register-regulatory-agenda-items", "origin": "federation", "sourceNode": 43, "targetNode": 49, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 46, "id": "urn:ddk:viewer:spicygov:spicygov-house-communications-regulatory-agenda-items", "origin": "federation", "sourceNode": 52, "targetNode": 49, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 47, "id": "urn:spicy-regs:rel:house_communications:referral_system_code:to:committees:system_code", "origin": "catalog", "sourceNode": 52, "targetNode": 31, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 48, "id": "urn:spicy-regs:rel:bill_committees:bill_id:to:congress_bills:bill_id", "origin": "catalog", "sourceNode": 53, "targetNode": 23, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 49, "id": "urn:spicy-regs:rel:bill_committees:system_code:to:committees:system_code", "origin": "catalog", "sourceNode": 53, "targetNode": 31, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 50, "id": "urn:spicy-regs:rel:bill_cosponsors:bill_id:to:congress_bills:bill_id", "origin": "catalog", "sourceNode": 54, "targetNode": 23, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 51, "id": "urn:spicy-regs:rel:bill_cosponsors:bioguide_id:to:members:bioguide_id", "origin": "catalog", "sourceNode": 54, "targetNode": 26, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 52, "id": "urn:ddk:viewer:spicygov:spicygov-oira-meetings-regulatory-agenda-items", "origin": "federation", "sourceNode": 55, "targetNode": 49, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 53, "id": "urn:ddk:viewer:spicygov:spicygov-rule-targets-cfr-parts", "origin": "federation", "sourceNode": 50, "targetNode": 56, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 54, "id": "urn:ddk:viewer:spicygov:spicygov-federal-register-cfr-references-cfr-parts", "origin": "federation", "sourceNode": 51, "targetNode": 56, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 55, "id": "urn:ddk:viewer:spicygov:spicygov-federal-register-cfr-references-federal-register", "origin": "federation", "sourceNode": 51, "targetNode": 43, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
+        {"edgeTypeId": 56, "id": "urn:ddk:viewer:spicygov:spicygov-rule-targets-regulatory-agenda-items", "origin": "federation", "sourceNode": 50, "targetNode": 49, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null}
       ]
     },
     {

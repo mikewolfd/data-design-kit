@@ -129,6 +129,8 @@ export function analyticsBody(
   tool: GraphAnalytics,
   body: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
+  if (tool.capability === 'graph_four_cycle' && !body.countOnly && body.limit === undefined)
+    return { ...body, limit: 100 };
   if (tool.capability !== 'graph_sparql') return body;
   const { triples, anchors, projection, ...rest } = body;
   if (triples === undefined) {

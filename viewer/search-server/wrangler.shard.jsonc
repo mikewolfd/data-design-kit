@@ -13,6 +13,7 @@
   //   - Any non-public audienceScope or unlisted shardId fails closed with HTTP 403 before R2 reads.
   "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "ddk-row-search-shard",
+  "keep_vars": true,
   "main": "shard-worker.ts",
   // Kept aligned with viewer/search-server/wrangler.jsonc compatibility_date.
   "compatibility_date": "2026-03-01",
@@ -31,6 +32,5 @@
     "MAX_SUBREQUESTS": "45",
     "VERIFY_ETAGS": "true",
     "VERIFY_META_SHA256": "true",
-    "SHARD_MANIFEST_ALLOWLIST_JSON": "{}",
   },
 }

@@ -2,6 +2,33 @@
 
 Checks that were actually run, newest first. Each result covers only the source, package and tools it names. Results from November 5–13 are in the [archived log](archive/verification-2026-11.md).
 
+## December 31, 2026 search and rulemaking follow-up
+
+Local verification for `vd-84u1` and `vd-eyjf` preserved the earlier changes. No Worker or index was deployed.
+
+- Two graph stream runs on the same pinned release produced 14,854,408 nodes and [19,591,269 edges across 64 types](../deploy/spicygov/README.md#graph-capacity). Independent DuckDB joins agreed for every type. Reusing primary key lookups and storing node fields in slots reduced measured peak resident memory from 7.10 GiB to 6.63 GiB. The second run used the scheduled 30,000,000 edge cap. Both runs stopped before Fast Silicon packing. The complete build's memory use on an 8 GiB runner remains unverified.
+- The full Python suite passed 2,582 tests and skipped 30. The 210 focused index and federation tests passed. The first full run exposed a conditional read that bypassed the local adapter’s ETag method, plus seven failures in remote publication and saved-plan checks. After correcting the read, the full rerun used a local development build of CI revision `da0b6ffcaa9be1aa9d47c3ee73643461ec5fa613` of DocSpec with `remote` and `substrait` enabled. The repository pins stayed unchanged.
+- All 234 focused viewer tests passed. The full viewer run had 1,166 passes, two skips for external Commerce fixtures and no failures. Astro reported zero errors and zero warnings. Both builds and both multi-collection browser tests passed. These runs explicitly selected the installed DocSpec executable by its measured SHA-256.
+- A synthetic title hit using the pinned `lobbying-filings` metadata passed with the approved mapping and was suppressed with a withheld title. The bound Worker supplied the column mapping under the exact catalog pin.
+- Both workflow files parsed as YAML and all 16 shell steps passed `bash -n`. The encoder stage skipped a source-only tree with a warning, accepted a minimal WebAssembly fixture, and rejected both ambiguous packages and an invalid binary. The final Fast Silicon revision and live deployment remain untested.
+
+## December 31, 2026 initial search deployment and rulemaking checks
+
+Local checks for `vd-84u1` and `vd-eyjf` used the existing Stream 1B changes. No Worker, index or federation was published.
+
+| Check | Result |
+| --- | --- |
+| Index and federation tests | 200 passed across eight Python modules. Four separate tests passed for schema provenance, requirement traceability and evidence boundaries. |
+| Viewer | 216 focused Node tests and two multi-collection browser tests passed. Astro reported zero errors and zero warnings. The Node and Cloudflare builds completed. |
+| Publication | Three CLI publishes to local storage left the second and third releases readable and selected the third. A separate concurrent-writer test admitted one pointer update. |
+| Deploy configuration | All four Wrangler files that set variables preserve runtime variables. The query server sets none. Both workflows parsed as YAML and their run steps passed `bash -n`. |
+| Public data | The pinned Federal Register row emitted `CMS-2442-F` as an identifier. On a filtered sample, the SpicyGov graph builder emitted 36 nodes and 108 edges. RefSpec emitted 11 nodes and 10 edges. The four part keys matched across catalogs. Authority links reached 42 U.S.C. §§ 1302 and 1396r-8. |
+| Initial capacity check | Six joins in the original selection exceeded 15 million edges. The follow-up above measures the revised selection. |
+
+The initial viewer run had nine failures in DocSpec fixtures. The repository default SHA-256 begins with `3733c0ee`. For a separate compatibility run, the process used the installed executable and its measured SHA-256, `86a29ea64bdc628e949ed0002af2e505640fb00eb3c1019cd1fd4b17d9819278`. The final full viewer run passed 1,162 tests with no failures. Two tests skipped because retained Commerce artifacts were unavailable. This result covers the installed binary only.
+
+The full Python run started before the last fixture changes. It reported 2,424 passes, 111 skips, 12 failures and 53 setup errors. Both affected lane tests passed on rerun. Selecting the installed DocSpec binary explicitly resolved the 53 setup errors and two more failures. Six remote-publication checks still failed, including three with `remote_feature`. With the other suites finished, the 95th percentile for warm lookup was 183.2 ms against a 40 ms limit. Warm paging took 169.2 ms against a 90 ms limit. No thresholds or binary pins were changed.
+
 ## December 29, 2026 streaming quality checks with DuckDB 2.0.1
 
 DuckDB kept the result of `SELECT count(*)` open after `fetchone()`. The next schema query failed. DDK now finishes both one-row count results before reusing the session. The local runs used Python 3.12.13, Data Contract CLI 1.2.11 and Ibis 12.0.0.

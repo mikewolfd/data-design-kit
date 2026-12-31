@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
+from dataclasses import replace
 import inspect
 import math
 from pathlib import Path
@@ -19,6 +20,7 @@ from .index_policy import (
     MIN_BLOCK_SHARD_BYTES,
     RowKeyCodec,
     _dataset_alias_map,
+    conduit_threshold_for,
 )
 from .index_ports import (
     GraphEdgeSpec,
@@ -226,6 +228,8 @@ def graph_row_columns(
         if nt.external:
             continue
         cols: list[str] = list(nt.key_columns)
+        if nt.label:
+            cols.append(nt.label)
         for es in edge_specs:
             if es.source_node == nt.node_index:
                 cols.extend(es.source_fields)
@@ -284,19 +288,22 @@ def detect_conduit_node_indices(
     *,
     threshold: int | None,
     opt_out: Container[str] = (),
+    conduit_node_tables: Container[str] = (),
+    thresholds: Mapping[str, int] | None = None,
 ) -> frozenset[int]:
-    """Return internal ``node_index`` values targeted by at least ``threshold`` distinct edge types."""
-    if threshold is None or threshold == 0:
-        return frozenset()
-    _require(type(threshold) is int and threshold > 0, "conduit_in_rel_threshold must be a positive integer.")
+    """Select internal hubs by explicit table name or distinct incoming edge types."""
+    _require(threshold is None or type(threshold) is int and threshold >= 0, "Invalid conduit threshold.")
+    thresholds = thresholds or {}
+    _require(all(type(n) is int and n > 0 for n in thresholds.values()), "Invalid per-table conduit threshold.")
     incoming: dict[int, set[int]] = {}
     for es in edge_specs:
         incoming.setdefault(es.target_node, set()).add(es.edge_type_id)
     found: set[int] = set()
     for nt in node_tables:
-        if nt.external or nt.dataset in opt_out:
+        if nt.external:
             continue
-        if len(incoming.get(nt.node_index, ())) >= threshold:
+        required = conduit_threshold_for(nt.dataset, threshold, conduit_node_tables, thresholds, opt_out)
+        if required is not None and len(incoming.get(nt.node_index, ())) >= required:
             found.add(nt.node_index)
     return frozenset(found)
 
@@ -304,12 +311,9 @@ def detect_conduit_node_indices(
 def _prune_excluded_conduits(
     node_tables: list[GraphNodeTableSpec],
     edge_specs: list[GraphEdgeSpec],
-    *,
-    threshold: int | None,
-    opt_out: Container[str],
+    conduit_idxs: frozenset[int],
 ) -> tuple[list[GraphNodeTableSpec], list[GraphEdgeSpec]]:
     """Drop edges targeting conduit nodes and compact surviving node/edge specs contiguously."""
-    conduit_idxs = detect_conduit_node_indices(node_tables, edge_specs, threshold=threshold, opt_out=opt_out)
     if not conduit_idxs:
         return node_tables, edge_specs
     kept_edges = [
@@ -324,34 +328,9 @@ def _prune_excluded_conduits(
             continue
         new_idx = len(new_nodes)
         old_to_new[nt.node_index] = new_idx
-        new_nodes.append(
-            GraphNodeTableSpec(
-                node_index=new_idx,
-                external=nt.external,
-                dataset=nt.dataset,
-                key_columns=nt.key_columns,
-                catalog=nt.catalog,
-                dataset_id=nt.dataset_id,
-                version_id=nt.version_id,
-                live=nt.live,
-            )
-        )
+        new_nodes.append(replace(nt, node_index=new_idx))
     new_edges = [
-        GraphEdgeSpec(
-            edge_type_id=eid,
-            edge_id=es.edge_id,
-            origin=es.origin,
-            source_node=old_to_new[es.source_node],
-            target_node=old_to_new[es.target_node],
-            source_fields=es.source_fields,
-            target_fields=es.target_fields,
-            nulls=es.nulls,
-            source_when=es.source_when,
-            target_when=es.target_when,
-            cross_catalog_stub=es.cross_catalog_stub,
-            source_each=es.source_each,
-            target_each=es.target_each,
-        )
+        replace(es, edge_type_id=eid, source_node=old_to_new[es.source_node], target_node=old_to_new[es.target_node])
         for eid, es in enumerate(kept_edges)
     ]
     return new_nodes, new_edges
@@ -375,6 +354,8 @@ def resolve_graph_specs(
     conduit_in_rel_threshold: int | None = None,
     conduit_mode: str = DEFAULT_CONDUIT_MODE,
     conduit_opt_out: Container[str] = (),
+    conduit_node_tables: Container[str] = (),
+    conduit_thresholds: Mapping[str, int] | None = None,
 ) -> tuple[list[GraphNodeTableSpec], list[GraphEdgeSpec]]:
     """Resolve contiguous ``GraphNodeTableSpec`` and ``GraphEdgeSpec`` lists for one catalog.
 
@@ -413,6 +394,15 @@ def resolve_graph_specs(
 
     node_tables: list[GraphNodeTableSpec] = []
     node_pos: dict[tuple[bool, str | None, str], int] = {}
+
+    def resolved() -> tuple[list[GraphNodeTableSpec], list[GraphEdgeSpec]]:
+        if conduit_mode != "exclude_from_graph":
+            return node_tables, edge_specs
+        excluded_hubs = detect_conduit_node_indices(
+            node_tables, edge_specs, threshold=conduit_in_rel_threshold, opt_out=normalized_conduit_opt_out,
+            conduit_node_tables=conduit_node_tables, thresholds=conduit_thresholds,
+        )
+        return _prune_excluded_conduits(node_tables, edge_specs, excluded_hubs)
 
     def ensure_internal(alias: str) -> int:
         key = (False, None, alias)
@@ -479,6 +469,9 @@ def resolve_graph_specs(
                     continue
                 _require(alias in public_tables, f"Graph offer node {alias!r} is not public.")
                 node_meta, public_cols = public_tables[alias]
+                label = item.get("label")
+                _require(label is None or isinstance(label, str) and label in public_cols,
+                         f"Graph label must name a public column on {alias!r}.")
                 key_cols = tuple(item["key"])
                 for col in key_cols:
                     _require(col in public_cols, f"Graph offer key column {col!r} is not public on {alias!r}.")
@@ -492,6 +485,7 @@ def resolve_graph_specs(
                         external=False,
                         dataset=alias,
                         key_columns=key_cols,
+                        label=label,
                         dataset_id=item.get("datasetId") or binding.get("datasetId"),
                         version_id=item.get("versionId") or binding.get("versionId"),
                         live=node_meta.get("sourceMode") == "live_external",
@@ -557,14 +551,7 @@ def resolve_graph_specs(
                     target_each=dst_each,
                 )
             )
-        if conduit_mode == "exclude_from_graph" and conduit_in_rel_threshold:
-            return _prune_excluded_conduits(
-                node_tables,
-                edge_specs,
-                threshold=conduit_in_rel_threshold,
-                opt_out=normalized_conduit_opt_out,
-            )
-        return node_tables, edge_specs
+        return resolved()
 
     candidates: list[tuple[Mapping[str, Any], str]] = [
         *((rel, "catalog") for rel in catalog.get("relationships", ()) if isinstance(rel, Mapping)),
@@ -642,14 +629,7 @@ def resolve_graph_specs(
                 target_each=dst_each,
             )
         )
-    if conduit_mode == "exclude_from_graph" and conduit_in_rel_threshold:
-        return _prune_excluded_conduits(
-            node_tables,
-            edge_specs,
-            threshold=conduit_in_rel_threshold,
-            opt_out=normalized_conduit_opt_out,
-        )
-    return node_tables, edge_specs
+    return resolved()
 
 
 def _normalize_temporal(row: Mapping[str, Any]) -> tuple[int, int | None]:
@@ -764,7 +744,7 @@ def iter_graph_streams(
     nodes: list[GraphNodeRecord] = []
     next_id = 0
 
-    def register_node(nt: GraphNodeTableSpec, key_tuple: tuple[str | int, ...]) -> int:
+    def register_node(nt: GraphNodeTableSpec, key_tuple: tuple[str | int, ...], label: str | None = None) -> int:
         nonlocal next_id
         encoded = _tuple_hash_key(key_tuple)
         bucket = node_by_key[nt.node_index]
@@ -779,6 +759,7 @@ def iter_graph_streams(
         nodes.append(
             GraphNodeRecord(
                 node_id=assigned,
+                label=label,
                 node_index=nt.node_index,
                 key=key_tuple,
                 external=nt.external,
@@ -789,12 +770,18 @@ def iter_graph_streams(
         return assigned
 
     needed_cols_by_ds = graph_row_columns(node_tables, edge_specs)
-    target_lookup: dict[int, dict[str, list[int]]] = {es.edge_type_id: {} for es in edge_specs}
-    target_eligible: dict[int, set[int]] = {es.edge_type_id: set() for es in edge_specs}
+    # A direct primary-key join can reuse the node registry. Filtered and secondary
+    # keys need a separate lookup, with an ordered set only for genuine fan-out.
+    target_lookup: dict[int, dict[str, int] | dict[str, int | dict[int, None]]] = {}
     target_edges_by_node: dict[int, list[GraphEdgeSpec]] = {}
     source_edges_by_node: dict[int, list[GraphEdgeSpec]] = {}
     for es in edge_specs:
-        target_edges_by_node.setdefault(es.target_node, []).append(es)
+        target = node_tables[es.target_node]
+        if es.target_fields == target.key_columns and not es.target_each and es.target_when is None:
+            target_lookup[es.edge_type_id] = node_by_key[es.target_node]
+        else:
+            target_lookup[es.edge_type_id] = {}
+            target_edges_by_node.setdefault(es.target_node, []).append(es)
         source_edges_by_node.setdefault(es.source_node, []).append(es)
 
     # Pass 1: register all internal nodes and build target lookup maps.
@@ -806,11 +793,12 @@ def iter_graph_streams(
             pk_tuple = RowKeyCodec.extract_key_tuple(row, nt.key_columns)
             if pk_tuple is None:
                 continue
-            nid = register_node(nt, pk_tuple)
+            value = row.get(nt.label) if nt.label else None
+            label = value.strip()[:120].rstrip() if isinstance(value, str) else None
+            nid = register_node(nt, pk_tuple, label or None)
             for es in t_edges:
                 if not when_clause_matches(row, es.target_when):
                     continue
-                target_eligible[es.edge_type_id].add(nid)
                 for target_vals in extract_endpoint_values(row, es.target_fields, each=es.target_each):
                     if any(v is None for v in target_vals):
                         if es.nulls == "reject":
@@ -826,7 +814,12 @@ def iter_graph_streams(
                     if normalized_target is None:
                         continue
                     t_key = _tuple_hash_key(normalized_target)
-                    target_lookup[es.edge_type_id].setdefault(t_key, []).append(nid)
+                    lookup = target_lookup[es.edge_type_id]
+                    prior = lookup.setdefault(t_key, nid)
+                    if isinstance(prior, dict):
+                        prior[nid] = None
+                    elif prior != nid:
+                        lookup[t_key] = {prior: None, nid: None}
 
     # Pre-register external stub nodes if needed so callers consuming ``nodes`` first receive all dense u32 IDs.
     has_external_edges = include_external_stubs and any(
@@ -933,9 +926,7 @@ def iter_graph_streams(
                             )
                             continue
                         matched_targets = target_lookup[es.edge_type_id].get(lookup_key, ())
-                        for dst_nid in dict.fromkeys(matched_targets):
-                            if dst_nid not in target_eligible[es.edge_type_id]:
-                                continue
+                        for dst_nid in (matched_targets,) if isinstance(matched_targets, int) else matched_targets:
                             if enforce_cap:
                                 emitted_total += 1
                                 _require(
@@ -1044,6 +1035,9 @@ def verify_packer_return(
 def _manifest_digests(manifest: Mapping[str, Any]) -> list[str]:
     schema = manifest.get("schema_version")
     found: list[str] = []
+    if manifest.get("schemaVersion") == "fs-all-titles-superindex-v1":
+        digest = manifest.get("releaseDigest")
+        return [digest] if isinstance(digest, str) and _HEX64.fullmatch(digest) else []
     if schema == V2_MANIFEST_SCHEMA:
         planes = manifest.get("planes") or {}
         for entry in planes.get("search") or ():
@@ -1359,9 +1353,12 @@ def publish_catalog_indexes(
     *,
     prefix: str = "",
     replace_all: bool = False,
+    keep_releases: int = 2,
 ) -> dict[str, Any]:
     """Upload immutable index files before atomically swapping ``current.json`` with ``no-store``."""
     clean_prefix = _validate_publish_prefix(prefix, catalog_name)
+    _require(type(keep_releases) is int and keep_releases >= 1,
+             "keep_releases must be a positive integer.", "DDK-INDEX-PUBLISH")
     list_keys = getattr(storage, "list_keys", None)
     delete_object = getattr(storage, "delete_object", None)
     if replace_all:
@@ -1376,6 +1373,15 @@ def publish_catalog_indexes(
     _require(current_path.is_file(), f"Missing index manifest at {current_path}.", "DDK-INDEX-PUBLISH")
     manifest_bytes = current_path.read_bytes()
     manifest = parse_json(manifest_bytes)
+    title_assets = None
+    if manifest.get("schemaVersion") == "fs-all-titles-superindex-v1":
+        from .row_search import title_release
+
+        _require(catalog_name == "all-titles", "Use --catalog all-titles for a title bundle.", "DDK-INDEX-PUBLISH")
+        manifest, title_assets = title_release(
+            catalog_dir, manifest, clean_prefix=clean_prefix.rpartition("/")[0],
+        )
+        manifest_bytes = json_dumps(manifest, compact=True).encode()
     digests = _manifest_digests(manifest)
 
     prefix_slash = f"{clean_prefix}/"
@@ -1392,6 +1398,32 @@ def publish_catalog_indexes(
         if exc.code != "CATALOG-OBJECT-MISSING":
             raise
 
+    # A release may span many digests. Keep complete sets, in pointer order, never list order.
+    protected = set(digests)
+    retired: set[str] = set()
+    if prior_exists and (replace_all or title_assets is not None):
+        _require(bool(prior_etag), "A conditional pointer swap requires an ETag.", "DDK-INDEX-PUBLISH")
+    if replace_all and prior_exists:
+        previous = parse_json(storage.get_bytes(current_key, if_match=prior_etag))
+        history: list[list[str]] = []
+        retained = previous.get("retainedReleases", [])
+        _require(isinstance(retained, list), "Invalid release history.", "DDK-INDEX-PUBLISH")
+        seen = {frozenset(digests)}
+        for release in [_manifest_digests(previous), *retained]:
+            _require(isinstance(release, list) and all(isinstance(d, str) and _HEX64.fullmatch(d) for d in release),
+                     "Invalid retained release.", "DDK-INDEX-PUBLISH")
+            identity = frozenset(release)
+            if not identity or identity in seen:
+                continue
+            seen.add(identity)
+            if len(history) < keep_releases - 1:
+                history.append(release)
+                protected.update(identity)
+            else:
+                retired.update(identity)
+        retired.difference_update(protected)
+        manifest_bytes = json_dumps({**manifest, "retainedReleases": history}, compact=True).encode()
+
     prior_keys: set[str] = set()
     if replace_all:
         for existing_key in list_keys(prefix_slash):  # type: ignore[misc]
@@ -1400,25 +1432,24 @@ def publish_catalog_indexes(
                 f"storage.list_keys({prefix_slash!r}) returned out-of-prefix key {existing_key!r}.",
                 "DDK-INDEX-PUBLISH",
             )
-            if existing_key != current_key and shard_key_re.fullmatch(existing_key):
+            # Unreferenced digests may be in flight from another publisher.
+            if shard_key_re.fullmatch(existing_key) and existing_key[len(prefix_slash):].split("/", 1)[0] in retired:
                 prior_keys.add(existing_key)
 
     uploaded: list[str] = []
     skipped: list[str] = []
-    new_keys: set[str] = set()
     for digest in digests:
-        folder = catalog_dir / digest
+        folder = catalog_dir if title_assets is not None else catalog_dir / digest
         _require(folder.is_dir(), f"Missing index artifact directory {folder}.", "DDK-INDEX-PUBLISH")
-        for file_path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        for file_path in title_assets or sorted(p for p in folder.rglob("*") if p.is_file()):
             rel = file_path.relative_to(folder).as_posix()
             key = f"{prefix_slash}{digest}/{rel}"
-            new_keys.add(key)
             size = file_path.stat().st_size
             try:
                 existing = storage.head_object(key)
-                if existing.get("size") == size:
-                    skipped.append(key)
-                    continue
+                _require(existing.get("size") == size, "Conflicting immutable index object.", "DDK-INDEX-PUBLISH")
+                skipped.append(key)
+                continue
             except (CodedError, DocumentError) as exc:
                 if exc.code != "CATALOG-OBJECT-MISSING":
                     raise
@@ -1428,7 +1459,7 @@ def publish_catalog_indexes(
                 file_path,
                 content_type=_content_type_for(file_path),
                 cache_control=_IMMUTABLE_CACHE_CONTROL,
-                if_none_match=False,
+                if_none_match=True,
             )
             uploaded.append(key)
 
@@ -1439,11 +1470,14 @@ def publish_catalog_indexes(
         swap_kwargs["if_none_match"] = True
     if _accepts_kwarg(storage.put_bytes, "cache_control"):
         swap_kwargs["cache_control"] = MANIFEST_CACHE_CONTROL
-    storage.put_bytes(current_key, manifest_bytes, **swap_kwargs)
+    swapped = storage.put_bytes(current_key, manifest_bytes, **swap_kwargs)
 
     deleted: list[str] = []
     if replace_all:
-        stale_keys = sorted(k for k in prior_keys if k not in new_keys and k != current_key)
+        stale_keys = sorted(prior_keys)
+        # A superseding writer owns collection. Do not prune against an obsolete view.
+        if stale_keys and (not swapped.get("etag") or storage.head_object(current_key).get("etag") != swapped["etag"]):
+            stale_keys = []
         for key in stale_keys:
             delete_object(key)  # type: ignore[misc]
             deleted.append(key)
@@ -1457,4 +1491,5 @@ def publish_catalog_indexes(
         "deleted": deleted,
         "cacheControl": MANIFEST_CACHE_CONTROL,
         "replaceAll": replace_all,
+        "keepReleases": keep_releases,
     }

@@ -69,6 +69,8 @@ export interface CloudflareWorkerEnv {
   ROW_SEARCH?: CloudflareServiceFetcherLike;
   /** Optional public or localhost base URL for the DDK search/graph Worker when no ROW_SEARCH binding is attached. */
   DDK_ROW_SEARCH_URL?: string;
+  /** Public cross-catalog title index Worker URL, including the manifest prefix. */
+  DDK_SUPER_INDEX_URL?: string;
   /** Finds tables by meaning when no table has the words. Without it or DDK_MEANING_URL, this site only looks for words. */
   AI?: CloudflareAiLike;
   DDK_MEANING_URL?: string;
@@ -135,6 +137,7 @@ export interface SereneDbSearchRequestInput {
   collapseGroups?: boolean;
   groupCollapseStage?: 'edition_collapse' | 'window_rollup';
   useSuperIndex?: boolean;
+  mode?: 'sparse' | 'hybrid';
   search_fields?: SearchFieldScopeInput | null;
   queryVector?: number[];
   queryVectorSpace?: QueryVectorSpaceRef | null;
@@ -265,6 +268,7 @@ interface GraphRequestInput {
 
 export interface GraphNeighborsRequestInput extends GraphRequestInput {
   node: GraphNodeRefInput;
+  maxPerEdgeType?: number;
   cursor?: string | null;
 }
 

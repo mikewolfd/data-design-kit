@@ -165,7 +165,7 @@ Both `/api/graph` actions and their MCP tools accept up to 64 `edgeIds` and an o
 
 An explicit policy replaces those defaults. For example, send `"fsgxPolicy": {"blockConduitTransit": true, "allowConduitEndpoints": false, "excludeSentinels": true}` to exclude conduit endpoints too. Unknown fields or invalid values return HTTP 400. The viewer keeps the engine's `edgeState` and hub classes on disclosed hops and reports supplied conduit skip counts. A missing `assumedOpen` flag leaves that state unknown.
 
-Set `MANIFEST_TTL_MS` on the Worker to tune how long `current.json` stays cached in memory before revalidation; values are strictly capped at `30_000` ms (30 seconds). When a caller sends `x-ddk-catalog-sha256`, the Worker verifies it against the manifest, performs at most one TTL bypass refresh on a mismatch, and returns HTTP `409` if the live manifest still differs.
+`MANIFEST_TTL_MS` controls how long the Worker treats a verified `current.json` as fresh, up to 30 seconds. After that, the Worker can serve it for up to five minutes from the last successful check while refreshing in the background. Failed probes back off from one to 30 seconds. At five minutes a request must read the manifest again. A mismatched `x-ddk-catalog-sha256` can trigger one early check per catalog every five seconds. A mismatch still returns HTTP 409.
 
 **Subrequest budgets (`45` single-table / Free vs `180` fanout / Paid).** `searchGraphWorker` enforces explicit integer env vars via `resolveSubrequestBudgets`:
 
@@ -207,20 +207,31 @@ Pass `--clean` to remove staged `engine.mjs` and `.engine/` artifacts after a de
      --output out/indexes
    ```
 
-2. Upload the immutable content-addressed artifacts first, swap `current.json` atomically with `Cache-Control: no-store`, and prune stale prior-release shard objects with `--replace-all` (requires listing and deletion support, such as S3-compatible R2 credentials or `--storage-root`). Omit `--prefix` so `<name>/current.json` is written at the bucket root that `searchGraphWorker` reads (pass `--prefix` only for custom bucket layouts):
+2. Upload the immutable content-addressed artifacts first, swap `current.json` atomically with `Cache-Control: no-store`, and collect older releases with `--replace-all --keep-releases 2` (requires listing and deletion support, such as S3-compatible R2 credentials or `--storage-root`). Omit `--prefix` so `<name>/current.json` is written at the bucket root that `searchGraphWorker` reads (pass `--prefix` only for custom bucket layouts):
 
    ```sh
    ddk index-publish out/indexes --catalog <name> \
-     --r2-bucket <index bucket> --replace-all
+     --r2-bucket <index bucket> --replace-all --keep-releases 2
    ```
+
+   The default keeps the current release and its predecessor, including shared files. A retry of the same release does not age out the previous one. Increase `--keep-releases` if more than one release can land while a Worker still holds a cached manifest. Collection runs only after a successful pointer swap.
 
    For local development, run `npm run upload -- <catalog index folder> <bucket>` and then `npm run dev` from `search-server/`. The uploader accepts v1 and v2 indexes, checks that each referenced file is under 300 MB, and uploads `current.json` last. Append `--remote` to write to the live bucket.
 
 3. Put your engine in place, deploy the Worker from `search-server/` (`npm run deploy`; it stops if `engine.mjs` is missing) and publish the federation manifest pointing to the Worker's base URL followed by the catalog name.
 
+**Title disclosure.** When a title hit comes from a partially disclosed table, the viewer checks its column mapping against the full pinned catalog and the routing snapshot. Public federation documents omit private service offers. If neither the federation nor the catalog supplies a mapping, the bound Worker accepts `GET /<catalog>/capabilities?tables=titles` with the catalog SHA-256 in `x-ddk-catalog-sha256`. The viewer skips a hit if the mapping is unavailable, stale or includes a withheld column.
+
+**Exact-key sharding.** `sha256_be_u32_mod` hashes the original encoded key. `sha256_compact_be_u32_mod` normalizes the key with Unicode NFKC, applies case folding, and hashes only the remaining Unicode letters and numbers. It leaves the stored key intact. Both use the first four digest bytes as an unsigned big-endian integer modulo the shard count. Use the same routing rule in the reader and builder.
+
+**Indexing public columns.** A search table can name official codes in `identifiers`. Both `text` and `identifiers` accept fully disclosed flat lists of strings or numbers. Keys, titles, facets and grouping fields still require scalar columns. Set `recencyPolicy` to `"none"` on a table to disable its date boost.
+
+An internal graph node table can name a public `label` column. The packer trims labels to 120 characters. The viewer rechecks disclosure before displaying them. To choose conduits in `graphIndex`, list the internal tables in `conduitNodeTables`, or set minimum incoming edge type counts by table in `conduitThresholds`. A table-specific threshold takes priority over the list. `conduitOptOut` always wins. The corresponding repeatable build options are `--conduit-node-table DATASET`, `--conduit-threshold DATASET=N` and `--conduit-opt-out DATASET`.
+
 **Connecting the viewer (Cloudflare and Node parity).** Both `cloudflare` and `node-local` viewer containers share the same client wiring for `rowSearch`, `exactResolve`, and `graphQuery`:
 
 - Set `DDK_ROW_SEARCH_URL` to the Worker base URL to enable all three clients across catalogs on both Cloudflare and Node.
+- For a public cross-catalog title index, stage the public `fs-all-titles-superindex-v1` bundle in `out/indexes/all-titles/` with its own `current.json`. Run the publish command above with `--catalog all-titles`. It uploads immutable assets to `all-titles/<digest>/` and conditionally replaces `all-titles/current.json`. A search with `useSuperIndex: true` uses `/all-titles/search` on the shared Worker. Set `DDK_SUPER_INDEX_URL` to the full prefix URL, such as `https://index.example/all-titles`, to use it automatically for unfiltered `catalogIds: "all"` queries. Set `useSuperIndex: false` to query individual catalogs. Each title needs a public dataset and key in the current selection.
 - On Cloudflare, bind the Worker via a `ROW_SEARCH` Service Binding so same-account requests bypass public `workers.dev` routing. When present, the binding takes precedence over `DDK_ROW_SEARCH_URL`:
 
   ```json

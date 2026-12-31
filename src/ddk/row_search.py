@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
+from decimal import Decimal
 import datetime
 from importlib import import_module
 from pathlib import Path
@@ -19,10 +20,10 @@ from tempfile import TemporaryDirectory
 from typing import Any
 import unicodedata
 
-from .catalog_query import column_use, defined_column_kind, disclosed_dataset_field_paths
 from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json
 from .federation import _bytes, _catalog_index
 from .federation_offers import (
+    _public_list_columns,
     resolve_exact_key_index,
     resolve_graph_index,
     resolve_row_search,
@@ -56,12 +57,14 @@ from .index_policy import (
 from .index_ports import (
     EXACT_KEY_PACKER_RETURN_KEYS,
     EXACT_KEY_SHARD_HASH,
+    EXACT_KEY_SHARD_HASHES,
     ExactKeyPackerPort,
     ExactKeyRecord,
     ExactKeyTableSpec,
     GRAPH_PACKER_RETURN_KEYS,
     GraphIndexPackerPort,
     LookupIndexSpec,
+    MAX_ROW_SEARCH_TABLES_PER_QUERY,
     SEARCH_PACKER_RETURN_KEYS,
     SearchIndexPackerPort,
     SearchRowRecord,
@@ -70,7 +73,7 @@ from .index_ports import (
     canonical_encode_key,
     exact_key_shard_id,
 )
-from .indexed_view import PublicFiles, _parts, _pin, _sha, source_files
+from .indexed_view import PublicFiles, _capture, _parts, _pin, _sha, source_files
 from .locks import write_json_atomic
 
 FORMAT = "ddk-row-search-v1"
@@ -97,14 +100,52 @@ def other_spellings(text: str) -> str:
         plain = _WORD.findall(_fold(token))
         if not token.isascii():
             found.update(dict.fromkeys(plain))
-        if len(plain) > 1 and any(c.isdigit() for c in token) and len(token) <= 64:
-            found["".join(plain)] = None
+        if len(plain) < 2:
+            continue
+        prefix = plain[0]
+        for part in plain[1:]:
+            prefix += part
+            if len(prefix) > 64:
+                break
+            if any(c.isdigit() for c in prefix):
+                found[prefix] = None
     return " ".join(found)
 
 
-def _text(value: Any) -> str:
-    _require(not isinstance(value, bytes | list | dict), "Row search reads text, numbers and dates. Choose other columns")
+def _scalar_text(value: Any) -> str:
+    _require(value is None or type(value) in (str, int, float, Decimal) or isinstance(value, datetime.date),
+             "Row search reads text, numbers and dates. Choose other columns")
     return "" if value is None else " ".join(str(value).split())
+
+
+def _values(value: Any) -> Iterator[str]:
+    is_list = isinstance(value, list)
+    for item in value if is_list else (value,):
+        if item is None:
+            continue
+        if is_list:
+            _require(type(item) in (str, int, float), "Row search needs flat lists of text or numbers")
+        if text := _scalar_text(item):
+            yield text
+
+
+def _text(value: Any) -> str:
+    return " ".join(_values(value)) if isinstance(value, list) else _scalar_text(value)
+
+
+def _search_content(
+    row: Mapping[str, Any], keys: Iterable[str | int], title_column: str, text_columns: Iterable[str],
+    identifier_columns: Iterable[str],
+) -> tuple[str, str, str, tuple[str, ...], bool]:
+    title = _scalar_text(row[title_column])
+    body = " · ".join(filter(None, (_text(row[name]) for name in text_columns)))
+    long = len(title) + len(body) > _LONGEST
+    title = title[:_LONGEST]
+    body = body[:_LONGEST - len(title)]
+    identifiers = tuple(dict.fromkeys(item for col in identifier_columns for item in _values(row[col])))
+    variants = other_spellings(" ".join([*map(str, keys), title, body, *identifiers]))
+    spellings = " ".join(filter(None, [variants, *identifiers]))
+    return title, body, spellings, identifiers, long
 
 
 def _key(value: Any) -> str | int:
@@ -117,14 +158,14 @@ def _key(value: Any) -> str | int:
 
 def _document(row: Mapping[str, Any], table: Mapping[str, Any], key: list[str]) -> tuple[str, bool]:
     keys = [_key(row[name]) for name in key]
-    title = _text(row[table["title"]])
-    body = " · ".join(filter(None, (_text(row[name]) for name in table["text"])))
-    long = len(title) + len(body) > _LONGEST
-    title = title[:_LONGEST]
-    body = body[:_LONGEST - len(title)]
-    more = [_text(row[table[name]]) if name in table else "" for name in ("date", "link")]
-    spellings = other_spellings(" ".join([*map(str, keys), title, body]))
-    return json_dumps([keys, title, body, *more, spellings]), long
+    title, body, spellings, identifiers, long = _search_content(
+        row, keys, table["title"], table["text"], table.get("identifiers", ()),
+    )
+    more = [_scalar_text(row[table[name]]) if name in table else "" for name in ("date", "link")]
+    doc = [keys, title, body, *more, spellings]
+    if identifiers:
+        doc.append(list(identifiers))
+    return json_dumps(doc), long
 
 
 def _key_columns(catalog: Mapping[str, Any], dataset: str, public: Mapping[str, Any]) -> list[str]:
@@ -169,7 +210,7 @@ def build_row_search(
     catalogs, _, index = _catalog_index(profile["catalogs"], {name: peers[name]})
     entries = [e for e in profile.get("rowSearch", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
     _require(entries, f"The profile has no rowSearch entry for {name}")
-    resolved, missing = resolve_row_search(entries, index)
+    resolved, missing = resolve_row_search(entries, index, {name: _public_list_columns(catalogs[name])})
     _require(not missing, "; ".join(missing))
 
     files = files or PublicFiles()
@@ -193,7 +234,7 @@ def build_row_search(
         alias = table["dataset"]
         # The catalog's own digest changes with every release, so a table that stayed the same must not depend on it.
         files_read = {k: v for k, v in sources[alias].items() if k != "catalogSha256"}
-        source = _sha(_bytes({"format": FORMAT, "table": table, "files": files_read}))
+        source = _sha(_bytes({"format": FORMAT, "spellings": 2, "table": table, "files": files_read}))
         old = kept.get(source)
         if old and (folder / old["index"]).is_dir():
             table.update(old)
@@ -414,6 +455,28 @@ def _tree_sha(folder: Path, metadata: Mapping[str, Any]) -> str:
     }))
 
 
+def title_release(
+    folder: Path, manifest: Mapping[str, Any], *, clean_prefix: str = "",
+) -> tuple[dict[str, Any], list[Path]]:
+    """Address a flat, public title pack by its metadata and every relative file digest."""
+    planes = manifest.get("planes")
+    plane = planes.get("superIndex") if isinstance(planes, Mapping) else None
+    _require(manifest.get("schemaVersion") == "fs-all-titles-superindex-v1"
+             and manifest.get("audienceScope") == "public" and isinstance(plane, Mapping)
+             and plane.get("audienceScope") == "public",
+             "Expected a public all-titles bundle.", "DDK-INDEX-PUBLISH")
+    paths = sorted(folder.rglob("*"))
+    _require(not any(p.is_symlink() for p in paths), "A title bundle cannot contain links.", "DDK-INDEX-PUBLISH")
+    assets = [p for p in paths if p.is_file() and p != folder / "current.json"]
+    _require(assets, "The title bundle has no assets.", "DDK-INDEX-PUBLISH")
+    files = {p.relative_to(folder).as_posix(): _file_sha(p) for p in assets}
+    digest = _sha(_bytes({"meta": manifest, "files": files}))
+    root = f"{clean_prefix}/all-titles" if clean_prefix else "all-titles"
+    return {**manifest, "releaseDigest": digest, "planes": {
+        **planes, "superIndex": {**plane, "prefix": f"{root}/{digest}"},
+    }}, assets
+
+
 def _facet_scalar(value: Any) -> str | int | bool | None:
     if value is None or isinstance(value, (str, bool)):
         return value
@@ -458,14 +521,9 @@ def _successor_tuple(value: Any) -> tuple[str | int, ...] | None:
 def _search_row_record(row: Mapping[str, Any], spec: SearchTableSpec) -> SearchRowRecord:
     keys = RowKeyCodec.extract_key_tuple(row, spec.key)
     _require(keys is not None, f"{spec.dataset} has a null primary key value; leave out this table or fix the key.")
-    title = _text(row[spec.title])
-    body = " · ".join(filter(None, (_text(row[name]) for name in spec.text)))
-    long = len(title) + len(body) > _LONGEST
-    title = title[:_LONGEST]
-    body = body[:_LONGEST - len(title)]
-    date_val = _text(row[spec.date]) if spec.date is not None else ""
-    link_val = _text(row[spec.link]) if spec.link is not None else ""
-    spellings = other_spellings(" ".join([*map(str, keys), title, body]))
+    title, body, spellings, identifiers, long = _search_content(row, keys, spec.title, spec.text, spec.identifiers)
+    date_val = _scalar_text(row[spec.date]) if spec.date is not None else ""
+    link_val = _scalar_text(row[spec.link]) if spec.link is not None else ""
     facets = {col: _facet_scalar(row.get(col)) for col in spec.facets}
     metadata = {col: _metadata_scalar(row.get(col)) for col in spec.metadata_fields}
     return SearchRowRecord(
@@ -475,6 +533,7 @@ def _search_row_record(row: Mapping[str, Any], spec: SearchTableSpec) -> SearchR
         date=date_val,
         link=link_val,
         spellings=spellings,
+        identifiers=identifiers,
         long=long,
         facets=facets,
         metadata=metadata,
@@ -484,16 +543,36 @@ def _search_row_record(row: Mapping[str, Any], spec: SearchTableSpec) -> SearchR
     )
 
 
-def _load_table_rows(
-    files: Any,
-    pinned_source: Mapping[str, Any],
-    scratch: Path,
-    columns: list[str],
-    alias: str,
-    max_bytes: int,
-) -> Iterator[dict[str, Any]]:
-    for _, path, fixed in _parts(files, dict(pinned_source), scratch, {}, alias, max_bytes):
-        yield from _rows(path, columns, fixed)
+class _ParquetCache:
+    """A bounded, build-local set of verified files. Never reuse an unpinned location."""
+
+    def __init__(self, directory: Path, files: Any, max_bytes: int) -> None:
+        self.directory = directory
+        self.files = files
+        self.max_bytes = max_bytes
+        self.paths: OrderedDict[str, int] = OrderedDict()
+        self.size = 0
+
+    def rows(self, source: Mapping[str, Any], columns: list[str]) -> Iterator[dict[str, Any]]:
+        for part in source.get("members", [source]):
+            pin = {k: part[k] for k in ("location", "etag", "sha256", "byteSize") if k in part}
+            _require("sha256" in pin or "etag" in pin, "Missing Parquet version")
+            key = _sha(_bytes(pin))
+            path = self.directory / key
+            if key not in self.paths:
+                try:
+                    _capture(self.files, part, path, self.max_bytes)
+                except BaseException:
+                    path.unlink(missing_ok=True)
+                    raise
+                self.paths[key] = path.stat().st_size
+                self.size += self.paths[key]
+                while self.size > 2 << 30 and len(self.paths) > 1:
+                    oldest, size = self.paths.popitem(last=False)
+                    (self.directory / oldest).unlink()
+                    self.size -= size
+            self.paths.move_to_end(key)
+            yield from _rows(path, columns, part.get("partitionValues", {}))
 
 
 _MAX_SPILL_HANDLES = 64
@@ -567,19 +646,6 @@ def _write_spill_line(
     fh.write(line)
 
 
-def _public_list_columns(catalog: Mapping[str, Any]) -> dict[str, set[str]]:
-    """Return each table's fully public columns that hold a list of single values."""
-    definitions = ((catalog.get("extensions") or {}).get("urn:ddk:catalog:assembly") or {}).get("datasetDefinitions") or {}
-    found: dict[str, set[str]] = {}
-    for dataset in catalog.get("datasets", ()):
-        properties = (definitions.get(dataset["alias"]) or {}).get("properties") or ()
-        lists = {prop["name"] for prop in properties if defined_column_kind(prop) == "scalar-list"}
-        if lists and dataset.get("disclosure") != "withheld":
-            paths = disclosed_dataset_field_paths(dict(catalog), dataset) or []
-            found[dataset["alias"]] = {name for name in lists if column_use(paths, name, "scalar-list") == "whole"}
-    return found
-
-
 def build_catalog_indexes(
     profile: Mapping[str, Any],
     peers: Mapping[str, Any],
@@ -600,6 +666,39 @@ def build_catalog_indexes(
 ) -> dict[str, Any]:
     """Build v2 search, exact-key, and CSR graph indexes under ``output/<name>`` using injected packer ports."""
     _require(name in peers, f"Supply --peer-catalog {name}=DIR", "CATALOG-INDEX-POLICY")
+    _require(name and name != ".." and Path(name).name == name, "Invalid catalog name.", "CATALOG-INDEX-POLICY")
+    folder = Path(output) / name
+    folder.mkdir(parents=True, exist_ok=True)
+    files = files or PublicFiles()
+    with TemporaryDirectory(dir=folder, prefix=".parquet-") as directory:
+        return _build_catalog_indexes(
+            _ParquetCache(Path(directory), files, max_bytes), profile, peers, name, output,
+            search_packer=search_packer, exact_key_packer=exact_key_packer, graph_packer=graph_packer,
+            files=files, policy=policy, edge_counts=edge_counts, vector_spaces=vector_spaces,
+            include_alias_tables=include_alias_tables, max_bytes=max_bytes, max_rows=max_rows,
+            max_block_shard_bytes=max_block_shard_bytes,
+        )
+
+
+def _build_catalog_indexes(
+    cache: _ParquetCache,
+    profile: Mapping[str, Any],
+    peers: Mapping[str, Any],
+    name: str,
+    output: Path | str,
+    *,
+    search_packer: SearchIndexPackerPort | None = None,
+    exact_key_packer: ExactKeyPackerPort | None = None,
+    graph_packer: GraphIndexPackerPort | None = None,
+    files: Any = None,
+    policy: IndexRoutingPolicy | None = None,
+    edge_counts: Mapping[str, int] | None = None,
+    vector_spaces: Mapping[str, Mapping[str, Any]] | None = None,
+    include_alias_tables: Iterable[str] = (),
+    max_bytes: int = 256 << 20,
+    max_rows: int = 5_000_000,
+    max_block_shard_bytes: int | None = None,
+) -> dict[str, Any]:
     active_packers = [p for p in (search_packer, exact_key_packer, graph_packer) if p is not None]
     _require(bool(active_packers), "Supply at least one v2 index packer port.", "DDK-INDEX-ENGINE")
     base_policy = policy or IndexRoutingPolicy()
@@ -640,6 +739,24 @@ def build_catalog_indexes(
     raw_search_entries = [e for e in profile.get("rowSearch", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
     raw_exact_entries = [e for e in profile.get("exactKeyIndex", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
     raw_graph_entries = [e for e in profile.get("graphIndex", ()) if isinstance(e, Mapping) and e.get("catalog") == name]
+    graph_offer = None
+    should_build_graph = not raw_graph_entries
+    if graph_packer is not None and raw_graph_entries:
+        resolved_graph, missing = resolve_graph_index(raw_graph_entries, index)
+        _check_offer_missing(
+            missing, catalog_name=name, known_aliases=known_aliases, public_aliases=public_aliases,
+            alias_map=alias_map, policy=active_policy, code="CATALOG-GRAPH-INDEX",
+        )
+        # A missing explicit offer must never fall back to all catalog relationships.
+        if resolved_graph:
+            graph_offer = resolved_graph[0]
+            should_build_graph = True
+            active_policy = replace(
+                active_policy,
+                conduit_node_tables=active_policy.conduit_node_tables.union(graph_offer.get("conduitNodeTables", ())),
+                conduit_opt_out=active_policy.conduit_opt_out.union(graph_offer.get("conduitOptOut", ())),
+                conduit_thresholds={**graph_offer.get("conduitThresholds", {}), **active_policy.conduit_thresholds},
+            )
     # Adopt profile maxBlockShardBytes before resolve_catalog_planes when caller omitted policy override.
     if active_policy.max_block_shard_bytes is None and raw_graph_entries:
         offer_shard_bytes = raw_graph_entries[0].get("maxBlockShardBytes")
@@ -692,14 +809,15 @@ def build_catalog_indexes(
         policy=active_policy,
         edge_counts=effective_edge_counts or None,
         requested_tables=requested_tables,
+        graph_tables=[
+            node["dataset"] for node in (graph_offer or {}).get("nodeTables", ()) if not node["external"]
+        ],
         descriptor=descriptor,
     )
     route_by_dataset = {route.dataset: route for route in routing_plan.routes}
     explicit_aliases = {alias_map.get(k, k) for k in active_policy.explicit_planes}
 
-    files = files or PublicFiles()
     folder = Path(output) / name
-    folder.mkdir(parents=True, exist_ok=True)
     current = folder / "current.json"
     prior_doc: dict[str, Any] = {}
     if current.exists():
@@ -723,10 +841,12 @@ def build_catalog_indexes(
     rebuilt_exact: list[str] = []
     rebuilt_graph = False
 
+    list_columns = _public_list_columns(catalog) if search_packer or graph_packer else {}
+
     # Plane 1: Search bundle tables (streaming row generator).
     if search_packer is not None:
         if raw_search_entries:
-            resolved_search, missing = resolve_row_search(raw_search_entries, index)
+            resolved_search, missing = resolve_row_search(raw_search_entries, index, {name: list_columns})
             _check_offer_missing(
                 missing,
                 catalog_name=name,
@@ -753,6 +873,8 @@ def build_catalog_indexes(
             title = columns[0] if columns else route.key_columns[0]
             search_tables_cfg.append({"dataset": alias, "title": title, "text": columns[1:]})
 
+        _require(len(search_tables_cfg) <= MAX_ROW_SEARCH_TABLES_PER_QUERY,
+                 f"A row search allows at most {MAX_ROW_SEARCH_TABLES_PER_QUERY} tables including opt-ins.")
         wanted_search: dict[str, list[str]] = {}
         sources_search: dict[str, dict[str, Any]] = {}
         specs_search: list[tuple[dict[str, Any], SearchTableSpec]] = []
@@ -782,6 +904,7 @@ def build_catalog_indexes(
                 title=table_cfg["title"],
                 group_by=table_cfg.get("group_by"),
                 text=tuple(table_cfg["text"]),
+                identifiers=tuple(table_cfg.get("identifiers", ())),
                 date=table_cfg.get("date"),
                 link=table_cfg.get("link"),
                 facets=facets,
@@ -808,6 +931,7 @@ def build_catalog_indexes(
             source_digest = _sha(_bytes({
                 "format": V2_MANIFEST_SCHEMA,
                 "plane": "search",
+                "spellings": 2,
                 "engineId": search_packer.engine_id,
                 "capabilities": sorted(search_packer.capabilities),
                 "table": entry_doc,
@@ -823,13 +947,12 @@ def build_catalog_indexes(
 
                 def _search_stream(
                     _src: Mapping[str, Any] = sources_search[alias],
-                    _scratch: Path = scratch_path,
                     _cols: list[str] = wanted_search[alias],
                     _alias: str = alias,
                     _spec: SearchTableSpec = spec,
                     _counters: dict[str, int] = counters,
                 ) -> Iterator[SearchRowRecord]:
-                    for row in _load_table_rows(files, _src, _scratch, _cols, _alias, max_bytes):
+                    for row in cache.rows(_src, _cols):
                         _require(_counters["rows"] < max_rows, f"{_alias} has more than {max_rows} rows.", "CATALOG-ROW-SEARCH")
                         rec = _search_row_record(row, _spec)
                         _counters["rows"] += 1
@@ -903,7 +1026,7 @@ def build_catalog_indexes(
             )
             shard_count = int(table_cfg.get("hashShardCount", 1))
             shard_algo = table_cfg.get("shardHashAlgorithm", EXACT_KEY_SHARD_HASH)
-            _require(shard_algo == EXACT_KEY_SHARD_HASH, f"Unsupported shardHashAlgorithm {shard_algo!r}.", "CATALOG-EXACT-KEY")
+            _require(shard_algo in EXACT_KEY_SHARD_HASHES, f"Unsupported shardHashAlgorithm {shard_algo!r}.", "CATALOG-EXACT-KEY")
             status_field = table_cfg.get("statusField")
             successor_field = table_cfg.get("successorField")
             payload_fields = tuple(table_cfg.get("payloadFields") or ())
@@ -983,13 +1106,12 @@ def build_catalog_indexes(
 
                     def _single_exact_stream(
                         _src: Mapping[str, Any] = sources_exact[alias],
-                        _scratch: Path = scratch_path,
                         _cols: list[str] = wanted_exact[alias],
                         _alias: str = alias,
                         _spec: ExactKeyTableSpec = spec,
                         _counters: dict[str, int] = counters,
                     ) -> Iterator[ExactKeyRecord]:
-                        for row in _load_table_rows(files, _src, _scratch, _cols, _alias, max_bytes):
+                        for row in cache.rows(_src, _cols):
                             _require(_counters["rows"] < max_rows, f"{_alias} has more than {max_rows} rows.", "CATALOG-EXACT-KEY")
                             _counters["rows"] += 1
                             pk_tuple = RowKeyCodec.extract_key_tuple(row, _spec.key) if _spec.key else None
@@ -1037,7 +1159,7 @@ def build_catalog_indexes(
                     spill_paths: dict[int, Path] = {}
                     seen_rows = 0
                     try:
-                        for row in _load_table_rows(files, sources_exact[alias], scratch_path, wanted_exact[alias], alias, max_bytes):
+                        for row in cache.rows(sources_exact[alias], wanted_exact[alias]):
                             _require(seen_rows < max_rows, f"{alias} has more than {max_rows} rows.", "CATALOG-EXACT-KEY")
                             seen_rows += 1
                             pk_tuple = RowKeyCodec.extract_key_tuple(row, spec.key) if spec.key else None
@@ -1047,13 +1169,13 @@ def build_catalog_indexes(
                                 if vals is None:
                                     continue
                                 encoded = canonical_encode_key(vals, lk.key_encoding)
-                                sid = exact_key_shard_id(encoded, spec.hash_shard_count)
+                                sid = exact_key_shard_id(encoded, spec.hash_shard_count, spec.shard_hash_algorithm)
                                 shard_to_lookups.setdefault(sid, {})[lk.name] = list(vals)
                             if not shard_to_lookups:
                                 if pk_tuple is None:
                                     continue
                                 encoded_pk = canonical_encode_key(pk_tuple, "raw" if len(pk_tuple) == 1 else "colon")
-                                shard_to_lookups[exact_key_shard_id(encoded_pk, spec.hash_shard_count)] = {}
+                                shard_to_lookups[exact_key_shard_id(encoded_pk, spec.hash_shard_count, spec.shard_hash_algorithm)] = {}
                             payload = {col: _metadata_scalar(row.get(col)) for col in spec.payload_fields}
                             status_val = None
                             if spec.status_field and row.get(spec.status_field) is not None:
@@ -1118,24 +1240,6 @@ def build_catalog_indexes(
             if "olap_only" in route.planes
             or (route.dataset in explicit_aliases and "csr_graph" not in route.planes)
         }
-        graph_offer = None
-        should_build_graph = True
-        if raw_graph_entries:
-            resolved_graph, missing = resolve_graph_index(raw_graph_entries, index)
-            _check_offer_missing(
-                missing,
-                catalog_name=name,
-                known_aliases=known_aliases,
-                public_aliases=public_aliases,
-                alias_map=alias_map,
-                policy=active_policy,
-                code="CATALOG-GRAPH-INDEX",
-            )
-            if resolved_graph:
-                graph_offer = resolved_graph[0]
-            else:
-                # Never fall back silently to raw catalog relationships when an explicit graphIndex offer was supplied.
-                should_build_graph = False
         fed_links = [
             link
             for link in profile.get("relationships", ())
@@ -1143,8 +1247,9 @@ def build_catalog_indexes(
             and isinstance(link.get("source"), Mapping)
             and link["source"].get("catalog") == name
         ]
-        list_columns = _public_list_columns(catalog)
         normalized_conduit_opt_out = {alias_map.get(ds, ds) for ds in active_policy.conduit_opt_out}
+        named_conduits = {alias_map.get(ds, ds) for ds in active_policy.conduit_node_tables}
+        thresholds = {alias_map.get(ds, ds): n for ds, n in active_policy.conduit_thresholds.items()}
         eff_block_shard_bytes = active_policy.max_block_shard_bytes
         if eff_block_shard_bytes is None and isinstance(graph_offer, Mapping):
             offer_shard_bytes = graph_offer.get("maxBlockShardBytes")
@@ -1186,6 +1291,8 @@ def build_catalog_indexes(
                 conduit_in_rel_threshold=active_policy.conduit_in_rel_threshold,
                 conduit_mode=active_policy.conduit_mode,
                 conduit_opt_out=normalized_conduit_opt_out,
+                conduit_node_tables=named_conduits,
+                conduit_thresholds=thresholds,
             )
             if should_build_graph
             else ([], [])
@@ -1201,8 +1308,10 @@ def build_catalog_indexes(
                     edge_specs,
                     threshold=active_policy.conduit_in_rel_threshold,
                     opt_out=normalized_conduit_opt_out,
+                    conduit_node_tables=named_conduits,
+                    thresholds=thresholds,
                 )
-                if active_policy.conduit_mode == "fsgx_conduit" and active_policy.conduit_in_rel_threshold
+                if active_policy.conduit_mode == "fsgx_conduit"
                 else frozenset()
             )
             conduit_node_datasets = sorted(
@@ -1234,6 +1343,7 @@ def build_catalog_indexes(
                         "versionId": nt.version_id,
                         "key": list(nt.key_columns),
                         "live": nt.live,
+                        **({"label": nt.label} if nt.label else {}),
                         "edgeColumns": edge_state_columns(nt, edge_specs, public_cols_by_ds[nt.dataset]),
                     }
                 )
@@ -1297,7 +1407,7 @@ def build_catalog_indexes(
 
                     def row_loader(alias: str, columns: list[str]) -> Iterator[dict[str, Any]]:
                         selected = [col for col in columns if col in public_cols_by_ds[alias]]
-                        return _load_table_rows(files, graph_sources[alias], scratch_path, selected, alias, max_bytes)
+                        return cache.rows(graph_sources[alias], selected)
 
                     normalized_opt_in = {alias_map.get(ds, ds) for ds in active_policy.edge_cap_opt_in}
                     nodes, edges_iter = iter_graph_streams(

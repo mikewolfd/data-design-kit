@@ -423,6 +423,9 @@ export type RowSearchTableOffer = {
   dataset: string;
   title?: string;
   text?: string[];
+  identifiers?: string[];
+  group_by?: string;
+  recencyPolicy?: 'none' | 'hyperbolic';
   date?: string;
   link?: string;
   facets?: string[];
@@ -450,6 +453,7 @@ export type ExactKeyTableOffer = {
 };
 
 export type GraphNodeTableOffer = {
+  label?: string;
   nodeIndex: number;
   external: boolean;
   dataset: string;
@@ -590,6 +594,8 @@ export type CatalogSnapshot = CatalogSummary & {
   searchSourceMap?: Record<string, string | SearchSourceMapTarget>;
   /** The address of the catalog's own row search. */
   rowSearchUrl?: string;
+  /** Columns offered by the selected federation for this row search endpoint. */
+  rowSearchTables?: readonly RowSearchTableOffer[];
   /** The address of the catalog's exact-key lookup index. */
   exactKeyUrl?: string;
   /** The address of the catalog's graph traversal index. */

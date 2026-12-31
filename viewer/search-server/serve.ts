@@ -5,6 +5,7 @@ import {
   validAnalytics,
   type GraphCapability,
 } from '../src/lib/graph-analytics';
+import { RefreshGate, maxStaleMs } from '../src/lib/refresh-gate';
 import { readBoundedText } from '../src/lib/bounded-text';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
@@ -22,6 +23,7 @@ import {
   defaultGraphPolicy,
   graphRequestFields,
   validGraphClocks,
+  validEdgeTypeLimit,
   withGraphClockDefaults,
   hasGraphExtMeta,
   isFsgxPolicy,
@@ -655,6 +657,7 @@ function isValidGraphRequest(
 function isValidNeighborsRequest(value: unknown): value is Record<string, unknown> {
   return (
     isValidGraphRequest(value, 'neighbors') &&
+    validEdgeTypeLimit(value, limits.maxNeighbors) &&
     isNodeRef(value.node) &&
     (value.cursor === undefined || value.cursor === null || typeof value.cursor === 'string')
   );
@@ -730,22 +733,37 @@ function matchRoute(pathname: string): MatchedRoute | undefined {
 }
 
 /** What each index was made from, so a reader of a later catalog release can tell whether it still holds. */
+function tableBinding({ dataset, datasetId, versionId, key, live }: RowTable | ExactKeyTableMeta) {
+  return { dataset, datasetId, versionId, key, live };
+}
+
+function titleMapping(table: RowTable) {
+  const { title, text, identifiers, date, link, group_by, facets, metadataFields, recencyPolicy } =
+    table;
+  return {
+    ...tableBinding(table),
+    title,
+    text,
+    identifiers,
+    date,
+    link,
+    group_by,
+    facets,
+    metadataFields,
+    recencyPolicy,
+  };
+}
+
 function indexedTables({ planes }: SearchGraphManifestV2) {
-  const made = ({ dataset, datasetId, versionId, key, live }: RowTable | ExactKeyTableMeta) => ({
-    dataset,
-    datasetId,
-    versionId,
-    key,
-    live,
-  });
   return {
     search: (planes.search ?? []).map((table) => ({
-      ...made(table),
+      ...tableBinding(table),
       columns: [
         ...new Set([
           ...table.key,
           table.title,
           ...table.text,
+          ...(table.identifiers ?? []),
           ...(table.date ? [table.date] : []),
           ...(table.link ? [table.link] : []),
           ...(table.group_by ? [table.group_by] : []),
@@ -754,7 +772,7 @@ function indexedTables({ planes }: SearchGraphManifestV2) {
         ]),
       ],
     })),
-    exactKeys: (planes.exactKeys ?? []).map(made),
+    exactKeys: (planes.exactKeys ?? []).map(tableBinding),
     ...(planes.graph
       ? {
           graph: {
@@ -825,7 +843,10 @@ function capabilitiesPayload(
     declared.includes('graph_paths') &&
     !graphAnalytics.some((t) => declared.includes(t.capability))
   ) {
-    declared.push(...graphAnalytics.map((t) => t.capability));
+    // Legacy block shards cannot read the extended edge slices required by this query.
+    const extended = hasGraphExtMeta(manifest.planes.graph);
+    for (const { capability } of graphAnalytics)
+      if (!extended || capability !== 'graph_sparql') declared.push(capability);
   }
 
   const manifestAllowsPassages =
@@ -895,19 +916,36 @@ export function searchGraphWorker(
   workerOptions: SearchGraphWorkerOptions = {},
 ) {
   const baseEngine = normalizeEngine(input);
-  const configuredEngines = new Map<string, SearchGraphWorkerEngine>();
-  const manifests = new WeakMap<Bucket, Map<string, { manifest: AnyRowManifest; read: number }>>();
+  type EngineEntry = { engine: SearchGraphWorkerEngine; active: number; retired: boolean };
+  const shared = { engine: baseEngine, active: 0, retired: false };
+  const configuredEngines = new Map<string, EngineEntry>();
+  type CachedManifest = {
+    manifest: AnyRowManifest;
+    read: number;
+    gate?: RefreshGate;
+    nextPin: number;
+  };
+  const manifests = new WeakMap<Bucket, Map<string, CachedManifest>>();
+
+  function closeIfIdle(entry: EngineEntry) {
+    if (!entry.retired || entry.active) return;
+    try {
+      entry.engine.dispose?.();
+    } catch {
+      // Best effort after the last borrower returns.
+    }
+  }
 
   function engineForRegistry(config: {
     catalogRegistry?: Record<string, CatalogRegistryEntry>;
     catalogRootPrefix?: string;
     cacheKey: string;
-  }): SearchGraphWorkerEngine {
+  }): EngineEntry {
     if (
       !workerOptions.createEngineForEnv ||
       (config.catalogRegistry === undefined && config.catalogRootPrefix === undefined)
     ) {
-      return baseEngine;
+      return shared;
     }
     const cached = configuredEngines.get(config.cacheKey);
     if (cached) {
@@ -930,47 +968,117 @@ export function searchGraphWorker(
       if (oldest !== undefined) {
         const evicted = configuredEngines.get(oldest);
         configuredEngines.delete(oldest);
-        try {
-          evicted?.dispose?.();
-        } catch {
-          // Best-effort cleanup during LRU eviction.
+        if (evicted) {
+          evicted.retired = true;
+          closeIfIdle(evicted);
         }
       }
     }
-    configuredEngines.set(config.cacheKey, created);
-    return created;
+    const entry = { engine: created, active: 0, retired: false };
+    configuredEngines.set(config.cacheKey, entry);
+    return entry;
   }
 
   async function manifestOf(
     bucket: Bucket,
     name: string,
     ttlMs: number,
-    forceRefresh = false,
-  ): Promise<{ manifest: AnyRowManifest; fromCache: boolean } | undefined> {
+    context: unknown,
+    shaPin?: string,
+  ): Promise<AnyRowManifest | undefined> {
     let known = manifests.get(bucket);
     if (!known) {
       known = new Map();
       manifests.set(bucket, known);
     }
-    const kept = known.get(name);
-    if (!forceRefresh && kept && Date.now() - kept.read < ttlMs) {
-      return { manifest: kept.manifest, fromCache: true };
+    const cache = known;
+    const kept = cache.get(name);
+    let lease: RefreshGate | undefined;
+    const now = Date.now();
+    const age = kept ? now - kept.read : -1;
+    if (kept && ttlMs && age >= 0 && age < maxStaleMs) {
+      const mismatch =
+        shaPin &&
+        (kept.manifest.schema_version !== 'ddk-search-graph-v2' ||
+          kept.manifest.catalogSha256 !== shaPin);
+      const cached = kept.manifest;
+      if (!mismatch && age < ttlMs) return cached;
+      if (mismatch && now < kept.nextPin) return cached;
+      const gate = RefreshGate.claim(now, kept.gate);
+      if (!gate) return cached;
+      kept.gate = lease = gate;
+      if (mismatch) kept.nextPin = now + 5000;
+      if (
+        !mismatch &&
+        context &&
+        typeof context === 'object' &&
+        'waitUntil' in context &&
+        typeof context.waitUntil === 'function'
+      ) {
+        context.waitUntil(reload().catch(() => gate.failed(Date.now())));
+        return cached;
+      }
     }
-    const stored = await bucket.get(`${name}/current.json`);
-    if (!stored) return undefined;
-    const manifest = (await stored.json()) as AnyRowManifest;
-    if (
-      manifest.schema_version !== 'ddk-row-search-v1' &&
-      manifest.schema_version !== 'ddk-search-graph-v2'
-    )
-      throw new Error('Unknown index version.');
-    known.delete(name);
-    if (known.size >= maxCachedCatalogs) {
-      const oldest = known.keys().next().value;
-      if (oldest !== undefined) known.delete(oldest);
+    try {
+      return await reload();
+    } catch (error) {
+      lease?.failed(Date.now());
+      throw error;
     }
-    known.set(name, { manifest, read: Date.now() });
-    return { manifest, fromCache: false };
+
+    async function reload() {
+      const stored = await bucket.get(`${name}/current.json`);
+      if (!stored) {
+        if (cache.get(name) === kept && (!lease || lease === kept?.gate)) cache.delete(name);
+        return undefined;
+      }
+      const raw: unknown = await stored.json();
+      // The title packer publishes its own manifest with paths relative to this bucket folder.
+      let manifest = raw as AnyRowManifest;
+      if (
+        name === 'all-titles' &&
+        isRecord(raw) &&
+        raw.schemaVersion === 'fs-all-titles-superindex-v1'
+      ) {
+        if (
+          raw.audienceScope !== 'public' ||
+          !isRecord(raw.planes) ||
+          !isRecord(raw.planes.superIndex) ||
+          raw.planes.superIndex.audienceScope !== 'public'
+        )
+          throw new Error('Expected a public title index.');
+        const digest = raw.releaseDigest;
+        if (digest !== undefined && (typeof digest !== 'string' || !sha256HexRe.test(digest)))
+          throw new Error('Invalid title release digest.');
+        const prefix = digest ? name + '/' + digest : name;
+        manifest = {
+          ...raw,
+          schema_version: 'ddk-search-graph-v2',
+          catalog: name,
+          capabilities: ['hybrid'],
+          planes: { ...raw.planes, superIndex: { ...raw.planes.superIndex, prefix } },
+        };
+      }
+      if (
+        manifest.schema_version !== 'ddk-row-search-v1' &&
+        manifest.schema_version !== 'ddk-search-graph-v2'
+      )
+        throw new Error('Unknown index version.');
+      // A late refresh must not roll back a newer validated pointer.
+      if (cache.get(name) === kept && (!lease || lease === kept?.gate)) {
+        cache.delete(name);
+        if (cache.size >= maxCachedCatalogs) {
+          const oldest = cache.keys().next().value;
+          if (oldest !== undefined) cache.delete(oldest);
+        }
+        cache.set(name, {
+          manifest,
+          read: Date.now(),
+          nextPin: kept?.nextPin ?? 0,
+        });
+      }
+      return manifest;
+    }
   }
 
   async function candidates(
@@ -1095,6 +1203,7 @@ export function searchGraphWorker(
       if (route === 'graph_paths' && !isValidPathsRequest(parsedBody))
         return problem('question', 400);
 
+      let borrowed: EngineEntry | undefined;
       try {
         const registryConfig = preResolvedRegistry;
         const shardBindings = parseShardBindings(env);
@@ -1104,29 +1213,20 @@ export function searchGraphWorker(
           ROW_SEARCH_BUCKET: bucket,
           ...(shardBindings ? { SHARD_BINDINGS: shardBindings } : {}),
         };
-        const engine = engineForRegistry(registryConfig);
+        borrowed = engineForRegistry(registryConfig);
+        borrowed.active++;
+        const { engine } = borrowed;
         const subrequestBudget = resolveSubrequestBudgets(workerEnv);
         const ttlMs = manifestTtlMs(workerEnv);
-        let loaded = await manifestOf(bucket, name, ttlMs);
-        if (!loaded) return problem('missing', 404);
+        const manifest = await manifestOf(bucket, name, ttlMs, context, shaPin);
+        if (!manifest) return problem('missing', 404);
 
         if (shaPin) {
-          let actualSha =
-            loaded.manifest.schema_version === 'ddk-search-graph-v2'
-              ? loaded.manifest.catalogSha256
-              : undefined;
-          if ((!actualSha || actualSha !== shaPin) && loaded.fromCache) {
-            loaded = await manifestOf(bucket, name, ttlMs, true);
-            if (!loaded) return problem('missing', 404);
-            actualSha =
-              loaded.manifest.schema_version === 'ddk-search-graph-v2'
-                ? loaded.manifest.catalogSha256
-                : undefined;
-          }
+          const actualSha =
+            manifest.schema_version === 'ddk-search-graph-v2' ? manifest.catalogSha256 : undefined;
           if (!actualSha || actualSha !== shaPin) return problem('missing', 409);
         }
 
-        const manifest = loaded.manifest;
         if (isManifestNonPublic(manifest)) {
           return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
         }
@@ -1145,6 +1245,14 @@ export function searchGraphWorker(
         };
 
         if (route === 'capabilities') {
+          // Private search bindings may have no public federation offer. Expose only the
+          // column mapping for the exact catalog release whose digest was checked above.
+          if (url.searchParams.get('tables') === 'titles') {
+            if (!shaPin || manifest.schema_version !== 'ddk-search-graph-v2')
+              return problem('question', 400);
+            const search = (manifest.planes.search ?? []).map(titleMapping);
+            return say({ catalog: manifest.catalog, catalogSha256: shaPin, tables: { search } });
+          }
           return say(capabilitiesPayload(manifest, engine, url.searchParams.get('tables') === '1'));
         }
 
@@ -1305,13 +1413,8 @@ export function searchGraphWorker(
           if (body.fsgxPolicy === undefined && hasGraphExtMeta(manifest.planes.graph)) {
             body.fsgxPolicy = defaultGraphPolicy;
           }
-          return sayWithinBudget(
-            await query.call(engine, bucket, manifest, body, workerCtx),
-            route,
-            body,
-            subrequestBudget,
-            budget.used,
-          );
+          const result = await query.call(engine, bucket, manifest, body, workerCtx);
+          return sayWithinBudget(result, route, body, subrequestBudget, budget.used);
         }
 
         return problem('missing', 404);
@@ -1329,6 +1432,11 @@ export function searchGraphWorker(
         if (mapped) return problem(mapped);
         console.error('search graph worker failed', error instanceof Error ? error.message : error);
         return problem('broken', 503);
+      } finally {
+        if (borrowed) {
+          borrowed.active--;
+          closeIfIdle(borrowed);
+        }
       }
     }),
   };

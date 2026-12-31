@@ -82,6 +82,20 @@ def test_managed_observe_cli_output(tmp_path: Path):
     assert saved["footerSha256"] is not None
 
 
+@pytest.mark.parametrize("names", [
+    ("footer_sha256", "stat_sig", "partition_bounds"),
+    ("footerSha256", "statSig", "partitionBounds"),
+])
+def test_observed_registration_preserves_native_and_local_evidence(names):
+    digest = "ab" * 32
+    bounds = {"period": {"min": "2024", "max": "2025"}}
+    evidence = dict(zip(names, (digest, "123:456", bounds), strict=True))
+    descriptor = DocSpecOverlayAdapter().build_external_observed_descriptor("sample.parquet", inspect_result=evidence)
+    assert descriptor["footerSha256"] == descriptor["contract"]["footerSha256"] == digest
+    assert descriptor["statSig"] == "123:456"
+    assert descriptor["partitionBounds"] == bounds
+
+
 def test_adapter_shard_classification():
     """Verify DocSpecOverlayAdapter classifies remote shards into disjoint vs overlapping."""
     remote_shards = [

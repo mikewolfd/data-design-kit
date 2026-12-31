@@ -14,6 +14,7 @@ import {
   searchGraphWorker,
 } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
+import { CATALOG_INDEX_OFFERS_EXT } from '../../src/lib/offers';
 import { rowsMentioning } from '../../src/server/cross-catalog';
 import type {
   CatalogServicePort,
@@ -269,6 +270,10 @@ function newerServer(rows: Row[], part: object = {}) {
       const held = new Set(`${lookup(text)} ${text.toLowerCase()}`.match(/[\p{L}\p{N}]+/gu));
       return wanted.every((word) => held.has(word));
     });
+    // The v2 engine promotes a matching primary key before it slices the page.
+    const exact = ([key]: Row) =>
+      key.length === 1 && String(key[0]).toLowerCase() === question.query.toLowerCase();
+    found.sort((a, b) => Number(exact(b)) - Number(exact(a)));
     const end = question.page * question.limit;
     return Response.json({
       catalog: 'urn:sea',
@@ -363,7 +368,9 @@ test('an identifier the row search cannot look up goes to the ordinary search, o
 
 test('a search for only a code puts the row with that key first and keeps the others', async () => {
   const find = async (request: SereneDbSearchRequestInput) => {
-    const found = await ask(request, undefined, newerServer(bills));
+    const server = newerServer(bills);
+    const found = await ask(request, undefined, server);
+    assert.equal(server.asked.length, 1);
     return [
       found.results.map(({ locator }) => Object.values(locator.primaryKey!)[0]),
       found.hasMore,
@@ -932,4 +939,332 @@ test('stage.mjs stages external engine and wasm directory with SHA-256 verificat
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('one public title index resolves named keys against the active snapshots and drops undisclosed cards', async () => {
+  const current = (id: string, hidden?: string) => {
+    const s = snapshot(id, ['ships'], true, hidden);
+    return {
+      ...s,
+      catalog: {
+        ...s.catalog,
+        identities: [{ dataset: 'ships', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+      },
+    } as CatalogSnapshot;
+  };
+  const rank = {
+    scoreScale: 'calibrated_v1',
+    score: 0.9,
+    effectiveScore: 0.9,
+    tier: 1,
+    plane: 'dense',
+    rawScore: 0.81,
+    authorityWeight: 1,
+  };
+  const card = {
+    catalog: 'urn:sea',
+    dataset: 'ships',
+    datasetId: 'urn:ships',
+    title: 'Swift',
+    pk: { id: 7 },
+    key: ['7'],
+    date: '2026-01-02',
+    link: 'https://ships.example/7',
+    groupId: 0,
+    duplicateCount: 3,
+    rank: { ...rank, secret: true },
+  };
+  const rows = [
+    card,
+    { ...card, catalog: 'lake', title: 'Ferry' },
+    ...[
+      { catalog: 'absent' },
+      { dataset: 'absent' },
+      { catalog: 'coast' },
+      { catalog: 'private' },
+      { pk: { private: 1 } },
+      { pk: { id: 1, extra: 2 } },
+      { columns: ['private'] },
+      { datasetId: 'urn:wrong' },
+      { versionId: 'stale' },
+    ].map((fields) => ({ ...card, title: 'hidden', ...fields })),
+  ];
+  const snapshots = [
+    current('sea'),
+    current('lake'),
+    current('coast', 'name'),
+    { ...current('private'), audience: 'local' as const },
+  ];
+  const reads: string[] = [];
+  const calls: string[] = [];
+  const worker = searchGraphWorker({
+    capabilities: ['hybrid'],
+    searchV2: async (_bucket, manifest, request) => {
+      assert.equal(request.useSuperIndex, true);
+      assert.equal(manifest.planes.superIndex?.prefix, 'all-titles/' + 'c'.repeat(64));
+      return { catalog: 'all-titles', tables: [], rows, more: false, unread: false };
+    },
+  });
+  const bucket = {
+    get: async (key: string) => {
+      reads.push(key);
+      return {
+        json: async () => ({
+          schemaVersion: 'fs-all-titles-superindex-v1',
+          releaseDigest: 'c'.repeat(64),
+          audienceScope: 'public',
+          planes: { superIndex: { audienceScope: 'public' } },
+        }),
+      };
+    },
+  };
+  const fetcher: typeof fetch = async (url, init) => {
+    calls.push(String(url));
+    return worker.fetch(new Request(url, init), { ROW_SEARCH_BUCKET: bucket }, {});
+  };
+  for (const explicit of [true, undefined]) {
+    const engine = new RowSearch(
+      none,
+      undefined,
+      fetcher,
+      'https://index.example',
+      undefined,
+      explicit ? undefined : 'https://titles.example/all-titles',
+    );
+    const result = await engine.searchAll(
+      { query: 'ship', catalogIds: 'all', useSuperIndex: explicit },
+      { snapshots },
+    );
+    assert.equal(result.degraded, true);
+    const hits = result.results as Answer['results'];
+    assert.deepEqual(
+      hits.map((h) => [h.locator.catalogId, h.title]),
+      [
+        ['sea', 'Swift'],
+        ['lake', 'Ferry'],
+      ],
+    );
+    assert.deepEqual(hits[0], {
+      title: 'Swift',
+      publication_date: card.date,
+      source_url: card.link,
+      rank,
+      groupId: 0,
+      duplicateCount: 3,
+      locator: {
+        catalogId: 'sea',
+        catalogTitle: 'SEA',
+        dataset: 'ships',
+        datasetId: 'urn:ships',
+        versionId: 'v1',
+        primaryKey: { id: 7 },
+      },
+    });
+  }
+  assert.deepEqual(calls, [
+    'https://index.example/all-titles/search',
+    'https://titles.example/all-titles/search',
+  ]);
+  assert.ok(reads.length && reads.every((k) => k === 'all-titles/current.json'));
+});
+
+test('the title router can verify a routing snapshot without fetching rows or full snapshots', async () => {
+  const route = {
+    id: 'sea',
+    title: 'Sea',
+    audience: 'public' as const,
+    identity: { catalogSha256: 'a'.repeat(64), lockSha256: 'b'.repeat(64) },
+    rowSearchUrl: 'https://index.example/sea',
+    catalog: {
+      id: 'urn:sea',
+      datasets: [
+        {
+          alias: 'ports',
+          id: 'urn:ports',
+          versionId: 'v1',
+          keyColumns: ['zone', 'id'],
+          disclosedColumns: ['id', 'name', 'zone'],
+          withheldColumns: ['note'],
+          disclosure: 'partial' as const,
+        },
+      ],
+    },
+    fullSnapshot: async (): Promise<CatalogSnapshot> => assert.fail('unexpected hydration'),
+  };
+  for (const identifiers of [[], ['note']]) {
+    const engine = new RowSearch(
+      none,
+      undefined,
+      async () =>
+        Response.json({
+          tables: [describe('ports', { text: [], key: ['zone', 'id'], identifiers })],
+          rows: [
+            {
+              catalog: 'sea',
+              dataset: 'ports',
+              title: 'Port',
+              pk: { id: 1, zone: 'west' },
+              key: ['1', 'west'],
+            },
+          ],
+        }),
+      'https://index.example',
+    );
+    const result = await engine.searchAll(
+      { query: 'port', useSuperIndex: true },
+      { snapshots: [route] },
+    );
+    const hits = result.results as Answer['results'];
+    if (identifiers.length) assert.deepEqual(hits, []);
+    else assert.deepEqual(hits[0]?.locator.primaryKey, { zone: 'west', id: 1 });
+  }
+});
+
+test('partial title hits share one pinned catalog read and require a disclosed mapping', async () => {
+  const dataset = 'lobbying-filings';
+  const identity = { catalogSha256: 'a'.repeat(64), lockSha256: 'b'.repeat(64) };
+  const rowSearchUrl = 'https://rows.example/sea';
+  const rows = [1, 2].map((id) => ({ catalog: 'sea', dataset, title: 'Filing', pk: { id } }));
+  const engine = new RowSearch(
+    none,
+    undefined,
+    async () => Response.json({ rows }),
+    'https://rows.example',
+  );
+  for (const scenario of [
+    'catalog',
+    'federation',
+    'withheld-title',
+    'withheld-text',
+    'missing',
+    'stale',
+    'offline',
+  ]) {
+    const full = snapshot('sea', [dataset], true, 'note');
+    full.identity = { ...identity, reportSha256: 'c'.repeat(64) };
+    const tables = [
+      {
+        dataset,
+        title: scenario === 'withheld-title' ? 'note' : 'name',
+        ...(scenario === 'withheld-text' ? { text: ['note'] } : {}),
+      },
+    ];
+    if (scenario === 'federation') full.rowSearchTables = tables;
+    else if (scenario !== 'missing')
+      full.catalog.extensions = {
+        ...full.catalog.extensions,
+        [CATALOG_INDEX_OFFERS_EXT]: { rowSearch: { url: rowSearchUrl, tables } },
+      };
+    if (scenario === 'stale') full.identity.lockSha256 = 'd'.repeat(64);
+    let reads = 0;
+    const route = {
+      id: 'sea',
+      title: 'Sea',
+      audience: 'public' as const,
+      rowSearchUrl,
+      identity,
+      catalog: {
+        id: 'urn:sea',
+        datasets: [
+          {
+            alias: dataset,
+            id: 'urn:' + dataset,
+            versionId: 'v1',
+            keyColumns: ['id'],
+            disclosedColumns: ['id', 'name'],
+            withheldColumns: ['note'],
+            disclosure: 'partial' as const,
+          },
+        ],
+      },
+      async fullSnapshot() {
+        reads++;
+        if (scenario === 'offline') throw new Error('unavailable');
+        return full;
+      },
+    };
+    const answer = await engine.searchAll(
+      { query: 'filing', useSuperIndex: true },
+      { snapshots: [route] },
+    );
+    assert.equal(reads, 1);
+    const allowed = scenario === 'catalog' || scenario === 'federation';
+    assert.ok(Array.isArray(answer.results));
+    assert.equal(answer.results.length, allowed ? 2 : 0, scenario);
+    assert.equal(answer.degraded, allowed ? undefined : true, scenario);
+  }
+});
+
+test('a private binding supplies a pinned title mapping without disclosing index files', async () => {
+  const full = snapshot('sea', ['ships'], true, 'note');
+  const pin = 'a'.repeat(64);
+  full.identity = { catalogSha256: pin, lockSha256: 'b'.repeat(64), reportSha256: 'c'.repeat(64) };
+  full.catalog.identities = [
+    { dataset: 'ships', kind: 'key', fields: [{ path: [{ field: 'id' }] }] },
+  ] as typeof full.catalog.identities;
+  const rows = [1, 2].map((id) => ({
+    catalog: 'sea',
+    dataset: 'ships',
+    title: 'Swift',
+    key: [id],
+  }));
+  for (const scenario of ['valid', 'withheld', 'wrong-pin', 'wrong-version', 'live']) {
+    const worker = searchGraphWorker({ search: async () => [] });
+    let reads = 0;
+    const bucket = {
+      get: async () => ({
+        json: async () => ({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:sea',
+          catalogSha256: scenario === 'wrong-pin' ? 'd'.repeat(64) : pin,
+          planes: {
+            search: [
+              describe('ships', {
+                text: [],
+                title: scenario === 'withheld' ? 'note' : 'name',
+                versionId: scenario === 'wrong-version' ? 'v2' : 'v1',
+                live: scenario === 'live',
+              }),
+            ],
+          },
+        }),
+      }),
+    };
+    const service = {
+      async fetch(url: string, init?: RequestInit) {
+        if (url.endsWith('/all-titles/search')) return Response.json({ rows });
+        reads++;
+        assert.equal(url, 'https://rows.example/sea/capabilities?tables=titles');
+        assert.equal(new Headers(init?.headers).get('x-ddk-catalog-sha256'), pin);
+        const reply = await worker.fetch(new Request(url, init), { ROW_SEARCH_BUCKET: bucket }, {});
+        assert.doesNotMatch(await reply.clone().text(), /ships-index/);
+        return reply;
+      },
+    };
+    const result = await new RowSearch(none, service).searchAll(
+      { query: 'swift', useSuperIndex: true },
+      { snapshots: [full] },
+    );
+    assert.equal(reads, 1);
+    assert.ok(Array.isArray(result.results));
+    assert.equal(result.results.length, scenario === 'valid' ? 2 : 0, scenario);
+    assert.equal(result.degraded, scenario === 'valid' ? undefined : true);
+  }
+});
+
+test('explicit title requests use the bound prefix or one common origin and never guess between hosts', async () => {
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (url) => {
+    calls.push(new URL(String(url)).pathname);
+    return Response.json({ tables: [], rows: [] });
+  };
+  const direct = new RowSearch(none, undefined, fetcher);
+  const bound = new RowSearch(none, { fetch: fetcher }, async () => assert.fail('unexpected HTTP'));
+  const snapshots = [snapshot('sea'), snapshot('river')];
+  const query = { query: 'boat', useSuperIndex: true };
+  await direct.searchAll(query, { snapshots });
+  snapshots[1]!.rowSearchUrl = 'https://other.example/river';
+  await assert.rejects(direct.searchAll(query, { snapshots }), { code: 'search_not_supported' });
+  await bound.searchAll(query, { snapshots });
+  assert.deepEqual(calls, ['/all-titles/search', '/all-titles/search']);
 });

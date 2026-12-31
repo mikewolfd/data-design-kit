@@ -9,10 +9,14 @@ at the composition root.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
+import fcntl
 from hashlib import file_digest, sha256
 import os
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Callable, Protocol, runtime_checkable
 import urllib.error
 from urllib.parse import quote, urlsplit
@@ -677,16 +681,38 @@ class LocalFilesystemStorageAdapter:
         path = self._resolve(key)
         if not path.is_file():
             raise CatalogError("CATALOG-OBJECT-MISSING", f"Local object {key!r} not found.")
-        if if_match and self._etag(path) != if_match:
-            raise CatalogError("CATALOG-UPSTREAM-MUTATED", f"Local object {key!r} ETag mismatch.")
-        if byte_range is not None:
+        # Honor the adapter's ETag scheme while preventing a pointer swap between check and read.
+        lock = self._directory_lock(path.parent, fcntl.LOCK_SH) if if_match is not None else nullcontext()
+        with lock, path.open("rb") as fh:
+            if if_match is not None and self._etag(path) != if_match:
+                raise CatalogError("CATALOG-UPSTREAM-MUTATED", f"Local object {key!r} ETag mismatch.")
+            if byte_range is None:
+                return fh.read()
             start, end_inclusive = byte_range
             if start < 0 or end_inclusive < start:
                 raise CatalogError("CATALOG-STORAGE-RANGE", f"Invalid byte_range {byte_range!r}")
-            with path.open("rb") as fh:
-                fh.seek(start)
-                return fh.read(end_inclusive - start + 1)
-        return path.read_bytes()
+            fh.seek(start)
+            return fh.read(end_inclusive - start + 1)
+
+    @staticmethod
+    @contextmanager
+    def _directory_lock(directory: Path, mode: int) -> Iterator[None]:
+        descriptor = os.open(directory, os.O_RDONLY)
+        try:
+            fcntl.flock(descriptor, mode)
+            yield
+        finally:
+            os.close(descriptor)
+
+    def _install(self, key: str, dest: Path, staged: Path, if_match: str | None, if_none_match: bool) -> None:
+        # Serialize the precondition check and rename across independent local publishers.
+        with self._directory_lock(dest.parent, fcntl.LOCK_EX):
+            exists = dest.is_file()
+            if if_none_match and exists:
+                raise CatalogError("CATALOG-REMOTE-CONFLICT", f"Object {key!r} already exists.")
+            if if_match is not None and (not exists or self._etag(dest) != if_match):
+                raise CatalogError("CATALOG-REMOTE-CONFLICT", f"ETag mismatch writing {key!r}.")
+            os.replace(staged, dest)
 
     def head_object(self, key: str) -> dict[str, Any]:
         path = self._resolve(key)
@@ -705,13 +731,16 @@ class LocalFilesystemStorageAdapter:
         cache_control: str | None = None,
     ) -> dict[str, Any]:
         path = self._resolve(key)
-        exists = path.is_file()
-        if if_none_match and exists:
-            raise CatalogError("CATALOG-REMOTE-CONFLICT", f"Object {key!r} already exists.")
-        if if_match is not None and (not exists or self._etag(path) != if_match):
-            raise CatalogError("CATALOG-REMOTE-CONFLICT", f"ETag mismatch writing {key!r}.")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        with NamedTemporaryFile(dir=path.parent, prefix=".put-", delete=False) as tmp:
+            staged = Path(tmp.name)
+            try:
+                tmp.write(data)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+                self._install(key, path, staged, if_match, if_none_match)
+            finally:
+                staged.unlink(missing_ok=True)
         if cache_control is not None:
             self.cache_controls[_validate_storage_key(key)] = cache_control
         etag = f'"{sha256(data).hexdigest()}"'
@@ -726,8 +755,6 @@ class LocalFilesystemStorageAdapter:
         if_none_match: bool = False,
         cache_control: str | None = None,
     ) -> dict[str, Any]:
-        from tempfile import NamedTemporaryFile
-
         dest = self._resolve(key)
         if if_none_match and dest.is_file():
             raise CatalogError("CATALOG-REMOTE-CONFLICT", f"Object {key!r} already exists.")
@@ -745,7 +772,7 @@ class LocalFilesystemStorageAdapter:
                     total += len(chunk)
                 tmp.flush()
                 os.fsync(tmp.fileno())
-            os.replace(tmp_path, dest)
+            self._install(key, dest, tmp_path, None, if_none_match)
         except Exception:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
@@ -768,8 +795,9 @@ class LocalFilesystemStorageAdapter:
     def delete_object(self, key: str) -> None:
         path = self._resolve(key)
         if path.is_file():
-            path.unlink()
-            self.cache_controls.pop(_validate_storage_key(key), None)
+            with self._directory_lock(path.parent, fcntl.LOCK_EX):
+                path.unlink(missing_ok=True)
+                self.cache_controls.pop(_validate_storage_key(key), None)
 
 
 class DigitalOceanDropletSearchHostAdapter:

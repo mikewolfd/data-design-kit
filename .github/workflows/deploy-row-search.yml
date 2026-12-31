@@ -6,8 +6,16 @@ on:
       fast_silicon_sha:
         description: Pinned 40-hex commit SHA of the search engine repository to install
         required: false
-        default: 1c8d2d0709c875c31959ab71670dd464d891f5e6
+        default: ''
         type: string
+      deploy_query_encoder:
+        description: Deploy the query encoder when the pinned engine includes a prebuilt WASM package
+        required: false
+        type: choice
+        default: auto
+        options:
+          - auto
+          - disabled
       deploy_shard_worker:
         description: Deploy private multiplexed ddk-row-search-shard Worker before coordinator
         required: false
@@ -60,7 +68,7 @@ jobs:
           HAS_CF_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
         run: |
           set -euo pipefail
-          SHA="${INPUT_SHA:-${VAR_SHA:-1c8d2d0709c875c31959ab71670dd464d891f5e6}}"
+          SHA="${INPUT_SHA:-${VAR_SHA:-98c5a93295dabd098430d30f226a48323ff448f7}}"
           if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::fast_silicon_sha must be a 40-character lowercase hex commit SHA (got '$SHA')."
             exit 1
@@ -99,6 +107,42 @@ jobs:
       - name: Install engine into gitignored search-server paths
         run: node _engine_src/packages/fast-search/ddk-engine/install.mjs --to .
 
+      - name: Stage the encoder from the same pinned engine revision
+        id: encoder
+        if: inputs.deploy_query_encoder != 'disabled'
+        run: |
+          set -euo pipefail
+          if [[ ! -s viewer/query-encoder/engine.mjs || ! -s viewer/query-encoder/.engine/vpack_enc_bg.wasm ]]; then
+            tree="$(git -C _engine_src ls-tree -r --name-only HEAD)"
+            packages=()
+            while IFS= read -r file; do
+              packages+=("$file")
+            done < <(grep -E '(^|/)vpack_enc_bg[.]wasm$' <<< "$tree" || true)
+            if [[ ${#packages[@]} == 0 ]]; then
+              warning="Skipping ddk-query-encoder. The pinned engine has no prebuilt vpack_enc_bg.wasm. Row search will continue."
+              echo "::warning::$warning"
+              echo "**Warning** $warning" >> "$GITHUB_STEP_SUMMARY"
+              echo "ready=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [[ ${#packages[@]} != 1 ]]; then
+              echo "::error::The pinned engine must supply exactly one encoder WASM package."
+              exit 1
+            fi
+            package="$(dirname "${packages[0]}")"
+            git -C _engine_src sparse-checkout add -- "$package"
+            node viewer/query-encoder/stage.mjs "_engine_src/$package"
+          fi
+          test -s viewer/query-encoder/engine.mjs
+          node --input-type=module <<'JS'
+          import { readFileSync } from 'node:fs';
+          import { initSync, Tier1EncoderHandle } from './viewer/query-encoder/engine.mjs';
+          const module = new WebAssembly.Module(readFileSync('viewer/query-encoder/.engine/vpack_enc_bg.wasm'));
+          initSync({ module });
+          if (typeof Tier1EncoderHandle.fromFsq1Bytes !== 'function') throw Error('Missing encoder WASM binding');
+          JS
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
       - name: Install viewer dependencies
         run: npm --prefix viewer ci
 
@@ -106,8 +150,16 @@ jobs:
         working-directory: viewer
         run: |
           npm run check
-          npx tsx --test tests/unit/juice-w2b-ddk-scale.test.ts tests/unit/search-server-files.test.ts tests/unit/row-search.test.ts tests/unit/graph-query.test.ts tests/unit/search-graph-v2-contract.test.ts tests/unit/juice-w1b-ddk-wiring.test.ts
+          npx tsx --test tests/unit/query-encoder.test.ts tests/unit/revalidation.test.ts tests/unit/index-match.test.ts tests/unit/edge-latency-wave-a2.test.ts tests/unit/unified-ranking-merge.test.ts tests/unit/juice-w2b-ddk-scale.test.ts tests/unit/search-server-files.test.ts tests/unit/row-search.test.ts tests/unit/graph-query.test.ts tests/unit/search-graph-v2-contract.test.ts tests/unit/juice-w1b-ddk-wiring.test.ts
           npx tsx --test search-server/.engine/engine.test.ts
+
+      - name: Deploy private ddk-query-encoder Worker
+        if: steps.config.outputs.should_deploy == 'true' && steps.encoder.outputs.ready == 'true'
+        working-directory: viewer/query-encoder
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes wrangler@4 deploy --config wrangler.jsonc --keep-vars
 
       - name: Deploy private shard Worker first (optional)
         if: inputs.deploy_shard_worker == true && steps.config.outputs.should_deploy == 'true'
@@ -156,4 +208,5 @@ jobs:
       - name: Remove installed engine artifacts from runner
         if: always()
         run: |
+          node viewer/query-encoder/stage.mjs --clean
           rm -rf viewer/search-server/.engine viewer/search-server/engine.mjs _engine_src

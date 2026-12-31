@@ -35,3 +35,18 @@ def test_graph_exclusions_apply_to_both_ends_and_explicit_offers(gate: str) -> N
                                           excluded_datasets=plan.olap_only_tables)
         assert all(n.dataset != "wide" for n in nodes)
         assert edges == []
+
+
+def test_named_conduits_per_table_thresholds_and_opt_out_override_global_detection() -> None:
+    from ddk.graph_index import detect_conduit_node_indices
+    from ddk.index_ports import GraphEdgeSpec, GraphNodeTableSpec
+
+    nodes = [GraphNodeTableSpec(i, name == "stub", name, ("id",))
+             for i, name in enumerate(("hub", "other", "spoke", "stub"))]
+    edges = [GraphEdgeSpec(i, f"urn:edge:{i}", "catalog", 2, target, ("ref",), ("id",))
+             for i, target in enumerate((0, 0, 1, 3))]
+    assert detect_conduit_node_indices(nodes, edges, threshold=2) == {0}
+    assert detect_conduit_node_indices(nodes, edges, threshold=2, thresholds={"hub": 3, "other": 1}) == {1}
+    assert detect_conduit_node_indices(nodes, edges, threshold=1, conduit_node_tables={"spoke", "stub"}) == {2}
+    assert not detect_conduit_node_indices(nodes, edges, threshold=1, conduit_node_tables={"hub"},
+                                           thresholds={"hub": 1}, opt_out={"hub"})

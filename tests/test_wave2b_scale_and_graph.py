@@ -611,14 +611,12 @@ def test_build_catalog_indexes_forwards_block_shards_compat_and_fail_closed(
         lambda node, _cat, _cols: {"url": node["location"], "sha256": node["sha256"], "byteSize": node["byteSize"]},
     )
     monkeypatch.setattr(row_search, "_pin", lambda sources, _files, _max: sources)
-    monkeypatch.setattr(
-        row_search,
-        "_load_table_rows",
-        lambda files, pinned_source, _scratch, columns, _alias, _max: (
-            {c: r[c] for c in columns if c in r}
-            for r in pq.read_table(BytesIO(files.read(pinned_source["url"]))).to_pylist()
-        ),
-    )
+    def open_part(files, source):
+        body = BytesIO(files.read(source["url"]))
+        body.status = 200
+        return body
+
+    monkeypatch.setattr(_MemFiles, "open", open_part, raising=False)
 
     class _BlockPacker:
         engine_id = "fake.block-graph.v1"
@@ -791,7 +789,7 @@ def test_build_catalog_indexes_forwards_block_shards_compat_and_fail_closed(
 def test_standalone_spicygov_profile_resolves_graph_specs_with_target_when() -> None:
     prof_path = ROOT / "deploy/spicygov/spicygov-index-profile.json"
     prof = json.loads(prof_path.read_text(encoding="utf-8"))
-    assert len(prof["relationships"]) == 8
+    assert len(prof["relationships"]) == 16
     graph_offer = prof["graphIndex"][0]
     assert graph_offer["maxBlockShardBytes"] == 209715200
 
@@ -804,6 +802,8 @@ def test_standalone_spicygov_profile_resolves_graph_specs_with_target_when() -> 
             continue
         ds = nt["dataset"]
         cols = dict.fromkeys(nt["key"])
+        if "label" in nt:
+            cols[nt["label"]] = None
         pub_tables[ds] = ({"alias": ds}, cols)
         datasets.append({"alias": ds, "id": f"urn:test:{ds}"})
         identities.append({
@@ -814,6 +814,10 @@ def test_standalone_spicygov_profile_resolves_graph_specs_with_target_when() -> 
         })
     fed_rel_ids = {r["id"] for r in prof["relationships"]}
     synthetic_cat_rels: list[dict[str, Any]] = []
+    source_fields = {
+        37: "sponsor_bioguide_id", 39: "agency_code", 42: "uei", 44: "docket_id", 45: "fr_doc_num",
+        47: "filing_uuid", 48: "registrant_id", 49: "client_id",
+    }
     for et in graph_offer["edgeTypes"]:
         if et["id"] in fed_rel_ids:
             continue
@@ -823,11 +827,8 @@ def test_standalone_spicygov_profile_resolves_graph_specs_with_target_when() -> 
             pub_tables[src["dataset"]][1].setdefault(src["key"][0], None)
         if not dst["external"]:
             pub_tables[dst["dataset"]][1].setdefault(dst["key"][0], None)
-        src_field = "sponsor_bioguide_id" if et["edgeTypeId"] == 37 else (
-            "agency_code" if et["edgeTypeId"] == 39 else (
-                "uei" if et["edgeTypeId"] == 42 else src["key"][0]
-            )
-        )
+        src_field = source_fields.get(et["edgeTypeId"], src["key"][0])
+        target_fields = {45: ["document_number"]}.get(et["edgeTypeId"], list(dst["key"]))
         pub_tables[src["dataset"]][1].setdefault(src_field, None)
         if et.get("sourceWhen"):
             pub_tables[src["dataset"]][1].setdefault(et["sourceWhen"]["field"], None)
@@ -838,7 +839,7 @@ def test_standalone_spicygov_profile_resolves_graph_specs_with_target_when() -> 
             "source": {"dataset": src["dataset"], "fields": [src_field]},
             "target": {
                 "dataset": dst["dataset"],
-                "fields": list(dst["key"]),
+                "fields": target_fields,
                 **({"catalog": dst["catalog"], "external": True} if dst["external"] else {}),
                 **({"when": et["targetWhen"]} if et.get("targetWhen") is not None else {}),
             },
@@ -856,7 +857,8 @@ def test_standalone_spicygov_profile_resolves_graph_specs_with_target_when() -> 
         federation_links=prof["relationships"],
         graph_offer=graph_offer,
     )
-    assert len(node_tables) == 45 and len(edge_specs) == 44
+    assert len(node_tables) == 60 and len(edge_specs) == 64
+    assert sum(n.label is not None for n in node_tables) == 33
     for eid in range(37, 44):
         es = edge_specs[eid]
         assert es.cross_catalog_stub is True
@@ -919,6 +921,61 @@ def test_refresh_workflow_uses_safe_env_and_entry_point() -> None:
     deploy = (ROOT / ".github/workflows/deploy-row-search.yml").read_text(encoding="utf-8")
     assert "paths:" not in deploy
     assert "tests/unit/juice-w2b-ddk-scale.test.ts" in deploy
+    assert "working-directory: viewer/query-encoder" in deploy and "--keep-vars" in deploy
+    assert deploy.index("initSync({ module })") < deploy.index("Deploy private ddk-query-encoder") < deploy.index("Deploy ddk-row-search")
+    assert "--max-file-bytes 536870912" in refresh and "--csr-exclude cfr-sections" in refresh
+    assert "--replace-all --keep-releases 2" in refresh
+    for workflow in (refresh, deploy):
+        assert "inputs.fast_silicon_sha" in workflow and "vars.FAST_SILICON_SHA" in workflow
+
+
+def test_scheduled_cap_covers_every_measured_spicygov_edge_type() -> None:
+    import re
+
+    folder = ROOT / "deploy/spicygov"
+    profile = json.loads((folder / "spicygov-index-profile.json").read_text())
+    graph = profile["graphIndex"][0]
+    counts = re.findall(r"^\| (\d+) \| `([^`]+)` \| `([^`]+)` \| ([0-9,]+) \|$", (folder / "README.md").read_text(), re.M)
+    assert len(counts) == len(graph["edgeTypes"]) == 64
+    for (eid, source, target, _), edge in zip(counts, graph["edgeTypes"], strict=True):
+        src, dst = (graph["nodeTables"][edge[k]] for k in ("sourceNode", "targetNode"))
+        assert int(eid) == edge["edgeTypeId"] and source == src["dataset"]
+        assert target == ((dst["catalog"] + ":") if dst["external"] else "") + dst["dataset"]
+    total = sum(int(count.replace(",", "")) for *_, count in counts)
+    assert total == 19_591_269
+    workflow = (ROOT / ".github/workflows/refresh-search-indexes.yml").read_text()
+    cap = int(re.findall(r"EDGE_CAP:=(\d+)", workflow)[0])
+    assert max(15_000_000, (total * 3 + 1) // 2) <= cap <= MAX_BLOCK_SHARDED_EDGE_CAP
+
+
+def test_encoder_staging_skips_source_only_engine_and_rejects_ambiguous_packages(tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    yaml = pytest.importorskip("yaml")
+    workflow = yaml.safe_load((ROOT / ".github/workflows/deploy-row-search.yml").read_text())
+    steps = workflow["jobs"]["verify-and-deploy"]["steps"]
+    stage = next(step for step in steps if step.get("id") == "encoder")
+    deploy = next(step for step in steps if step.get("working-directory") == "viewer/query-encoder")
+    assert "inputs.deploy_query_encoder" in stage["if"]
+    assert "steps.encoder.outputs.ready == 'true'" in deploy["if"]
+    assert "should_deploy" in deploy["if"]
+    output, summary = tmp_path / "output", tmp_path / "summary"
+
+    def run_stage(tree: str):
+        return subprocess.run(
+            ["bash", "-c", 'git() { echo "$TREE"; }\n' + stage["run"]],
+            env={**os.environ, "TREE": tree, "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)},
+            cwd=tmp_path, text=True, capture_output=True,
+        )
+
+    skipped = run_stage("packages/fast-search/crates/vpack-enc-wasm/Cargo.toml")
+    assert skipped.returncode == 0 and "::warning::" in skipped.stdout
+    assert output.read_text().strip() == "ready=false"
+    assert "vpack_enc_bg.wasm" in summary.read_text()
+    output.unlink()
+    ambiguous = run_stage("first/vpack_enc_bg.wasm\nsecond/vpack_enc_bg.wasm")
+    assert ambiguous.returncode != 0 and not output.exists()
 
 
 def test_new_github_workflows_parse_cleanly() -> None:

@@ -19,12 +19,13 @@ export function withBlockGraph(
     (engine.capabilities && !engine.capabilities.includes('graph_paths'))
   )
     return engine;
-  const handler = createHandler();
+  if (graphAnalytics.every(({ method }) => engine[method])) return engine;
+  let handler: Handler | undefined;
   const capabilities = engine.capabilities && new Set(engine.capabilities);
   const adapted: SearchGraphWorkerEngine = {
     ...engine,
     dispose() {
-      handler.clearCache();
+      handler?.clearCache();
       engine.dispose?.();
     },
   };
@@ -40,6 +41,7 @@ export function withBlockGraph(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
+      handler ??= createHandler();
       const response = await handler.fetch(
         request,
         {

@@ -1149,6 +1149,10 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         links: this.selection.links,
         list: this.selection.list,
       };
+      const search = this.selection.offers.rowSearch.find(({ catalog }) => catalog === reg.id);
+      if (search?.tables && search.url === effectiveRowSearchUrl) {
+        snapshot.rowSearchTables = search.tables;
+      }
       const offer = this.selection.offers.graphIndex.find(({ catalog }) => catalog === reg.id);
       if (offer?.hasExtMeta && offer.url === effectiveGraphIndexUrl) {
         snapshot.graphIndexHasExtMeta = true;

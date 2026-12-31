@@ -147,6 +147,8 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
                 cols = {
                     tbl["title"],
                     *tbl.get("text", ()),
+                    *tbl.get("identifiers", ()),
+                    *([tbl["group_by"]] if "group_by" in tbl else []),
                     *([tbl["date"]] if "date" in tbl else []),
                     *([tbl["link"]] if "link" in tbl else []),
                     *tbl.get("facets", ()),
@@ -171,6 +173,8 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
                 if not node["external"]:
                     prev = tables.setdefault((entry["catalog"], node["dataset"]), ({"alias": node["dataset"]}, {}))
                     prev[1].update(dict.fromkeys(node["key"]))
+                    if "label" in node:
+                        prev[1][node["label"]] = None
             for edge in entry["edgeTypes"]:
                 for side in ("source", "target"):
                     when = edge[side + "When"]
@@ -207,9 +211,9 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
     expected_counts = {
         "congressional-tech": (4, 6, 27),
         "eavs-clc": (12, 13, 186),
-        "refspec": (3, 6, 21),
+        "refspec": (3, 6, 23),
         "spicyentities": (2, 2, 20),
-        "spicygov": (11, 8, 44),
+        "spicygov": (18, 8, 64),
         "spicyregs": (8, 4, 11),
     }
     for name, counts in expected_counts.items():
@@ -398,6 +402,8 @@ def test_spicygov_index_profiles_declare_facets_and_no_dead_workers_dev_urls():
                 cols = {
                     tbl["title"],
                     *tbl.get("text", ()),
+                    *tbl.get("identifiers", ()),
+                    *([tbl["group_by"]] if "group_by" in tbl else []),
                     *([tbl["date"]] if "date" in tbl else []),
                     *([tbl["link"]] if "link" in tbl else []),
                     *tbl.get("facets", ()),
@@ -549,3 +555,96 @@ def test_publisher_rejects_internal_profile_before_public_reads_or_writes(federa
     with pytest.raises(CodedError, match="Private endpoint"):
         _publish_files(profile["id"], files, storage=storage, expected_pointer=ExpectedPointer.absent(),
                        read_public=unexpected_io)
+
+
+def test_rulemaking_and_lobbying_offers_agree_and_exclude_private_or_deferred_sources():
+    folder = Path(__file__).parents[1] / "deploy/spicygov"
+    profile, federation = (json.loads((folder / name).read_bytes())
+                           for name in ("spicygov-index-profile.json", "federation.json"))
+    for kind in ("rowSearch", "graphIndex"):
+        assert profile[kind] == [offer for offer in federation[kind] if offer["catalog"] == "spicygov"]
+    search = {t["dataset"]: t for t in profile["rowSearch"][0]["tables"]}
+    assert len(search) == 18
+    assert {"abstract", "agency_slugs", "docket_ids"} <= set(search["federal-register"]["text"])
+    assert search["federal-register"]["identifiers"] == ["document_number", "docket_ids", "regulation_id_numbers", "rin"]
+    assert "abstract" in search["dockets"]["text"]
+    assert search["dockets"]["identifiers"] == ["docket_id", "rin"]
+    assert search["unified-agenda"]["group_by"] == "rin"
+    assert "address" not in json.dumps(search["lobbying-filings"]).lower()
+    assert {"documents", "lobbying-activities"} <= search.keys()
+    graph = profile["graphIndex"][0]
+    nodes = [n["dataset"] for n in graph["nodeTables"]]
+    assert not (set(nodes) | search.keys()) & {"comments", "oira-reviews"}
+    assert "lobbying-activity-lobbyists" not in search
+    pairs = {(nodes[e["sourceNode"]], nodes[e["targetNode"]]) for e in graph["edgeTypes"]}
+    assert {("documents", "dockets"), ("documents", "federal-register"), ("dockets", "regulatory-agenda-items"),
+            ("lobbying-activities", "lobbying-filings"), ("lobbying-filings", "lobbying-registrants"),
+            ("lobbying-filings", "lobbying-clients")} <= pairs
+
+
+def test_rulemaking_graph_uses_part_grain_and_excludes_e840():
+    root = Path(__file__).parents[1] / "deploy/spicygov"
+    for filename in ("spicygov-index-profile.json", "federation.json", "federation.se2.json"):
+        profile = json.loads((root / filename).read_bytes())
+        graph = next(g for g in profile["graphIndex"] if g["catalog"] == "spicygov")
+        assert graph["hasExtMeta"] is True
+        assert graph["conduitOptOut"] == ["fec-committees"]
+        assert graph["conduitNodeTables"] == ["agency-stats"]
+        nodes = graph["nodeTables"]
+        assert next(n for n in nodes if n["dataset"] == "regulatory-agenda-items")["key"] == ["rin"]
+        links = {r["id"]: r for r in profile["relationships"]}
+        bridges = {}
+        pairs = set()
+        for edge in graph["edgeTypes"]:
+            src, dst = (nodes[edge[k]] for k in ("sourceNode", "targetNode"))
+            pair = src["dataset"], dst["dataset"]
+            pairs.add(pair)
+            assert set(pair) != {"rule-targets", "cfr-sections"}
+            assert "rule_targets:cfr_title.cfr_part:to:cfr_sections:title.part" not in edge["id"]
+            if dst["dataset"] != "cfr-parts":
+                continue
+            assert edge["crossCatalogStub"] and dst["external"] and dst["catalog"] == "refspec"
+            link = links[edge["id"]]
+            assert link["target"] == {"catalog": "refspec", "dataset": "cfr-parts",
+                                      "fields": ["cfr_title", "cfr_part"]}
+            assert dst["key"] == link["target"]["fields"]
+            assert link["source"]["dataset"] == src["dataset"]
+            bridges[src["dataset"]] = link["source"]["fields"]
+        assert bridges == {"rule-targets": ["cfr_title", "cfr_part"],
+                           "federal-register-cfr-references": ["title", "part"]}
+        assert "lobbying-activity-lobbyists" not in {n["dataset"] for n in nodes}
+        assert {("rule-targets", "dockets"), ("regulatory-agenda-items", "unified-agenda"),
+                ("bill-cosponsors", "members"), ("bill-committees", "committees"),
+                ("lobbying-activities", "lobbying-filings"), ("lobbying-filings", "lobbying-clients"),
+                ("lobbying-filings", "lobbying-registrants")} <= pairs
+        for source in ("dockets", "federal-register", "house-communications", "oira-meetings", "rule-targets"):
+            assert (source, "unified-agenda") not in pairs
+            [edge] = [e for e in graph["edgeTypes"] if nodes[e["sourceNode"]]["dataset"] == source
+                      and nodes[e["targetNode"]]["dataset"] == "regulatory-agenda-items"]
+            link = links[edge["id"]]
+            assert link["source"] == {"catalog": "spicygov", "dataset": source, "fields": ["rin"]}
+            assert link["target"] == {"catalog": "spicygov", "dataset": "regulatory-agenda-items", "fields": ["rin"]}
+    ref = json.loads((root / "refspec-index-profile.json").read_bytes())["graphIndex"][0]
+    nodes = ref["nodeTables"]
+    assert {("cfr-part-authorities", "cfr-parts"), ("cfr-part-authorities", "usc-section-names")} <= {
+        (nodes[e["sourceNode"]]["dataset"], nodes[e["targetNode"]]["dataset"]) for e in ref["edgeTypes"]
+    }
+
+
+def test_graph_only_bridge_requires_disclosed_endpoints_and_never_coerces_sql_keys():
+    from ddk.federation import _graph
+
+    profile = json.loads((Path(__file__).parents[1] / "deploy/spicygov/federation.json").read_bytes())
+    link = next(r for r in profile["relationships"] if r["id"].endswith("rule-targets-cfr-parts"))
+    assert link["graphIndexOnly"] is True
+    index = {
+        ("spicygov", "rule-targets"): ({}, {"cfr_title": "string", "cfr_part": "string"}),
+        ("refspec", "cfr-parts"): ({}, {"cfr_title": "integer", "cfr_part": "string"}),
+    }
+    assert not _graph({}, {}, index, [link], profile=profile)["edges"]
+    with pytest.raises(CodedError, match="Unresolved graph index relationship"):
+        _graph({}, {}, {}, [link], profile=profile)
+    with pytest.raises(CodedError, match="Unresolved graph index relationship"):
+        _graph({}, {}, index, [link], profile={})
+    with pytest.raises(CodedError, match="Unresolved or undisclosed"):
+        _graph({}, {}, index, [{k: v for k, v in link.items() if k != "graphIndexOnly"}], profile=profile)

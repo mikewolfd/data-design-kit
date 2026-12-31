@@ -1,3 +1,4 @@
+import { RefreshGate } from '../lib/refresh-gate';
 import { LIMITS } from './shared';
 
 export type WaitUntil = (work: Promise<unknown>) => void;
@@ -28,7 +29,7 @@ export async function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSigna
 
 /** Only a validated result enters the caller's cache. A failed refresh never extends its lifetime. */
 export class Revalidation<T> {
-  private readonly refreshing = new Map<string, Promise<T>>();
+  private readonly gates = new Map<string, RefreshGate>();
 
   async read(
     key: string,
@@ -40,20 +41,28 @@ export class Revalidation<T> {
     signal?: AbortSignal,
   ): Promise<T> {
     signal?.throwIfAborted();
-    // Cold and zero-TTL reads belong to just this caller. All shared refreshes run independently.
-    if (!ttl || cached === undefined || checked === undefined) return refresh(false, signal);
-    const age = Date.now() - checked;
-    if (age >= 0 && age < Math.min(ttl, LIMITS.maxStaleMs)) return cached;
-    const background = age >= 0 && age < LIMITS.maxStaleMs;
-    let pending = this.refreshing.get(key);
-    if (!pending) {
-      pending = refresh(background).finally(() => this.refreshing.delete(key));
-      this.refreshing.set(key, pending);
-      if (background) {
-        const safe = pending.catch(() => {});
-        waitUntil?.(safe);
-      }
+    const now = Date.now();
+    const age = checked === undefined ? -1 : now - checked;
+    if (!ttl || cached === undefined || age < 0 || age >= LIMITS.maxStaleMs) {
+      this.gates.delete(key);
+      return awaitWithAbort(refresh(false, signal), signal);
     }
-    return background ? cached : awaitWithAbort(pending, signal);
+    if (age < ttl) return cached;
+
+    const gate = RefreshGate.claim(now, this.gates.get(key));
+    if (!gate) return cached;
+    this.gates.delete(key);
+    if (this.gates.size >= LIMITS.catalogs * 4) this.gates.delete(this.gates.keys().next().value!);
+    this.gates.set(key, gate);
+    const work = (async () => {
+      try {
+        await refresh(true);
+        if (this.gates.get(key) === gate) this.gates.delete(key);
+      } catch {
+        gate.failed(Date.now());
+      }
+    })();
+    waitUntil?.(work);
+    return cached;
   }
 }

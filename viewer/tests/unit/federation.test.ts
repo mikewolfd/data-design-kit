@@ -254,13 +254,21 @@ test('a listed catalog is searched at the address the list gives, and only while
   assert.equal(catalogs.find(({ id }) => id === 'refspec')?.capabilities.search, true);
 });
 
-test('graph metadata follows the selected federation endpoint and never a registration override', async () => {
+test('index metadata follows the selected federation endpoint and never a registration override', async () => {
   const url = 'https://index.example/tides';
   const other = 'https://other.example/tides';
   for (const override of [false, true]) {
     const { service, release } = remoteFederation(
       override
-        ? [{ id: 'tides', prefix: 'tides', pointerKey: 'current.json', graphIndexUrl: other }]
+        ? [
+            {
+              id: 'tides',
+              prefix: 'tides',
+              pointerKey: 'current.json',
+              graphIndexUrl: other,
+              rowSearchUrl: other,
+            },
+          ]
         : [],
     );
     release(
@@ -268,6 +276,7 @@ test('graph metadata follows the selected federation endpoint and never a regist
       undefined,
       { tides: { id: 'urn:test:tides', current: 'https://tides.example/current.json' } },
       {
+        rowSearch: [{ catalog: 'tides', url, tables: [{ dataset: 'agency', title: 'name' }] }],
         graphIndex: [
           {
             catalog: 'tides',
@@ -283,6 +292,10 @@ test('graph metadata follows the selected federation endpoint and never a regist
     const snapshot = await (await service.forRequest()).snapshot('tides');
     assert.equal(snapshot.graphIndexUrl, override ? other : url);
     assert.equal(snapshot.graphIndexHasExtMeta, override ? undefined : true);
+    assert.deepEqual(
+      snapshot.rowSearchTables,
+      override ? undefined : [{ dataset: 'agency', title: 'name' }],
+    );
   }
 });
 

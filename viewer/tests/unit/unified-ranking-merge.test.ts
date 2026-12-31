@@ -6,6 +6,7 @@ import { searchGraphWorker } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import {
   canonicalRecordIdentity,
+  computeRecencyBoost,
   mergeCrossCatalogResults,
   normalizeCrossCatalogScore,
   normalizeTitleKey,
@@ -1231,7 +1232,7 @@ test('calibrated_v1 tiers and effective scores order searchAll and preserve grou
   const opts = {
     collapseGroups: true,
     groupCollapseStage: 'window_rollup' as const,
-    useSuperIndex: true,
+    useSuperIndex: false,
     queryVector: [1, 0.25],
     queryVectorSpace: 'space',
   };
@@ -1299,4 +1300,147 @@ test('mixed catalogs compare legacy BM25 with tier 3 hits and keep exact pins an
     assert.deepEqual(merged.results, [pin, body, strong, legacy, weak]);
     assert.equal(merged.deduplicatedCount, 1);
   }
+});
+
+test('ID tier, abstention and dated duplicate selection precede title damping without changing ranks', () => {
+  const nowDate = '2026-01-01';
+  const merge = (results: unknown[]) =>
+    mergeCrossCatalogResults([{ results }], { nowDate }).results;
+  const row = (
+    id: string,
+    score: number,
+    tier: number,
+    plane = 'sparse',
+    date: string | null = null,
+  ) => {
+    const hit = rankedHit('alpha', id, id, score, tier);
+    return { ...hit, rank: { ...hit.rank, plane }, publication_date: date };
+  };
+  const pk = row('key', 0.01, 0, 'exact');
+  const secondary = row('code', 0.08, 0);
+  const text = row('title', 1, 1, 'dense', nowDate);
+  const body = row('body', 1, 2);
+  const abstain = row('no evidence', 0, 0, 'sparse', nowDate);
+  const weak = row('weak', 0.001, 3);
+  assert.deepEqual(merge([text, abstain, body, secondary, pk, weak]), [
+    pk,
+    secondary,
+    text,
+    body,
+    weak,
+    abstain,
+  ]);
+  assert.deepEqual(merge([row('key', 1, 0), pk]), [pk]);
+  const older = row('old', 0.61, 1);
+  const recent = row('new', 0.5, 1, 'sparse', nowDate);
+  const before = structuredClone(recent.rank);
+  assert.deepEqual(merge([older, recent]), [recent, older]);
+  const posted = { ...recent, publication_date: '2026-01-01 15:30:00' };
+  assert.deepEqual(merge([older, posted]), [posted, older]);
+  assert.deepEqual(recent.rank, before);
+  assert.equal(Object.keys(recent.rank).length, 7);
+  assert.deepEqual(merge([recent, row('relevant', 0.63, 1)]).at(0), row('relevant', 0.63, 1));
+  assert.equal(merge([older, { ...recent, recencyPolicy: 'none' }])[0], older);
+  const repeated = { ...recent, title: older.title };
+  assert.equal(merge([older, repeated])[0], repeated);
+  assert.equal(merge([pk, row('stronger', 0.05, 0, 'exact', nowDate)])[1], pk);
+  assert.deepEqual(
+    merge([row('fresh', 0.01, 0, 'exact', nowDate), row('older', 0.05, 0, 'exact')])[0],
+    row('older', 0.05, 0, 'exact'),
+  );
+});
+
+test('hyperbolic recency checks calendar days, policy and the future bound', () => {
+  const opts = { nowDate: '2026-01-01' };
+  for (const invalid of [null, undefined, '', 'not a date', '2025-02-29', '2026-13-01'])
+    assert.equal(computeRecencyBoost(invalid, opts), 0);
+  assert.equal(computeRecencyBoost('2027-01-01', opts), 0.12);
+  assert.equal(computeRecencyBoost('2025-01-01', opts), 0.06);
+  assert.equal(computeRecencyBoost('2026-01-01', { ...opts, recencyPolicy: 'none' }), 0);
+  assert.equal(computeRecencyBoost('2025-12-31', { ...opts, halfLifeDays: 1, beta: 0.2 }), 0.1);
+});
+
+test('recency uses the UTC day of ISO and Parquet timestamps', () => {
+  const opts = { nowDate: '2026-01-01', halfLifeDays: 1 };
+  for (const value of [
+    '2026',
+    '2026-01-01T00:00:00Z',
+    '2026-01-01T15:30:00-05:00',
+    '2026-01-01 15:30:00',
+    '2026-01-01 00:01:02.123456',
+    '2025-12-31T23:30-01:00',
+  ])
+    assert.equal(computeRecencyBoost(value, opts), 0.12, value);
+  assert.equal(computeRecencyBoost('2026-01-01T00:30:00.123+01:00', opts), 0.06);
+  assert.equal(computeRecencyBoost('2025-12-31 23:59:59.999999', opts), 0.06);
+  assert.equal(computeRecencyBoost('2024-02-29T12:34Z', { nowDate: '2024-02-29' }), 0.12);
+  for (const invalid of [
+    '2025-02-29T00:00:00Z',
+    '2025-04-31 23:59:59-01:00',
+    '2026-01-01T25:00:00Z',
+    '2026-01-01 12:60',
+    '2026-01-01T12:00:60Z',
+    '2026-01-01T12:00+24:00',
+    '2026-01-01T12:00Zjunk',
+  ])
+    assert.equal(computeRecencyBoost(invalid, opts), 0, invalid);
+});
+
+test('binary64 neighbors never invert normalization, even near overflow', () => {
+  for (const center of [12 + 2 ** -51, 22.5, 32, Number.MAX_VALUE]) {
+    const floats = new Float64Array([center]);
+    const bits = new BigUint64Array(floats.buffer);
+    const origin = bits[0]!;
+    let previous = 0;
+    for (let offset = -8n; offset <= 8n; offset++) {
+      bits[0] = origin + offset;
+      if (!Number.isFinite(floats[0]!)) break;
+      const normalized = normalizeCrossCatalogScore(floats[0]!, true);
+      assert.ok(normalized >= previous && normalized < 1.5, String(floats[0]));
+      previous = normalized;
+    }
+  }
+});
+
+test('a losing bridge still joins both identities, including aliases of a pinned hit', () => {
+  const a = makeHit('alpha', 'items', 7, 'A', { datasetId: 'urn:shared', score: 1 });
+  const b = makeHit('beta', 'items', 7, 'B', { datasetId: 'urn:shared', score: 0.1 });
+  const c = makeHit('beta', 'items', 7, 'C', { datasetId: null, score: 0.8 });
+  for (const results of [
+    [a, b, c],
+    [b, c, a],
+    [a, c, b],
+    [c, b, a],
+  ]) {
+    const merged = mergeCrossCatalogResults([{ results }]);
+    assert.deepEqual(merged.results, [a]);
+    assert.equal(merged.deduplicatedCount, 2);
+  }
+  assert.deepEqual(
+    mergeCrossCatalogResults([{ results: [a], exactMatch: true }, { results: [c, b] }]).results,
+    [a],
+  );
+});
+
+test('secondary IDs, prior tiers and collapsed groups cannot damp the next title', () => {
+  const id = rankedHit('alpha', 'id', 'Same', 0.1, 0);
+  const title = rankedHit('alpha', '1', 'Same', 0.9, 1);
+  const rival = rankedHit('beta', '2', 'Other', 0.88, 1);
+  const third = rankedHit('alpha', '3', 'Same', 0.9, 2);
+  const fourth = rankedHit('beta', '4', 'Other title', 0.88, 2);
+  const merged = mergeCrossCatalogResults([{ results: [third, rival, title, id, fourth] }]);
+  assert.deepEqual(merged.results, [id, title, rival, third, fourth]);
+  const grouped = { ...rankedHit('alpha', '0', 'Same', 1, 1), groupId: 3 };
+  const competitor = rankedHit('alpha', '5', 'Another', 0.8, 1);
+  assert.deepEqual(mergeCrossCatalogResults([{ results: [grouped, competitor, title] }]).results, [
+    grouped,
+    title,
+    competitor,
+  ]);
+  const equal = rankedHit('alpha', '9', 'Same', 0.9, 1);
+  for (const results of [
+    [equal, title],
+    [title, equal],
+  ])
+    assert.deepEqual(mergeCrossCatalogResults([{ results }]).results, [title, equal]);
 });

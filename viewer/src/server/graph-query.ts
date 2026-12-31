@@ -30,7 +30,9 @@ import {
   defaultGraphPolicy,
   graphRequestFields,
   validGraphClocks,
+  validEdgeTypeLimit,
   withGraphClockDefaults,
+  fsgxPolicySchema,
   isFsgxPolicy,
   isGraphEdgeIds,
 } from '../lib/graph-policy';
@@ -611,6 +613,22 @@ function hubClasses(record: Record<string, unknown>) {
   return result;
 }
 
+// Only an engine acknowledgement establishes enforcement. Never infer it from request defaults.
+function policyEvidence(raw: Record<string, unknown>) {
+  const metadata = isObject(raw.metadata) ? raw.metadata : {};
+  const policy = metadata.fsgxPolicy ?? raw.fsgxPolicy;
+  const enforced = isObject(policy)
+    ? policy.enforced
+    : (metadata.fsgxPolicyEnforced ?? raw.fsgxPolicyEnforced);
+  if (typeof enforced !== 'boolean') return {};
+  const projected = Object.fromEntries(
+    Object.entries(isObject(policy) ? policy : {}).filter(
+      ([key, value]) => Object.hasOwn(fsgxPolicySchema.properties, key) && value != null,
+    ),
+  );
+  return { metadata: { fsgxPolicy: { enforced, ...(isFsgxPolicy(projected) ? projected : {}) } } };
+}
+
 function graphTelemetry(raw: Record<string, unknown>) {
   const counts = (record: Record<string, unknown>) => {
     const result: Record<string, number> = {};
@@ -625,6 +643,7 @@ function graphTelemetry(raw: Record<string, unknown>) {
     ? { ...hubClasses(raw.telemetry), ...counts(raw.telemetry) }
     : {};
   return {
+    ...policyEvidence(raw),
     ...hubClasses(raw),
     ...counts(raw),
     ...(Object.keys(telemetry).length ? { telemetry } : {}),
@@ -655,9 +674,19 @@ export class GraphQueryClient implements GraphQueryPort {
     return Boolean(resolveWorkerCatalogUrl(snapshot.graphIndexUrl, this.baseUrl, snapshot.id));
   }
 
+  private labelColumns(snapshot: CatalogSnapshot, url: string) {
+    const { graphIndex } = readCatalogIndexOffers(snapshot.catalog, snapshot.id);
+    const declared = new Map<string, string>();
+    if (graphIndex?.url === url)
+      for (const node of graphIndex.nodeTables)
+        if (!node.external && node.label) declared.set(node.dataset, node.label);
+    return declared;
+  }
+
   private checkTarget(
     snapshot: CatalogSnapshot,
     target: unknown,
+    labelColumns: ReadonlyMap<string, string>,
   ): Record<string, unknown> | undefined {
     if (
       !isObject(target) ||
@@ -681,15 +710,26 @@ export class GraphQueryClient implements GraphQueryPort {
     }
     const disclosed = isDisclosedLocalDataset(snapshot, target.dataset);
     if (!disclosed) return undefined;
+    const column = labelColumns.get(disclosed.alias);
+    const label = typeof target.label === 'string' ? target.label.trim() : '';
+    const canLabel =
+      snapshot.audience === 'public' &&
+      typeof column === 'string' &&
+      disclosed.disclosed?.has(column);
     return {
       dataset: disclosed.alias,
+      ...(canLabel && label ? { label: Array.from(label).slice(0, 120).join('').trimEnd() } : {}),
       key: target.key,
       external: false,
       ...hubClasses(target),
     };
   }
 
-  private checkHop(snapshot: CatalogSnapshot, hop: unknown): Record<string, unknown> | undefined {
+  private checkHop(
+    snapshot: CatalogSnapshot,
+    hop: unknown,
+    labelColumns: ReadonlyMap<string, string>,
+  ): Record<string, unknown> | undefined {
     if (
       !isObject(hop) ||
       typeof hop.edgeId !== 'string' ||
@@ -698,7 +738,7 @@ export class GraphQueryClient implements GraphQueryPort {
     ) {
       broken();
     }
-    const safeTarget = this.checkTarget(snapshot, hop.target);
+    const safeTarget = this.checkTarget(snapshot, hop.target, labelColumns);
     if (!safeTarget || linkIsHidden(snapshot, hop.edgeId)) return undefined;
     return {
       edgeId: hop.edgeId,
@@ -821,6 +861,12 @@ export class GraphQueryClient implements GraphQueryPort {
     }
     const node = validateNodeRef(snapshot, request.node, 'node');
     const common = validateGraphOptions('neighbors', request, snapshot, targetBase);
+    if (!validEdgeTypeLimit(request, LIMITS.graphMaxNeighbors))
+      fail(
+        'invalid_search_request',
+        'Use a positive maxPerEdgeType within the neighbor limit and omit cursor.',
+        400,
+      );
     if (
       request.cursor !== undefined &&
       request.cursor !== null &&
@@ -840,7 +886,9 @@ export class GraphQueryClient implements GraphQueryPort {
           {
             node,
             ...common,
-            cursor: request.cursor ?? null,
+            ...(request.maxPerEdgeType !== undefined
+              ? { maxPerEdgeType: request.maxPerEdgeType }
+              : { cursor: request.cursor ?? null }),
           },
           LIMITS.graphQueryMs,
           options?.signal,
@@ -852,10 +900,11 @@ export class GraphQueryClient implements GraphQueryPort {
     if (!isObject(raw) || raw.catalog !== snapshot.catalog.id || !Array.isArray(raw.neighbors)) {
       broken();
     }
+    const labels = this.labelColumns(snapshot, targetBase);
     const neighbors: Record<string, unknown>[] = [];
     let filteredCount = 0;
     for (const hop of raw.neighbors) {
-      const checked = this.checkHop(snapshot, hop);
+      const checked = this.checkHop(snapshot, hop, labels);
       if (!checked) {
         filteredCount++;
         continue;
@@ -957,6 +1006,7 @@ export class GraphQueryClient implements GraphQueryPort {
       broken();
     }
 
+    const labels = this.labelColumns(snapshot, targetBase);
     const paths: Record<string, unknown>[] = [];
     let filteredCount = 0;
     for (const rawPath of raw.paths) {
@@ -965,7 +1015,7 @@ export class GraphQueryClient implements GraphQueryPort {
       const safeHops: Record<string, unknown>[] = [];
       let blocked = false;
       for (const hop of rawPath.hops) {
-        const checked = this.checkHop(snapshot, hop);
+        const checked = this.checkHop(snapshot, hop, labels);
         if (!checked) {
           blocked = true;
           break;

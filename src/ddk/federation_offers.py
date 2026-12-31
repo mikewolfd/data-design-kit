@@ -8,12 +8,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .catalog_access import CatalogError
+from .catalog_query import column_use, defined_column_kind, disclosed_dataset_field_paths
 from .combined_view import CombinedView
 from .documents import CodedError
 from .graph_index import validate_when_clause, when_clause_fields
 from .index_ports import (
     CARDINALITIES,
     EXACT_KEY_SHARD_HASH,
+    EXACT_KEY_SHARD_HASHES,
     INDEX_OFFERS_EXT,
     KEY_ENCODINGS,
     LEGACY_ROW_SEARCH_SCHEMA,
@@ -125,12 +127,27 @@ def _validate_string_list(value: Any, label: str, *, allow_empty: bool = True, m
     )
 
 
-def resolve_row_search(searches: Any, tables: Tables) -> tuple[list[Any], list[str]]:
+def _public_list_columns(catalog: Mapping[str, Any]) -> dict[str, set[str]]:
+    """Return each table's fully public columns that hold a list of single values."""
+    definitions = ((catalog.get("extensions") or {}).get("urn:ddk:catalog:assembly") or {}).get("datasetDefinitions") or {}
+    found: dict[str, set[str]] = {}
+    for dataset in catalog.get("datasets", ()):
+        properties = (definitions.get(dataset["alias"]) or {}).get("properties") or ()
+        lists = {prop["name"] for prop in properties if defined_column_kind(prop) == "scalar-list"}
+        if lists and dataset.get("disclosure") != "withheld":
+            paths = disclosed_dataset_field_paths(dict(catalog), dataset) or []
+            found[dataset["alias"]] = {name for name in lists if column_use(paths, name, "scalar-list") == "whole"}
+    return found
+
+
+def resolve_row_search(
+    searches: Any, tables: Tables, list_columns: Mapping[str, Mapping[str, Collection[str]]] | None = None,
+) -> tuple[list[Any], list[str]]:
     """Return the row searches with only the tables whose columns are all public, and a sentence about each other one."""
     _require(isinstance(searches, list) and len(searches) <= _MOST, f"rowSearch must be a list of at most {_MOST}")
     kept, missing, seen = [], [], set()
     allowed_search_keys = {"catalog", "url", "tables", "schemaVersion", "capabilities"}
-    allowed_table_keys = {"dataset", "title", "text", "date", "link", "facets", "metadataFields", "suggestFilters", "group_by"}
+    allowed_table_keys = {"dataset", "title", "text", "date", "link", "facets", "metadataFields", "suggestFilters", "group_by", "identifiers", "recencyPolicy"}
     for search in searches:
         _require(
             isinstance(search, Mapping)
@@ -161,7 +178,7 @@ def resolve_row_search(searches: Any, tables: Tables) -> tuple[list[Any], list[s
                 and all(
                     isinstance(v, str) and v
                     for k, v in table.items()
-                    if k not in {"text", "facets", "metadataFields", "suggestFilters"}
+                    if k not in {"text", "facets", "metadataFields", "suggestFilters", "identifiers"}
                 )
                 and isinstance(table["text"], list)
                 and len(table["text"]) <= _MOST
@@ -169,6 +186,10 @@ def resolve_row_search(searches: Any, tables: Tables) -> tuple[list[Any], list[s
                 f"A row search's table needs a dataset, its title column and a list of at most {_MOST} text columns, "
                 "and may have date, link, facets, metadataFields and suggestFilters",
             )
+            if "identifiers" in table:
+                _validate_string_list(table["identifiers"], "Row search identifiers must be a list of column names")
+            if "recencyPolicy" in table:
+                _require(table["recencyPolicy"] in ("none", "hyperbolic"), "Invalid row search recencyPolicy")
             if "facets" in table:
                 _validate_string_list(table["facets"], "A row search table's facets must be a list of column names")
             if "metadataFields" in table:
@@ -186,7 +207,10 @@ def resolve_row_search(searches: Any, tables: Tables) -> tuple[list[Any], list[s
             _require(table["dataset"] not in named, f"Repeated table {table['dataset']} in a row search")
             named.add(table["dataset"])
             node, public = tables.get((search["catalog"], table["dataset"]), ({}, ()))
-            gone = sorted(set(searched_columns(table)) - set(public))
+            lists = (list_columns or {}).get(search["catalog"], {}).get(table["dataset"], ())
+            # A list allowed in the body must still fail when also named as a facet, key or title.
+            scalar_only = set(searched_columns({**table, "text": [], "identifiers": []}))
+            gone = sorted((scalar_only - set(public)) | (set(searched_columns(table)) - set(public) - set(lists)))
             if node.get("alias") != table["dataset"]:
                 missing.append(f"row search: no public table {search['catalog']}/{table['dataset']}")
             elif gone:
@@ -204,6 +228,7 @@ def searched_columns(table: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys([
         table["title"],
         *table["text"],
+        *table.get("identifiers", ()),
         *(table[k] for k in ("date", "link", "group_by") if k in table),
         *(table.get("facets") or ()),
         *(table.get("metadataFields") or ()),
@@ -267,8 +292,8 @@ def resolve_exact_key_index(entries: Any, tables: Tables) -> tuple[list[Any], li
                 f"hashShardCount must be an integer between 1 and {_MAX_HASH_SHARDS}",
             )
             shard_algo = table.get("shardHashAlgorithm", EXACT_KEY_SHARD_HASH)
-            _require(shard_algo == EXACT_KEY_SHARD_HASH,
-                     f"shardHashAlgorithm must be {EXACT_KEY_SHARD_HASH!r}")
+            _require(shard_algo in EXACT_KEY_SHARD_HASHES,
+                     f"shardHashAlgorithm must be one of {EXACT_KEY_SHARD_HASHES!r}")
             lookups = table["lookupIndexes"]
             _require(
                 isinstance(lookups, list) and 0 < len(lookups) <= _MOST_NON_SEARCH_TABLES,
@@ -328,8 +353,11 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
         "hasExtMeta",
         "fsgxHeaderBytes",
         "maxBlockShardBytes",
+        "conduitNodeTables",
+        "conduitOptOut",
+        "conduitThresholds",
     }
-    allowed_node_keys = {"nodeIndex", "external", "dataset", "datasetId", "versionId", "catalog", "key"}
+    allowed_node_keys = {"nodeIndex", "external", "dataset", "datasetId", "versionId", "catalog", "key", "label"}
     allowed_edge_keys = {
         "edgeTypeId",
         "id",
@@ -393,6 +421,9 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
                 if opt_key in node:
                     _require(isinstance(node[opt_key], str) and bool(node[opt_key]),
                              f"graphIndex node {opt_key} must be a non-empty string")
+            if "label" in node:
+                _require(not node["external"] and isinstance(node["label"], str) and node["label"].strip(),
+                         "Only an internal graphIndex node can name a label column")
             if node["external"]:
                 _require(isinstance(node.get("catalog"), str) and bool(node["catalog"]),
                          "External graphIndex node needs a catalog name")
@@ -406,6 +437,8 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
                 if tbl_node.get("alias") != node["dataset"]:
                     offer_missing.append(f"graphIndex: no public table {entry['catalog']}/{node['dataset']}")
                 else:
+                    if "label" in node and node["label"] not in public_cols:
+                        offer_missing.append(f"graphIndex: {entry['catalog']}/{node['dataset']} has no public label column {node['label']}")
                     gone = sorted(set(node["key"]) - set(public_cols))
                     if gone:
                         offer_missing.append(
@@ -414,6 +447,16 @@ def resolve_graph_index(entries: Any, tables: Tables) -> tuple[list[Any], list[s
                     else:
                         public_by_idx[expected_idx] = public_cols
 
+        internal = {node["dataset"] for node in node_tables if not node["external"]}
+        for field in ("conduitNodeTables", "conduitOptOut"):
+            names = entry.get(field, [])
+            _validate_string_list(names, f"Invalid {field}", max_len=_MOST_NON_SEARCH_TABLES)
+            _require(set(names) <= internal and len(set(names)) == len(names),
+                     f"{field} must name distinct internal graph tables")
+        thresholds = entry.get("conduitThresholds", {})
+        _require(isinstance(thresholds, Mapping) and set(thresholds) <= internal
+                 and all(type(n) is int and n > 0 for n in thresholds.values()),
+                 "conduitThresholds must map internal graph tables to positive integers")
         seen_edge_ids: set[str] = set()
         for expected_eid, edge in enumerate(edge_types):
             _require(isinstance(edge, Mapping) and set(edge) == allowed_edge_keys, "Invalid graphIndex edgeType entry")
@@ -539,7 +582,10 @@ def resolve_catalog_index_offers(
                 f"{INDEX_OFFERS_EXT}.{field} catalog {declared_catalog!r} does not match {catalog_name!r}",
             )
         normalized = {**entry, "catalog": catalog_name}
-        kept, missing = resolvers[field]([normalized], tables)
+        if field == "rowSearch":
+            kept, missing = resolve_row_search([normalized], tables, {catalog_name: _public_list_columns(catalog)})
+        else:
+            kept, missing = resolvers[field]([normalized], tables)
         if kept:
             kept_by_field[field] = kept
         missing_all.extend(missing)

@@ -9,6 +9,8 @@ from hashlib import sha256
 from importlib import import_module
 from importlib.metadata import entry_points
 from pathlib import Path
+import re
+import unicodedata
 from typing import Any, Protocol, runtime_checkable
 
 from .documents import CodedError
@@ -25,6 +27,8 @@ GRAPH_WIRE_DIRECTIONS = ("out", "in", "both")
 GRAPH_DIRECTION_TO_DDK: dict[str, str] = {"out": "forward", "in": "reverse", "both": "both"}
 OPEN_ENDED_BINARY_SENTINEL = 65535
 EXACT_KEY_SHARD_HASH = "sha256_be_u32_mod"
+COMPACT_SHARD_HASH = "sha256_compact_be_u32_mod"
+EXACT_KEY_SHARD_HASHES = (EXACT_KEY_SHARD_HASH, COMPACT_SHARD_HASH)
 MANIFEST_REVALIDATION_TTL_MS = 30_000
 MANIFEST_CACHE_CONTROL = "no-store"
 MAX_ROW_SEARCH_TABLES_PER_QUERY = 24
@@ -97,6 +101,7 @@ class SearchTableSpec:
     vector_space: Mapping[str, Any] | None = None
     live: bool = False
     group_by: str | None = None
+    identifiers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -116,6 +121,7 @@ class SearchRowRecord:
     vector_space: Mapping[str, Any] | None = None
     suggest_filters: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     group_key: str | int | None = None
+    identifiers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -169,9 +175,10 @@ class GraphNodeTableSpec:
     dataset_id: str | None = None
     version_id: str | None = None
     live: bool = False
+    label: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class GraphNodeRecord:
     """One DDK-assigned dense ``u32`` node streamed into a ``GraphIndexPackerPort``."""
 
@@ -181,6 +188,7 @@ class GraphNodeRecord:
     external: bool = False
     external_catalog: str | None = None
     hub_class: int | None = None
+    label: str | None = None
 
 
 @dataclass(frozen=True)
@@ -320,12 +328,17 @@ def canonical_encode_key(values: Sequence[Any], encoding: str = "raw") -> str:
     return delimiter.join(parts)
 
 
-def exact_key_shard_id(canonical_key: str, shard_count: int) -> int:
-    """Return the shard index using ``sha256_be_u32_mod``."""
+def exact_key_shard_id(canonical_key: str, shard_count: int, algorithm: str = EXACT_KEY_SHARD_HASH) -> int:
+    """Route on the original key or its folded Unicode alphanumerics. Keep the stored key intact."""
     if not isinstance(canonical_key, str):
         raise CodedError("CATALOG-EXACT-KEY", "canonical_key must be a string.")
     if type(shard_count) is not int or shard_count < 1:
         raise CodedError("CATALOG-EXACT-KEY", "hash_shard_count must be a positive integer.")
+    if algorithm not in EXACT_KEY_SHARD_HASHES:
+        raise CodedError("CATALOG-EXACT-KEY", f"Unsupported shardHashAlgorithm {algorithm!r}.")
+    if algorithm == COMPACT_SHARD_HASH:
+        folded = unicodedata.normalize("NFKC", canonical_key).casefold()
+        canonical_key = re.sub(r"[\W_]+", "", folded, flags=re.UNICODE)
     digest = sha256(canonical_key.encode("utf-8")).digest()
     return int.from_bytes(digest[:4], "big") % shard_count
 

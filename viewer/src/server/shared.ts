@@ -1,3 +1,4 @@
+import { maxStaleMs } from '../lib/refresh-gate';
 import { Buffer } from 'node:buffer';
 import { READ_REQUEST_BYTES } from '../domain/read-limits';
 import {
@@ -64,7 +65,7 @@ export const LIMITS = Object.freeze({
   graphMaxHops: 6,
   graphMaxNeighbors: 100,
   exactResolveMaxMatches: 50,
-  maxStaleMs: 5 * 60_000,
+  maxStaleMs,
   manifestRevalidationTtlMs: 30_000,
 });
 

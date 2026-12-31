@@ -23,7 +23,7 @@ on:
       fast_silicon_sha:
         description: Pinned 40-hex commit SHA of the search engine repository
         required: false
-        default: 1c8d2d0709c875c31959ab71670dd464d891f5e6
+        default: ''
         type: string
       max_block_shard_bytes:
         description: Optional max block shard size in bytes (required if edge cap > 5,000,000)
@@ -31,9 +31,9 @@ on:
         default: ''
         type: string
       edge_cap:
-        description: CSR graph edge cap (default 5000000; > 5000000 requires max_block_shard_bytes)
+        description: Override the catalog edge cap (30000000 for SpicyGov, 5000000 elsewhere)
         required: false
-        default: '5000000'
+        default: ''
         type: string
       dry_run:
         description: Check freshness and plan rebuild matrix without building or publishing
@@ -81,7 +81,7 @@ jobs:
           VAR_SHA: ${{ vars.FAST_SILICON_SHA }}
         run: |
           set -euo pipefail
-          SHA="${INPUT_SHA:-${VAR_SHA:-1c8d2d0709c875c31959ab71670dd464d891f5e6}}"
+          SHA="${INPUT_SHA:-${VAR_SHA:-98c5a93295dabd098430d30f226a48323ff448f7}}"
           if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::fast_silicon_sha must be a 40-character lowercase hex commit SHA (got '$SHA')."
             exit 1
@@ -214,7 +214,7 @@ jobs:
           CATALOG: ${{ matrix.catalog }}
           PROFILE: ${{ inputs.profile || 'deploy/spicygov/federation.json' }}
           ENGINE: ${{ vars.DDK_INDEX_ENGINE || 'fast-search' }}
-          EDGE_CAP: ${{ inputs.edge_cap || '5000000' }}
+          EDGE_CAP: ${{ inputs.edge_cap }}
           MAX_BLOCK_SHARD_BYTES: ${{ inputs.max_block_shard_bytes }}
           R2_BUCKET: ${{ vars.DDK_ROW_SEARCH_BUCKET }}
           R2_ENDPOINT_URL: ${{ vars.R2_ENDPOINT_URL }}
@@ -293,8 +293,14 @@ jobs:
             --peer-catalog "${CATALOG}=${STAGE_DIR}"
             --engine "$ENGINE"
             --output "$OUT_DIR"
-            --edge-cap "$EDGE_CAP"
           )
+          if [[ "$CATALOG" == spicygov ]]; then
+            BUILD_ARGS+=(--max-file-bytes 536870912 --max-rows 50000000 --csr-exclude cfr-sections)
+            # 19,591,269 emitted edges on the pinned release, plus at least 50% headroom.
+            : "${EDGE_CAP:=30000000}"
+            : "${MAX_BLOCK_SHARD_BYTES:=209715200}"
+          fi
+          BUILD_ARGS+=(--edge-cap "${EDGE_CAP:-5000000}")
           if [[ -n "$MAX_BLOCK_SHARD_BYTES" ]]; then
             BUILD_ARGS+=(--max-block-shard-bytes "$MAX_BLOCK_SHARD_BYTES")
           fi
@@ -304,7 +310,7 @@ jobs:
             --catalog "$CATALOG" \
             --r2-bucket "$R2_BUCKET" \
             --r2-endpoint-url "$R2_ENDPOINT_URL" \
-            --replace-all
+            --replace-all --keep-releases 2
 
           if [[ -n "$INDEX_BASE_URL" ]]; then
             LOCAL_SHA="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["catalogSha256"])' "${OUT_DIR}/${CATALOG}/current.json")"

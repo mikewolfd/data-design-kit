@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parse } from 'jsonc-parser';
 import { searchGraphWorker, type Bucket } from '../../search-server/serve';
+import { isValidQueryVectorSpace } from '../../src/lib/search-params';
 import { GET as searchGet, POST as search } from '../../src/pages/api/search';
 import { POST as facets } from '../../src/pages/api/facets';
 import { POST as passages } from '../../src/pages/api/passages';
@@ -119,7 +120,15 @@ test('row search binds the private shard and encoder services and leaves its all
     );
   const shard = config('.shard');
   assert.equal(shard.workers_dev, false);
-  assert.equal(shard.vars.SHARD_MANIFEST_ALLOWLIST_JSON, '{}');
+  assert.equal(shard.keep_vars, true);
+  assert.equal(Object.hasOwn(shard.vars, 'SHARD_MANIFEST_ALLOWLIST_JSON'), false);
+  assert.equal(config('').keep_vars, true);
+  for (const folder of ['', 'query-encoder/', 'query-server/']) {
+    const settings = parse(
+      readFileSync(new URL('../../' + folder + 'wrangler.jsonc', import.meta.url), 'utf8'),
+    );
+    if (settings.vars) assert.equal(settings.keep_vars, true, folder);
+  }
   assert.equal(shard.name, 'ddk-row-search-shard');
   assert.deepEqual(config('').services, [
     { binding: 'SHARD_WORKERS', service: shard.name },
@@ -265,6 +274,7 @@ const setup = (catalogService: CloudflareEdgeCatalogService, reach: typeof fetch
     env: { ROW_SEARCH: { fetch: reach } },
   });
   setTestPlatformContainer(container);
+  return container;
 };
 function responder(sha256: string, columns = ['id', 'name']): typeof fetch {
   return async (url, init) => {
@@ -958,7 +968,7 @@ test('release SWR serves verified routing during one stalled refresh, then block
   resume();
   await assert.rejects(hard, { code: 'invalid_pointer' });
   await Promise.all(work);
-  assert.equal(probes, 1);
+  assert.equal(probes, 2);
   await assert.rejects(service.searchSnapshot('harbor'), { code: 'invalid_pointer' });
   await assert.rejects(f.service().searchSnapshot('harbor'), { code: 'invalid_pointer' });
 });
@@ -979,6 +989,9 @@ test('a mismatched replacement routing digest cannot displace a verified snapsho
   assert.equal(await service.searchSnapshot('harbor'), trusted);
   await work[0];
   f.files.set(routingKey, encode(next));
+  assert.equal(await service.searchSnapshot('harbor'), trusted);
+  assert.equal(work.length, 1);
+  now += 1000;
   assert.equal(await service.searchSnapshot('harbor'), trusted);
   await work[1];
   assert.equal((await service.searchSnapshot('harbor')).title, 'Updated');
@@ -1047,5 +1060,78 @@ test('an expired release refresh survives cancellation by its first caller', asy
   assert.equal(await waiting, snapshot);
   assert.equal(getEventListeners(second.signal, 'abort').length, 0);
   assert.equal(await service.searchSnapshot('harbor'), snapshot);
-  assert.equal(probes, 1);
+  assert.equal(probes, 2);
+});
+
+test('super-index GET and POST validate all six public catalogs in one call and preserve mode and PCA pins', async () => {
+  const ids = ['one', 'two', 'three', 'four', 'five', 'six'];
+  const calls: Record<string, unknown>[] = [];
+  const service = fixture({}).service();
+  const base = await service.searchSnapshot('harbor');
+  assert.ok('fullSnapshot' in base);
+  const list = await service.list();
+  service.list = async () => ({
+    ...list,
+    catalogs: ids.map((id) => ({
+      ...list.catalogs[0]!,
+      id,
+      capabilities: { ...list.catalogs[0]!.capabilities, search: id !== 'six' },
+    })),
+  });
+  service.searchSnapshot = async (id) => ({
+    ...base,
+    id,
+    catalog: { ...base.catalog, id: 'urn:' + id },
+  });
+  const container = setup(service, async (url, init) => {
+    assert.ok(String(url).endsWith('/all-titles/search'));
+    calls.push(JSON.parse(String(init?.body)));
+    return Response.json({
+      tables: [table],
+      rows: ids.map((catalog) => ({ catalog, dataset: 'vessels', title: 'Boat', key: ['1'] })),
+    });
+  });
+  const space = { projectionBasis: 'pca', pcaBasisSha256: 'sha256:' + 'a'.repeat(64), dim: 2 };
+  const params = 'catalogId=one&q=boat&useSuperIndex=true';
+  for (const mode of ['sparse', 'hybrid']) {
+    const vector = mode === 'hybrid' ? { queryVector: [1, 0], queryVectorSpace: space } : {};
+    const extra =
+      mode === 'hybrid'
+        ? '&queryVector=[1,0]&queryVectorSpace=' + encodeURIComponent(JSON.stringify(space))
+        : '';
+    for (const response of [
+      await get(params + '&mode=' + mode + extra),
+      await post(search, { catalogId: 'one', query: 'boat', mode, useSuperIndex: true, ...vector }),
+    ]) {
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      assert.deepEqual(
+        body.results.map((r: { locator: { catalogId: string } }) => r.locator.catalogId),
+        ids,
+      );
+      assert.equal(body.degraded, undefined);
+    }
+  }
+  assert.deepEqual(
+    calls.map((r) => r.mode),
+    ['sparse', 'sparse', 'hybrid', 'hybrid'],
+  );
+  for (const call of calls.slice(2)) assert.deepEqual(call.queryVectorSpace, space);
+  assert.equal((await get(params + '&mode=other')).status, 400);
+  assert.equal((await post(search, { ...requestBody, mode: 'other' })).status, 400);
+  assert.equal(calls.length, 4);
+  const direct = await container.rowSearch!.search(
+    { catalogId: 'one', query: 'boat', useSuperIndex: true },
+    { snapshot: base },
+  );
+  assert.equal((direct.results as unknown[]).length, 6);
+  assert.equal(direct.degraded, undefined);
+});
+
+test('PCA basis accepts bare or tagged SHA-256 digests and rejects malformed pins', () => {
+  const hex = 'a'.repeat(64);
+  for (const pcaBasisSha256 of [hex, 'sha256:' + hex, 'SHA256:' + hex.toUpperCase(), undefined])
+    assert.equal(isValidQueryVectorSpace({ projectionBasis: 'pca', pcaBasisSha256 }), true);
+  for (const pcaBasisSha256 of ['sha256:bad', 'sha1:' + hex, null, 42])
+    assert.equal(isValidQueryVectorSpace({ projectionBasis: 'pca', pcaBasisSha256 }), false);
 });

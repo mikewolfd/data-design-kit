@@ -10,7 +10,13 @@ function stagedGraph() {
     // The static engine.mjs import runs initSync with the compiled module before this lookup.
     // Use the same wasm-bindgen module so the graph handler shares that initialized instance.
     const wasm = require('./.engine/vendor/cloudflare-worker/vpack-wasm-pkg/vpack_wasm.js');
-    return () => createGraphHandler({ wasm });
+    // All registry engines use the same initialized WASM and catalog-qualified manifest keys.
+    // This cache belongs to the Worker, so retiring one registry must not clear it for others.
+    let shared: ReturnType<typeof createGraphHandler> | undefined;
+    return () => {
+      shared ??= createGraphHandler({ wasm });
+      return { fetch: shared.fetch.bind(shared), clearCache() {} };
+    };
   } catch {
     return undefined;
   }
