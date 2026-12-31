@@ -12,6 +12,7 @@ import { RowActionOutcome } from '../domain/row-actions';
 import { catalogRouteMetadata } from './catalog-routes';
 import { parseSearchRouting } from './search-routing';
 import {
+  disclosedDatasetColumns,
   enforceReadDisclosure,
   omitExactColumns,
   projectExactRowByFieldPaths,
@@ -29,7 +30,7 @@ import {
   type Offers,
 } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
-import { exactObjectField, isObject, parseMetadata } from '../domain/exact';
+import { exactObjectField, isBinaryField, isObject, parseMetadata } from '../domain/exact';
 import type {
   BrowserGraphOffer,
   Catalog,
@@ -52,6 +53,7 @@ import { datasetKeyIndexes, queryRemoteRows } from './key-index';
 import type {
   CatalogMetadata,
   CatalogReadOptions,
+  RoutingDataset,
   RoutingSnapshot,
   SearchSnapshot,
   CatalogServicePort,
@@ -484,6 +486,193 @@ interface CachedRelease {
   resolvedPrefix: string;
   pointerManifestSha256?: string;
   pointerCheckedAt?: number;
+}
+
+const isRoutingName = (value: unknown): value is string =>
+  typeof value === 'string' && !!value && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
+
+function fallbackKeyNames(definition: CatalogField | undefined): string[] {
+  const rowIdentities = (
+    Array.isArray(definition?.customProperties) ? definition.customProperties : []
+  ).filter((item) => item?.vendor === 'ddk' && item.property === 'rowIdentity');
+  if (rowIdentities.length > 0) {
+    return rowIdentities.length === 1 &&
+      Array.isArray(rowIdentities[0]!.value) &&
+      rowIdentities[0]!.value.every((v: unknown): v is string => typeof v === 'string' && v.length > 0)
+      ? rowIdentities[0]!.value
+      : [];
+  }
+  const flagged = (definition?.properties ?? []).filter((prop) => prop?.primaryKey === true);
+  if (flagged.length === 0) return [];
+  const positions = flagged.map((prop) => prop.primaryKeyPosition);
+  if (
+    flagged.length > 1 &&
+    (!positions.every((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1) ||
+      new Set(positions).size !== positions.length)
+  )
+    return [];
+  return flagged
+    .sort((a, b) => Number(a.primaryKeyPosition ?? 0) - Number(b.primaryKeyPosition ?? 0))
+    .map((prop) => prop.name);
+}
+
+/** Projects a strict public, whole-column `ddk-search-routing-v1` document from verified catalog metadata. */
+function projectSearchRouting(
+  metadata: CatalogMetadata,
+  reg: CloudflareCatalogRegistrationConfig,
+  identity: { catalogSha256: string; lockSha256: string },
+  load: RoutingSnapshot['fullSnapshot'],
+): { raw: Uint8Array; search: RoutingSnapshot } | undefined {
+  if (metadata.audience !== 'public' || reg.audience === 'local') return undefined;
+  const rowSearchUrl = metadata.rowSearchUrl;
+  if (
+    !rowSearchUrl ||
+    !rowSearchUrl.startsWith('https://') ||
+    !isRowSearchUrl(rowSearchUrl) ||
+    (reg.rowSearchUrl && reg.rowSearchUrl !== rowSearchUrl)
+  )
+    return undefined;
+  const { catalog } = metadata;
+  if (!isRoutingName(catalog.id) || !catalog.datasets.length) return undefined;
+  if (reg.catalogId && reg.catalogId !== catalog.id) return undefined;
+  const assembly = catalog.extensions?.[ASSEMBLY_EXT];
+  if (!isObject(assembly) || !isObject(assembly.disclosedDefinitionPaths)) return undefined;
+
+  const choice = catalog.currentSelection;
+  const selected = new Set(
+    (catalog.selections ?? [])
+      .filter((s) => !choice || (s.authority === choice.authority && s.purpose === choice.purpose))
+      .map((s) => s.release),
+  );
+  const releases = (catalog.releases ?? []).filter((r) =>
+    selected.size > 0 ? selected.has(r.id) : r.membership === 'complete',
+  );
+  if (selected.size > 1 || ((catalog.releases?.length ?? 0) > 0 && releases.length !== 1)) {
+    return undefined;
+  }
+  const members = releases.length === 1 ? new Set(releases[0]!.members) : undefined;
+  const versionsByDataset = new Map<string, string[]>();
+  for (const version of catalog.versions ?? []) {
+    if (!members || members.has(version.id)) {
+      const list = versionsByDataset.get(version.dataset) ?? [];
+      list.push(version.id);
+      versionsByDataset.set(version.dataset, list);
+    }
+  }
+
+  const identitiesByDataset = new Map<string, (typeof catalog.identities)[number]>();
+  for (const ident of catalog.identities ?? []) {
+    if (ident.kind !== 'key') continue;
+    if (identitiesByDataset.has(ident.dataset)) return undefined;
+    identitiesByDataset.set(ident.dataset, ident);
+  }
+
+  const datasets: RoutingDataset[] = [];
+  const seen = new Set<string>();
+  for (const ds of catalog.datasets) {
+    const dsRecord = ds as Record<string, unknown>;
+    if (dsRecord.audience !== undefined && dsRecord.audience !== 'public') return undefined;
+    if (!isRoutingName(ds.id) || !isRoutingName(ds.alias)) return undefined;
+    if (seen.has(ds.alias) || seen.has(ds.id)) return undefined;
+    seen.add(ds.alias);
+    seen.add(ds.id);
+
+    const versionIds: string[] = [];
+    for (const ref of new Set([ds.alias, ds.id])) {
+      const list = versionsByDataset.get(ref);
+      if (list) versionIds.push(...list);
+    }
+    if (versionIds.length !== 1 || !isRoutingName(versionIds[0])) return undefined;
+
+    const shownSet = disclosedDatasetColumns(metadata, ds.id, true);
+    if (shownSet === undefined) return undefined;
+
+    const definition = metadata.definitions?.[ds.alias];
+    const props = definition?.properties;
+    const propByName = new Map((props ?? []).map((prop) => [prop.name, prop]));
+    const ident = identitiesByDataset.get(ds.alias) ?? identitiesByDataset.get(ds.id);
+    const keyFields = ident?.fields ?? [];
+    const directKeys = keyFields.flatMap((field) => {
+      const step = field.path.length === 1 ? field.path[0] : undefined;
+      return step && 'field' in step && !(field as { virtual?: boolean }).virtual
+        ? [step.field]
+        : [];
+    });
+    const keys = keyFields.length > 0 ? directKeys : fallbackKeyNames(definition);
+
+    const withheldSet = new Set<string>();
+    for (const src of [
+      dsRecord.withheldColumns,
+      (definition as Record<string, unknown> | undefined)?.withheldColumns,
+    ]) {
+      if (Array.isArray(src)) {
+        for (const col of src) {
+          if (isRoutingName(col)) withheldSet.add(col);
+        }
+      }
+    }
+
+    const keysValid =
+      (keyFields.length === 0 || keys.length === keyFields.length) &&
+      keys.every((col) => shownSet.has(col) && isRoutingName(col));
+    const shown = keysValid ? [...shownSet].filter(isRoutingName).sort() : [];
+    const finalShownSet = new Set(shown);
+    for (const col of [...shownSet]) {
+      if (!finalShownSet.has(col) && isRoutingName(col)) withheldSet.add(col);
+    }
+    for (const prop of props ?? []) {
+      if (!finalShownSet.has(prop.name) && isRoutingName(prop.name)) withheldSet.add(prop.name);
+    }
+    const withheld = [...withheldSet].filter((col) => !finalShownSet.has(col)).sort();
+    const rowKeys = shown.length > 0 ? keys : [];
+    const binaryKeyColumns =
+      shown.length > 0
+        ? rowKeys.filter((col) => {
+            const prop = propByName.get(col);
+            const identField = keyFields.find(
+              (f) => f.path.length === 1 && 'field' in f.path[0]! && f.path[0].field === col,
+            );
+            return (
+              (prop ? isBinaryField(prop) : false) ||
+              (identField ? isBinaryField(identField) : false)
+            );
+          })
+        : [];
+    const disclosure: RoutingDataset['disclosure'] =
+      shown.length === 0
+        ? 'withheld'
+        : withheld.length > 0 || dsRecord.disclosure === 'partial'
+          ? 'partial'
+          : 'disclosed';
+    datasets.push({
+      id: ds.id,
+      alias: ds.alias,
+      versionId: versionIds[0],
+      keyColumns: rowKeys,
+      ...(binaryKeyColumns.length > 0 ? { binaryKeyColumns } : {}),
+      disclosure,
+      disclosedColumns: shown,
+      withheldColumns: withheld,
+    });
+  }
+
+  const rawTitle = (catalog as { title?: unknown }).title ?? catalog.project?.id ?? catalog.id;
+  const doc = {
+    schema_version: 'ddk-search-routing-v1',
+    audience: 'public',
+    catalogSha256: identity.catalogSha256,
+    catalogId: catalog.id,
+    ...(isRoutingName(rawTitle) ? { title: rawTitle } : {}),
+    rowSearchUrl,
+    datasets,
+  };
+  const raw = new TextEncoder().encode(JSON.stringify(doc));
+  if (raw.byteLength >= LIMITS.searchRoutingBytes) return undefined;
+  try {
+    return { raw, search: parseSearchRouting(doc, reg, identity, load) };
+  } catch {
+    return undefined;
+  }
 }
 
 const undescribed = 'This catalog doesn’t say what it holds. Look for a subject in its tables.';
@@ -1205,13 +1394,95 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     return this.readSearch(id, release, signal);
   }
 
+  private async readOrProjectSearchRouting(
+    id: string,
+    release: CachedRelease,
+    signal?: AbortSignal,
+    admit = true,
+  ): Promise<SearchSnapshot> {
+    if (release.search) return release.search;
+    const reg = this.registrations.get(id)!;
+    const cacheStorage = (globalThis as any).caches?.default;
+    const canCache =
+      Boolean(cacheStorage) &&
+      !this.searchConfigured &&
+      this.defaultAudience === 'public' &&
+      reg.audience !== 'local' &&
+      Boolean(release.catalog?.sha256) &&
+      SHA256_HEX_RE.test(release.catalog!.sha256) &&
+      SHA256_HEX_RE.test(release.lock.sha256);
+    if (!canCache) return (await this.loadCatalog(id, release, signal, admit)).metadata;
+
+    const identity = {
+      catalogSha256: release.catalog!.sha256,
+      lockSha256: release.lock.sha256,
+    };
+    const regHash = await sha256HexWeb(
+      new TextEncoder().encode(
+        JSON.stringify({
+          id: reg.id,
+          catalogId: reg.catalogId ?? null,
+          navigationLabel: reg.navigationLabel ?? null,
+          audience: reg.audience ?? this.defaultAudience,
+          rowSearchUrl: reg.rowSearchUrl ?? null,
+        }),
+      ),
+    );
+    const cacheUrl = `https://ddk-cache.internal/search-routing-v1/${identity.lockSha256}/${identity.catalogSha256}/${regHash}`;
+    const root = this.root;
+    const loadFull: RoutingSnapshot['fullSnapshot'] = (caller) => root.snapshot(id, caller);
+
+    if (!release.bundle) {
+      try {
+        const hit = await cacheStorage.match(cacheUrl);
+        if (hit?.status === 200 && !hit.headers.has('content-range')) {
+          const bytes = await readBoundedBody(hit.body, LIMITS.searchRoutingBytes, signal);
+          if (bytes.byteLength < LIMITS.searchRoutingBytes) {
+            const doc = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+            const search = parseSearchRouting(doc, reg, identity, loadFull);
+            if (release.search) return release.search;
+            release.search = search;
+            release.sourceBytes += bytes.byteLength;
+            if (admit) this.retain(id, release);
+            return search;
+          }
+        }
+      } catch {
+        signal?.throwIfAborted();
+        // Fall through cleanly on corrupt, invalid, or unavailable cached routing projections.
+      }
+    }
+
+    const bundle = await this.loadCatalog(id, release, signal, admit);
+    const projected = projectSearchRouting(bundle.metadata, reg, identity, loadFull);
+    if (projected) {
+      if (!release.search) release.search = projected.search;
+      const write = Promise.resolve()
+        .then(() =>
+          cacheStorage.put(
+            cacheUrl,
+            new Response(projected.raw as unknown as BodyInit, {
+              headers: {
+                'content-type': 'application/json; charset=utf-8',
+                'cache-control': 'public, max-age=31536000, immutable',
+              },
+            }),
+          ),
+        )
+        .catch(() => {});
+      if (this.waitUntil) this.waitUntil(write);
+      else await write;
+    }
+    return bundle.metadata;
+  }
+
   private async readSearch(
     id: string,
     release: CachedRelease,
     signal?: AbortSignal,
     admit = true,
   ): Promise<SearchSnapshot> {
-    if (!release.routing) return (await this.loadCatalog(id, release, signal, admit)).metadata;
+    if (!release.routing) return this.readOrProjectSearchRouting(id, release, signal, admit);
     if (release.search) return release.search;
     if (!release.catalog)
       throw new EdgeViewerError('catalog_mismatch', 'Search routing requires a catalog pin.', 409);

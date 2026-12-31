@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import test from 'node:test';
+import { CloudflareEdgeCatalogService } from '../../src/server/cloudflare-platform';
+import type { ObjectByteStorePort } from '../../src/server/ports';
+import { disclosedDatasetColumns } from '../../src/server/read-disclosure';
+import { prepareSearchSnapshot } from '../../src/server/search-routing';
+import { ASSEMBLY, OUTPUT_SET } from '../../src/server/shared';
+
+const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+const catalogKey = 'catalog.ddk.json';
+const reportKey = 'catalog.report.json';
+const lockKey = 'catalog.lock.json';
+const rowSearchUrl = 'https://row-search.internal/harbor';
+
+function installFakeCaches(t: test.TestContext) {
+  const entries = new Map<string, Response>();
+  const matchUrls: string[] = [];
+  const putUrls: string[] = [];
+  const prev = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  Object.defineProperty(globalThis, 'caches', {
+    configurable: true,
+    value: {
+      default: {
+        async match(key: string | Request) {
+          const url = typeof key === 'string' ? key : key.url;
+          matchUrls.push(url);
+          return entries.get(url)?.clone();
+        },
+        async put(key: string | Request, response: Response) {
+          const url = typeof key === 'string' ? key : key.url;
+          putUrls.push(url);
+          entries.set(url, response.clone());
+        },
+      },
+    },
+  });
+  t.after(() => {
+    if (prev) Object.defineProperty(globalThis, 'caches', prev);
+    else Reflect.deleteProperty(globalThis, 'caches');
+  });
+  return { entries, matchUrls, putUrls };
+}
+
+function makeFixture(overrides: {
+  audience?: 'public' | 'local';
+  datasets?: unknown[];
+  versions?: unknown[];
+  definitions?: Record<string, unknown>;
+  disclosedPaths?: Record<string, unknown> | null;
+  withheldOnDataset?: boolean;
+  includeRoutingUrl?: boolean;
+  padTitleLength?: number;
+} = {}) {
+  const files = new Map<string, Uint8Array>();
+  const reads: string[] = [];
+  const put = (key: string, value: unknown) => {
+    const bytes = encode(value);
+    files.set(key, bytes);
+    return sha(bytes);
+  };
+  const catalogId = 'urn:harbor';
+  const extensions: Record<string, unknown> = {};
+  const assembly: Record<string, unknown> = {
+    datasetDefinitions: overrides.definitions ?? {
+      vessels: {
+        properties: [
+          { name: 'id', logicalType: 'string' },
+          { name: 'name', logicalType: 'string' },
+        ],
+      },
+    },
+  };
+  if (overrides.disclosedPaths !== null) {
+    assembly.disclosedDefinitionPaths = overrides.disclosedPaths ?? {
+      vessels: [[{ field: 'id' }], [{ field: 'name' }]],
+    };
+  }
+  extensions[ASSEMBLY] = assembly;
+  const catalogSha256 = put(catalogKey, {
+    id: catalogId,
+    ...(overrides.padTitleLength ? { title: 't'.repeat(overrides.padTitleLength) } : {}),
+    version: '1',
+    project: { id: 'Harbor', version: '1' },
+    audience: overrides.audience ?? 'public',
+    datasets: overrides.datasets ?? [
+      { id: 'urn:vessels', alias: 'vessels', ...(overrides.withheldOnDataset ? { withheldColumns: ['secret'] } : {}) },
+    ],
+    identities: [{ dataset: 'vessels', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+    versions: overrides.versions ?? [{ dataset: 'vessels', id: 'v1', retention: 'present' }],
+    representations: [{ id: 'file', version: 'v1', availability: 'available' }],
+    releases: [],
+    selections: [],
+    relationships: [],
+    recipes: [],
+    extensions,
+  });
+  const reportSha = put(reportKey, { status: 'unknown' });
+  const lockSha256 = put(lockKey, {
+    catalogOptions: { audience: overrides.audience ?? 'public' },
+    extensions: {
+      [OUTPUT_SET]: [
+        { path: catalogKey, sha256: catalogSha256 },
+        { path: reportKey, sha256: reportSha },
+      ],
+    },
+  });
+  const manifestSha = put('manifest', {
+    catalog_artifacts: [catalogKey, reportKey, lockKey].map((name) => ({
+      name,
+      remote_key: name,
+      sha256: sha(files.get(name)!),
+    })),
+  });
+  put('current', {
+    schema_version: 'ddk-remote-pointer-v1',
+    release_manifest: { remote_key: 'manifest', sha256: manifestSha },
+  });
+  const store: ObjectByteStorePort = {
+    async head() {
+      assert.fail('HEAD should not be called');
+    },
+    async getBytes(key) {
+      reads.push(key);
+      const bytes = files.get(key);
+      assert.ok(bytes, key);
+      return bytes;
+    },
+  };
+  const makeService = (opts: {
+    searchConfigured?: boolean;
+    defaultAudience?: 'public' | 'local';
+    url?: string | null;
+    pointer?: boolean;
+    waitUntil?: (work: Promise<unknown>) => void;
+  } = {}) =>
+    new CloudflareEdgeCatalogService(
+      store,
+      [
+        {
+          id: 'harbor',
+          prefix: '',
+          ...(opts.url === null
+            ? {}
+            : { rowSearchUrl: opts.url ?? (overrides.includeRoutingUrl === false ? undefined : rowSearchUrl) }),
+          ...(opts.pointer === false ? { lockSha256 } : { pointerKey: 'current' }),
+          ...(opts.defaultAudience === 'local' ? { audience: 'local' } : {}),
+        },
+      ],
+      opts.defaultAudience ?? 'public',
+      opts.searchConfigured ?? false,
+      undefined,
+      30_000,
+      undefined,
+      undefined,
+      undefined,
+      opts.waitUntil,
+    );
+  return { reads, makeService, catalogSha256, lockSha256 };
+}
+
+test('zero-backfill search-routing-v1 caches projected public metadata and hits on 2nd cold readSearch', async (t) => {
+  const caches = installFakeCaches(t);
+  const f = makeFixture();
+  const waited: Promise<unknown>[] = [];
+  const cold1 = f.makeService({ waitUntil: (p) => waited.push(p) });
+  const snap1 = await cold1.searchSnapshot('harbor');
+  await Promise.all(waited);
+  assert.equal('fullSnapshot' in snap1, false);
+  assert.deepEqual(f.reads, ['current', 'manifest', lockKey, catalogKey]);
+  const routingPut = caches.putUrls.find((u) => u.includes('/search-routing-v1/'));
+  assert.ok(routingPut);
+  assert.match(routingPut, new RegExp(`^https://ddk-cache\\.internal/search-routing-v1/${f.lockSha256}/${f.catalogSha256}/[a-f0-9]{64}$`));
+  assert.equal(caches.entries.get(routingPut)?.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  // 2nd cold service instance reads only current pointer + caches.default manifest/search-routing-v1 hit, never lock/catalog.
+  f.reads.length = 0;
+  caches.matchUrls.length = 0;
+  const cold2 = f.makeService();
+  const snap2 = await cold2.searchSnapshot('harbor');
+  assert.equal('fullSnapshot' in snap2, true);
+  assert.equal(snap2.catalog.id, 'urn:harbor');
+  assert.deepEqual(f.reads, ['current']);
+  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.lockSha256), false);
+  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.catalogSha256), false);
+  assert.deepEqual([...(disclosedDatasetColumns(snap2, 'urn:vessels', true) ?? [])].sort(), ['id', 'name']);
+
+  // Registration rowSearchUrl change rotates regHash and misses search-routing-v1 cache.
+  f.reads.length = 0;
+  caches.matchUrls.length = 0;
+  const changedReg = f.makeService({ url: 'https://other.internal/harbor' });
+  const snap3 = await changedReg.searchSnapshot('harbor');
+  assert.equal('fullSnapshot' in snap3, false);
+  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.lockSha256), true);
+  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.catalogSha256), true);
+});
+
+test('whole=true projection excludes partially disclosed nested columns and refuses them on cold cache hit', async (t) => {
+  const caches = installFakeCaches(t);
+  const f = makeFixture({
+    definitions: {
+      vessels: {
+        properties: [
+          { name: 'id', logicalType: 'string' },
+          {
+            name: 'meta',
+            logicalType: 'object',
+            properties: [
+              { name: 'public_note', logicalType: 'string' },
+              { name: 'secret', logicalType: 'string' },
+            ],
+          },
+        ],
+      },
+    },
+    disclosedPaths: {
+      vessels: [[{ field: 'id' }], [{ field: 'meta' }, { field: 'public_note' }]],
+    },
+  });
+  await f.makeService().searchSnapshot('harbor');
+  const routingUrl = caches.putUrls.find((u) => u.includes('/search-routing-v1/'))!;
+  const doc = await caches.entries.get(routingUrl)!.clone().json();
+  assert.equal(doc.datasets[0].disclosure, 'partial');
+  assert.deepEqual(doc.datasets[0].disclosedColumns, ['id']);
+  assert.deepEqual(doc.datasets[0].withheldColumns, ['meta']);
+
+  const cold2 = f.makeService();
+  const snap2 = await cold2.searchSnapshot('harbor');
+  assert.equal('fullSnapshot' in snap2, true);
+  assert.deepEqual([...(disclosedDatasetColumns(snap2, 'urn:vessels', true) ?? [])], ['id']);
+  await assert.rejects(
+    prepareSearchSnapshot(cold2, 'harbor', undefined, { dataset: 'vessels', filters: { meta: ['x'] } }),
+    { code: 'disclosure_refused', status: 403 },
+  );
+});
+
+test('fail-closed guards skip caching for local audience, undefined disclosure, ambiguous versions, >=64 KiB, searchConfigured, and static lock mode', async (t) => {
+  const cases: Array<{ label: string; run: () => Promise<object> }> = [
+    {
+      label: 'local audience',
+      run: () => makeFixture({ audience: 'local' }).makeService({ defaultAudience: 'local' }).searchSnapshot('harbor'),
+    },
+    {
+      label: 'undefined disclosedDatasetColumns',
+      run: () => makeFixture({ disclosedPaths: null }).makeService().searchSnapshot('harbor'),
+    },
+    {
+      label: 'ambiguous versions',
+      run: () =>
+        makeFixture({
+          versions: [
+            { dataset: 'vessels', id: 'v1', retention: 'present' },
+            { dataset: 'vessels', id: 'v2', retention: 'present' },
+          ],
+        })
+          .makeService()
+          .searchSnapshot('harbor'),
+    },
+    {
+      label: '>=64 KiB routing document',
+      run: () => makeFixture({ padTitleLength: 66_000 }).makeService().searchSnapshot('harbor'),
+    },
+    {
+      label: 'searchConfigured bypasses projection cache',
+      run: () => makeFixture().makeService({ searchConfigured: true }).searchSnapshot('harbor'),
+    },
+    {
+      label: 'static lockSha256-only mode skips synthetic routing cache',
+      run: () => makeFixture().makeService({ pointer: false }).searchSnapshot('harbor'),
+    },
+  ];
+  for (const c of cases) {
+    const caches = installFakeCaches(t);
+    const snap = await c.run();
+    assert.equal('fullSnapshot' in snap, false, c.label);
+    assert.equal(
+      caches.putUrls.some((u) => u.includes('/search-routing-v1/')),
+      false,
+      c.label,
+    );
+  }
+});
+
+test('corrupt cached search-routing-v1 entry falls through cleanly to loadCatalog', async (t) => {
+  const caches = installFakeCaches(t);
+  const f = makeFixture();
+  await f.makeService().searchSnapshot('harbor');
+  const routingUrl = caches.putUrls.find((u) => u.includes('/search-routing-v1/'))!;
+  caches.entries.set(
+    routingUrl,
+    new Response(JSON.stringify({ schema_version: 'ddk-search-routing-v1', audience: 'local' }), {
+      headers: { 'content-type': 'application/json' },
+    }),
+  );
+  f.reads.length = 0;
+  caches.matchUrls.length = 0;
+  const fallback = await f.makeService().searchSnapshot('harbor');
+  assert.equal('fullSnapshot' in fallback, false);
+  assert.deepEqual(f.reads, ['current']);
+  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.lockSha256), true);
+  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.catalogSha256), true);
+});

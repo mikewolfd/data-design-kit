@@ -11,7 +11,12 @@ import {
 } from '../../lib/graph-policy';
 import { isNonPublicAudience, isNonPublicRequestScope } from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
-import { body, json, withApi } from '../../server/http';
+import {
+  getDefaultEdgeCache,
+  isEdgeCacheRequestEligible,
+  respondWithEdgeCache,
+} from '../../server/edge-cache';
+import { body, withApi } from '../../server/http';
 import type { GraphNeighborsRequestInput, GraphPathsRequestInput } from '../../server/ports';
 import { fail, LIMITS } from '../../server/shared';
 
@@ -108,6 +113,15 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (!catalogId) {
       fail('invalid_search_request', 'Graph request requires catalogId.', 400);
     }
+    const totalStart = performance.now();
+    const edgeCache = getDefaultEdgeCache();
+    const eligible =
+      Boolean(edgeCache) &&
+      (await isEdgeCacheRequestEligible({
+        request,
+        locals,
+        payload,
+      }));
     const action: unknown = payload.action;
     if (action !== 'neighbors' && action !== 'paths') {
       const tool = graphAnalytics.find((t) => t.path === action || t.capability === action);
@@ -116,17 +130,28 @@ export const POST: APIRoute = ({ request, locals }) =>
         fail('invalid_search_request', 'Check the graph action and its arguments.', 400);
       if (!container.graphQuery.analytics)
         fail('search_not_supported', 'Graph analytics unavailable.', 501);
+      const snapStart = performance.now();
       const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
+      const snapMs = performance.now() - snapStart;
       const expected = request.headers.get('x-ddk-catalog-sha256');
       if (expected !== null && expected !== snapshot.identity.catalogSha256)
         fail('catalog_mismatch', 'Reopen this catalog before querying the graph.', 409);
-      return json(
-        await container.graphQuery.analytics(tool.capability, args, {
-          snapshot,
-          audience: snapshot.audience,
-          signal: request.signal,
-        }),
-      );
+      return respondWithEdgeCache({
+        endpoint: '/api/graph',
+        params: { action: tool.capability, catalogId, args },
+        snapshots: [snapshot],
+        eligible,
+        edgeCache,
+        locals,
+        snapMs,
+        totalStart,
+        run: () =>
+          container.graphQuery!.analytics!(tool.capability, args, {
+            snapshot,
+            audience: snapshot.audience,
+            signal: request.signal,
+          }),
+      });
     }
     if (
       Object.keys(payload).some(
@@ -164,18 +189,29 @@ export const POST: APIRoute = ({ request, locals }) =>
           : {}),
         ...(payload.cursor !== undefined ? { cursor: payload.cursor as string | null } : {}),
       };
+      const snapStart = performance.now();
       const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
+      const snapMs = performance.now() - snapStart;
       // Pin neighbors to the same catalog snapshot as paths when the caller supplies a digest.
       const expected = request.headers.get('x-ddk-catalog-sha256');
       if (expected !== null && expected !== snapshot.identity.catalogSha256)
         fail('catalog_mismatch', 'Reopen this catalog before inspecting neighbors.', 409);
-      return json(
-        await container.graphQuery.neighbors(req, {
-          snapshot,
-          audience: snapshot.audience,
-          signal: request.signal,
-        }),
-      );
+      return respondWithEdgeCache({
+        endpoint: '/api/graph',
+        params: { action: 'neighbors', req },
+        snapshots: [snapshot],
+        eligible,
+        edgeCache,
+        locals,
+        snapMs,
+        totalStart,
+        run: () =>
+          container.graphQuery!.neighbors(req, {
+            snapshot,
+            audience: snapshot.audience,
+            signal: request.signal,
+          }),
+      });
     }
 
     if (
@@ -215,16 +251,27 @@ export const POST: APIRoute = ({ request, locals }) =>
       ...(payload.minHops !== undefined ? { minHops: payload.minHops } : {}),
       ...common,
     };
+    const snapStart = performance.now();
     const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
+    const snapMs = performance.now() - snapStart;
     // Each wave of a copied path must use the same catalog as the starting row.
     const expected = request.headers.get('x-ddk-catalog-sha256');
     if (expected !== null && expected !== snapshot.identity.catalogSha256)
       fail('catalog_mismatch', 'Reopen this catalog before following paths.', 409);
-    return json(
-      await container.graphQuery.paths(req, {
-        snapshot,
-        audience: snapshot.audience,
-        signal: request.signal,
-      }),
-    );
+    return respondWithEdgeCache({
+      endpoint: '/api/graph',
+      params: { action: 'paths', req },
+      snapshots: [snapshot],
+      eligible,
+      edgeCache,
+      locals,
+      snapMs,
+      totalStart,
+      run: () =>
+        container.graphQuery!.paths(req, {
+          snapshot,
+          audience: snapshot.audience,
+          signal: request.signal,
+        }),
+    });
   });

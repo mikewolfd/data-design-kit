@@ -32,12 +32,40 @@ function parseCatalogIdsInput(raw: unknown): 'all' | string[] {
   return out;
 }
 
+const isSet = (value: unknown) =>
+  value !== undefined &&
+  value !== null &&
+  value !== '' &&
+  !(typeof value === 'object' && Object.keys(value).length === 0);
+
+/** Matches implicit `all-titles` super-index eligibility across `cross-catalog.ts` and `row-search.ts`. */
+export function isImplicitSuperIndexRequest(
+  request: Record<string, unknown>,
+  superIndexEnabled: boolean,
+): boolean {
+  const identifier = typeof request.identifier === 'string' ? request.identifier.trim() : '';
+  const asksForDates =
+    isSet(request.date_from) || isSet(request.date_to) || isSet(request.date_field);
+  return (
+    request.useSuperIndex === undefined &&
+    superIndexEnabled &&
+    !request.dataset &&
+    !identifier &&
+    !asksForDates &&
+    !isSet(request.filters) &&
+    !isSet(request.after) &&
+    !isSet(request.search_fields) &&
+    (!request.searchMode || request.searchMode === 'interpreted')
+  );
+}
+
 /** Opens the catalogs one search covers. With "all", a catalog that can't be searched or opened is named, not fatal. */
 export async function loadCrossCatalogSnapshots(
   catalogService: CatalogServicePort,
   rawCatalogIds: unknown,
   signal?: AbortSignal,
   request: Record<string, unknown> = {},
+  options?: { superIndexEnabled?: boolean },
 ): Promise<{
   snapshots: SearchSnapshot[];
   explicitCatalogIds: boolean;
@@ -50,9 +78,21 @@ export async function loadCrossCatalogSnapshots(
     const allListed = listed.catalogs ?? [];
     const preSkipped: Array<{ catalogId: string; reason: string }> = [];
     const searchable: typeof allListed = [];
+    const implicitSuper = isImplicitSuperIndexRequest(
+      request,
+      options?.superIndexEnabled === true,
+    );
+    const unsearchableIds = new Set<string>();
     for (const entry of allListed) {
-      if (request.useSuperIndex !== true && entry.capabilities?.search === false) {
-        preSkipped.push({ catalogId: entry.id, reason: 'search_not_indexed' });
+      if (entry.capabilities?.search === false) {
+        if (request.useSuperIndex === true) {
+          searchable.push(entry);
+        } else if (implicitSuper) {
+          unsearchableIds.add(entry.id);
+          searchable.push(entry);
+        } else {
+          preSkipped.push({ catalogId: entry.id, reason: 'search_not_indexed' });
+        }
       } else {
         searchable.push(entry);
       }
@@ -81,6 +121,22 @@ export async function loadCrossCatalogSnapshots(
       } catch {
         preSkipped.push({ catalogId: id, reason: 'snapshot_unavailable' });
       }
+    }
+    if (
+      implicitSuper &&
+      unsearchableIds.size > 0 &&
+      snapshots.some((snap) => snap.audience !== 'public')
+    ) {
+      const kept: SearchSnapshot[] = [];
+      for (const snap of snapshots) {
+        if (unsearchableIds.has(snap.id)) {
+          preSkipped.push({ catalogId: snap.id, reason: 'search_not_indexed' });
+        } else {
+          kept.push(snap);
+        }
+      }
+      snapshots.length = 0;
+      snapshots.push(...kept);
     }
     if (snapshots.length === 0) {
       fail(

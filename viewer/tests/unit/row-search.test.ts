@@ -15,7 +15,7 @@ import {
 } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { CATALOG_INDEX_OFFERS_EXT } from '../../src/lib/offers';
-import { rowsMentioning } from '../../src/server/cross-catalog';
+import { loadCrossCatalogSnapshots, rowsMentioning } from '../../src/server/cross-catalog';
 import type {
   CatalogServicePort,
   SearchEnginePort,
@@ -998,10 +998,13 @@ test('one public title index resolves named keys against the active snapshots an
   ];
   const reads: string[] = [];
   const calls: string[] = [];
+  const publicOnly = snapshots.filter((s) => s.audience === 'public');
+  const seenModes: Array<unknown> = [];
   const worker = searchGraphWorker({
     capabilities: ['hybrid'],
     searchV2: async (_bucket, manifest, request) => {
       assert.equal(request.useSuperIndex, true);
+      seenModes.push(request.mode);
       assert.equal(manifest.planes.superIndex?.prefix, 'all-titles/' + 'c'.repeat(64));
       return { catalog: 'all-titles', tables: [], rows, more: false, unread: false };
     },
@@ -1023,7 +1026,10 @@ test('one public title index resolves named keys against the active snapshots an
     calls.push(String(url));
     return worker.fetch(new Request(url, init), { ROW_SEARCH_BUCKET: bucket }, {});
   };
-  for (const explicit of [true, undefined]) {
+  for (const [explicit, selected] of [
+    [true, snapshots],
+    [undefined, publicOnly],
+  ] as const) {
     const engine = new RowSearch(
       none,
       undefined,
@@ -1034,7 +1040,7 @@ test('one public title index resolves named keys against the active snapshots an
     );
     const result = await engine.searchAll(
       { query: 'ship', catalogIds: 'all', useSuperIndex: explicit },
-      { snapshots },
+      { snapshots: selected },
     );
     assert.equal(result.degraded, true);
     const hits = result.results as Answer['results'];
@@ -1066,7 +1072,96 @@ test('one public title index resolves named keys against the active snapshots an
     'https://index.example/all-titles/search',
     'https://titles.example/all-titles/search',
   ]);
+  assert.deepEqual(seenModes, ['hybrid', 'hybrid']);
   assert.ok(reads.length && reads.every((k) => k === 'all-titles/current.json'));
+});
+
+test('fs-zta5: mixed [public, local] implicit super-index falls through to fanout and aligns capabilities.search pre-skipping', async () => {
+  const pub = snapshot('sea');
+  const loc = { ...snapshot('private'), audience: 'local' as const };
+  const calls: string[] = [];
+  const fetcher: typeof fetch = async (url) => {
+    calls.push(String(url));
+    if (String(url).endsWith('/capabilities')) {
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: String(url).includes('/private/') ? 'urn:private' : 'urn:sea',
+        capabilities: ['sparse'],
+      });
+    }
+    if (String(url).includes('/private/search')) {
+      return Response.json({
+        catalog: 'urn:private',
+        tables: [{ dataset: 'ships', datasetId: 'urn:ships', versionId: 'v1', key: ['id'], title: 'name', text: ['name'] }],
+        rows: [{ dataset: 'ships', title: 'Local Boat', key: ['9'] }],
+      });
+    }
+    return Response.json({
+      catalog: 'urn:sea',
+      tables: [{ dataset: 'ships', datasetId: 'urn:ships', versionId: 'v1', key: ['id'], title: 'name', text: ['name'] }],
+      rows: [{ dataset: 'ships', title: 'Public Boat', key: ['1'] }],
+    });
+  };
+  const engine = new RowSearch(none, undefined, fetcher, 'https://index.example', undefined, 'https://titles.example/all-titles');
+  const result = await engine.searchAll({ query: 'boat', catalogIds: 'all' }, { snapshots: [pub, loc] });
+  assert.equal(calls.some((u) => u.includes('/all-titles/')), false);
+  assert.equal(calls.some((u) => u.includes('/private/search')), true);
+  assert.equal(calls.some((u) => u.includes('/sea/search')), true);
+  assert.deepEqual(
+    (result.results as Answer['results']).map((r) => r.locator.catalogId).sort(),
+    ['private', 'sea'],
+  );
+
+  // cross-catalog capabilities.search === false parity with DDK_SUPER_INDEX_URL
+  const makeService = (entries: Record<string, typeof pub>, searchable: Record<string, boolean>) => ({
+    list: async () => ({
+      catalogs: Object.values(entries).map((snap) => ({
+        id: snap.id,
+        audience: snap.audience,
+        capabilities: { search: searchable[snap.id] ?? true },
+      })),
+      unavailable: [],
+    }),
+    snapshot: async (id: string) => entries[id]!,
+    companion: async () => new Uint8Array(),
+    read: async () => ({}),
+    query: async () => ({}),
+    sql: async () => ({}),
+    evidence: async () => ({}),
+    impact: async () => ({}),
+  });
+  const unindexedPub = snapshot('harbor');
+  const pubService = makeService({ sea: pub, harbor: unindexedPub }, { sea: true, harbor: false });
+  const withoutSuper = await loadCrossCatalogSnapshots(pubService, 'all', undefined, {});
+  assert.deepEqual(withoutSuper.snapshots.map((s) => s.id), ['sea']);
+  assert.deepEqual(withoutSuper.preSkipped, [{ catalogId: 'harbor', reason: 'search_not_indexed' }]);
+
+  const withSuperPubOnly = await loadCrossCatalogSnapshots(pubService, 'all', undefined, {}, { superIndexEnabled: true });
+  assert.deepEqual(withSuperPubOnly.snapshots.map((s) => s.id).sort(), ['harbor', 'sea']);
+  assert.deepEqual(withSuperPubOnly.preSkipped, []);
+
+  const mixedService = makeService({ sea: pub, harbor: unindexedPub, private: loc }, { sea: true, harbor: false, private: true });
+  const withSuperMixed = await loadCrossCatalogSnapshots(mixedService, 'all', undefined, {}, { superIndexEnabled: true });
+  assert.deepEqual(withSuperMixed.snapshots.map((s) => s.id).sort(), ['private', 'sea']);
+  assert.deepEqual(withSuperMixed.preSkipped, [{ catalogId: 'harbor', reason: 'search_not_indexed' }]);
+});
+
+test('searchSuperIndex defaults mode to hybrid and honors explicit sparse, literal, and identifier modes', async () => {
+  const pub = snapshot('sea');
+  const modes: Array<unknown> = [];
+  const fetcher: typeof fetch = async (url, init) => {
+    assert.equal(String(url), 'https://titles.example/all-titles/search');
+    const body = JSON.parse(String(init?.body));
+    modes.push(body.mode);
+    return Response.json({ catalog: 'all-titles', tables: [], rows: [], more: false, unread: false });
+  };
+  const engine = new RowSearch(none, undefined, fetcher, 'https://index.example', undefined, 'https://titles.example/all-titles');
+  await engine.searchAll({ query: 'ship', catalogIds: 'all' }, { snapshots: [pub] });
+  await engine.searchAll({ query: 'ship', useSuperIndex: true, searchMode: 'interpreted' }, { snapshots: [pub] });
+  await engine.searchAll({ query: 'ship', useSuperIndex: true, mode: 'sparse' }, { snapshots: [pub] });
+  await engine.searchAll({ query: 'ship', useSuperIndex: true, searchMode: 'literal' }, { snapshots: [pub] });
+  await engine.searchAll({ query: 'ship', useSuperIndex: true, searchMode: 'identifier' }, { snapshots: [pub] });
+  assert.deepEqual(modes, ['hybrid', 'hybrid', 'sparse', 'sparse', 'sparse']);
 });
 
 test('the title router can verify a routing snapshot without fetching rows or full snapshots', async () => {

@@ -33,7 +33,7 @@ import type {
   SearchEnginePort,
   SereneDbSearchRequestInput,
 } from './ports';
-import { loadCrossCatalogSnapshots } from './cross-catalog';
+import { isImplicitSuperIndexRequest, loadCrossCatalogSnapshots } from './cross-catalog';
 import { Revalidation, type WaitUntil } from './revalidation';
 import { datasetKeyColumns, IndexPins, isCurrent, showsEveryColumn } from './index-match';
 import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from './read-binding';
@@ -792,6 +792,10 @@ export class RowSearch implements SearchEnginePort {
     return true;
   }
 
+  hasSuperIndex(): boolean {
+    return Boolean(this.superIndexUrl);
+  }
+
   private targetUrl(snapshot: SearchSnapshot): string | undefined {
     return resolveWorkerCatalogUrl(snapshot.rowSearchUrl, this.defaultBaseUrl, snapshot.id);
   }
@@ -1231,6 +1235,7 @@ export class RowSearch implements SearchEnginePort {
         request.catalogIds ?? 'all',
         signal,
         { ...request },
+        { superIndexEnabled: this.hasSuperIndex() },
       );
       const result = await this.searchAll(request, { snapshots, explicitCatalogIds, signal });
       return preSkipped.length ? { ...result, skippedCatalogs: preSkipped } : result;
@@ -1313,18 +1318,13 @@ export class RowSearch implements SearchEnginePort {
       );
     }
     const implicit =
-      request.useSuperIndex === undefined &&
       request.catalogIds === 'all' &&
-      Boolean(this.superIndexUrl) &&
+      isImplicitSuperIndexRequest(
+        request as unknown as Record<string, unknown>,
+        this.hasSuperIndex(),
+      ) &&
       options.snapshots.length > 0 &&
-      options.snapshots.some((snapshot) => snapshot.audience === 'public') &&
-      !request.dataset &&
-      !identifierOf(request) &&
-      !asksForDates(request) &&
-      !isSet(request.filters) &&
-      !isSet(request.after) &&
-      !isSet(request.search_fields) &&
-      (!request.searchMode || request.searchMode === 'interpreted');
+      options.snapshots.every((snapshot) => snapshot.audience === 'public');
     if (request.useSuperIndex === true || implicit) {
       try {
         return await this.searchSuperIndex(request, options);
@@ -1457,11 +1457,19 @@ export class RowSearch implements SearchEnginePort {
         'invalid_search_request',
         'Title search does not support column or identifier filters.',
       );
+    const defaultMode: 'sparse' | 'hybrid' =
+      request.searchMode === 'literal' || request.searchMode === 'identifier'
+        ? 'sparse'
+        : 'hybrid';
     const {
       payload,
       asked: { limit, page },
     } = translateV2Request(
-      { ...request, useSuperIndex: true },
+      {
+        ...request,
+        mode: request.mode === undefined ? defaultMode : request.mode,
+        useSuperIndex: true,
+      },
       new Set(['hybrid']),
       request.dataset,
     );

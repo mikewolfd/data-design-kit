@@ -16,6 +16,8 @@ export const PUBLIC_CORS_HEADERS: Readonly<Record<string, string>> = Object.free
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Expose-Headers': 'Server-Timing, X-DDK-Cache',
+  'Timing-Allow-Origin': '*',
   'Access-Control-Max-Age': '600',
 });
 
@@ -73,15 +75,31 @@ export function withPublicCorsHeaders(response: Response): Response {
   });
 }
 
-export const json = (value: unknown, status = 200): Response =>
-  new Response(JSON.stringify(value), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-    },
+function jsonHeaders(extraHeaders?: HeadersInit): Headers {
+  const headers = new Headers({
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
   });
+  if (extraHeaders) {
+    for (const [key, val] of new Headers(extraHeaders).entries()) {
+      headers.set(key, val);
+    }
+  }
+  return headers;
+}
+
+export const jsonText = (
+  rawJson: string,
+  status = 200,
+  extraHeaders?: HeadersInit,
+): Response => new Response(rawJson, { status, headers: jsonHeaders(extraHeaders) });
+
+export const json = (
+  value: unknown,
+  status = 200,
+  extraHeaders?: HeadersInit,
+): Response => jsonText(JSON.stringify(value), status, extraHeaders);
 export async function withApi(action: () => Promise<Response>): Promise<Response> {
   if (active >= MAX_ACTIVE) {
     const response = json(

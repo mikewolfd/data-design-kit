@@ -14,8 +14,15 @@ import {
   validateQueryVectorPair,
 } from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
+import {
+  getDefaultEdgeCache,
+  isEdgeCacheRequestEligible,
+  respondWithEdgeCache,
+  timingHeaders,
+} from '../../server/edge-cache';
 import { body, json, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
+import { RowSearch } from '../../server/row-search';
 import { prepareSearchSnapshot, readFallbackSource } from '../../server/search-routing';
 import { fail } from '../../server/shared';
 
@@ -91,29 +98,51 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     if (catalogId && rawCatalogIds) {
       fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
     }
+    const totalStart = performance.now();
     const target = {
-      useSuperIndex: searchModeScope.useSuperIndex,
+      ...searchModeScope,
       dataset: url.searchParams.get('dataset'),
+      identifier: url.searchParams.get('identifier')?.trim() || null,
       date_field: url.searchParams.get('date_field'),
+      date_from: url.searchParams.get('date_from') || null,
+      date_to: url.searchParams.get('date_to') || null,
     };
+    const isCatalogsMeta = url.searchParams.get('catalogs') === '1';
+    const recordId = url.searchParams.get('record')?.trim() || undefined;
+    const edgeCache = getDefaultEdgeCache();
+    const eligible =
+      Boolean(edgeCache) &&
+      (await isEdgeCacheRequestEligible({
+        request,
+        url,
+        locals,
+        queryVectorPresent: searchModeScope.queryVector !== undefined,
+        isCatalogsMeta,
+        isRecordLookup: Boolean(recordId),
+      }));
     if (rawCatalogIds || searchModeScope.useSuperIndex === true) {
-      if (url.searchParams.get('catalogs') === '1') {
+      if (isCatalogsMeta) {
         fail('invalid_search_request', 'Scoped catalog metadata requires a single catalogId.', 400);
       }
-      if (url.searchParams.get('record')?.trim()) {
+      if (recordId) {
         fail('invalid_search_request', 'Record inspection requires a single catalogId.', 400);
       }
       const catalogIdsInput =
         !rawCatalogIds || rawCatalogIds === 'all'
           ? 'all'
           : rawCatalogIds.split(',').map((item) => item.trim()).filter(Boolean);
+      const snapStart = performance.now();
       const container = await resolveRequestContainer(locals);
+      const superIndexEnabled =
+        container.rowSearch instanceof RowSearch && container.rowSearch.hasSuperIndex();
       const { snapshots, explicitCatalogIds, preSkipped } = await loadCrossCatalogSnapshots(
         container.catalogService,
         catalogIdsInput,
         request.signal,
         target,
+        { superIndexEnabled },
       );
+      const snapMs = performance.now() - snapStart;
       const engine =
         (searchModeScope.useSuperIndex || snapshots.some((snap) => snap.rowSearchUrl)) && container.rowSearch
           ? container.rowSearch
@@ -140,39 +169,72 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           ? { citation_roles: rawCitationRoles.split(',').map((s) => s.trim()).filter(Boolean) }
           : {}),
       };
-      const res = await engine.searchAll(req, {
+      return respondWithEdgeCache({
+        endpoint: '/api/search',
+        params: { method: 'GET', scope: 'cross', req },
         snapshots,
-        explicitCatalogIds,
-        signal: request.signal,
+        preSkippedCount: preSkipped.length,
+        eligible,
+        edgeCache,
+        locals,
+        snapMs,
+        totalStart,
+        run: () =>
+          engine.searchAll!(req, {
+            snapshots,
+            explicitCatalogIds,
+            signal: request.signal,
+          }),
+        transform: (res) => mergePreSkipped(res, preSkipped),
       });
-      return json(mergePreSkipped(res, preSkipped));
     }
 
     if (!catalogId) fail('invalid_search_request', 'catalogId is required for search.', 400);
+    const snapStart = performance.now();
     const container = await resolveRequestContainer(locals);
     const snapshot = await prepareSearchSnapshot(container.catalogService, catalogId, request.signal, target);
+    const snapMs = performance.now() - snapStart;
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
-    if (url.searchParams.get('catalogs') === '1') {
+    if (isCatalogsMeta) {
       if (engine.scopedCatalogMeta) {
+        const upstreamStart = performance.now();
+        const result = await engine.scopedCatalogMeta(snapshot, {
+          audience: snapshot.audience,
+          dataset: url.searchParams.get('dataset')?.trim() || undefined,
+          sourceId: url.searchParams.get('sourceId')?.trim() || undefined,
+          signal: request.signal,
+        });
+        const upstreamMs = performance.now() - upstreamStart;
         return json(
-          await engine.scopedCatalogMeta(snapshot, {
-            audience: snapshot.audience,
-            dataset: url.searchParams.get('dataset')?.trim() || undefined,
-            sourceId: url.searchParams.get('sourceId')?.trim() || undefined,
-            signal: request.signal,
+          result,
+          200,
+          timingHeaders({
+            cache: 'bypass',
+            snapMs,
+            upstreamMs,
+            totalMs: performance.now() - totalStart,
           }),
         );
       }
       fail('search_error', 'Scoped search catalog metadata is unavailable.', 501);
     }
-    const recordId = url.searchParams.get('record')?.trim() || undefined;
     if (recordId) {
+      const upstreamStart = performance.now();
+      const result = await engine.record(recordId, {
+        snapshot,
+        audience: snapshot.audience,
+        signal: request.signal,
+      });
+      const upstreamMs = performance.now() - upstreamStart;
       return json(
-        await engine.record(recordId, {
-          snapshot,
-          audience: snapshot.audience,
-          signal: request.signal,
+        result,
+        200,
+        timingHeaders({
+          cache: 'bypass',
+          snapMs,
+          upstreamMs,
+          totalMs: performance.now() - totalStart,
         }),
       );
     }
@@ -195,13 +257,22 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         ? { citation_roles: rawSingleCitationRoles.split(',').map((s) => s.trim()).filter(Boolean) }
         : {}),
     };
-    return json(
-      await withSearchReadFallback(
-        readFallbackSource(container.catalogService, snapshot, request.signal),
-        req.dataset,
-        () => engine.search(req, { snapshot, audience: snapshot.audience, signal: request.signal }),
-      ),
-    );
+    return respondWithEdgeCache({
+      endpoint: '/api/search',
+      params: { method: 'GET', scope: 'single', req },
+      snapshots: [snapshot],
+      eligible,
+      edgeCache,
+      locals,
+      snapMs,
+      totalStart,
+      run: () =>
+        withSearchReadFallback(
+          readFallbackSource(container.catalogService, snapshot, request.signal),
+          req.dataset,
+          () => engine.search(req, { snapshot, audience: snapshot.audience, signal: request.signal }),
+        ),
+    });
   });
 
 export const POST: APIRoute = ({ request, locals }) =>
@@ -260,18 +331,38 @@ export const POST: APIRoute = ({ request, locals }) =>
         400,
       );
     }
+    const totalStart = performance.now();
+    const isRecordLookup = typeof payload.recordId === 'string' && Boolean(payload.recordId.trim());
+    const edgeCache = getDefaultEdgeCache();
+    const eligible =
+      Boolean(edgeCache) &&
+      (await isEdgeCacheRequestEligible({
+        request,
+        locals,
+        payload,
+        queryVectorPresent: qvCheck.hasQueryVector,
+        isRecordLookup,
+      }));
     if (hasCatalogIds || payload.useSuperIndex === true) {
       if (!hasCatalogIds) {
         delete payload.catalogId;
         payload.catalogIds = 'all';
       }
-      if (typeof payload.recordId === 'string' && payload.recordId.trim()) {
+      if (isRecordLookup) {
         fail('invalid_search_request', 'Record inspection requires a single catalogId.', 400);
       }
+      const snapStart = performance.now();
       const container = await resolveRequestContainer(locals);
+      const superIndexEnabled =
+        container.rowSearch instanceof RowSearch && container.rowSearch.hasSuperIndex();
       const { snapshots, explicitCatalogIds, preSkipped } = await loadCrossCatalogSnapshots(
-        container.catalogService, payload.catalogIds, request.signal, rawPayload,
+        container.catalogService,
+        payload.catalogIds,
+        request.signal,
+        rawPayload,
+        { superIndexEnabled },
       );
+      const snapMs = performance.now() - snapStart;
       const engine =
         (payload.useSuperIndex || snapshots.some((snap) => snap.rowSearchUrl)) && container.rowSearch
           ? container.rowSearch
@@ -279,34 +370,67 @@ export const POST: APIRoute = ({ request, locals }) =>
       if (!engine.searchAll) {
         fail('search_error', 'Cross-catalog search is unavailable.', 501);
       }
-      const res = await engine.searchAll(payload, {
+      return respondWithEdgeCache({
+        endpoint: '/api/search',
+        params: { method: 'POST', scope: 'cross', payload },
         snapshots,
-        explicitCatalogIds,
-        signal: request.signal,
+        preSkippedCount: preSkipped.length,
+        eligible,
+        edgeCache,
+        locals,
+        snapMs,
+        totalStart,
+        run: () =>
+          engine.searchAll!(payload, {
+            snapshots,
+            explicitCatalogIds,
+            signal: request.signal,
+          }),
+        transform: (res) => mergePreSkipped(res, preSkipped),
       });
-      return json(mergePreSkipped(res, preSkipped));
     }
 
     const catalogId = typeof payload.catalogId === 'string' ? payload.catalogId.trim() : '';
     if (!catalogId) fail('invalid_search_request', 'catalogId is required for search.', 400);
+    const snapStart = performance.now();
     const container = await resolveRequestContainer(locals);
     const snapshot = await prepareSearchSnapshot(container.catalogService, catalogId, request.signal, rawPayload);
+    const snapMs = performance.now() - snapStart;
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
-    if (typeof payload.recordId === 'string' && payload.recordId.trim()) {
+    if (isRecordLookup) {
+      const upstreamStart = performance.now();
+      const result = await engine.record(payload.recordId!.trim(), {
+        snapshot,
+        audience: snapshot.audience,
+        signal: request.signal,
+      });
+      const upstreamMs = performance.now() - upstreamStart;
       return json(
-        await engine.record(payload.recordId.trim(), {
-          snapshot,
-          audience: snapshot.audience,
-          signal: request.signal,
+        result,
+        200,
+        timingHeaders({
+          cache: 'bypass',
+          snapMs,
+          upstreamMs,
+          totalMs: performance.now() - totalStart,
         }),
       );
     }
-    return json(
-      await withSearchReadFallback(
-        readFallbackSource(container.catalogService, snapshot, request.signal),
-        payload.dataset,
-        () => engine.search(payload, { snapshot, audience: snapshot.audience, signal: request.signal }),
-      ),
-    );
+    return respondWithEdgeCache({
+      endpoint: '/api/search',
+      params: { method: 'POST', scope: 'single', payload },
+      snapshots: [snapshot],
+      eligible,
+      edgeCache,
+      locals,
+      snapMs,
+      totalStart,
+      run: () =>
+        withSearchReadFallback(
+          readFallbackSource(container.catalogService, snapshot, request.signal),
+          payload.dataset,
+          () => engine.search(payload, { snapshot, audience: snapshot.audience, signal: request.signal }),
+        ),
+    });
   });
