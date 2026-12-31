@@ -794,9 +794,54 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
 
   private async refreshFederation(url: string): Promise<CloudflareEdgeCatalogService> {
     const last = this.active;
+    const baseFetch = this.fetchImpl ?? fetch;
+    const cacheStorage = getDefaultEdgeCache();
+    const cachedOrigin = cacheStorage ? await resolveRoutingCacheOrigin() : undefined;
+    const cachedFetch: typeof fetch =
+      cacheStorage && cachedOrigin
+        ? async (input, init) => {
+            const reqUrl =
+              typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+            const immMatch = /\/releases\/([a-f0-9]{64})\/federation\.json$/.exec(reqUrl);
+            if (!immMatch || (init?.method && init.method.toUpperCase() !== 'GET')) {
+              return baseFetch(input, init);
+            }
+            const cacheKey = `${cachedOrigin}/_ddk-cache/federation-v1/${immMatch[1]}`;
+            try {
+              const hit = await cacheStorage.match(cacheKey);
+              if (hit && hit.status === 200) return hit;
+              if (hit) await hit.body?.cancel().catch(() => {});
+            } catch {
+              // Fall through to origin fetch.
+            }
+            const res = await baseFetch(input, init);
+            if (res.status === 200) {
+              const clone = res.clone();
+              const write = Promise.resolve()
+                .then(async () => {
+                  const bytes = await clone.arrayBuffer();
+                  if (bytes.byteLength > 0 && bytes.byteLength <= LIMITS.fileBytes) {
+                    await cacheStorage.put(
+                      cacheKey,
+                      new Response(bytes, {
+                        headers: {
+                          'content-type': 'application/json; charset=utf-8',
+                          'cache-control': 'public, max-age=31536000, immutable',
+                        },
+                      }),
+                    );
+                  }
+                })
+                .catch(() => {});
+              if (this.waitUntil) this.waitUntil(write);
+              else await write;
+            }
+            return res;
+          }
+        : baseFetch;
     const store = new CloudflareR2ObjectStore({
       publicBaseUrl: new URL(url).origin,
-      fetchImpl: this.fetchImpl,
+      fetchImpl: cachedFetch,
     });
     try {
       const selected = await selectFederation(store, url, last?.service.selection);
@@ -1472,7 +1517,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const cacheStorage = getDefaultEdgeCache();
     const canCache =
       Boolean(cacheStorage) &&
-      !this.searchConfigured &&
+      (!this.searchConfigured || (Boolean(reg.rowSearchUrl) && !reg.searchSourceMap)) &&
       this.defaultAudience === 'public' &&
       reg.audience !== 'local' &&
       Boolean(release.catalog?.sha256) &&

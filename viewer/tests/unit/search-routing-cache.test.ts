@@ -310,8 +310,11 @@ test('fail-closed guards skip caching for local audience, undefined disclosure, 
       run: () => makeFixture({ padTitleLength: 66_000 }).makeService().searchSnapshot('harbor'),
     },
     {
-      label: 'searchConfigured bypasses projection cache',
-      run: () => makeFixture().makeService({ searchConfigured: true }).searchSnapshot('harbor'),
+      label: 'searchConfigured without rowSearchUrl bypasses projection cache',
+      run: () =>
+        makeFixture({ includeRoutingUrl: false })
+          .makeService({ searchConfigured: true, url: null })
+          .searchSnapshot('harbor'),
     },
     {
       label: 'invalid withheldColumns entry fails closed',

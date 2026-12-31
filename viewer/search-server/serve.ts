@@ -219,7 +219,7 @@ const INTERNAL_CACHE_ORIGIN = 'https://row-search.internal';
 const R2_META_CACHE_PREFIX = '/__r2meta/v1/';
 const R2_META_CACHE_PATH_RE = /^\/__r2meta\/v1\/([^/]+)$/;
 const R2_META_CACHE_CONTROL = 'public, max-age=31536000, immutable';
-const MAX_R2_META_CACHE_BYTES = 4 * 1024 * 1024;
+const MAX_R2_META_CACHE_BYTES = 2 * 1024 * 1024;
 const QUERY_CACHE_SCHEMA_VERSION = 'v1';
 const QUERY_CACHE_PREFIX = `/__query/${QUERY_CACHE_SCHEMA_VERSION}/`;
 const QUERY_CACHE_PATH_RE = /^\/__query\/v1\/([a-f0-9]{64})$/;
@@ -387,12 +387,12 @@ function getCachedQueryFactory(
 function syntheticR2Object(response: Response) {
   const rawSize = response.headers.get('x-r2-size') ?? response.headers.get('content-length');
   const parsedSize = rawSize && /^\d+$/.test(rawSize) ? Number(rawSize) : undefined;
-  const size = parsedSize !== undefined && Number.isSafeInteger(parsedSize) ? parsedSize : undefined;
+  const size =
+    parsedSize !== undefined && Number.isSafeInteger(parsedSize) ? parsedSize : undefined;
   const httpEtag = response.headers.get('etag') ?? undefined;
   const rawHeaderEtag = response.headers.get('x-r2-etag');
   const etag =
-    rawHeaderEtag ??
-    (httpEtag && /^"[^"]*"$/.test(httpEtag) ? httpEtag.slice(1, -1) : httpEtag);
+    rawHeaderEtag ?? (httpEtag && /^"[^"]*"$/.test(httpEtag) ? httpEtag.slice(1, -1) : httpEtag);
   const contentEncoding = response.headers.get('x-r2-content-encoding');
   let loaded: Promise<ArrayBuffer> | undefined;
   let consumed = false;
@@ -1786,13 +1786,7 @@ export function searchGraphEntrypoints(
       const { engine } = borrowed;
       const subrequestBudget = resolveSubrequestBudgets(workerEnv);
       const ttlMs = manifestTtlMs(workerEnv);
-      const manifest = await manifestOf(
-        bucket,
-        props.catalogName,
-        ttlMs,
-        context,
-        props.shaPin,
-      );
+      const manifest = await manifestOf(bucket, props.catalogName, ttlMs, context, props.shaPin);
       if (!manifest) return problem('missing', 404);
       if (props.shaPin) {
         const actualSha =
@@ -1970,10 +1964,10 @@ export function searchGraphEntrypoints(
       const releasePin = releasePinOf(manifest);
       const shouldCacheQuery = Boolean(
         cachedQueryFactory &&
-          releasePin &&
-          bodyRecord.queryVector === undefined &&
-          bodyRecord.cursor === undefined &&
-          CACHEABLE_ROUTES.has(route),
+        releasePin &&
+        bodyRecord.queryVector === undefined &&
+        bodyRecord.cursor === undefined &&
+        CACHEABLE_ROUTES.has(route),
       );
       if (shouldCacheQuery) {
         const props: CachedQueryProps = {
