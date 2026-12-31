@@ -123,14 +123,14 @@ test('row search binds the private shard and encoder services and leaves its all
   assert.equal(shard.keep_vars, true);
   assert.equal(shard.compatibility_date, '2026-11-17');
   assert.deepEqual(shard.placement, { region: 'aws:us-east-1' });
-  assert.deepEqual(shard.limits, { cpu_ms: 5000, subrequests: 250 });
+  assert.deepEqual(shard.limits, { cpu_ms: 5000, subrequests: 260 });
   assert.equal(shard.upload_source_maps, true);
   assert.equal(shard.vars.MAX_SUBREQUESTS, '120');
   assert.equal(Object.hasOwn(shard.vars, 'SHARD_MANIFEST_ALLOWLIST_JSON'), false);
   assert.equal(config('').keep_vars, true);
   assert.equal(config('').compatibility_date, '2026-11-17');
   assert.deepEqual(config('').placement, { region: 'aws:us-east-1' });
-  assert.deepEqual(config('').limits, { cpu_ms: 5000, subrequests: 250 });
+  assert.deepEqual(config('').limits, { cpu_ms: 5000, subrequests: 260 });
   assert.deepEqual(config('').cache, { enabled: true, cross_version_cache: true });
   assert.deepEqual(config('').exports, {
     default: { type: 'worker', cache: { enabled: false } },

@@ -519,29 +519,235 @@ test('CachedQuery runs strictly after 403/409 gates, bypasses queryVector/cursor
   assert.equal(t2.headers.get('x-row-search-cache'), 'HIT');
 });
 
-test('serve maps raw R2RangeTransport subrequest budget exhaustion to 504 interrupted without engine imports', async () => {
-  const entrypoints = searchGraphEntrypoints({
-    capabilities: ['sparse'],
-    searchV2: async () => {
-      throw new Error('R2RangeTransport subrequest budget exhausted (120/120) before meta.json');
-    },
-  });
-  const bucket: Bucket = {
+test('serve maps raw R2RangeTransport and platform subrequest errors to 504 interrupted without engine imports', async () => {
+  for (const message of [
+    'R2RangeTransport subrequest budget exhausted (120/120) before meta.json',
+    'Too many subrequests by single Worker invocation',
+  ]) {
+    const entrypoints = searchGraphEntrypoints({
+      capabilities: ['sparse'],
+      searchV2: async () => {
+        throw new Error(message);
+      },
+    });
+    const bucket: Bucket = {
+      async get(key) {
+        return key === 'sea/current.json' ? { json: async () => v2Manifest() } : null;
+      },
+    };
+    const res = await entrypoints.fetch(
+      new Request('https://rows.example/sea/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: 'swift' }),
+      }),
+      { ROW_SEARCH_BUCKET: bucket },
+      {},
+    );
+    assert.equal(res.status, 504, message);
+    assert.deepEqual(await res.json(), { problem: 'interrupted' });
+  }
+});
+
+test('review fixes: syntheticR2Object exposes cancellable body, prefers x-r2-size, handles weak ETags safely, preserves CachedQuery receiver, and canonicalizes props.body', async () => {
+  const cancelled: string[] = [];
+  const makeStream = (label: string, text: string) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text));
+      },
+      cancel() {
+        cancelled.push(label);
+      },
+    });
+
+  const manifest = v2Manifest();
+  const gzPayload = 'gzipped-bytes';
+  const weakPayload = 'weak-bytes';
+  const rawBucket: Bucket = {
     async get(key) {
-      return key === 'sea/current.json' ? { json: async () => v2Manifest() } : null;
+      if (key === 'sea/current.json') return { json: async () => manifest };
+      if (key === `sea/${shaB}/meta.json`) {
+        const bytes = bytesOf('{"ok":true}');
+        return {
+          size: bytes.byteLength,
+          etag: 'raw-strong',
+          httpEtag: '"raw-strong"',
+          httpMetadata: {},
+          arrayBuffer: async () => bytes.slice(0),
+          json: async () => ({ ok: true }),
+        };
+      }
+      if (key === `sea/${shaB}/encoded-stream.bin`) {
+        return {
+          size: gzPayload.length,
+          etag: 'enc1',
+          httpEtag: '"enc1"',
+          httpMetadata: { contentEncoding: 'gzip' },
+          body: makeStream('encoded', gzPayload),
+          json: async () => ({}),
+        };
+      }
+      if (key === `sea/${shaB}/mixed-weak.bin`) {
+        return {
+          size: weakPayload.length,
+          etag: 'W/"weak"',
+          httpEtag: '"abc"',
+          httpMetadata: {},
+          body: makeStream('mixed-weak', weakPayload),
+          json: async () => ({}),
+        };
+      }
+      if (key === `sea/${shaB}/both-weak.bin`) {
+        return {
+          size: weakPayload.length,
+          etag: 'W/"weak"',
+          httpEtag: 'W/"weak"',
+          httpMetadata: {},
+          body: makeStream('both-weak', weakPayload),
+          json: async () => ({}),
+        };
+      }
+      return null;
     },
   };
-  const res = await entrypoints.fetch(
+
+  const env: Env = { ROW_SEARCH_BUCKET: rawBucket };
+  let checkMetaStreams = true;
+  const entrypoints = searchGraphEntrypoints({
+    capabilities: ['sparse'],
+    searchV2: async (bucket) => {
+      if (!checkMetaStreams) {
+        return {
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:sea',
+          tables: [],
+          rows: [],
+          more: false,
+          unread: false,
+        };
+      }
+      // HIGH-2: x-r2-size wins even when content-length is stripped by cache/chunked transfer.
+      const stripped = await bucket.get(`sea/${shaB}/meta.json`);
+      assert.equal(stripped?.size, '{"ok":true}'.length);
+      assert.ok(stripped?.body);
+      await stripped.body.cancel();
+
+      // HIGH-1: cancelling obj.body cancels the underlying CachedR2Meta stream.
+      const enc = await bucket.get(`sea/${shaB}/encoded-stream.bin`);
+      assert.equal(enc?.httpMetadata?.contentEncoding, 'gzip');
+      assert.equal(enc?.size, gzPayload.length);
+      assert.ok(enc?.body);
+      await enc.body.cancel();
+
+      // MEDIUM: mixed weak etag + strong httpEtag must NOT emit a strong etag header.
+      const mixed = await bucket.get(`sea/${shaB}/mixed-weak.bin`);
+      assert.equal(mixed?.etag, 'W/"weak"');
+      assert.equal(mixed?.httpEtag, undefined);
+      assert.equal(mixed?.size, weakPayload.length);
+      assert.ok(mixed?.body);
+      await mixed.body.cancel();
+
+      // MEDIUM: both weak preserves W/"weak" cleanly without quote stripping.
+      const both = await bucket.get(`sea/${shaB}/both-weak.bin`);
+      assert.equal(both?.etag, 'W/"weak"');
+      assert.equal(both?.httpEtag, 'W/"weak"');
+      assert.equal(both?.size, weakPayload.length);
+      assert.ok(both?.body);
+      await both.body.cancel();
+
+      return {
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        tables: [],
+        rows: [],
+        more: false,
+        unread: false,
+      };
+    },
+  });
+
+  // Direct header checks on createCachedR2MetaHandler for x-r2-size and weak ETag non-laundering.
+  const strongRes = await entrypoints.cachedR2MetaFetch(
+    new Request(
+      `https://row-search.internal/__r2meta/v1/${encodeURIComponent(`sea/${shaB}/meta.json`)}`,
+    ),
+    env,
+  );
+  assert.equal(strongRes.headers.get('x-r2-size'), String('{"ok":true}'.length));
+  const mixedRes = await entrypoints.cachedR2MetaFetch(
+    new Request(
+      `https://row-search.internal/__r2meta/v1/${encodeURIComponent(`sea/${shaB}/mixed-weak.bin`)}`,
+    ),
+    env,
+  );
+  assert.equal(mixedRes.headers.get('etag'), null);
+  assert.equal(mixedRes.headers.get('x-r2-etag'), 'W/"weak"');
+  assert.equal(mixedRes.headers.get('x-r2-size'), String(weakPayload.length));
+  await mixedRes.body?.cancel();
+  const bothRes = await entrypoints.cachedR2MetaFetch(
+    new Request(
+      `https://row-search.internal/__r2meta/v1/${encodeURIComponent(`sea/${shaB}/both-weak.bin`)}`,
+    ),
+    env,
+  );
+  assert.equal(bothRes.headers.get('etag'), 'W/"weak"');
+  assert.equal(bothRes.headers.get('x-r2-etag'), 'W/"weak"');
+  await bothRes.body?.cancel();
+
+  // Reset after direct header checks so assertion covers only syntheticR2Object obj.body.cancel().
+  cancelled.length = 0;
+
+  // Simulate stripped content-length on CachedR2Meta responses to verify x-r2-size preference.
+  const metaOnlyCtx = {
+    exports: {
+      CachedR2Meta: {
+        fetch: async (req: Request) => {
+          const res = await entrypoints.cachedR2MetaFetch(req, env);
+          const headers = new Headers(res.headers);
+          headers.delete('content-length');
+          return new Response(res.body, { status: res.status, headers });
+        },
+      },
+    },
+  };
+  const metaCheckRes = await entrypoints.fetch(
     new Request('https://rows.example/sea/search', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ query: 'swift' }),
     }),
-    { ROW_SEARCH_BUCKET: bucket },
-    {},
+    env,
+    metaOnlyCtx,
   );
-  assert.equal(res.status, 504);
-  assert.deepEqual(await res.json(), { problem: 'interrupted' });
+  assert.equal(metaCheckRes.status, 200);
+  assert.deepEqual(cancelled.sort(), ['both-weak', 'encoded', 'mixed-weak']);
+  checkMetaStreams = false;
+
+  // LOW + Seat 2 advisory: preserve exportsObj receiver on CachedQuery and canonicalize props.body.
+  const seenKeyOrders: string[][] = [];
+  const exportsObj = {
+    marker: 'receiver-ok',
+    CachedQuery(this: { marker: string }, { props }: { props: CachedQueryProps }) {
+      assert.equal(this, exportsObj);
+      assert.equal(this.marker, 'receiver-ok');
+      seenKeyOrders.push(Object.keys(props.body));
+      return {
+        fetch: (request: Request) => entrypoints.cachedQueryFetch(request, env, { props }),
+      };
+    },
+  };
+  const r = await entrypoints.fetch(
+    new Request('https://rows.example/sea/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'swift', matching: 'any', dataset: 'ships' }),
+    }),
+    env,
+    { exports: exportsObj },
+  );
+  assert.equal(r.status, 200);
+  assert.deepEqual(seenKeyOrders, [['dataset', 'matching', 'query']]);
 });
 
 test('block-graph forwards subrequestBudget.maxSubrequests and shard worker defaults to 120 up to 250', async () => {

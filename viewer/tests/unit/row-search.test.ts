@@ -617,7 +617,7 @@ test('a deploy keeps what the search server needs', () => {
   assert.equal(error, undefined);
   assert.equal(config.compatibility_date, '2026-11-17');
   assert.deepEqual(config.placement, { region: 'aws:us-east-1' });
-  assert.deepEqual(config.limits, { cpu_ms: 5000, subrequests: 250 });
+  assert.deepEqual(config.limits, { cpu_ms: 5000, subrequests: 260 });
   assert.equal(config.upload_source_maps, true);
   assert.deepEqual(config.cache, { enabled: true, cross_version_cache: true });
   assert.deepEqual(config.exports, {

@@ -6,7 +6,7 @@
   "compatibility_date": "2026-11-17",
   "compatibility_flags": ["nodejs_compat"],
   "placement": { "region": "aws:us-east-1" },
-  "limits": { "cpu_ms": 5000, "subrequests": 250 },
+  "limits": { "cpu_ms": 5000, "subrequests": 260 },
   "upload_source_maps": true,
   "cache": { "enabled": true, "cross_version_cache": true },
   "exports": {

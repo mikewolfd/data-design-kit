@@ -224,7 +224,7 @@ const QUERY_CACHE_SCHEMA_VERSION = 'v1';
 const QUERY_CACHE_PREFIX = `/__query/${QUERY_CACHE_SCHEMA_VERSION}/`;
 const QUERY_CACHE_PATH_RE = /^\/__query\/v1\/([a-f0-9]{64})$/;
 const QUERY_CACHE_CONTROL = 'public, max-age=300';
-const SUBREQUEST_BUDGET_ERROR_RE = /subrequest budget exhausted/i;
+const SUBREQUEST_BUDGET_ERROR_RE = /subrequest budget exhausted|too many subrequests/i;
 const CACHEABLE_ROUTES = new Set<string>([
   'search_v1',
   'search_v2',
@@ -379,17 +379,20 @@ function getCachedQueryFactory(
   if (!context || typeof context !== 'object') return undefined;
   const exportsObj = (context as SearchGraphExecutionContext).exports;
   if (!exportsObj || typeof exportsObj !== 'object') return undefined;
-  return typeof exportsObj.CachedQuery === 'function' ? exportsObj.CachedQuery : undefined;
+  return typeof exportsObj.CachedQuery === 'function'
+    ? (options: { props: CachedQueryProps }) => exportsObj.CachedQuery!(options)
+    : undefined;
 }
 
 function syntheticR2Object(response: Response) {
-  const rawContentLength = response.headers.get('content-length');
-  const parsedSize =
-    rawContentLength && /^\d+$/.test(rawContentLength) ? Number(rawContentLength) : undefined;
+  const rawSize = response.headers.get('x-r2-size') ?? response.headers.get('content-length');
+  const parsedSize = rawSize && /^\d+$/.test(rawSize) ? Number(rawSize) : undefined;
   const size = parsedSize !== undefined && Number.isSafeInteger(parsedSize) ? parsedSize : undefined;
   const httpEtag = response.headers.get('etag') ?? undefined;
   const rawHeaderEtag = response.headers.get('x-r2-etag');
-  const etag = rawHeaderEtag ?? (httpEtag ? httpEtag.replace(/^"|"$/g, '') : undefined);
+  const etag =
+    rawHeaderEtag ??
+    (httpEtag && /^"[^"]*"$/.test(httpEtag) ? httpEtag.slice(1, -1) : httpEtag);
   const contentEncoding = response.headers.get('x-r2-content-encoding');
   let loaded: Promise<ArrayBuffer> | undefined;
   let consumed = false;
@@ -399,6 +402,7 @@ function syntheticR2Object(response: Response) {
     ...(httpEtag !== undefined ? { httpEtag } : {}),
     ...(size !== undefined ? { size } : {}),
     httpMetadata: contentEncoding ? { contentEncoding } : {},
+    body: response.body ?? undefined,
     async arrayBuffer(): Promise<ArrayBuffer> {
       const buf = await load();
       if (!consumed) {
@@ -467,6 +471,7 @@ export function createCachedR2MetaHandler() {
           headers: {
             'cache-control': R2_META_CACHE_CONTROL,
             'content-length': String(bytes.byteLength),
+            'x-r2-size': String(bytes.byteLength),
             'content-type': 'application/octet-stream',
             etag: strong.httpEtag,
             'x-r2-etag': strong.etag,
@@ -480,20 +485,30 @@ export function createCachedR2MetaHandler() {
       if (strong) {
         headers.set('etag', strong.httpEtag);
         headers.set('x-r2-etag', strong.etag);
-      } else if (typeof obj.httpEtag === 'string' && obj.httpEtag.trim()) {
-        headers.set('etag', obj.httpEtag.trim());
-      } else if (typeof obj.etag === 'string' && obj.etag.trim()) {
-        headers.set('x-r2-etag', obj.etag.trim());
+      } else {
+        const rawEtag = typeof obj.etag === 'string' ? obj.etag.trim() : '';
+        const rawHttpEtag = typeof obj.httpEtag === 'string' ? obj.httpEtag.trim() : '';
+        const isWeak = (value: string) => /^W\//i.test(value);
+        if (rawHttpEtag && (!isWeak(rawEtag) || isWeak(rawHttpEtag))) {
+          headers.set('etag', rawHttpEtag);
+        }
+        if (rawEtag) {
+          headers.set('x-r2-etag', rawEtag);
+        }
       }
       if (contentEncoding) headers.set('x-r2-content-encoding', contentEncoding);
       if (typeof obj.size === 'number' && Number.isSafeInteger(obj.size) && obj.size >= 0) {
         headers.set('content-length', String(obj.size));
+        headers.set('x-r2-size', String(obj.size));
       }
       if (obj.body) return new Response(obj.body, { status: 200, headers });
       if (typeof obj.arrayBuffer === 'function') {
         const bytes = await obj.arrayBuffer();
         if (!headers.has('content-length')) {
           headers.set('content-length', String(bytes.byteLength));
+        }
+        if (!headers.has('x-r2-size')) {
+          headers.set('x-r2-size', String(bytes.byteLength));
         }
         return new Response(bytes, { status: 200, headers });
       }
@@ -1965,7 +1980,7 @@ export function searchGraphEntrypoints(
           catalogName: name,
           releasePin: releasePin!,
           route,
-          body: bodyRecord,
+          body: JSON.parse(canonicalJson(bodyRecord)) as Record<string, unknown>,
           ...(shaPin ? { shaPin } : {}),
           rerankEnabled: env.ENABLE_AI_RERANK === 'true',
         };
