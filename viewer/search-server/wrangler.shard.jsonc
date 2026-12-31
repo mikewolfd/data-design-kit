@@ -16,8 +16,11 @@
   "keep_vars": true,
   "main": "shard-worker.ts",
   // Kept aligned with viewer/search-server/wrangler.jsonc compatibility_date.
-  "compatibility_date": "2026-03-01",
+  "compatibility_date": "2026-11-17",
   "compatibility_flags": ["nodejs_compat"],
+  "placement": { "region": "aws:us-east-1" },
+  "limits": { "cpu_ms": 5000, "subrequests": 250 },
+  "upload_source_maps": true,
   "workers_dev": false,
   "preview_urls": false,
   "observability": {
@@ -29,7 +32,7 @@
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
   "vars": {
     "ENABLE_PAGE_CACHE": "false",
-    "MAX_SUBREQUESTS": "45",
+    "MAX_SUBREQUESTS": "120",
     "VERIFY_ETAGS": "true",
     "VERIFY_META_SHA256": "true",
   },

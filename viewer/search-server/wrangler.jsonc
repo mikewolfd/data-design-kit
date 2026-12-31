@@ -3,8 +3,17 @@
   "name": "ddk-row-search",
   "main": "worker.ts",
   "keep_vars": true,
-  "compatibility_date": "2026-03-01",
+  "compatibility_date": "2026-11-17",
   "compatibility_flags": ["nodejs_compat"],
+  "placement": { "region": "aws:us-east-1" },
+  "limits": { "cpu_ms": 5000, "subrequests": 250 },
+  "upload_source_maps": true,
+  "cache": { "enabled": true, "cross_version_cache": true },
+  "exports": {
+    "default": { "type": "worker", "cache": { "enabled": false } },
+    "CachedR2Meta": { "type": "worker", "cache": { "enabled": true } },
+    "CachedQuery": { "type": "worker", "cache": { "enabled": true } },
+  },
   "observability": {
     "enabled": true,
     "logs": {
@@ -34,8 +43,9 @@
     "ENABLE_PAGE_CACHE": "false",
     "MANIFEST_TTL_MS": "30000",
     // File reads for one table, and the total after which a search over every table starts no further one.
-    "MAX_SUBREQUESTS": "45",
-    "MAX_FANOUT_SUBREQUESTS": "180",
+    "MAX_SUBREQUESTS": "120",
+    "MAX_FANOUT_SUBREQUESTS": "250",
+    "ENABLE_AI_RERANK": "true",
     "VERIFY_ETAGS": "true",
     "VERIFY_META_SHA256": "true",
   },

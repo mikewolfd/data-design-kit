@@ -68,9 +68,9 @@ test('one stable bucket per binding reuses completed metadata and isolates inter
         warm.set(bucket, data);
       }
       const count = Number(req.query);
-      if (count === 46) await gate;
+      if (count === 121) await gate;
       for (let i = 0; i < count - 1; i++) await bucket.get('page');
-      if (count === 45) release();
+      if (count === 120) release();
       if (count) await bucket.head!('size');
       return { degraded: !req.dataset, subrequests: 0 };
     },
@@ -90,24 +90,24 @@ test('one stable bucket per binding reuses completed metadata and isolates inter
   assert.equal(seen.length, 2);
   assert.equal(seen[1], seen[0]);
   assert.equal(reads.length, 3);
-  const [over, exact] = await Promise.all([ask(46), ask(45)]);
+  const [over, exact] = await Promise.all([ask(121), ask(120)]);
   assert.deepEqual([over.status, exact.status], [504, 200]);
   assert.deepEqual(await over.json(), { problem: 'interrupted' });
   assert.equal(reads.filter((key) => key === 'size').length, 2);
-  const fanout = await ask(180, false);
+  const fanout = await ask(250, false);
   assert.equal(fanout.status, 200);
   assert.equal((await fanout.json()).degraded, true);
-  assert.equal((await ask(181, false)).status, 504);
+  assert.equal((await ask(251, false)).status, 504);
   assert.ok(seen.every((bucket) => bucket === seen[0]));
   assert.ok(sameEnv.every(Boolean));
   assert.equal(reads.filter((key) => key === 'centroids').length, 1);
   assert.equal((await ask(0, true, { ...raw })).status, 200);
   assert.notEqual(seen.at(-1), seen[0]);
   assert.deepEqual(reads.slice(-3), ['harbor/current.json', 'meta', 'centroids']);
-  // Cold manifest + meta + centroids + 43 exceeds the same budget by exactly one.
+  // Cold manifest + meta + centroids + 118 exceeds the same budget (120) by exactly one.
   const cold = { ...raw };
-  assert.equal((await ask(43, true, cold)).status, 504);
-  assert.equal((await ask(43, true, cold)).status, 200);
+  assert.equal((await ask(118, true, cold)).status, 504);
+  assert.equal((await ask(118, true, cold)).status, 200);
 });
 
 test('row search binds the private shard and encoder services and leaves its allowlist closed', () => {
@@ -121,8 +121,25 @@ test('row search binds the private shard and encoder services and leaves its all
   const shard = config('.shard');
   assert.equal(shard.workers_dev, false);
   assert.equal(shard.keep_vars, true);
+  assert.equal(shard.compatibility_date, '2026-11-17');
+  assert.deepEqual(shard.placement, { region: 'aws:us-east-1' });
+  assert.deepEqual(shard.limits, { cpu_ms: 5000, subrequests: 250 });
+  assert.equal(shard.upload_source_maps, true);
+  assert.equal(shard.vars.MAX_SUBREQUESTS, '120');
   assert.equal(Object.hasOwn(shard.vars, 'SHARD_MANIFEST_ALLOWLIST_JSON'), false);
   assert.equal(config('').keep_vars, true);
+  assert.equal(config('').compatibility_date, '2026-11-17');
+  assert.deepEqual(config('').placement, { region: 'aws:us-east-1' });
+  assert.deepEqual(config('').limits, { cpu_ms: 5000, subrequests: 250 });
+  assert.deepEqual(config('').cache, { enabled: true, cross_version_cache: true });
+  assert.deepEqual(config('').exports, {
+    default: { type: 'worker', cache: { enabled: false } },
+    CachedR2Meta: { type: 'worker', cache: { enabled: true } },
+    CachedQuery: { type: 'worker', cache: { enabled: true } },
+  });
+  assert.equal(config('').vars.MAX_SUBREQUESTS, '120');
+  assert.equal(config('').vars.MAX_FANOUT_SUBREQUESTS, '250');
+  assert.equal(config('').vars.ENABLE_AI_RERANK, 'true');
   for (const folder of ['', 'query-encoder/', 'query-server/']) {
     const settings = parse(
       readFileSync(new URL('../../' + folder + 'wrangler.jsonc', import.meta.url), 'utf8'),

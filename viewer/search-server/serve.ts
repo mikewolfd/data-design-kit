@@ -11,6 +11,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   limits,
   lookup,
+  MAX_ALLOWED_SUBREQUESTS,
   pick,
   type AnyRowManifest,
   type ExactKeyTableMeta,
@@ -74,10 +75,12 @@ export type Env = {
   AUDIENCE_SCOPE?: string;
   /** Optional manifest revalidation TTL in milliseconds, strictly capped at 30_000 ms. */
   MANIFEST_TTL_MS?: string;
-  /** Single-table (Workers Free-safe) subrequest budget, integer in [1, 45]. */
+  /** Single-table (Workers Paid default) subrequest budget, integer in [1, 250]. */
   MAX_SUBREQUESTS?: string;
-  /** Multi-table fanout (Workers Paid) subrequest budget, integer in [MAX_SUBREQUESTS, 180]. */
+  /** Multi-table fanout (Workers Paid) subrequest budget, integer in [MAX_SUBREQUESTS, 250]. */
   MAX_FANOUT_SUBREQUESTS?: string;
+  /** Optional Workers AI reranking toggle (`"true"` enables `@cf/baai/bge-reranker-base-v2`). */
+  ENABLE_AI_RERANK?: string;
   /** Optional JSON map of catalog name -> `{ prefix?, directoryUrl?, directory?, audienceScope? }` for cross-catalog FSGD0003 stub resolution. */
   CATALOG_REGISTRY_JSON?: string;
   /** Optional shared R2 prefix prepended to registered peer catalog names. */
@@ -186,10 +189,320 @@ const problemStatus: Record<RowProblemKind, number> = {
   interrupted: 504,
 };
 
-const say = (value: unknown, status = 200) =>
-  Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
+export type CachedR2MetaBinding = {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+};
+
+export type CachedQueryProps = {
+  catalogName: string;
+  releasePin: string;
+  route: Exclude<MatchedRoute['route'], 'capabilities'>;
+  body: Record<string, unknown>;
+  shaPin?: string;
+  rerankEnabled: boolean;
+};
+
+export type CachedQueryBinding = {
+  fetch(input: Request | string, init?: RequestInit): Promise<Response>;
+};
+
+export type SearchGraphExecutionContext = {
+  props?: Partial<CachedQueryProps>;
+  waitUntil?(promise: Promise<unknown>): void;
+  exports?: {
+    CachedR2Meta?: CachedR2MetaBinding;
+    CachedQuery?: (options: { props: CachedQueryProps }) => CachedQueryBinding;
+  };
+};
+
+const INTERNAL_CACHE_ORIGIN = 'https://row-search.internal';
+const R2_META_CACHE_PREFIX = '/__r2meta/v1/';
+const R2_META_CACHE_PATH_RE = /^\/__r2meta\/v1\/([^/]+)$/;
+const R2_META_CACHE_CONTROL = 'public, max-age=31536000, immutable';
+const MAX_R2_META_CACHE_BYTES = 4 * 1024 * 1024;
+const QUERY_CACHE_SCHEMA_VERSION = 'v1';
+const QUERY_CACHE_PREFIX = `/__query/${QUERY_CACHE_SCHEMA_VERSION}/`;
+const QUERY_CACHE_PATH_RE = /^\/__query\/v1\/([a-f0-9]{64})$/;
+const QUERY_CACHE_CONTROL = 'public, max-age=300';
+const SUBREQUEST_BUDGET_ERROR_RE = /subrequest budget exhausted/i;
+const CACHEABLE_ROUTES = new Set<string>([
+  'search_v1',
+  'search_v2',
+  'passages',
+  'facets',
+  'resolve',
+  'graph_neighbors',
+  'graph_paths',
+  ...graphAnalytics.map(({ capability }) => capability),
+]);
+
+const say = (value: unknown, status = 200, extraHeaders?: Record<string, string>) =>
+  Response.json(value, { status, headers: { 'cache-control': 'no-store', ...extraHeaders } });
 const problem = (name: RowProblemKind, status = problemStatus[name]) =>
   say({ problem: name }, status);
+
+function withCacheHeaders(response: Response, cacheStatus: 'HIT' | 'MISS' | 'BYPASS'): Response {
+  const headers = new Headers(response.headers);
+  headers.set('cache-control', 'no-store');
+  headers.set('x-row-search-cache', cacheStatus);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function isSafeImmutableR2Key(key: string): boolean {
+  if (!key || key !== key.trim()) return false;
+  if (/[\x00-\x1f\x7f\\:?#]/.test(key) || encodedTraversalRe.test(key)) return false;
+  if (key.startsWith('/') || key.endsWith('/')) return false;
+  if (key === 'current.json' || key.endsWith('/current.json')) return false;
+  return key.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+function strongEtagOf(obj: {
+  etag?: string;
+  httpEtag?: string;
+}): { etag: string; httpEtag: string } | undefined {
+  const httpCandidate = typeof obj.httpEtag === 'string' ? obj.httpEtag.trim() : '';
+  const rawCandidate = typeof obj.etag === 'string' ? obj.etag.trim() : '';
+  const isWeak = (value: string) => /^W\//i.test(value);
+  if ((httpCandidate && isWeak(httpCandidate)) || (rawCandidate && isWeak(rawCandidate))) {
+    return undefined;
+  }
+  const strongQuoted =
+    httpCandidate && /^"[^"\r\n]+"$/.test(httpCandidate)
+      ? httpCandidate
+      : rawCandidate && /^"[^"\r\n]+"$/.test(rawCandidate)
+        ? rawCandidate
+        : rawCandidate && /^[^"\s\r\n]+$/.test(rawCandidate)
+          ? `"${rawCandidate}"`
+          : '';
+  if (!strongQuoted) return undefined;
+  return { etag: rawCandidate || strongQuoted.slice(1, -1), httpEtag: strongQuoted };
+}
+
+function canonicalJson(value: unknown, seen = new WeakSet<object>()): string {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new Error('Non-finite number in cache key.');
+    return JSON.stringify(value);
+  }
+  if (typeof value !== 'object') {
+    throw new Error('Unsupported value in cache key.');
+  }
+  if (seen.has(value)) throw new Error('Circular value in cache key.');
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => (item === undefined ? 'null' : canonicalJson(item, seen))).join(',')}]`;
+    }
+    const rec = value as Record<string, unknown>;
+    const parts: string[] = [];
+    for (const key of Object.keys(rec).sort()) {
+      const child = rec[key];
+      if (child !== undefined) {
+        parts.push(`${JSON.stringify(key)}:${canonicalJson(child, seen)}`);
+      }
+    }
+    return `{${parts.join(',')}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+async function queryCacheDigest(
+  catalogName: string,
+  releasePin: string,
+  route: Exclude<MatchedRoute['route'], 'capabilities'>,
+  body: Record<string, unknown>,
+  rerankEnabled: boolean,
+): Promise<string> {
+  const canonical = canonicalJson([
+    QUERY_CACHE_SCHEMA_VERSION,
+    catalogName,
+    releasePin,
+    route,
+    body,
+    rerankEnabled,
+  ]);
+  const bytes = new TextEncoder().encode(canonical);
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function releasePinOf(manifest: AnyRowManifest): string | undefined {
+  if (manifest.schema_version !== 'ddk-search-graph-v2') return undefined;
+  const pin = manifest.catalogSha256 ?? manifest.releaseDigest;
+  return typeof pin === 'string' && sha256HexRe.test(pin) ? pin : undefined;
+}
+
+function isQueryResultCacheable(result: unknown): boolean {
+  if (!isRecord(result)) return false;
+  if (result.degraded === true || result.unread === true) return false;
+  if (
+    result.unreadTables !== undefined &&
+    result.unreadTables !== null &&
+    (!Array.isArray(result.unreadTables) || result.unreadTables.length > 0)
+  ) {
+    return false;
+  }
+  if (isNonPublicAudience(result)) return false;
+  return true;
+}
+
+function isSubrequestBudgetError(error: unknown): boolean {
+  const message =
+    error instanceof Error
+      ? error.message
+      : error &&
+          typeof error === 'object' &&
+          typeof (error as { message?: unknown }).message === 'string'
+        ? (error as { message: string }).message
+        : '';
+  return SUBREQUEST_BUDGET_ERROR_RE.test(message);
+}
+
+function getCachedR2MetaBinding(context: unknown): CachedR2MetaBinding | undefined {
+  if (!context || typeof context !== 'object') return undefined;
+  const exportsObj = (context as SearchGraphExecutionContext).exports;
+  if (!exportsObj || typeof exportsObj !== 'object') return undefined;
+  const binding = exportsObj.CachedR2Meta;
+  return binding && typeof binding.fetch === 'function' ? binding : undefined;
+}
+
+function getCachedQueryFactory(
+  context: unknown,
+): ((options: { props: CachedQueryProps }) => CachedQueryBinding) | undefined {
+  if (!context || typeof context !== 'object') return undefined;
+  const exportsObj = (context as SearchGraphExecutionContext).exports;
+  if (!exportsObj || typeof exportsObj !== 'object') return undefined;
+  return typeof exportsObj.CachedQuery === 'function' ? exportsObj.CachedQuery : undefined;
+}
+
+function syntheticR2Object(response: Response) {
+  const rawContentLength = response.headers.get('content-length');
+  const parsedSize =
+    rawContentLength && /^\d+$/.test(rawContentLength) ? Number(rawContentLength) : undefined;
+  const size = parsedSize !== undefined && Number.isSafeInteger(parsedSize) ? parsedSize : undefined;
+  const httpEtag = response.headers.get('etag') ?? undefined;
+  const rawHeaderEtag = response.headers.get('x-r2-etag');
+  const etag = rawHeaderEtag ?? (httpEtag ? httpEtag.replace(/^"|"$/g, '') : undefined);
+  const contentEncoding = response.headers.get('x-r2-content-encoding');
+  let loaded: Promise<ArrayBuffer> | undefined;
+  let consumed = false;
+  const load = () => (loaded ??= response.arrayBuffer());
+  return {
+    ...(etag !== undefined ? { etag } : {}),
+    ...(httpEtag !== undefined ? { httpEtag } : {}),
+    ...(size !== undefined ? { size } : {}),
+    httpMetadata: contentEncoding ? { contentEncoding } : {},
+    async arrayBuffer(): Promise<ArrayBuffer> {
+      const buf = await load();
+      if (!consumed) {
+        consumed = true;
+        return buf;
+      }
+      return buf.slice(0);
+    },
+    async text(): Promise<string> {
+      return new TextDecoder('utf-8').decode(await load());
+    },
+    async json(): Promise<unknown> {
+      return JSON.parse(new TextDecoder('utf-8').decode(await load()));
+    },
+  };
+}
+
+/** Pure `CachedR2Meta` entrypoint handler caching whole immutable `<= 4 MiB` R2 objects. */
+export function createCachedR2MetaHandler() {
+  return async (request: Request, env: Env): Promise<Response> => {
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return problem('question', 400);
+    }
+    if (
+      (typeof env.AUDIENCE_SCOPE === 'string' &&
+        env.AUDIENCE_SCOPE.trim() !== '' &&
+        env.AUDIENCE_SCOPE.trim() !== 'public') ||
+      isNonPublicRequestScope(request, url)
+    ) {
+      return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+    }
+    if (request.method !== 'GET') return problem('question', 405);
+    if (url.search !== '' || request.headers.has('range')) return problem('question', 400);
+    const match = R2_META_CACHE_PATH_RE.exec(url.pathname);
+    if (!match) return problem('question', 400);
+    let key: string;
+    try {
+      key = decodeURIComponent(match[1]!);
+    } catch {
+      return problem('question', 400);
+    }
+    if (!isSafeImmutableR2Key(key)) return problem('question', 400);
+    if (!env.ROW_SEARCH_BUCKET || typeof env.ROW_SEARCH_BUCKET.get !== 'function') {
+      return problem('broken', 503);
+    }
+    try {
+      const obj = await env.ROW_SEARCH_BUCKET.get(key);
+      if (!obj) {
+        return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
+      }
+      const strong = strongEtagOf(obj);
+      const contentEncoding = obj.httpMetadata?.contentEncoding;
+      const validCacheSize =
+        typeof obj.size === 'number' &&
+        Number.isSafeInteger(obj.size) &&
+        obj.size > 0 &&
+        obj.size <= MAX_R2_META_CACHE_BYTES;
+      if (validCacheSize && strong && !contentEncoding && typeof obj.arrayBuffer === 'function') {
+        const bytes = await obj.arrayBuffer();
+        if (bytes.byteLength !== obj.size) return problem('broken', 503);
+        return new Response(bytes, {
+          status: 200,
+          headers: {
+            'cache-control': R2_META_CACHE_CONTROL,
+            'content-length': String(bytes.byteLength),
+            'content-type': 'application/octet-stream',
+            etag: strong.httpEtag,
+            'x-r2-etag': strong.etag,
+          },
+        });
+      }
+      const headers = new Headers({
+        'cache-control': 'no-store',
+        'content-type': 'application/octet-stream',
+      });
+      if (strong) {
+        headers.set('etag', strong.httpEtag);
+        headers.set('x-r2-etag', strong.etag);
+      } else if (typeof obj.httpEtag === 'string' && obj.httpEtag.trim()) {
+        headers.set('etag', obj.httpEtag.trim());
+      } else if (typeof obj.etag === 'string' && obj.etag.trim()) {
+        headers.set('x-r2-etag', obj.etag.trim());
+      }
+      if (contentEncoding) headers.set('x-r2-content-encoding', contentEncoding);
+      if (typeof obj.size === 'number' && Number.isSafeInteger(obj.size) && obj.size >= 0) {
+        headers.set('content-length', String(obj.size));
+      }
+      if (obj.body) return new Response(obj.body, { status: 200, headers });
+      if (typeof obj.arrayBuffer === 'function') {
+        const bytes = await obj.arrayBuffer();
+        if (!headers.has('content-length')) {
+          headers.set('content-length', String(bytes.byteLength));
+        }
+        return new Response(bytes, { status: 200, headers });
+      }
+      return problem('broken', 503);
+    } catch {
+      return problem('broken', 503);
+    }
+  };
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -370,16 +683,16 @@ function isCatalogEntryNonPublic(
   return isNonPublicAudience(entry);
 }
 
-/** Resolve and fail-closed validate single-table (<= 45, Free-safe) and fanout (<= 180, Paid) subrequest caps. */
+/** Resolve and fail-closed validate single-table (<= 250, default 120) and fanout (<= 250) subrequest caps. */
 export function resolveSubrequestBudgets(env: Env): SubrequestBudget {
   const maxSubrequests = parseBoundedIntVar(
     env.MAX_SUBREQUESTS,
     limits.maxSubrequests,
     'MAX_SUBREQUESTS',
   );
-  if (maxSubrequests > limits.maxSubrequests) {
+  if (maxSubrequests > MAX_ALLOWED_SUBREQUESTS) {
     throw new Error(
-      `MAX_SUBREQUESTS (${maxSubrequests}) exceeds single-table limit (${limits.maxSubrequests}).`,
+      `MAX_SUBREQUESTS (${maxSubrequests}) exceeds allowed limit (${MAX_ALLOWED_SUBREQUESTS}).`,
     );
   }
   const maxFanoutSubrequests = parseBoundedIntVar(
@@ -387,9 +700,9 @@ export function resolveSubrequestBudgets(env: Env): SubrequestBudget {
     limits.maxFanoutSubrequests,
     'MAX_FANOUT_SUBREQUESTS',
   );
-  if (maxFanoutSubrequests < maxSubrequests || maxFanoutSubrequests > limits.maxFanoutSubrequests) {
+  if (maxFanoutSubrequests < maxSubrequests || maxFanoutSubrequests > MAX_ALLOWED_SUBREQUESTS) {
     throw new Error(
-      `MAX_FANOUT_SUBREQUESTS (${maxFanoutSubrequests}) must be between MAX_SUBREQUESTS (${maxSubrequests}) and ${limits.maxFanoutSubrequests}.`,
+      `MAX_FANOUT_SUBREQUESTS (${maxFanoutSubrequests}) must be between MAX_SUBREQUESTS (${maxSubrequests}) and ${MAX_ALLOWED_SUBREQUESTS}.`,
     );
   }
   return { maxSubrequests, maxFanoutSubrequests };
@@ -405,29 +718,52 @@ function subrequestLimitForRoute(
     : budget.maxSubrequests;
 }
 
-type RequestBudget = { used: number };
+type RequestBudget = { used: number; cachedR2Meta?: CachedR2MetaBinding };
 const requestBudgetStorage = new AsyncLocalStorage<RequestBudget>();
 const stableBuckets = new WeakMap<Bucket, Bucket>();
 
-// Engines key completed index data by bucket. Only the counter belongs to the request.
+// Engines key completed index data by bucket. Only the counter and per-request cache binding live in ALS.
 // sayWithinBudget decides which limit applies after the engine has handled fanout.
 function getStableCountedBucket(raw: Bucket): Bucket {
   const existing = stableBuckets.get(raw);
   if (existing) return existing;
-  function count() {
-    const budget = requestBudgetStorage.getStore();
-    if (budget) budget.used += 1;
-  }
   const bucket: Bucket = {
-    get(key, options) {
-      count();
+    async get(key, options) {
+      const store = requestBudgetStorage.getStore();
+      if (store) store.used += 1;
+      if (
+        store?.cachedR2Meta &&
+        options?.range === undefined &&
+        options?.onlyIf === undefined &&
+        isSafeImmutableR2Key(key)
+      ) {
+        const res = await store.cachedR2Meta.fetch(
+          new Request(`${INTERNAL_CACHE_ORIGIN}${R2_META_CACHE_PREFIX}${encodeURIComponent(key)}`, {
+            method: 'GET',
+          }),
+        );
+        if (res.status === 404) {
+          await res.body?.cancel?.().catch(() => {});
+          return null;
+        }
+        if (res.status === 403) {
+          await res.body?.cancel?.().catch(() => {});
+          throw { status: 403, code: 'disclosure_refused' };
+        }
+        if (res.status !== 200) {
+          await res.body?.cancel?.().catch(() => {});
+          throw new Error(`CachedR2Meta returned HTTP ${res.status}`);
+        }
+        return syntheticR2Object(res);
+      }
       return raw.get(key, options);
     },
   };
   if (raw.head) {
     const head = raw.head.bind(raw);
     bucket.head = (key) => {
-      count();
+      const store = requestBudgetStorage.getStore();
+      if (store) store.used += 1;
       return head(key);
     };
   }
@@ -444,7 +780,7 @@ function withRequestBudget(
   ) => Promise<Response>,
 ) {
   return (request: Request, env: Env, context: unknown) => {
-    const budget = { used: 0 };
+    const budget: RequestBudget = { used: 0, cachedR2Meta: getCachedR2MetaBinding(context) };
     return requestBudgetStorage.run(budget, dispatch, request, env, context, budget);
   };
 }
@@ -466,6 +802,7 @@ function sayWithinBudget(
   body: Record<string, unknown>,
   budget: SubrequestBudget,
   bucketCount: number,
+  allowCache = false,
 ): Response {
   const limit = subrequestLimitForRoute(route, body, budget);
   let maxUsed = bucketCount;
@@ -483,7 +820,14 @@ function sayWithinBudget(
       if (check.value > maxUsed) maxUsed = check.value;
     }
   }
-  return maxUsed > limit ? problem('interrupted', 504) : say(result);
+  if (maxUsed > limit) return problem('interrupted', 504);
+  return say(
+    result,
+    200,
+    allowCache && isQueryResultCacheable(result)
+      ? { 'cache-control': QUERY_CACHE_CONTROL }
+      : undefined,
+  );
 }
 
 function normalizeEngine(input: Engine | SearchGraphWorkerEngine): SearchGraphWorkerEngine {
@@ -911,7 +1255,56 @@ function problemFromError(error: unknown): RowProblemKind | undefined {
     : undefined;
 }
 
-export function searchGraphWorker(
+function isValidRouteBody(route: MatchedRoute['route'], parsedBody: unknown): boolean {
+  const analytics = graphAnalytics.find(({ capability }) => capability === route);
+  if (analytics && (!isRecord(parsedBody) || !validAnalytics(analytics, parsedBody))) return false;
+  if (route === 'search_v1' && !questionOf(parsedBody)) return false;
+  if (route === 'search_v2' && !isValidSearchV2Request(parsedBody)) return false;
+  if (route === 'passages' && !isValidPassagesRequest(parsedBody)) return false;
+  if (route === 'facets' && !isValidFacetsRequest(parsedBody)) return false;
+  if (route === 'resolve' && !isValidResolveRequest(parsedBody)) return false;
+  if (route === 'graph_neighbors' && !isValidNeighborsRequest(parsedBody)) return false;
+  if (route === 'graph_paths' && !isValidPathsRequest(parsedBody)) return false;
+  return true;
+}
+
+function isValidCachedQueryProps(props: unknown, env: Env): props is CachedQueryProps {
+  if (!isRecord(props)) return false;
+  if (typeof props.catalogName !== 'string' || !catalogNameRe.test(props.catalogName)) return false;
+  if (typeof props.releasePin !== 'string' || !sha256HexRe.test(props.releasePin)) return false;
+  if (typeof props.route !== 'string' || !CACHEABLE_ROUTES.has(props.route)) return false;
+  if (!isRecord(props.body)) return false;
+  if (props.body.queryVector !== undefined || props.body.cursor !== undefined) return false;
+  if (
+    props.shaPin !== undefined &&
+    (typeof props.shaPin !== 'string' || !sha256HexRe.test(props.shaPin))
+  ) {
+    return false;
+  }
+  if (typeof props.rerankEnabled !== 'boolean') return false;
+  if (props.rerankEnabled !== (env.ENABLE_AI_RERANK === 'true')) return false;
+  return true;
+}
+
+function handleWorkerError(error: unknown): Response {
+  if (
+    error &&
+    typeof error === 'object' &&
+    (error as { status?: unknown }).status === 403 &&
+    ((error as { code?: unknown }).code === 'disclosure_refused' ||
+      (error as { code?: unknown }).code === 'enclave_private')
+  ) {
+    return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+  }
+  const mapped = problemFromError(error);
+  if (mapped) return problem(mapped);
+  if (isSubrequestBudgetError(error)) return problem('interrupted', 504);
+  console.error('search graph worker failed', error instanceof Error ? error.message : error);
+  return problem('broken', 503);
+}
+
+/** Creates the gateway `fetch`, `CachedR2Meta`, and `CachedQuery` handlers sharing one engine pool. */
+export function searchGraphEntrypoints(
   input: Engine | SearchGraphWorkerEngine,
   workerOptions: SearchGraphWorkerOptions = {},
 ) {
@@ -1129,317 +1522,507 @@ export function searchGraphWorker(
     return pick(manifest.catalog, question, found);
   }
 
-  return {
-    fetch: withRequestBudget(async (request, env, context, budget) => {
-      const url = new URL(request.url);
-      const matched = matchRoute(url.pathname);
-      if (!matched) return problem('missing', 404);
-      const { catalog: name, route } = matched;
+  async function executeQueryRoute(params: {
+    route: Exclude<MatchedRoute['route'], 'capabilities'>;
+    name: string;
+    parsedBody: Record<string, unknown>;
+    engine: SearchGraphWorkerEngine;
+    bucket: Bucket;
+    manifest: AnyRowManifest;
+    workerCtx: SearchGraphWorkerContext;
+    executionCtx: unknown;
+    subrequestBudget: SubrequestBudget;
+    budget: RequestBudget;
+    allowCache: boolean;
+  }): Promise<Response> {
+    const {
+      route,
+      name,
+      parsedBody,
+      engine,
+      bucket,
+      manifest,
+      workerCtx,
+      executionCtx,
+      subrequestBudget,
+      budget,
+      allowCache,
+    } = params;
+    const analytics = graphAnalytics.find(({ capability }) => capability === route);
 
-      const expectedMethod = route === 'capabilities' ? 'GET' : 'POST';
-      if (request.method !== expectedMethod) return problem('question', 405);
+    if (route === 'search_v1') {
+      const question = questionOf(parsedBody)!;
+      if (!engine.search) return problem('unsupported', 501);
+      const answer = await runSparse(engine, bucket, name, manifest, question, executionCtx);
+      return answer
+        ? sayWithinBudget(answer, route, parsedBody, subrequestBudget, budget.used, allowCache)
+        : problem('missing', 404);
+    }
 
-      // Fail closed with 403 disclosure_refused strictly before body 413, shaPin 400, schema 400, or any R2 read.
+    if (route === 'search_v2') {
       if (
-        (typeof env.AUDIENCE_SCOPE === 'string' &&
-          env.AUDIENCE_SCOPE.trim() !== '' &&
-          env.AUDIENCE_SCOPE.trim() !== 'public') ||
-        isNonPublicRequestScope(request, url)
+        manifest.schema_version === 'ddk-search-graph-v2' &&
+        isNonPublicAudience(manifest.passages)
+      ) {
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+      if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
+        return sayWithinBudget(
+          await engine.searchV2(
+            bucket,
+            manifest,
+            { ...parsedBody, matching: parsedBody.matching ?? 'all' },
+            workerCtx,
+          ),
+          route,
+          parsedBody,
+          subrequestBudget,
+          budget.used,
+          allowCache,
+        );
+      }
+      const sparseOnly =
+        (parsedBody.mode === undefined || parsedBody.mode === 'sparse') &&
+        parsedBody.searchMode !== 'identifier' &&
+        (parsedBody.filters === undefined ||
+          Object.keys(parsedBody.filters as object).length === 0) &&
+        (parsedBody.dateRange === undefined || parsedBody.dateRange === null) &&
+        (parsedBody.cursor === undefined || parsedBody.cursor === null) &&
+        (parsedBody.search_fields === undefined || parsedBody.search_fields === null) &&
+        parsedBody.queryVector === undefined &&
+        parsedBody.queryVectorSpace === undefined &&
+        parsedBody.collapseGroups === undefined &&
+        parsedBody.groupCollapseStage === undefined &&
+        parsedBody.useSuperIndex === undefined;
+      if (!sparseOnly || !engine.search) return problem('unsupported', 501);
+      const question = questionOf({
+        query: parsedBody.query,
+        matching: parsedBody.matching,
+        dataset: parsedBody.dataset,
+        limit: parsedBody.limit,
+        page: parsedBody.page,
+      })!;
+      const answer = await runSparse(engine, bucket, name, manifest, question, executionCtx);
+      if (!answer) return problem('missing', 404);
+      return sayWithinBudget(
+        {
+          schema_version: 'ddk-search-graph-v2',
+          ...answer,
+          nextCursor: null,
+          degraded: false,
+        },
+        route,
+        parsedBody,
+        subrequestBudget,
+        budget.used,
+        allowCache,
+      );
+    }
+
+    if (route === 'passages') {
+      if (
+        manifest.schema_version === 'ddk-search-graph-v2' &&
+        isNonPublicAudience(manifest.passages)
+      ) {
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+      if (!engine.searchPassages) return problem('unsupported', 501);
+      return sayWithinBudget(
+        await engine.searchPassages(bucket, manifest, parsedBody, workerCtx),
+        route,
+        parsedBody,
+        subrequestBudget,
+        budget.used,
+        allowCache,
+      );
+    }
+
+    if (route === 'facets') {
+      if (!engine.facets) return problem('unsupported', 501);
+      const exists = searchTablesOf(manifest).some((table) => table.dataset === parsedBody.dataset);
+      if (!exists) return problem('missing', 404);
+      return sayWithinBudget(
+        await engine.facets(bucket, manifest, parsedBody, workerCtx),
+        route,
+        parsedBody,
+        subrequestBudget,
+        budget.used,
+        allowCache,
+      );
+    }
+
+    if (route === 'resolve') {
+      if (!engine.resolve) return problem('unsupported', 501);
+      if (manifest.schema_version !== 'ddk-search-graph-v2') return problem('missing', 404);
+      const exists = (manifest.planes.exactKeys ?? []).some(
+        (table) => table.dataset === parsedBody.dataset,
+      );
+      if (!exists) return problem('missing', 404);
+      return sayWithinBudget(
+        await engine.resolve(bucket, manifest, parsedBody, workerCtx),
+        route,
+        parsedBody,
+        subrequestBudget,
+        budget.used,
+        allowCache,
+      );
+    }
+
+    if (analytics) {
+      const query = engine[analytics.method];
+      if (
+        !query ||
+        manifest.schema_version !== 'ddk-search-graph-v2' ||
+        !capabilitiesPayload(manifest, engine, false).capabilities.includes(analytics.capability)
+      )
+        return problem('unsupported', 501);
+      const body = analyticsBody(analytics, parsedBody)!;
+      if (route === 'graph_sparql' && !body.fsgxPolicy && hasGraphExtMeta(manifest.planes.graph!))
+        body.fsgxPolicy = defaultGraphPolicy;
+      const result = await query.call(engine, bucket, manifest, body, workerCtx);
+      if (isNonPublicAudience(result))
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache);
+    }
+
+    if (route === 'graph_neighbors' || route === 'graph_paths') {
+      const body = withGraphClockDefaults(parsedBody);
+      const query = route === 'graph_neighbors' ? engine.graphNeighbors : engine.graphPaths;
+      if (!query) return problem('unsupported', 501);
+      if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
+        return problem('missing', 404);
+      }
+      // Only the worker sees the pinned manifest when a site registers just a URL.
+      if (body.fsgxPolicy === undefined && hasGraphExtMeta(manifest.planes.graph)) {
+        body.fsgxPolicy = defaultGraphPolicy;
+      }
+      const result = await query.call(engine, bucket, manifest, body, workerCtx);
+      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache);
+    }
+
+    return problem('missing', 404);
+  }
+
+  const cachedR2MetaFetch = createCachedR2MetaHandler();
+
+  const cachedQueryFetch = withRequestBudget(async (request, env, context, budget) => {
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return problem('question', 400);
+    }
+    if (
+      (typeof env.AUDIENCE_SCOPE === 'string' &&
+        env.AUDIENCE_SCOPE.trim() !== '' &&
+        env.AUDIENCE_SCOPE.trim() !== 'public') ||
+      isNonPublicRequestScope(request, url)
+    ) {
+      return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+    }
+    if (request.method !== 'GET') return problem('question', 405);
+    if (url.search !== '') return problem('question', 400);
+    const match = QUERY_CACHE_PATH_RE.exec(url.pathname);
+    if (!match) return problem('question', 400);
+    const props =
+      context && typeof context === 'object'
+        ? (context as SearchGraphExecutionContext).props
+        : undefined;
+    if (!isValidCachedQueryProps(props, env)) return problem('question', 400);
+    if (isNonPublicAudience(props.body)) {
+      return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+    }
+    let preResolvedRegistry: ReturnType<typeof resolveCatalogRegistryConfig>;
+    try {
+      preResolvedRegistry = resolveCatalogRegistryConfig(env);
+      if (isCatalogEntryNonPublic(preResolvedRegistry.catalogRegistry, props.catalogName)) {
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+    } catch (error) {
+      console.error('search graph worker failed', error instanceof Error ? error.message : error);
+      return problem('broken', 503);
+    }
+    if (!isValidRouteBody(props.route, props.body)) return problem('question', 400);
+    let expectedDigest: string;
+    try {
+      expectedDigest = await queryCacheDigest(
+        props.catalogName,
+        props.releasePin,
+        props.route,
+        props.body,
+        props.rerankEnabled,
+      );
+    } catch {
+      return problem('question', 400);
+    }
+    if (expectedDigest !== match[1]) return problem('question', 400);
+
+    let borrowed: EngineEntry | undefined;
+    try {
+      const shardBindings = parseShardBindings(env);
+      const bucket = getStableCountedBucket(env.ROW_SEARCH_BUCKET);
+      const workerEnv: Env = {
+        ...env,
+        ROW_SEARCH_BUCKET: bucket,
+        ...(shardBindings ? { SHARD_BINDINGS: shardBindings } : {}),
+      };
+      borrowed = engineForRegistry(preResolvedRegistry);
+      borrowed.active++;
+      const { engine } = borrowed;
+      const subrequestBudget = resolveSubrequestBudgets(workerEnv);
+      const ttlMs = manifestTtlMs(workerEnv);
+      const manifest = await manifestOf(
+        bucket,
+        props.catalogName,
+        ttlMs,
+        context,
+        props.shaPin,
+      );
+      if (!manifest) return problem('missing', 404);
+      if (props.shaPin) {
+        const actualSha =
+          manifest.schema_version === 'ddk-search-graph-v2' ? manifest.catalogSha256 : undefined;
+        if (!actualSha || actualSha !== props.shaPin) return problem('missing', 409);
+      }
+      if (releasePinOf(manifest) !== props.releasePin) return problem('missing', 409);
+      if (isManifestNonPublic(manifest)) {
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+      const workerCtx: SearchGraphWorkerContext = {
+        env: workerEnv,
+        executionCtx: context,
+        manifest,
+        catalogName: props.catalogName,
+        subrequestBudget,
+        ...(preResolvedRegistry.catalogRegistry !== undefined
+          ? { catalogRegistry: preResolvedRegistry.catalogRegistry }
+          : {}),
+        ...(preResolvedRegistry.catalogRootPrefix !== undefined
+          ? { catalogRootPrefix: preResolvedRegistry.catalogRootPrefix }
+          : {}),
+      };
+      return await executeQueryRoute({
+        route: props.route,
+        name: props.catalogName,
+        parsedBody: props.body,
+        engine,
+        bucket,
+        manifest,
+        workerCtx,
+        executionCtx: context,
+        subrequestBudget,
+        budget,
+        allowCache: true,
+      });
+    } catch (error) {
+      return handleWorkerError(error);
+    } finally {
+      if (borrowed) {
+        borrowed.active--;
+        closeIfIdle(borrowed);
+      }
+    }
+  });
+
+  const gatewayFetch = withRequestBudget(async (request, env, context, budget) => {
+    const url = new URL(request.url);
+    const matched = matchRoute(url.pathname);
+    if (!matched) return problem('missing', 404);
+    const { catalog: name, route } = matched;
+
+    const expectedMethod = route === 'capabilities' ? 'GET' : 'POST';
+    if (request.method !== expectedMethod) return problem('question', 405);
+
+    // Fail closed with 403 disclosure_refused strictly before body 413, shaPin 400, schema 400, or any R2 read.
+    if (
+      (typeof env.AUDIENCE_SCOPE === 'string' &&
+        env.AUDIENCE_SCOPE.trim() !== '' &&
+        env.AUDIENCE_SCOPE.trim() !== 'public') ||
+      isNonPublicRequestScope(request, url)
+    ) {
+      return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+    }
+
+    let preResolvedRegistry: ReturnType<typeof resolveCatalogRegistryConfig> | undefined;
+    try {
+      preResolvedRegistry = resolveCatalogRegistryConfig(env);
+      if (isCatalogEntryNonPublic(preResolvedRegistry.catalogRegistry, name)) {
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+    } catch (error) {
+      console.error('search graph worker failed', error instanceof Error ? error.message : error);
+      return problem('broken', 503);
+    }
+
+    let parsedBody: unknown;
+    if (expectedMethod === 'POST') {
+      let body: string | undefined;
+      try {
+        body = await readBoundedText(request, limits.questionBytes);
+      } catch {
+        return problem('question', 400);
+      }
+      if (body === undefined) return problem('question', 413);
+      try {
+        parsedBody = JSON.parse(body);
+      } catch {
+        return problem('question', 400);
+      }
+    }
+
+    // Fail closed with 403 disclosure_refused before shaPin 400, schema 400, or any R2 read.
+    if (expectedMethod === 'POST' && isNonPublicAudience(parsedBody)) {
+      return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+    }
+
+    const shaPin = request.headers.get('x-ddk-catalog-sha256')?.trim();
+    if (shaPin !== undefined && shaPin !== '' && !sha256HexRe.test(shaPin)) {
+      return problem('question', 400);
+    }
+
+    // Validate request shape before reading R2 current.json.
+    if (!isValidRouteBody(route, parsedBody)) return problem('question', 400);
+
+    let borrowed: EngineEntry | undefined;
+    try {
+      const registryConfig = preResolvedRegistry;
+      const shardBindings = parseShardBindings(env);
+      const bucket = getStableCountedBucket(env.ROW_SEARCH_BUCKET);
+      const workerEnv: Env = {
+        ...env,
+        ROW_SEARCH_BUCKET: bucket,
+        ...(shardBindings ? { SHARD_BINDINGS: shardBindings } : {}),
+      };
+      borrowed = engineForRegistry(registryConfig);
+      borrowed.active++;
+      const { engine } = borrowed;
+      const subrequestBudget = resolveSubrequestBudgets(workerEnv);
+      const ttlMs = manifestTtlMs(workerEnv);
+      const manifest = await manifestOf(bucket, name, ttlMs, context, shaPin);
+      if (!manifest) return problem('missing', 404);
+
+      if (shaPin) {
+        const actualSha =
+          manifest.schema_version === 'ddk-search-graph-v2' ? manifest.catalogSha256 : undefined;
+        if (!actualSha || actualSha !== shaPin) return problem('missing', 409);
+      }
+
+      if (isManifestNonPublic(manifest)) {
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+      const workerCtx: SearchGraphWorkerContext = {
+        env: workerEnv,
+        executionCtx: context,
+        manifest,
+        catalogName: name,
+        subrequestBudget,
+        ...(registryConfig.catalogRegistry !== undefined
+          ? { catalogRegistry: registryConfig.catalogRegistry }
+          : {}),
+        ...(registryConfig.catalogRootPrefix !== undefined
+          ? { catalogRootPrefix: registryConfig.catalogRootPrefix }
+          : {}),
+      };
+
+      if (route === 'capabilities') {
+        // Private search bindings may have no public federation offer. Expose only the
+        // column mapping for the exact catalog release whose digest was checked above.
+        if (url.searchParams.get('tables') === 'titles') {
+          if (!shaPin || manifest.schema_version !== 'ddk-search-graph-v2')
+            return problem('question', 400);
+          const search = (manifest.planes.search ?? []).map(titleMapping);
+          return withCacheHeaders(
+            say({ catalog: manifest.catalog, catalogSha256: shaPin, tables: { search } }),
+            'BYPASS',
+          );
+        }
+        return withCacheHeaders(
+          say(capabilitiesPayload(manifest, engine, url.searchParams.get('tables') === '1')),
+          'BYPASS',
+        );
+      }
+
+      const bodyRecord = parsedBody as Record<string, unknown>;
+      if (
+        (route === 'search_v2' || route === 'passages') &&
+        manifest.schema_version === 'ddk-search-graph-v2' &&
+        isNonPublicAudience(manifest.passages)
       ) {
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       }
 
-      let preResolvedRegistry: ReturnType<typeof resolveCatalogRegistryConfig> | undefined;
-      try {
-        preResolvedRegistry = resolveCatalogRegistryConfig(env);
-        if (isCatalogEntryNonPublic(preResolvedRegistry.catalogRegistry, name)) {
-          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-        }
-      } catch (error) {
-        console.error('search graph worker failed', error instanceof Error ? error.message : error);
-        return problem('broken', 503);
-      }
-
-      let parsedBody: unknown;
-      if (expectedMethod === 'POST') {
-        let body: string | undefined;
-        try {
-          body = await readBoundedText(request, limits.questionBytes);
-        } catch {
-          return problem('question', 400);
-        }
-        if (body === undefined) return problem('question', 413);
-        try {
-          parsedBody = JSON.parse(body);
-        } catch {
-          return problem('question', 400);
-        }
-      }
-
-      // Fail closed with 403 disclosure_refused before shaPin 400, schema 400, or any R2 read.
-      if (expectedMethod === 'POST' && isNonPublicAudience(parsedBody)) {
-        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-      }
-
-      const shaPin = request.headers.get('x-ddk-catalog-sha256')?.trim();
-      if (shaPin !== undefined && shaPin !== '' && !sha256HexRe.test(shaPin)) {
-        return problem('question', 400);
-      }
-
-      // Validate request shape before reading R2 current.json.
-      const analytics = graphAnalytics.find(({ capability }) => capability === route);
-      if (analytics && (!isRecord(parsedBody) || !validAnalytics(analytics, parsedBody)))
-        return problem('question', 400);
-      if (route === 'search_v1' && !questionOf(parsedBody)) return problem('question', 400);
-      if (route === 'search_v2' && !isValidSearchV2Request(parsedBody))
-        return problem('question', 400);
-      if (route === 'passages' && !isValidPassagesRequest(parsedBody))
-        return problem('question', 400);
-      if (route === 'facets' && !isValidFacetsRequest(parsedBody)) return problem('question', 400);
-      if (route === 'resolve' && !isValidResolveRequest(parsedBody))
-        return problem('question', 400);
-      if (route === 'graph_neighbors' && !isValidNeighborsRequest(parsedBody))
-        return problem('question', 400);
-      if (route === 'graph_paths' && !isValidPathsRequest(parsedBody))
-        return problem('question', 400);
-
-      let borrowed: EngineEntry | undefined;
-      try {
-        const registryConfig = preResolvedRegistry;
-        const shardBindings = parseShardBindings(env);
-        const bucket = getStableCountedBucket(env.ROW_SEARCH_BUCKET);
-        const workerEnv: Env = {
-          ...env,
-          ROW_SEARCH_BUCKET: bucket,
-          ...(shardBindings ? { SHARD_BINDINGS: shardBindings } : {}),
-        };
-        borrowed = engineForRegistry(registryConfig);
-        borrowed.active++;
-        const { engine } = borrowed;
-        const subrequestBudget = resolveSubrequestBudgets(workerEnv);
-        const ttlMs = manifestTtlMs(workerEnv);
-        const manifest = await manifestOf(bucket, name, ttlMs, context, shaPin);
-        if (!manifest) return problem('missing', 404);
-
-        if (shaPin) {
-          const actualSha =
-            manifest.schema_version === 'ddk-search-graph-v2' ? manifest.catalogSha256 : undefined;
-          if (!actualSha || actualSha !== shaPin) return problem('missing', 409);
-        }
-
-        if (isManifestNonPublic(manifest)) {
-          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-        }
-        const workerCtx: SearchGraphWorkerContext = {
-          env: workerEnv,
-          executionCtx: context,
-          manifest,
+      const cachedQueryFactory = getCachedQueryFactory(context);
+      const releasePin = releasePinOf(manifest);
+      const shouldCacheQuery = Boolean(
+        cachedQueryFactory &&
+          releasePin &&
+          bodyRecord.queryVector === undefined &&
+          bodyRecord.cursor === undefined &&
+          CACHEABLE_ROUTES.has(route),
+      );
+      if (shouldCacheQuery) {
+        const props: CachedQueryProps = {
           catalogName: name,
-          subrequestBudget,
-          ...(registryConfig.catalogRegistry !== undefined
-            ? { catalogRegistry: registryConfig.catalogRegistry }
-            : {}),
-          ...(registryConfig.catalogRootPrefix !== undefined
-            ? { catalogRootPrefix: registryConfig.catalogRootPrefix }
-            : {}),
+          releasePin: releasePin!,
+          route,
+          body: bodyRecord,
+          ...(shaPin ? { shaPin } : {}),
+          rerankEnabled: env.ENABLE_AI_RERANK === 'true',
         };
-
-        if (route === 'capabilities') {
-          // Private search bindings may have no public federation offer. Expose only the
-          // column mapping for the exact catalog release whose digest was checked above.
-          if (url.searchParams.get('tables') === 'titles') {
-            if (!shaPin || manifest.schema_version !== 'ddk-search-graph-v2')
-              return problem('question', 400);
-            const search = (manifest.planes.search ?? []).map(titleMapping);
-            return say({ catalog: manifest.catalog, catalogSha256: shaPin, tables: { search } });
-          }
-          return say(capabilitiesPayload(manifest, engine, url.searchParams.get('tables') === '1'));
-        }
-
-        if (route === 'search_v1') {
-          const question = questionOf(parsedBody)!;
-          if (!engine.search) return problem('unsupported', 501);
-          const answer = await runSparse(engine, bucket, name, manifest, question, context);
-          return answer
-            ? sayWithinBudget(
-                answer,
-                route,
-                parsedBody as Record<string, unknown>,
-                subrequestBudget,
-                budget.used,
-              )
-            : problem('missing', 404);
-        }
-
-        if (route === 'search_v2') {
-          const body = parsedBody as Record<string, unknown>;
-          if (
-            manifest.schema_version === 'ddk-search-graph-v2' &&
-            body.mode === 'hybrid' &&
-            isNonPublicAudience(manifest.passages)
-          ) {
-            return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-          }
-          if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
-            return sayWithinBudget(
-              await engine.searchV2(
-                bucket,
-                manifest,
-                { ...body, matching: body.matching ?? 'all' },
-                workerCtx,
-              ),
-              route,
-              body,
-              subrequestBudget,
-              budget.used,
-            );
-          }
-          const sparseOnly =
-            (body.mode === undefined || body.mode === 'sparse') &&
-            body.searchMode !== 'identifier' &&
-            (body.filters === undefined || Object.keys(body.filters as object).length === 0) &&
-            (body.dateRange === undefined || body.dateRange === null) &&
-            (body.cursor === undefined || body.cursor === null) &&
-            (body.search_fields === undefined || body.search_fields === null) &&
-            body.queryVector === undefined &&
-            body.queryVectorSpace === undefined &&
-            body.collapseGroups === undefined &&
-            body.groupCollapseStage === undefined &&
-            body.useSuperIndex === undefined;
-          if (!sparseOnly || !engine.search) return problem('unsupported', 501);
-          const question = questionOf({
-            query: body.query,
-            matching: body.matching,
-            dataset: body.dataset,
-            limit: body.limit,
-            page: body.page,
-          })!;
-          const answer = await runSparse(engine, bucket, name, manifest, question, context);
-          if (!answer) return problem('missing', 404);
-          return sayWithinBudget(
-            {
-              schema_version: 'ddk-search-graph-v2',
-              ...answer,
-              nextCursor: null,
-              degraded: false,
-            },
-            route,
-            body,
-            subrequestBudget,
-            budget.used,
-          );
-        }
-
-        if (route === 'passages') {
-          const body = parsedBody as Record<string, unknown>;
-          if (
-            manifest.schema_version === 'ddk-search-graph-v2' &&
-            isNonPublicAudience(manifest.passages)
-          ) {
-            return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-          }
-          if (!engine.searchPassages) return problem('unsupported', 501);
-          return sayWithinBudget(
-            await engine.searchPassages(bucket, manifest, body, workerCtx),
-            route,
-            body,
-            subrequestBudget,
-            budget.used,
-          );
-        }
-
-        if (route === 'facets') {
-          const body = parsedBody as Record<string, unknown>;
-          if (!engine.facets) return problem('unsupported', 501);
-          const exists = searchTablesOf(manifest).some((table) => table.dataset === body.dataset);
-          if (!exists) return problem('missing', 404);
-          return sayWithinBudget(
-            await engine.facets(bucket, manifest, body, workerCtx),
-            route,
-            body,
-            subrequestBudget,
-            budget.used,
-          );
-        }
-
-        if (route === 'resolve') {
-          const body = parsedBody as Record<string, unknown>;
-          if (!engine.resolve) return problem('unsupported', 501);
-          if (manifest.schema_version !== 'ddk-search-graph-v2') return problem('missing', 404);
-          const exists = (manifest.planes.exactKeys ?? []).some(
-            (table) => table.dataset === body.dataset,
-          );
-          if (!exists) return problem('missing', 404);
-          return sayWithinBudget(
-            await engine.resolve(bucket, manifest, body, workerCtx),
-            route,
-            body,
-            subrequestBudget,
-            budget.used,
-          );
-        }
-
-        if (analytics) {
-          const query = engine[analytics.method];
-          if (
-            !query ||
-            manifest.schema_version !== 'ddk-search-graph-v2' ||
-            !capabilitiesPayload(manifest, engine, false).capabilities.includes(
-              analytics.capability,
-            )
-          )
-            return problem('unsupported', 501);
-          const body = analyticsBody(analytics, parsedBody as Record<string, unknown>)!;
-          if (
-            route === 'graph_sparql' &&
-            !body.fsgxPolicy &&
-            hasGraphExtMeta(manifest.planes.graph!)
-          )
-            body.fsgxPolicy = defaultGraphPolicy;
-          const result = await query.call(engine, bucket, manifest, body, workerCtx);
-          if (isNonPublicAudience(result))
-            return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-          return sayWithinBudget(result, route, body, subrequestBudget, budget.used);
-        }
-
-        if (route === 'graph_neighbors' || route === 'graph_paths') {
-          const body = withGraphClockDefaults(parsedBody as Record<string, unknown>);
-          const query = route === 'graph_neighbors' ? engine.graphNeighbors : engine.graphPaths;
-          if (!query) return problem('unsupported', 501);
-          if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
-            return problem('missing', 404);
-          }
-          // Only the worker sees the pinned manifest when a site registers just a URL.
-          if (body.fsgxPolicy === undefined && hasGraphExtMeta(manifest.planes.graph)) {
-            body.fsgxPolicy = defaultGraphPolicy;
-          }
-          const result = await query.call(engine, bucket, manifest, body, workerCtx);
-          return sayWithinBudget(result, route, body, subrequestBudget, budget.used);
-        }
-
-        return problem('missing', 404);
-      } catch (error) {
-        if (
-          error &&
-          typeof error === 'object' &&
-          (error as { status?: unknown }).status === 403 &&
-          ((error as { code?: unknown }).code === 'disclosure_refused' ||
-            (error as { code?: unknown }).code === 'enclave_private')
-        ) {
-          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-        }
-        const mapped = problemFromError(error);
-        if (mapped) return problem(mapped);
-        console.error('search graph worker failed', error instanceof Error ? error.message : error);
-        return problem('broken', 503);
-      } finally {
-        if (borrowed) {
-          borrowed.active--;
-          closeIfIdle(borrowed);
-        }
+        const digest = await queryCacheDigest(
+          props.catalogName,
+          props.releasePin,
+          props.route,
+          props.body,
+          props.rerankEnabled,
+        );
+        const syntheticGet = new Request(`${INTERNAL_CACHE_ORIGIN}${QUERY_CACHE_PREFIX}${digest}`, {
+          method: 'GET',
+        });
+        const cachedRes = await cachedQueryFactory!({ props }).fetch(syntheticGet);
+        const hit =
+          cachedRes.status === 200 &&
+          cachedRes.headers.get('cf-cache-status')?.toUpperCase() === 'HIT';
+        return withCacheHeaders(cachedRes, hit ? 'HIT' : 'MISS');
       }
-    }),
+
+      const directRes = await executeQueryRoute({
+        route,
+        name,
+        parsedBody: bodyRecord,
+        engine,
+        bucket,
+        manifest,
+        workerCtx,
+        executionCtx: context,
+        subrequestBudget,
+        budget,
+        allowCache: false,
+      });
+      return withCacheHeaders(directRes, 'BYPASS');
+    } catch (error) {
+      return handleWorkerError(error);
+    } finally {
+      if (borrowed) {
+        borrowed.active--;
+        closeIfIdle(borrowed);
+      }
+    }
+  });
+
+  return {
+    fetch: gatewayFetch,
+    cachedR2MetaFetch,
+    cachedQueryFetch,
   };
+}
+
+export function searchGraphWorker(
+  input: Engine | SearchGraphWorkerEngine,
+  workerOptions: SearchGraphWorkerOptions = {},
+) {
+  const { fetch } = searchGraphEntrypoints(input, workerOptions);
+  return { fetch };
 }
 
 /** Backward-compatible entry point accepting either a legacy search function or a v2 engine object. */

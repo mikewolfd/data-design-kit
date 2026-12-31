@@ -1,7 +1,10 @@
 /** Wrangler bundles these optional modules only for staged engines with a block graph. */
+// Ambient `cloudflare:workers` `WorkerEntrypoint` typing is shared via `../query-encoder/worker.ts`
+// to avoid TS2300 duplicate-identifier errors across the shared `viewer/` tsconfig.
+import { WorkerEntrypoint } from 'cloudflare:workers';
 import * as engineMod from './engine.mjs';
 import { withBlockGraph } from './block-graph';
-import { searchGraphWorker } from './serve';
+import { searchGraphEntrypoints, type CachedQueryProps, type Env } from './serve';
 
 function stagedGraph() {
   try {
@@ -22,9 +25,25 @@ function stagedGraph() {
   }
 }
 const blocks = stagedGraph();
-export default searchGraphWorker(withBlockGraph(engineMod.engine, blocks), {
+const entrypoints = searchGraphEntrypoints(withBlockGraph(engineMod.engine, blocks), {
   createEngineForEnv:
     typeof engineMod.createEngine === 'function'
       ? (options) => withBlockGraph(engineMod.createEngine(options), blocks)
       : undefined,
 });
+
+export class CachedR2Meta extends WorkerEntrypoint<Env> {
+  fetch(request: Request): Promise<Response> {
+    return entrypoints.cachedR2MetaFetch(request, this.env);
+  }
+}
+
+export class CachedQuery extends WorkerEntrypoint<Env, CachedQueryProps> {
+  fetch(request: Request): Promise<Response> {
+    return entrypoints.cachedQueryFetch(request, this.env, this.ctx);
+  }
+}
+
+export default {
+  fetch: entrypoints.fetch,
+};

@@ -615,14 +615,25 @@ test('a deploy keeps what the search server needs', () => {
   const file = new URL('../../search-server/wrangler.jsonc', import.meta.url);
   const { config, error } = ts.parseConfigFileTextToJson(file.href, readFileSync(file, 'utf8'));
   assert.equal(error, undefined);
+  assert.equal(config.compatibility_date, '2026-11-17');
+  assert.deepEqual(config.placement, { region: 'aws:us-east-1' });
+  assert.deepEqual(config.limits, { cpu_ms: 5000, subrequests: 250 });
+  assert.equal(config.upload_source_maps, true);
+  assert.deepEqual(config.cache, { enabled: true, cross_version_cache: true });
+  assert.deepEqual(config.exports, {
+    default: { type: 'worker', cache: { enabled: false } },
+    CachedR2Meta: { type: 'worker', cache: { enabled: true } },
+    CachedQuery: { type: 'worker', cache: { enabled: true } },
+  });
   assert.equal(config.ai.binding, 'AI');
   assert.ok(config.compatibility_flags.includes('nodejs_compat'));
   // Text, because the Worker reads MANIFEST_TTL_MS only when it is text.
   assert.deepEqual(config.vars, {
     ENABLE_PAGE_CACHE: 'false',
     MANIFEST_TTL_MS: '30000',
-    MAX_SUBREQUESTS: '45',
-    MAX_FANOUT_SUBREQUESTS: '180',
+    MAX_SUBREQUESTS: '120',
+    MAX_FANOUT_SUBREQUESTS: '250',
+    ENABLE_AI_RERANK: 'true',
     VERIFY_ETAGS: 'true',
     VERIFY_META_SHA256: 'true',
   });
@@ -631,23 +642,23 @@ test('a deploy keeps what the search server needs', () => {
 test('subrequest budgets fail closed on misconfiguration and cap single-table vs fanout routes', async () => {
   const dummyBucket = { get: async () => null };
   assert.deepEqual(resolveSubrequestBudgets({ ROW_SEARCH_BUCKET: dummyBucket }), {
-    maxSubrequests: 45,
-    maxFanoutSubrequests: 180,
+    maxSubrequests: 120,
+    maxFanoutSubrequests: 250,
   });
   assert.deepEqual(
     resolveSubrequestBudgets({
       ROW_SEARCH_BUCKET: dummyBucket,
-      MAX_SUBREQUESTS: '30',
-      MAX_FANOUT_SUBREQUESTS: '90',
+      MAX_SUBREQUESTS: '200',
+      MAX_FANOUT_SUBREQUESTS: '250',
     }),
-    { maxSubrequests: 30, maxFanoutSubrequests: 90 },
+    { maxSubrequests: 200, maxFanoutSubrequests: 250 },
   );
   for (const vars of [
-    { MAX_SUBREQUESTS: '46' },
+    { MAX_SUBREQUESTS: '251' },
     { MAX_SUBREQUESTS: '0' },
-    { MAX_SUBREQUESTS: '45.5' },
-    { MAX_FANOUT_SUBREQUESTS: '181' },
-    { MAX_SUBREQUESTS: '40', MAX_FANOUT_SUBREQUESTS: '39' },
+    { MAX_SUBREQUESTS: '120.5' },
+    { MAX_FANOUT_SUBREQUESTS: '251' },
+    { MAX_SUBREQUESTS: '150', MAX_FANOUT_SUBREQUESTS: '149' },
     { MAX_FANOUT_SUBREQUESTS: 'abc' },
   ]) {
     assert.throws(() => resolveSubrequestBudgets({ ROW_SEARCH_BUCKET: dummyBucket, ...vars }));
@@ -677,20 +688,20 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
       rows: [],
       more: false,
       unread: false,
-      subrequests: req.dataset ? 46 : req.query === 'fanout overflow' ? 181 : 120,
+      subrequests: req.dataset ? 121 : req.query === 'fanout overflow' ? 251 : 200,
     }),
     facets: async () => ({
       schema_version: 'ddk-search-graph-v2',
       catalog: 'urn:sea',
       dataset: 'ships',
       facets: {},
-      subrequests: 46,
+      subrequests: 121,
     }),
     graphPaths: async () => ({
       schema_version: 'ddk-search-graph-v2',
       catalog: 'urn:sea',
       paths: [],
-      rangeGets: { total: 46 },
+      rangeGets: { total: 121 },
     }),
   });
   const bucket = {
@@ -708,19 +719,19 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
       {},
     );
 
-  // Scoped single-table search, facets, and graph paths exceeding 45 -> 504 interrupted.
+  // Scoped single-table search, facets, and graph paths exceeding 120 -> 504 interrupted.
   assert.equal((await call('/sea/search', { query: 'swift', dataset: 'ships' })).status, 504);
   assert.equal((await call('/sea/facets', { dataset: 'ships' })).status, 504);
   assert.equal(
     (await call('/sea/graph/paths', { start: { dataset: 'ships', key: ['S-1'] } })).status,
     504,
   );
-  // Unscoped multi-table fanout allows 120 (<= 180) and refuses 181 (> 180).
+  // Unscoped multi-table fanout allows 200 (<= 250) and refuses 251 (> 250).
   assert.equal((await call('/sea/search', { query: 'fanout ok' })).status, 200);
   assert.equal((await call('/sea/search', { query: 'fanout overflow' })).status, 504);
   // Out-of-range MAX_SUBREQUESTS fails closed with 503.
   assert.equal(
-    (await call('/sea/search', { query: 'fanout ok' }, { MAX_SUBREQUESTS: '46' })).status,
+    (await call('/sea/search', { query: 'fanout ok' }, { MAX_SUBREQUESTS: '251' })).status,
     503,
   );
 
@@ -761,7 +772,7 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
       catalog: 'urn:sea',
       paths: [],
       subrequests: 2,
-      rangeGets: { total: 46 },
+      rangeGets: { total: 121 },
     }),
   });
   const underRes = await understatedWorker.fetch(
@@ -779,7 +790,7 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
   const chattyWorker = searchGraphWorker({
     capabilities: ['sparse', 'facets'],
     facets: async (b) => {
-      for (let i = 0; i < 46; i++) await b.get(`chunk-${i}`);
+      for (let i = 0; i < 121; i++) await b.get(`chunk-${i}`);
       return {
         schema_version: 'ddk-search-graph-v2',
         catalog: 'urn:sea',

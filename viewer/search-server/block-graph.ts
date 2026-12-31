@@ -47,6 +47,9 @@ export function withBlockGraph(
         {
           ...context.env,
           ROW_SEARCH_BUCKET: bucket,
+          ...(context.subrequestBudget
+            ? { MAX_SUBREQUESTS: String(context.subrequestBudget.maxSubrequests) }
+            : {}),
           GRAPH_MANIFEST_KEY: catalog + '/' + graph.index + '/graph_manifest.json',
         },
         context.executionCtx,

@@ -95,6 +95,7 @@ export type SearchGraphManifestV2 = {
   schema_version: 'ddk-search-graph-v2';
   catalog: string;
   catalogSha256?: string;
+  releaseDigest?: string;
   engineId?: string;
   capabilities: string[];
   passages?: Record<string, unknown> | string;
@@ -143,6 +144,8 @@ export type RowAnswer = {
 export type RowProblemKind = 'question' | 'missing' | 'unsupported' | 'broken' | 'interrupted';
 export type RowProblem = { problem: RowProblemKind };
 
+export const MAX_ALLOWED_SUBREQUESTS = 250;
+
 export const limits = {
   query: 300,
   pageRows: 50,
@@ -152,10 +155,10 @@ export const limits = {
   questionBytes: 32_768,
   answerBytes: 512 * 1024,
   manifestTtlMs: 30_000,
-  /** Subrequest budget for single-table (Workers Free-safe) operations. */
-  maxSubrequests: 45,
+  /** Subrequest budget for single-table operations (Workers Paid default). */
+  maxSubrequests: 120,
   /** Explicit multi-table fanout subrequest budget (Workers Paid). */
-  maxFanoutSubrequests: 180,
+  maxFanoutSubrequests: 250,
   maxHops: 6,
   maxNeighbors: 100,
   maxResolveMatches: 50,

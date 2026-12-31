@@ -10,7 +10,8 @@ import { isNonPublicAudience, isNonPublicRequestScope } from '../src/lib/search-
 
 export const SHARD_SEARCH_PATH = '/v1/shard/search';
 export const MAX_SHARD_REQUEST_BYTES = 256 * 1024;
-const MAX_SHARD_SUBREQUESTS = 45;
+const DEFAULT_SHARD_SUBREQUESTS = 120;
+const MAX_SHARD_SUBREQUESTS = 250;
 const SHARD_REQUEST_SCHEMA = 'fast-search/shard-search-request';
 const SHARD_PROTOCOL_VERSION = 1;
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -302,7 +303,7 @@ export function createMultiplexedShardWorker(
         return json({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       }
 
-      let subrequestCap = MAX_SHARD_SUBREQUESTS;
+      let subrequestCap = DEFAULT_SHARD_SUBREQUESTS;
       if (env.MAX_SUBREQUESTS !== undefined && env.MAX_SUBREQUESTS.trim() !== '') {
         const trimmed = env.MAX_SUBREQUESTS.trim();
         const cap = Number(trimmed);
