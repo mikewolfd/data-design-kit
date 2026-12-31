@@ -708,7 +708,10 @@ function projectSearchRouting(
   const raw = new TextEncoder().encode(JSON.stringify(doc));
   if (raw.byteLength >= LIMITS.searchRoutingBytes) return undefined;
   try {
-    return { raw, search: parseSearchRouting(doc, reg, identity, load) };
+    return {
+      raw,
+      search: parseSearchRouting(doc, reg, identity, load, { allowInternalRowSearchUrl: true }),
+    };
   } catch {
     return undefined;
   }
@@ -1093,6 +1096,12 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         remoteKey: this.resolveKey(resolvedPrefix, 'catalog.ddk.json'),
         sha256: member.catalogSha256,
       });
+      if (member.routing) {
+        manifestArtifacts.set('search-routing.json', {
+          remoteKey: member.routing.remoteKey,
+          sha256: member.routing.sha256,
+        });
+      }
     } else if (reg.pointerKey) {
       const pointerBytes = await store.getBytes(reg.pointerKey, {
         signal,
@@ -1484,7 +1493,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           const bytes = await readBoundedBody(hit.body, LIMITS.searchRoutingBytes, signal);
           if (bytes.byteLength < LIMITS.searchRoutingBytes) {
             const doc = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-            const search = parseSearchRouting(doc, reg, identity, loadFull);
+            const search = parseSearchRouting(doc, reg, identity, loadFull, {
+              allowInternalRowSearchUrl: true,
+            });
             if (release.search) return release.search;
             release.search = search;
             release.sourceBytes += bytes.byteLength;

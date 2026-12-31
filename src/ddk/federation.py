@@ -627,6 +627,7 @@ def build_federation(
     extra_exclude_derived: list[dict[str, Any]] | None = None,
     drop_missing_offers: bool = False,
     strict_byte_sizes: bool = False,
+    release_manifests: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Return the exact relative keys and bytes to stage. No data reads or network access.
 
@@ -640,18 +641,88 @@ def build_federation(
             extra_exclude_derived=extra_exclude_derived,
             drop_missing_offers=drop_missing_offers,
             strict_byte_sizes=strict_byte_sizes,
+            release_manifests=release_manifests,
         )
     except (KeyError, TypeError, AttributeError) as exc:
         raise CodedError("CATALOG-FEDERATION", f"Invalid federation profile or catalog: {exc}") from exc
 
 
-def _catalog_index(specs, peers):
+_REQUIRED_SPEC_KEYS = frozenset({"id", "title", "url", "lockSha256", "current"})
+_ALLOWED_SPEC_KEYS = _REQUIRED_SPEC_KEYS | {"searchRouting"}
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_MAX_SEARCH_ROUTING_BYTES = 64 * 1024
+_ROUTING_REL_RE = re.compile(r"^releases/[0-9a-f]{64}/catalog/search-routing\.json$")
+
+
+def _validated_search_routing_pin(entry: Any, spec: Mapping[str, Any], label: str) -> dict[str, Any]:
+    """Validate a member's pinned public `search-routing.json` descriptor."""
+    _require(isinstance(entry, Mapping) and set(entry) == {"url", "sha256", "size"},
+             f"Invalid searchRouting pin for {label}")
+    expected_url = urljoin(spec["url"], "search-routing.json")
+    url = entry["url"]
+    _require(url == expected_url and _https(url).endswith("/search-routing.json"),
+             f"searchRouting URL must sit alongside catalog.ddk.json for {label}")
+    current_dir = urljoin(spec["current"], ".")
+    rel_path = url.removeprefix(current_dir) if url.startswith(current_dir) else ""
+    _require(bool(_ROUTING_REL_RE.fullmatch(rel_path)),
+             f"searchRouting URL escaped catalog release directory for {label}")
+    host = (urlsplit(url).hostname or "").rstrip(".").lower()
+    _require(not host.endswith(".internal"), f"Private searchRouting endpoint for {label}")
+    digest = entry["sha256"]
+    _require(isinstance(digest, str) and bool(_HEX64_RE.fullmatch(digest)),
+             f"Invalid searchRouting sha256 for {label}")
+    size = entry["size"]
+    _require(type(size) is int and 0 < size < _MAX_SEARCH_ROUTING_BYTES,
+             f"Invalid searchRouting size for {label}")
+    return {"url": url, "sha256": digest, "size": size}
+
+
+def _search_routing_from_manifest(
+    manifest: Mapping[str, Any],
+    spec: Mapping[str, Any],
+    catalog_sha256: str,
+    label: str,
+) -> dict[str, Any] | None:
+    """Extract and verify an optional `search-routing.json` pin from a catalog's `release.manifest.json`."""
+    _require(isinstance(manifest, Mapping), f"Invalid release manifest for {label}")
+    entries = manifest.get("catalog_artifacts")
+    _require(isinstance(entries, list), f"Release manifest missing catalog_artifacts for {label}")
+    by_name: dict[str, Mapping[str, Any]] = {}
+    for item in entries:
+        _require(isinstance(item, Mapping) and isinstance(item.get("name"), str),
+                 f"Invalid catalog_artifacts entry for {label}")
+        _require(item["name"] not in by_name, f"Duplicate catalog artifact {item['name']!r} for {label}")
+        by_name[item["name"]] = item
+    lock_item = by_name.get("catalog.lock.json")
+    cat_item = by_name.get("catalog.ddk.json")
+    _require(lock_item is not None and lock_item.get("sha256") == spec["lockSha256"],
+             f"Release manifest lock pin mismatch for {label}")
+    _require(cat_item is not None and cat_item.get("sha256") == catalog_sha256,
+             f"Release manifest catalog pin mismatch for {label}")
+    routing = by_name.get("search-routing.json")
+    if routing is None:
+        return None
+    expected_url = urljoin(spec["url"], "search-routing.json")
+    expected_key = urlsplit(expected_url).path.lstrip("/")
+    _require(routing.get("remote_key") == expected_key,
+             f"search-routing.json remote_key escaped release directory for {label}")
+    return _validated_search_routing_pin(
+        {"url": expected_url, "sha256": routing.get("sha256"), "size": routing.get("size")},
+        spec,
+        label,
+    )
+
+
+def _catalog_index(specs, peers, release_manifests=None):
     """Resolve the selected public bindings once for discovery or an explicit indexed read."""
     _require(peers and set(peers) <= set(specs), "Unknown or missing federation registration")
+    if release_manifests is not None:
+        _require(isinstance(release_manifests, Mapping) and set(release_manifests) <= set(specs),
+                 "Unknown catalog in release_manifests")
     catalogs, members, index = {}, {}, {}
     for name in sorted(peers):
         spec = specs[name]
-        _require(set(spec) == {"id", "title", "url", "lockSha256", "current"}
+        _require(_REQUIRED_SPEC_KEYS <= set(spec) <= _ALLOWED_SPEC_KEYS
                  and _https(spec["url"]).endswith("/catalog.ddk.json") and _https(spec["current"])
                  and spec["current"].endswith("/current.json") and isinstance(spec["title"], str)
                  and spec["lockSha256"], f"Invalid public catalog registration {name}")
@@ -660,8 +731,26 @@ def _catalog_index(specs, peers):
         _require(catalog["id"] == spec["id"] and catalog["audience"] == "public"
                  and catalog["id"] not in {m["id"] for m in members.values()}, f"Catalog identity mismatch for {name}")
         release = _release(catalog)
-        member = members[name] = {**spec, "releaseId": release["id"], "lockUrl": urljoin(spec["url"], "catalog.lock.json"),
-                                  "catalogSha256": sha256(artifacts.artifacts["catalog.ddk.json"]).hexdigest()}
+        catalog_sha256 = sha256(artifacts.artifacts["catalog.ddk.json"]).hexdigest()
+        routing_pin = (
+            _validated_search_routing_pin(spec["searchRouting"], spec, name)
+            if "searchRouting" in spec else None
+        )
+        if release_manifests is not None and name in release_manifests:
+            manifest_pin = _search_routing_from_manifest(release_manifests[name], spec, catalog_sha256, name)
+            if routing_pin is not None:
+                _require(manifest_pin == routing_pin,
+                         f"searchRouting pin disagrees with release manifest for {name}")
+            else:
+                routing_pin = manifest_pin
+        base_spec = {k: v for k, v in spec.items() if k != "searchRouting"}
+        member = members[name] = {
+            **base_spec,
+            "releaseId": release["id"],
+            "lockUrl": urljoin(spec["url"], "catalog.lock.json"),
+            "catalogSha256": catalog_sha256,
+            **({"searchRouting": routing_pin} if routing_pin is not None else {}),
+        }
         for node, columns in _datasets(name, member, catalog, release):
             for key in {node["alias"], node["binding"]["datasetId"]}:
                 _require((name, key) not in index, f"Ambiguous dataset {key}")
@@ -677,12 +766,13 @@ def _build(
     extra_exclude_derived=None,
     drop_missing_offers=False,
     strict_byte_sizes=False,
+    release_manifests=None,
 ):
     base = _https(profile["id"])
     _require(base.endswith("/") and isinstance(profile["title"], str) and profile["title"], "Need title and base URL ending in /")
     specs = profile["catalogs"]
     _require(peers and set(specs) == set(peers), "Supply exactly the federation's catalog registrations")
-    catalogs, members, index = _catalog_index(specs, peers)
+    catalogs, members, index = _catalog_index(specs, peers, release_manifests=release_manifests)
     if extra_exclude_derived is not None:
         _require(profile.get("deriveJoins") is True, "extra_exclude_derived requires deriveJoins=True")
         _require(isinstance(extra_exclude_derived, list), "extra_exclude_derived must be a list")
