@@ -5,14 +5,50 @@
  */
 import { isObject } from '../domain/exact';
 import { isNonPublicAudience, isNonPublicRequestScope } from '../lib/search-params';
+import { readLegacyLocalsEnv } from './container';
 import { isPublicAudience, json, jsonText } from './http';
 import type { SearchSnapshot } from './ports';
 import type { WaitUntil } from './revalidation';
+import { getCloudflareWorkerEnv } from './runtime-target';
 import { sha256HexWeb } from './shared';
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const DEFAULT_TTL_SEC = 300;
-const CACHE_ORIGIN = 'https://ddk-api-cache.internal/v1';
+const DEFAULT_SITE_ORIGIN = 'https://ddk.spicygov.ai';
+const CACHE_PATH_PREFIX = '/_ddk-api-cache/v1';
+
+function parseHttpsPublicOrigin(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase().endsWith('.internal')) {
+      return undefined;
+    }
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolves the active HTTPS custom-domain zone origin for `caches.default` keys (never `.internal`). */
+export async function resolveEdgeCacheOrigin(request?: Request, locals?: unknown): Promise<string> {
+  const fromRequest = request ? parseHttpsPublicOrigin(request.url) : undefined;
+  if (fromRequest) return fromRequest;
+  let workerEnv: unknown = readLegacyLocalsEnv(locals);
+  if (workerEnv === undefined) {
+    try {
+      workerEnv = await getCloudflareWorkerEnv();
+    } catch {
+      workerEnv = undefined;
+    }
+  }
+  const fromWorker =
+    workerEnv && typeof workerEnv === 'object'
+      ? parseHttpsPublicOrigin((workerEnv as { DDK_SITE_URL?: unknown }).DDK_SITE_URL)
+      : undefined;
+  if (fromWorker) return fromWorker;
+  return parseHttpsPublicOrigin(globalThis.process?.env?.DDK_SITE_URL) ?? DEFAULT_SITE_ORIGIN;
+}
 
 export type CacheStatus = 'hit' | 'miss' | 'bypass';
 
@@ -128,12 +164,14 @@ export function pinsFromSnapshots(
   );
 }
 
-/** Builds a synthetic GET cache URL keyed by the SHA-256 of the canonical public scope and pins. */
+/** Builds a synthetic GET cache URL on the active zone origin under `/_ddk-api-cache/v1/`. */
 export async function buildEdgeCacheKey(options: {
+  origin?: string;
   endpoint: string;
   pins: readonly EdgeCachePin[];
   params: Record<string, unknown>;
 }): Promise<string> {
+  const origin = parseHttpsPublicOrigin(options.origin) ?? DEFAULT_SITE_ORIGIN;
   const sortedPins = [...options.pins]
     .sort(
       (a, b) =>
@@ -151,7 +189,7 @@ export async function buildEdgeCacheKey(options: {
   });
   const digest = await sha256HexWeb(new TextEncoder().encode(material));
   const route = options.endpoint.replace(/^\/+/, '').replace(/[^a-z0-9/_-]/gi, '-');
-  return `${CACHE_ORIGIN}/${route}/${digest}`;
+  return `${origin}${CACHE_PATH_PREFIX}/${route}/${digest}`;
 }
 
 /** Fail-closed write guard preventing degraded, partial, unread, truncated, or non-public answers from caching. */
@@ -173,9 +211,16 @@ export async function matchEdgeCache(
   if (!cache) return undefined;
   try {
     const hit = await cache.match(new Request(cacheKey, { method: 'GET' }));
-    if (!hit || hit.status !== 200 || hit.headers.has('content-range')) return undefined;
+    if (!hit) return undefined;
     const contentType = hit.headers.get('content-type') ?? '';
-    if (!contentType.toLowerCase().startsWith('application/json')) return undefined;
+    if (
+      hit.status !== 200 ||
+      hit.headers.has('content-range') ||
+      !contentType.toLowerCase().startsWith('application/json')
+    ) {
+      await hit.body?.cancel().catch(() => {});
+      return undefined;
+    }
     return await hit.text();
   } catch {
     return undefined;
@@ -213,6 +258,7 @@ export async function storeEdgeCache(
 
 /** Runs an eligible public JSON route through `caches.default`, attaching `Server-Timing` and `X-DDK-Cache`. */
 export async function respondWithEdgeCache(options: {
+  origin?: string;
   endpoint: string;
   params: Record<string, unknown>;
   snapshots: readonly SearchSnapshot[];
@@ -231,6 +277,7 @@ export async function respondWithEdgeCache(options: {
   const cacheKey =
     pins &&
     (await buildEdgeCacheKey({
+      origin: options.origin,
       endpoint: options.endpoint,
       pins,
       params: options.params,

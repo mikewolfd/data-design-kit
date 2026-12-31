@@ -8,7 +8,9 @@ import {
   canonicalJson,
   isCacheablePayload,
   isEdgeCacheRequestEligible,
+  matchEdgeCache,
   pinsFromSnapshots,
+  resolveEdgeCacheOrigin,
   timingHeaders,
   type EdgeCacheLike,
 } from '../../src/server/edge-cache';
@@ -234,9 +236,64 @@ test('canonical cache keys ignore object/pin order and rotate on pin changes', a
     params: { page: 1, q: 'harbor' },
   });
   assert.equal(k1, k2);
-  assert.match(k1, /^https:\/\/ddk-api-cache\.internal\/v1\/api\/search\/[a-f0-9]{64}$/);
+  assert.match(k1, /^https:\/\/ddk\.spicygov\.ai\/_ddk-api-cache\/v1\/api\/search\/[a-f0-9]{64}$/);
   assert.notEqual(k1, kRotatedCatalog);
   assert.notEqual(k1, kRotatedLock);
+
+  const customOriginKey = await buildEdgeCacheKey({
+    origin: 'https://custom.example.org',
+    endpoint: '/api/search',
+    pins: [{ id: 'alpha', catalogSha256: SHA_A, lockSha256: LOCK_A }],
+    params: { q: 'harbor' },
+  });
+  assert.match(customOriginKey, /^https:\/\/custom\.example\.org\/_ddk-api-cache\/v1\/api\/search\/[a-f0-9]{64}$/);
+
+  const prevSite = process.env.DDK_SITE_URL;
+  process.env.DDK_SITE_URL = 'https://zone.example.org';
+  try {
+    assert.equal(
+      await resolveEdgeCacheOrigin(new Request('https://worker.internal/api/search')),
+      'https://zone.example.org',
+    );
+    assert.equal(
+      await resolveEdgeCacheOrigin(new Request('http://127.0.0.1:4321/api/search')),
+      'https://zone.example.org',
+    );
+    assert.equal(
+      await resolveEdgeCacheOrigin(new Request('https://ddk.spicygov.ai/api/search')),
+      'https://ddk.spicygov.ai',
+    );
+  } finally {
+    if (prevSite === undefined) delete process.env.DDK_SITE_URL;
+    else process.env.DDK_SITE_URL = prevSite;
+  }
+});
+
+test('matchEdgeCache cancels rejected response bodies cleanly', async () => {
+  const cases: ResponseInit[] = [
+    { status: 206, headers: { 'content-type': 'application/json', 'content-range': 'bytes 0-1/2' } },
+    { status: 200, headers: { 'content-type': 'text/plain' } },
+    { status: 500, headers: { 'content-type': 'application/json' } },
+  ];
+  for (const bad of cases) {
+    let cancelled = false;
+    const response = new Response(
+      new ReadableStream({
+        cancel() {
+          cancelled = true;
+        },
+      }),
+      bad,
+    );
+    const hit = await matchEdgeCache('https://ddk.spicygov.ai/_ddk-api-cache/v1/api/search/' + SHA_A, {
+      async match() {
+        return response;
+      },
+      async put() {},
+    });
+    assert.equal(hit, undefined);
+    assert.equal(cancelled, true);
+  }
 });
 
 test('request eligibility and write guards fail closed on every planted negative control', async (t) => {
@@ -312,7 +369,13 @@ test('GET and POST /api/search cache eligible public answers with synthetic GET 
   const snaps: Record<string, CatalogSnapshot> = { alpha: makeSnapshot('alpha', SHA_A) };
   const counters = setupContainer({ snapshots: snaps });
   const waited: Promise<unknown>[] = [];
-  const locals = { cfContext: { waitUntil: (p: Promise<unknown>) => waited.push(p) } };
+  const cfContext = {
+    waitUntil(p: Promise<unknown>) {
+      if (this !== cfContext) throw new TypeError('Illegal invocation');
+      waited.push(p);
+    },
+  };
+  const locals = { cfContext };
 
   // GET /api/search miss -> hit -> pin rotation miss
   const getReq = () => {
@@ -418,7 +481,13 @@ test('POST /api/graph caches neighbors/paths with synthetic GET keys and enforce
   const fake = installFakeCache(t);
   const counters = setupContainer({ snapshots: { alpha: makeSnapshot('alpha', SHA_A) } });
   const waited: Promise<unknown>[] = [];
-  const locals = { cfContext: { waitUntil: (p: Promise<unknown>) => waited.push(p) } };
+  const cfContext = {
+    waitUntil(p: Promise<unknown>) {
+      if (this !== cfContext) throw new TypeError('Illegal invocation');
+      waited.push(p);
+    },
+  };
+  const locals = { cfContext };
 
   const ask = (bodyObj: Record<string, unknown>, headers: Record<string, string> = {}) => {
     const req = new Request('https://ddk.spicygov.ai/api/graph', {

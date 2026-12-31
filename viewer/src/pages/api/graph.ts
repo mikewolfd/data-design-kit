@@ -14,6 +14,7 @@ import { resolveRequestContainer } from '../../server/container';
 import {
   getDefaultEdgeCache,
   isEdgeCacheRequestEligible,
+  resolveEdgeCacheOrigin,
   respondWithEdgeCache,
 } from '../../server/edge-cache';
 import { body, withApi } from '../../server/http';
@@ -87,6 +88,7 @@ function parseCommonGraphArgs(payload: Record<string, unknown>) {
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
+    const totalStart = performance.now();
     if (isNonPublicRequestScope(request)) {
       fail(
         'disclosure_refused',
@@ -94,7 +96,9 @@ export const POST: APIRoute = ({ request, locals }) =>
         403,
       );
     }
+    const containerStart = performance.now();
     const container = await resolveRequestContainer(locals);
+    const containerMs = performance.now() - containerStart;
     const payload: unknown = await body(request);
     if (!isObject(payload)) {
       fail('invalid_search_request', 'Graph request body must be a JSON object.', 400);
@@ -113,7 +117,6 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (!catalogId) {
       fail('invalid_search_request', 'Graph request requires catalogId.', 400);
     }
-    const totalStart = performance.now();
     const edgeCache = getDefaultEdgeCache();
     const eligible =
       Boolean(edgeCache) &&
@@ -122,6 +125,7 @@ export const POST: APIRoute = ({ request, locals }) =>
         locals,
         payload,
       }));
+    const origin = eligible ? await resolveEdgeCacheOrigin(request, locals) : undefined;
     const action: unknown = payload.action;
     if (action !== 'neighbors' && action !== 'paths') {
       const tool = graphAnalytics.find((t) => t.path === action || t.capability === action);
@@ -132,11 +136,12 @@ export const POST: APIRoute = ({ request, locals }) =>
         fail('search_not_supported', 'Graph analytics unavailable.', 501);
       const snapStart = performance.now();
       const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
-      const snapMs = performance.now() - snapStart;
+      const snapMs = containerMs + (performance.now() - snapStart);
       const expected = request.headers.get('x-ddk-catalog-sha256');
       if (expected !== null && expected !== snapshot.identity.catalogSha256)
         fail('catalog_mismatch', 'Reopen this catalog before querying the graph.', 409);
       return respondWithEdgeCache({
+        origin,
         endpoint: '/api/graph',
         params: { action: tool.capability, catalogId, args },
         snapshots: [snapshot],
@@ -191,12 +196,13 @@ export const POST: APIRoute = ({ request, locals }) =>
       };
       const snapStart = performance.now();
       const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
-      const snapMs = performance.now() - snapStart;
+      const snapMs = containerMs + (performance.now() - snapStart);
       // Pin neighbors to the same catalog snapshot as paths when the caller supplies a digest.
       const expected = request.headers.get('x-ddk-catalog-sha256');
       if (expected !== null && expected !== snapshot.identity.catalogSha256)
         fail('catalog_mismatch', 'Reopen this catalog before inspecting neighbors.', 409);
       return respondWithEdgeCache({
+        origin,
         endpoint: '/api/graph',
         params: { action: 'neighbors', req },
         snapshots: [snapshot],
@@ -253,12 +259,13 @@ export const POST: APIRoute = ({ request, locals }) =>
     };
     const snapStart = performance.now();
     const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
-    const snapMs = performance.now() - snapStart;
+    const snapMs = containerMs + (performance.now() - snapStart);
     // Each wave of a copied path must use the same catalog as the starting row.
     const expected = request.headers.get('x-ddk-catalog-sha256');
     if (expected !== null && expected !== snapshot.identity.catalogSha256)
       fail('catalog_mismatch', 'Reopen this catalog before following paths.', 409);
     return respondWithEdgeCache({
+      origin,
       endpoint: '/api/graph',
       params: { action: 'paths', req },
       snapshots: [snapshot],

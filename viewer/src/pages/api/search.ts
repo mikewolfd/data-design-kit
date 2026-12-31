@@ -17,6 +17,7 @@ import { resolveRequestContainer } from '../../server/container';
 import {
   getDefaultEdgeCache,
   isEdgeCacheRequestEligible,
+  resolveEdgeCacheOrigin,
   respondWithEdgeCache,
   timingHeaders,
 } from '../../server/edge-cache';
@@ -169,7 +170,9 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           ? { citation_roles: rawCitationRoles.split(',').map((s) => s.trim()).filter(Boolean) }
           : {}),
       };
+      const origin = await resolveEdgeCacheOrigin(request, locals);
       return respondWithEdgeCache({
+        origin,
         endpoint: '/api/search',
         params: { method: 'GET', scope: 'cross', req },
         snapshots,
@@ -257,7 +260,9 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         ? { citation_roles: rawSingleCitationRoles.split(',').map((s) => s.trim()).filter(Boolean) }
         : {}),
     };
+    const origin = await resolveEdgeCacheOrigin(request, locals);
     return respondWithEdgeCache({
+      origin,
       endpoint: '/api/search',
       params: { method: 'GET', scope: 'single', req },
       snapshots: [snapshot],
@@ -370,7 +375,9 @@ export const POST: APIRoute = ({ request, locals }) =>
       if (!engine.searchAll) {
         fail('search_error', 'Cross-catalog search is unavailable.', 501);
       }
+      const origin = await resolveEdgeCacheOrigin(request, locals);
       return respondWithEdgeCache({
+        origin,
         endpoint: '/api/search',
         params: { method: 'POST', scope: 'cross', payload },
         snapshots,
@@ -417,7 +424,9 @@ export const POST: APIRoute = ({ request, locals }) =>
         }),
       );
     }
+    const origin = await resolveEdgeCacheOrigin(request, locals);
     return respondWithEdgeCache({
+      origin,
       endpoint: '/api/search',
       params: { method: 'POST', scope: 'single', payload },
       snapshots: [snapshot],

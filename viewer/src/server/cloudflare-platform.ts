@@ -83,6 +83,7 @@ import {
 } from './shared';
 
 import { Revalidation, awaitWithAbort, forBackgroundWork, type WaitUntil } from './revalidation';
+import { getCloudflareWorkerEnv } from './runtime-target';
 
 const ASSEMBLY_EXT = 'urn:ddk:catalog:assembly';
 const OUTPUT_MANIFEST_EXT = 'urn:ddk:catalog:output-set';
@@ -488,6 +489,36 @@ interface CachedRelease {
   pointerCheckedAt?: number;
 }
 
+const DEFAULT_SITE_ORIGIN = 'https://ddk.spicygov.ai';
+
+function parseZoneHttpsOrigin(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || !raw.trim()) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase().endsWith('.internal')) {
+      return undefined;
+    }
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveRoutingCacheOrigin(): Promise<string> {
+  let workerEnv: unknown;
+  try {
+    workerEnv = await getCloudflareWorkerEnv();
+  } catch {
+    workerEnv = undefined;
+  }
+  const fromWorker =
+    workerEnv && typeof workerEnv === 'object'
+      ? parseZoneHttpsOrigin((workerEnv as { DDK_SITE_URL?: unknown }).DDK_SITE_URL)
+      : undefined;
+  if (fromWorker) return fromWorker;
+  return parseZoneHttpsOrigin(globalThis.process?.env?.DDK_SITE_URL) ?? DEFAULT_SITE_ORIGIN;
+}
+
 const isRoutingName = (value: unknown): value is string =>
   typeof value === 'string' && !!value && value.trim() === value && !/[\x00-\x1f\x7f]/.test(value);
 
@@ -605,23 +636,31 @@ function projectSearchRouting(
       dsRecord.withheldColumns,
       (definition as Record<string, unknown> | undefined)?.withheldColumns,
     ]) {
+      if (src !== undefined && !Array.isArray(src)) return undefined;
       if (Array.isArray(src)) {
         for (const col of src) {
-          if (isRoutingName(col)) withheldSet.add(col);
+          if (!isRoutingName(col)) return undefined;
+          withheldSet.add(col);
         }
       }
     }
 
+    for (const col of shownSet) {
+      if (!isRoutingName(col)) return undefined;
+    }
     const keysValid =
       (keyFields.length === 0 || keys.length === keyFields.length) &&
       keys.every((col) => shownSet.has(col) && isRoutingName(col));
-    const shown = keysValid ? [...shownSet].filter(isRoutingName).sort() : [];
+    const shown = keysValid ? [...shownSet].sort() : [];
     const finalShownSet = new Set(shown);
-    for (const col of [...shownSet]) {
-      if (!finalShownSet.has(col) && isRoutingName(col)) withheldSet.add(col);
+    for (const col of shownSet) {
+      if (!finalShownSet.has(col)) withheldSet.add(col);
     }
     for (const prop of props ?? []) {
-      if (!finalShownSet.has(prop.name) && isRoutingName(prop.name)) withheldSet.add(prop.name);
+      if (!finalShownSet.has(prop.name)) {
+        if (!isRoutingName(prop.name)) return undefined;
+        withheldSet.add(prop.name);
+      }
     }
     const withheld = [...withheldSet].filter((col) => !finalShownSet.has(col)).sort();
     const rowKeys = shown.length > 0 ? keys : [];
@@ -1400,6 +1439,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     signal?: AbortSignal,
     admit = true,
   ): Promise<SearchSnapshot> {
+    if (release.bundle) return release.bundle.metadata;
     if (release.search) return release.search;
     const reg = this.registrations.get(id)!;
     const cacheStorage = (globalThis as any).caches?.default;
@@ -1425,17 +1465,22 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           navigationLabel: reg.navigationLabel ?? null,
           audience: reg.audience ?? this.defaultAudience,
           rowSearchUrl: reg.rowSearchUrl ?? null,
+          releaseId: this.selection?.members.get(id)?.releaseId ?? null,
         }),
       ),
     );
-    const cacheUrl = `https://ddk-cache.internal/search-routing-v1/${identity.lockSha256}/${identity.catalogSha256}/${regHash}`;
+    const siteOrigin = await resolveRoutingCacheOrigin();
+    const cacheUrl = `${siteOrigin}/_ddk-cache/search-routing-v1/${identity.lockSha256}/${identity.catalogSha256}/${regHash}`;
     const root = this.root;
     const loadFull: RoutingSnapshot['fullSnapshot'] = (caller) => root.snapshot(id, caller);
 
-    if (!release.bundle) {
-      try {
-        const hit = await cacheStorage.match(cacheUrl);
-        if (hit?.status === 200 && !hit.headers.has('content-range')) {
+    let hit: Response | undefined;
+    try {
+      hit = await cacheStorage.match(cacheUrl);
+      if (hit) {
+        if (hit.status !== 200 || hit.headers.has('content-range')) {
+          await hit.body?.cancel().catch(() => {});
+        } else {
           const bytes = await readBoundedBody(hit.body, LIMITS.searchRoutingBytes, signal);
           if (bytes.byteLength < LIMITS.searchRoutingBytes) {
             const doc = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
@@ -1446,11 +1491,13 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
             if (admit) this.retain(id, release);
             return search;
           }
+          await hit.body?.cancel().catch(() => {});
         }
-      } catch {
-        signal?.throwIfAborted();
-        // Fall through cleanly on corrupt, invalid, or unavailable cached routing projections.
       }
+    } catch {
+      if (hit && !hit.bodyUsed) await hit.body?.cancel().catch(() => {});
+      signal?.throwIfAborted();
+      // Fall through cleanly on corrupt, invalid, or unavailable cached routing projections.
     }
 
     const bundle = await this.loadCatalog(id, release, signal, admit);

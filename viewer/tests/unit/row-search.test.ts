@@ -1162,6 +1162,16 @@ test('searchSuperIndex defaults mode to hybrid and honors explicit sparse, liter
   await engine.searchAll({ query: 'ship', useSuperIndex: true, searchMode: 'literal' }, { snapshots: [pub] });
   await engine.searchAll({ query: 'ship', useSuperIndex: true, searchMode: 'identifier' }, { snapshots: [pub] });
   assert.deepEqual(modes, ['hybrid', 'hybrid', 'sparse', 'sparse', 'sparse']);
+  for (const badMode of ['dense', null, '']) {
+    await assert.rejects(
+      engine.searchAll(
+        { query: 'ship', useSuperIndex: true, mode: badMode as never },
+        { snapshots: [pub] },
+      ),
+      { code: 'invalid_search_request', status: 400 },
+    );
+  }
+  assert.equal(modes.length, 5);
 });
 
 test('the title router can verify a routing snapshot without fetching rows or full snapshots', async () => {

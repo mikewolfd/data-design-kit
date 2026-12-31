@@ -169,10 +169,17 @@ test('zero-backfill search-routing-v1 caches projected public metadata and hits 
   await Promise.all(waited);
   assert.equal('fullSnapshot' in snap1, false);
   assert.deepEqual(f.reads, ['current', 'manifest', lockKey, catalogKey]);
-  const routingPut = caches.putUrls.find((u) => u.includes('/search-routing-v1/'));
+  const routingPut = caches.putUrls.find((u) => u.includes('/_ddk-cache/search-routing-v1/'));
   assert.ok(routingPut);
-  assert.match(routingPut, new RegExp(`^https://ddk-cache\\.internal/search-routing-v1/${f.lockSha256}/${f.catalogSha256}/[a-f0-9]{64}$`));
+  assert.match(
+    routingPut,
+    new RegExp(`^https://ddk\\.spicygov\\.ai/_ddk-cache/search-routing-v1/${f.lockSha256}/${f.catalogSha256}/[a-f0-9]{64}$`),
+  );
   assert.equal(caches.entries.get(routingPut)?.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+
+  // Warm isolate with release.bundle already loaded returns CatalogMetadata (never downgrades to RoutingSnapshot).
+  const warmSnap = await cold1.searchSnapshot('harbor');
+  assert.equal('fullSnapshot' in warmSnap, false);
 
   // 2nd cold service instance reads only current pointer + caches.default manifest/search-routing-v1 hit, never lock/catalog.
   f.reads.length = 0;
@@ -194,6 +201,18 @@ test('zero-backfill search-routing-v1 caches projected public metadata and hits 
   assert.equal('fullSnapshot' in snap3, false);
   assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.lockSha256), true);
   assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.catalogSha256), true);
+
+  // DDK_SITE_URL overrides cache key zone origin (never .internal).
+  const prevSite = process.env.DDK_SITE_URL;
+  process.env.DDK_SITE_URL = 'https://custom.example.org';
+  try {
+    caches.putUrls.length = 0;
+    await f.makeService().searchSnapshot('harbor');
+    assert.ok(caches.putUrls.some((u) => u.startsWith('https://custom.example.org/_ddk-cache/search-routing-v1/')));
+  } finally {
+    if (prevSite === undefined) delete process.env.DDK_SITE_URL;
+    else process.env.DDK_SITE_URL = prevSite;
+  }
 });
 
 test('whole=true projection excludes partially disclosed nested columns and refuses them on cold cache hit', async (t) => {
@@ -219,7 +238,7 @@ test('whole=true projection excludes partially disclosed nested columns and refu
     },
   });
   await f.makeService().searchSnapshot('harbor');
-  const routingUrl = caches.putUrls.find((u) => u.includes('/search-routing-v1/'))!;
+  const routingUrl = caches.putUrls.find((u) => u.includes('/_ddk-cache/search-routing-v1/'))!;
   const doc = await caches.entries.get(routingUrl)!.clone().json();
   assert.equal(doc.datasets[0].disclosure, 'partial');
   assert.deepEqual(doc.datasets[0].disclosedColumns, ['id']);
@@ -266,6 +285,31 @@ test('fail-closed guards skip caching for local audience, undefined disclosure, 
       run: () => makeFixture().makeService({ searchConfigured: true }).searchSnapshot('harbor'),
     },
     {
+      label: 'invalid withheldColumns entry fails closed',
+      run: () =>
+        makeFixture({
+          datasets: [{ id: 'urn:vessels', alias: 'vessels', withheldColumns: ['bad\nname'] }],
+        })
+          .makeService()
+          .searchSnapshot('harbor'),
+    },
+    {
+      label: 'invalid non-shown property name fails closed',
+      run: () =>
+        makeFixture({
+          definitions: {
+            vessels: {
+              properties: [
+                { name: 'id', logicalType: 'string' },
+                { name: ' bad ', logicalType: 'string' },
+              ],
+            },
+          },
+        })
+          .makeService()
+          .searchSnapshot('harbor'),
+    },
+    {
       label: 'static lockSha256-only mode skips synthetic routing cache',
       run: () => makeFixture().makeService({ pointer: false }).searchSnapshot('harbor'),
     },
@@ -275,18 +319,20 @@ test('fail-closed guards skip caching for local audience, undefined disclosure, 
     const snap = await c.run();
     assert.equal('fullSnapshot' in snap, false, c.label);
     assert.equal(
-      caches.putUrls.some((u) => u.includes('/search-routing-v1/')),
+      caches.putUrls.some((u) => u.includes('/_ddk-cache/search-routing-v1/')),
       false,
       c.label,
     );
   }
 });
 
-test('corrupt cached search-routing-v1 entry falls through cleanly to loadCatalog', async (t) => {
+test('corrupt cached search-routing-v1 entry falls through cleanly and cancels rejected cache bodies', async (t) => {
   const caches = installFakeCaches(t);
   const f = makeFixture();
   await f.makeService().searchSnapshot('harbor');
-  const routingUrl = caches.putUrls.find((u) => u.includes('/search-routing-v1/'))!;
+  const routingUrl = caches.putUrls.find((u) => u.includes('/_ddk-cache/search-routing-v1/'))!;
+
+  // Invalid JSON audience fails parseSearchRouting and falls through to loadCatalog.
   caches.entries.set(
     routingUrl,
     new Response(JSON.stringify({ schema_version: 'ddk-search-routing-v1', audience: 'local' }), {
@@ -295,9 +341,40 @@ test('corrupt cached search-routing-v1 entry falls through cleanly to loadCatalo
   );
   f.reads.length = 0;
   caches.matchUrls.length = 0;
-  const fallback = await f.makeService().searchSnapshot('harbor');
-  assert.equal('fullSnapshot' in fallback, false);
+  const fallbackLocal = await f.makeService().searchSnapshot('harbor');
+  assert.equal('fullSnapshot' in fallbackLocal, false);
   assert.deepEqual(f.reads, ['current']);
   assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.lockSha256), true);
   assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.catalogSha256), true);
+
+  // Rejected 206/content-range cached response cancels its body cleanly before falling through.
+  let cancelled = false;
+  const origDefault = (globalThis as any).caches.default;
+  const rejected = new Response(
+    new ReadableStream({
+      cancel() {
+        cancelled = true;
+      },
+    }),
+    { status: 206, headers: { 'content-type': 'application/json', 'content-range': 'bytes 0-1/2' } },
+  );
+  Object.defineProperty(globalThis, 'caches', {
+    configurable: true,
+    value: {
+      default: {
+        async match(key: string | Request) {
+          const url = typeof key === 'string' ? key : key.url;
+          caches.matchUrls.push(url);
+          return url === routingUrl ? rejected : origDefault.match(key);
+        },
+        put: origDefault.put.bind(origDefault),
+      },
+    },
+  });
+  f.reads.length = 0;
+  caches.matchUrls.length = 0;
+  const fallbackRange = await f.makeService().searchSnapshot('harbor');
+  assert.equal('fullSnapshot' in fallbackRange, false);
+  assert.equal(cancelled, true);
+  assert.deepEqual(f.reads, ['current']);
 });
