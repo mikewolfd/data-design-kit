@@ -1,0 +1,73 @@
+import { graphAnalytics } from '../src/lib/graph-analytics';
+import type { Engine, SearchGraphWorkerEngine } from './serve';
+
+type Handler = {
+  fetch(request: Request, env: Record<string, unknown>, ctx: unknown): Promise<Response>;
+  clearCache(): void;
+};
+type GraphQuery = NonNullable<SearchGraphWorkerEngine['graphPaths']>;
+
+/** Bridge the staged block handler until the four-argument DDK engine exports these methods itself. */
+export function withBlockGraph(
+  engine: Engine | SearchGraphWorkerEngine,
+  createHandler?: () => Handler,
+) {
+  if (
+    typeof engine === 'function' ||
+    !engine.graphPaths ||
+    !createHandler ||
+    (engine.capabilities && !engine.capabilities.includes('graph_paths'))
+  )
+    return engine;
+  const handler = createHandler();
+  const capabilities = engine.capabilities && new Set(engine.capabilities);
+  const adapted: SearchGraphWorkerEngine = {
+    ...engine,
+    dispose() {
+      handler.clearCache();
+      engine.dispose?.();
+    },
+  };
+  for (const { method, capability, path } of graphAnalytics) {
+    if (engine[method]) continue;
+    const query: GraphQuery = async (bucket, manifest, body, context) => {
+      const graph = manifest.schema_version === 'ddk-search-graph-v2' && manifest.planes.graph;
+      if (!graph || !graph.blockShards || !/^[a-f0-9]{64}$/.test(graph.index))
+        throw { problem: 'unsupported' };
+      const catalog = context.catalogName;
+      const request = new Request('https://graph.internal/' + catalog + '/graph/' + path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const response = await handler.fetch(
+        request,
+        {
+          ...context.env,
+          ROW_SEARCH_BUCKET: bucket,
+          GRAPH_MANIFEST_KEY: catalog + '/' + graph.index + '/graph_manifest.json',
+        },
+        context.executionCtx,
+      );
+      if (response.status === 403) throw { status: 403, code: 'disclosure_refused' };
+      if (!response.ok)
+        throw {
+          problem:
+            response.status === 400
+              ? 'question'
+              : response.status === 404
+                ? 'missing'
+                : response.status === 501
+                  ? 'unsupported'
+                  : response.status === 504
+                    ? 'interrupted'
+                    : 'broken',
+        };
+      return response.json();
+    };
+    adapted[method] = query;
+    capabilities?.add(capability);
+  }
+  if (capabilities) adapted.capabilities = [...capabilities];
+  return adapted;
+}

@@ -208,7 +208,7 @@ function createV2Harness(overrides: Partial<SearchGraphWorkerEngine> = {}) {
 }
 
 async function askGraph(
-  action: 'neighbors' | 'paths',
+  action: string,
   args: Record<string, unknown>,
   fetchImpl: typeof fetch,
   snapshot = async () => harborSnapshot(),
@@ -2192,5 +2192,327 @@ test('searchGraphWorker routes /passages/search, gates hybrid/passages capabilit
       body: JSON.stringify(badBody),
     });
     assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(badBody)}`);
+  }
+});
+
+test('both traversal routes preserve the two clocks and reject conflicts before reading R2', async () => {
+  for (const action of ['neighbors', 'paths']) {
+    const h = createV2Harness();
+    const args = action === 'neighbors' ? { node: vessel } : { start: vessel };
+    for (const invalid of [
+      { asOf: [2020] },
+      { asOf: [-1, 4] },
+      { asOf: [2020, 1], currentOnly: true },
+      { asOfYear: 2020, currentOnly: true },
+      { asOf: [2020, 1], asOfYear: 2021 },
+      { asOf: [2020, 1], observed: 2 },
+      { observed: 1.2 },
+      { observed: Number.MAX_SAFE_INTEGER + 1 },
+      { observed: 3, currentOnly: true },
+    ]) {
+      assert.equal((await askGraph(action, { ...args, ...invalid }, h.fetcher)).status, 400);
+      assert.equal(
+        (
+          await h.fetcher('https://index.example/harbor/graph/' + action, {
+            method: 'POST',
+            body: JSON.stringify({ ...args, ...invalid }),
+          })
+        ).status,
+        400,
+      );
+    }
+    assert.equal(h.getManifestReads(), 0);
+    assert.equal(
+      (await askGraph(action, { ...args, asOf: [2022, 43], observed: 43 }, h.fetcher)).status,
+      200,
+    );
+    assert.deepEqual(h.graphRequests[0]!.asOf, [2022, 43]);
+    assert.equal(h.graphRequests[0]!.observed, 43);
+  }
+});
+
+const analyticsCases = [
+  {
+    cap: 'graph_sparql',
+    path: 'sparql',
+    body: { p1: 1, p2: 2, anchors: [3, null, null], topK: 5 },
+    answer: { bindings: [[3, 2, 1]], scores: [0.8] },
+  },
+  {
+    cap: 'graph_four_cycle',
+    path: 'four-cycle',
+    body: { anchors: [0], predicates: [1, 1, 1, 1], directions: ['fwd', 'inv', 'fwd', 'inv'] },
+    answer: { cycles: [[0, 2, 4, 8]], totalCount: 1 },
+  },
+  {
+    cap: 'graph_scout_splits',
+    path: 'splits',
+    body: { minSharedNeighbors: 1, topK: 3 },
+    answer: { candidates: [{ u: 1, v: 2, ra_score: 0.8 }] },
+  },
+  {
+    cap: 'graph_scout_links',
+    path: 'radar/missing-links',
+    body: { lensNodes: [1], candidateNodes: [2], k: 5 },
+    answer: { candidates: [{ nodes: [1, 2], score: 0.3 }] },
+  },
+];
+function analyticsHarness() {
+  const calls: Record<string, unknown>[] = [];
+  const invoke =
+    (i: number): NonNullable<SearchGraphWorkerEngine['graphPaths']> =>
+    async (_bucket, _manifest, body) => {
+      calls.push(body);
+      return { ...analyticsCases[i]!.answer, internalDebug: 'omit' };
+    };
+  const capabilities = analyticsCases.map((t) => t.cap);
+  const h = createV2Harness({
+    capabilities,
+    graphSparql: invoke(0),
+    graphFourCycle: invoke(1),
+    graphScoutSplits: invoke(2),
+    graphScoutLinks: invoke(3),
+  });
+  h.manifest.capabilities.push(...capabilities);
+  h.manifest.planes.graph!.nodeTables[0]!.edgeColumns = ['name'];
+  return { ...h, calls };
+}
+
+test('Wave 3C graph MCP and API call all four pinned routes and expose only public results', async () => {
+  const h = analyticsHarness();
+  const unexpected = async () => assert.fail('unexpected read');
+  const deps = {
+    access: { read: unexpected, query: unexpected, sql: unexpected },
+    store: { list: unexpected, snapshot: async () => harborSnapshot() },
+    graphQuery: new GraphQueryClient({ fetchImpl: h.fetcher, baseUrl: 'https://index.example' }),
+  };
+  const list = (await handleMcpRequest({ jsonrpc: '2.0', method: 'tools/list', id: 1 }, deps)) as {
+    result: { tools: Array<{ name: string; annotations: { readOnlyHint: boolean } }> };
+  };
+  for (const { cap, path, body, answer } of analyticsCases) {
+    const name = 'catalog_' + cap;
+    assert.equal(list.result.tools.find((t) => t.name === name)?.annotations.readOnlyHint, true);
+    const response = (await handleMcpRequest(
+      {
+        jsonrpc: '2.0',
+        method: 'tools/call',
+        id: 2,
+        params: { name, arguments: { catalogId: 'harbor', ...body } },
+      },
+      deps,
+    )) as { result: { structuredContent: unknown } };
+    const expected = {
+      catalog: h.manifest.catalog,
+      catalogSha256: h.manifest.catalogSha256,
+      ...answer,
+    };
+    assert.deepEqual(response.result.structuredContent, expected);
+    assert.deepEqual(await (await askGraph(path, body, h.fetcher)).json(), expected);
+    assert.deepEqual(h.calls.at(-1), body);
+  }
+  assert.equal(h.calls.length, 8);
+});
+
+test('graph analytics require a supported capability and refuse bad inputs, stale pins and hidden columns', async () => {
+  const h = analyticsHarness();
+  for (const { cap, path, body } of analyticsCases) {
+    assert.equal((await askGraph(cap, { ...body, unknownOption: true }, h.fetcher)).status, 400);
+    assert.equal(
+      (await askGraph(cap, { ...body, audienceScope: 'enclave_private' }, h.fetcher)).status,
+      403,
+    );
+    assert.equal((await askGraph(path, body, createV2Harness().fetcher)).status, 501);
+    assert.equal(
+      (
+        await askGraph(path, body, h.fetcher, async () =>
+          harborSnapshot({ withhold: { vessels: ['name'] } }),
+        )
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await askGraph(path, body, h.fetcher, async () =>
+          harborSnapshot({ catalogSha256: 'b'.repeat(64) }),
+        )
+      ).status,
+      409,
+    );
+  }
+  assert.equal((await askGraph('sparql', { anchors: [null, null, null] }, h.fetcher)).status, 400);
+  assert.equal(
+    (
+      await askGraph(
+        'radar/missing-links',
+        { lensNodes: [20], candidateNodes: Array.from({ length: 16 }, (_, i) => i) },
+        h.fetcher,
+      )
+    ).status,
+    400,
+  );
+  assert.equal(h.calls.length, 0);
+});
+
+test('query encoder binding reaches only the engine context and extended options never fall back to sparse', async () => {
+  const encoder = { fetch: async () => Response.json({}) };
+  const h = createV2Harness({
+    searchV2: async (_bucket, _manifest, req, ctx) => {
+      assert.equal(ctx.env.QUERY_ENCODER, encoder);
+      return req;
+    },
+  });
+  const body = {
+    query: 'vessel',
+    matching: 'all',
+    limit: 10,
+    page: 1,
+    collapseGroups: true,
+    groupCollapseStage: 'edition_collapse',
+    useSuperIndex: true,
+  };
+  const ask = (extra: object, worker = h.worker) =>
+    worker.fetch(
+      new Request('https://index.example/harbor/search', {
+        method: 'POST',
+        body: JSON.stringify({ ...body, ...extra }),
+      }),
+      { ROW_SEARCH_BUCKET: h.bucket, QUERY_ENCODER: encoder },
+      {},
+    );
+  for (const invalid of [
+    { collapseGroups: 1 },
+    { groupCollapseStage: 'unknown' },
+    { useSuperIndex: 'true' },
+  ])
+    assert.equal((await ask(invalid)).status, 400);
+  assert.equal(h.getManifestReads(), 0);
+  assert.deepEqual(await (await ask({})).json(), body);
+  assert.equal(
+    (
+      await ask(
+        {},
+        searchGraphWorker(async () => []),
+      )
+    ).status,
+    501,
+  );
+});
+
+test('capabilities SWR shares a stalled refresh, retains verified v2 and fails closed on cold or expired errors', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const work: Promise<unknown>[] = [];
+  const h = createV2Harness();
+  let probes = 0;
+  let resume!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const reach: typeof fetch = async (url, init) => {
+    if (String(url).endsWith('/capabilities') && ++probes > 1) {
+      await stalled;
+      return Response.json({ problem: 'broken' }, { status: 503 });
+    }
+    return h.fetcher(url, init);
+  };
+  const make = () =>
+    new RowSearch(noFallbackSearch, undefined, reach, undefined, (p) => work.push(p));
+  const engine = make();
+  const run = (client = engine) =>
+    client.search({ query: 'icebreaker hull', dataset: 'vessels' }, { snapshot: harborSnapshot() });
+  await run();
+  now += 29_999;
+  await run();
+  assert.equal(probes, 1);
+  now++;
+  await Promise.all([run(), run()]);
+  assert.equal(probes, 2);
+  assert.equal(work.length, 1);
+  resume();
+  await work[0];
+  await run();
+  await work[1];
+  assert.equal(probes, 3);
+  now = 1000 + LIMITS.maxStaleMs;
+  await assert.rejects(run(), { status: 503 });
+  await assert.rejects(run(make()), { status: 503 });
+});
+
+test('SPARQL accepts a bounded basic graph pattern and rejects disconnected or ambiguous variables', async () => {
+  const h = analyticsHarness();
+  const pattern = {
+    triples: [
+      ['?b', 1, '?a'],
+      ['?b', 3, '?c'],
+    ],
+    anchors: { '?a': 2 },
+    projection: ['?a', '?c'],
+    topK: 5,
+  };
+  for (const invalid of [
+    { anchors: { '?unknown': 2 } },
+    { p1: 1 },
+    { projection: ['?d'] },
+    {
+      triples: [
+        ['?a', 1, '?b'],
+        ['?c', 1, '?d'],
+      ],
+    },
+  ])
+    assert.equal((await askGraph('sparql', { ...pattern, ...invalid }, h.fetcher)).status, 400);
+  assert.equal(h.getManifestReads(), 0);
+  assert.equal((await askGraph('sparql', pattern, h.fetcher)).status, 200);
+  assert.deepEqual(h.calls, [
+    {
+      p1: 1,
+      p2: 3,
+      inv1: true,
+      inv2: false,
+      anchors: [2, null, null],
+      projection: [0, 2],
+      topK: 5,
+    },
+  ]);
+});
+
+test('MCP checks clocks before reading a catalog and reports unsupported graph analytics', async () => {
+  const h = createV2Harness();
+  let snapshots = 0;
+  const unexpected = async () => assert.fail('unexpected read');
+  const deps = {
+    access: { read: unexpected, query: unexpected, sql: unexpected },
+    store: {
+      list: unexpected,
+      snapshot: async () => {
+        snapshots++;
+        return harborSnapshot();
+      },
+    },
+    graphQuery: new GraphQueryClient({ fetchImpl: h.fetcher, baseUrl: 'https://index.example' }),
+  };
+  const call = async (name: string, args: object) =>
+    (await handleMcpRequest(
+      {
+        jsonrpc: '2.0',
+        method: 'tools/call',
+        id: 1,
+        params: { name, arguments: { catalogId: 'harbor', ...args } },
+      },
+      deps,
+    )) as { result: { isError?: boolean; structuredContent?: unknown } };
+  assert.equal(
+    (await call('catalog_graph_neighbors', { node: vessel, observed: 3, currentOnly: true })).result
+      .isError,
+    true,
+  );
+  assert.equal(snapshots, 0);
+  const ok = await call('catalog_graph_paths', { start: vessel, asOf: [2020, 42] });
+  assert.ok(!ok.result.isError);
+  assert.deepEqual(h.graphRequests[0]!.asOf, [2020, 42]);
+  for (const { cap, body } of analyticsCases) {
+    const result = await call('catalog_' + cap, body);
+    assert.equal(result.result.isError, true);
+    assert.match(JSON.stringify(result), /search_not_supported/);
   }
 });

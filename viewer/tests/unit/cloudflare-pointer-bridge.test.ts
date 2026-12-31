@@ -47,6 +47,7 @@ async function buildPointerBundleFixtures(
   catalogIdSuffix: string,
   reportPadding = 0,
   configure?: (catalog: any) => void,
+  catalogPadding = 0,
 ): Promise<PointerBundleFixtures> {
   const wsDir = resolve(VIEWER_ROOT, 'fixtures/watershed');
   const catalogDoc = JSON.parse(readFileSync(resolve(wsDir, 'catalog.ddk.json'), 'utf8'));
@@ -56,7 +57,7 @@ async function buildPointerBundleFixtures(
   catalogDoc.id = `${catalogDoc.id}:${catalogIdSuffix}`;
   catalogDoc.project = { ...(catalogDoc.project ?? {}), id: title };
   configure?.(catalogDoc);
-  const catalogBytes = utf8.encode(JSON.stringify(catalogDoc));
+  const catalogBytes = utf8.encode(JSON.stringify(catalogDoc) + ' '.repeat(catalogPadding));
   const reportBytes = utf8.encode(JSON.stringify(reportDoc) + ' '.repeat(reportPadding));
   const catalogSha = await sha256HexWeb(catalogBytes);
   const reportSha = await sha256HexWeb(reportBytes);
@@ -108,8 +109,9 @@ test('the edge cache keeps six small snapshots and admits an oversized snapshot 
   const files = new Map<string, Uint8Array>();
   const registrations = [];
   for (const id of ids) {
-    const padBytes = id === 'oversized' ? 16 * 1024 * 1024 - 4096 : 0;
-    const fixture = await buildPointerBundleFixtures(id, id, id, padBytes);
+    // Six 3 MiB releases fit the new budget. The last one spans two legal 12 MiB files.
+    const padBytes = (id === 'oversized' ? 12 : 3) * 1024 * 1024;
+    const fixture = await buildPointerBundleFixtures(id, id, id, padBytes, undefined, id === 'oversized' ? padBytes : 0);
     for (const [path, bytes] of fixture.files) files.set(path, bytes);
     registrations.push({ id, prefix: `${id}/catalog`, lockSha256: fixture.lockSha });
   }

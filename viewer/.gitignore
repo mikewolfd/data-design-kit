@@ -15,3 +15,6 @@ outputs/
 search-server/.engine/
 search-server/engine.mjs
 search-server/vendor/
+query-encoder/.engine/
+query-encoder/engine.mjs
+query-encoder/*.wasm

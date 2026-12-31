@@ -8,7 +8,7 @@ small one, and a new release rebuilds only the tables that changed.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import replace
 import datetime
 from importlib import import_module
@@ -480,6 +480,7 @@ def _search_row_record(row: Mapping[str, Any], spec: SearchTableSpec) -> SearchR
         metadata=metadata,
         vector_space=spec.vector_space,
         suggest_filters=spec.suggest_filters,
+        group_key=group[0] if spec.group_by and (group := RowKeyCodec.extract_key_tuple(row, (spec.group_by,))) else None,
     )
 
 
@@ -592,6 +593,7 @@ def build_catalog_indexes(
     policy: IndexRoutingPolicy | None = None,
     edge_counts: Mapping[str, int] | None = None,
     vector_spaces: Mapping[str, Mapping[str, Any]] | None = None,
+    include_alias_tables: Iterable[str] = (),
     max_bytes: int = 256 << 20,
     max_rows: int = 5_000_000,
     max_block_shard_bytes: int | None = None,
@@ -601,6 +603,8 @@ def build_catalog_indexes(
     active_packers = [p for p in (search_packer, exact_key_packer, graph_packer) if p is not None]
     _require(bool(active_packers), "Supply at least one v2 index packer port.", "DDK-INDEX-ENGINE")
     base_policy = policy or IndexRoutingPolicy()
+    _require(not isinstance(include_alias_tables, str), "Pass a collection of dataset names.", "CATALOG-INDEX-POLICY")
+    base_policy = replace(base_policy, include_alias_tables=base_policy.include_alias_tables.union(include_alias_tables))
     eff_policy_shard_bytes = base_policy.max_block_shard_bytes if max_block_shard_bytes is None else max_block_shard_bytes
     if eff_policy_shard_bytes is not None and (
         type(eff_policy_shard_bytes) is not int
@@ -736,6 +740,19 @@ def build_catalog_indexes(
         else:
             search_tables_cfg = []
 
+        # A named opt-in admits a sibling even when another table has an explicit offer.
+        # Only represented, fully disclosed scalar columns enter these additional indexes.
+        offered = {table["dataset"] for table in search_tables_cfg}
+        opted_in = explicit_aliases | {alias_map.get(k, k) for k in active_policy.include_alias_tables}
+        for alias in sorted(opted_in - offered):
+            route = route_by_dataset.get(alias)
+            if not route or "search_bundle" not in route.planes:
+                continue
+            _require(bool(route.key_columns), f"{alias} has no public key for search.")
+            columns = sorted(set(public_by_alias[alias][1]) - set(route.key_columns))
+            title = columns[0] if columns else route.key_columns[0]
+            search_tables_cfg.append({"dataset": alias, "title": title, "text": columns[1:]})
+
         wanted_search: dict[str, list[str]] = {}
         sources_search: dict[str, dict[str, Any]] = {}
         specs_search: list[tuple[dict[str, Any], SearchTableSpec]] = []
@@ -763,6 +780,7 @@ def build_catalog_indexes(
                 version_id=node["binding"]["versionId"],
                 key=key,
                 title=table_cfg["title"],
+                group_by=table_cfg.get("group_by"),
                 text=tuple(table_cfg["text"]),
                 date=table_cfg.get("date"),
                 link=table_cfg.get("link"),
@@ -1096,8 +1114,9 @@ def build_catalog_indexes(
     # Plane 3: CSR graph index with DDK-assigned dense u32 node IDs.
     if graph_packer is not None:
         excluded_from_graph = {
-            ds for ds in explicit_aliases
-            if ds in route_by_dataset and "csr_graph" not in route_by_dataset[ds].planes
+            route.dataset for route in routing_plan.routes
+            if "olap_only" in route.planes
+            or (route.dataset in explicit_aliases and "csr_graph" not in route.planes)
         }
         graph_offer = None
         should_build_graph = True
@@ -1162,6 +1181,7 @@ def build_catalog_indexes(
                 edge_counts=effective_edge_counts or None,
                 graph_offer=graph_offer,
                 excluded_datasets=excluded_from_graph,
+                csr_exclude=active_policy.csr_exclude,
                 list_columns=list_columns,
                 conduit_in_rel_threshold=active_policy.conduit_in_rel_threshold,
                 conduit_mode=active_policy.conduit_mode,

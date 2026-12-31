@@ -1200,3 +1200,56 @@ test('top-level manifest.passages works with fail-closed enclave_private, cross-
     assert.ok(!emptyCaps.capabilities.includes('hybrid'));
   }
 });
+
+test('calibrated_v1 tiers and effective scores order searchAll and preserve group counts and vector options', async () => {
+  const row = (title: string, tier: number, effectiveScore: number, score: number) => ({
+    dataset: 'items',
+    key: [title],
+    title,
+    score,
+    groupId: 0,
+    groupSize: 9,
+    collapsedCount: 3,
+    rank: {
+      scoreScale: 'calibrated_v1',
+      tier,
+      effectiveScore,
+      score: effectiveScore,
+      rawScore: score,
+      plane: 'hybrid',
+      authorityWeight: 1,
+    },
+  });
+  const sent: Record<string, unknown>[] = [];
+  const fetcher = v2Fetch(
+    {
+      alpha: [row('weak', 2, 0.9, 99), row('second', 1, 0.4, 12)],
+      beta: [row('best', 1, 0.8, 0.1)],
+    },
+    { onSearch: (_, req) => sent.push(req) },
+  );
+  const opts = {
+    collapseGroups: true,
+    groupCollapseStage: 'window_rollup' as const,
+    useSuperIndex: true,
+    queryVector: [1, 0.25],
+    queryVectorSpace: 'space',
+  };
+  const engine = new RowSearch(noFallback, undefined, fetcher);
+  const out = (await engine.searchAll(
+    { catalogIds: 'all', query: 'energy', limit: 6, page: 1, ...opts },
+    { snapshots: [makeSnapshot('alpha'), makeSnapshot('beta')] },
+  )) as { results: Array<Hit & import('../../src/lib/search-rank').RowRanking> };
+  assert.deepEqual(
+    out.results.map((r) => r.title),
+    ['best', 'second', 'weak'],
+  );
+  const hit = out.results[0]!;
+  assert.equal(hit.groupId, 0);
+  assert.equal(hit.groupSize, 9);
+  assert.equal(hit.collapsedCount, 3);
+  assert.equal(hit.duplicateCount, 3);
+  assert.deepEqual(hit.rank, row('best', 1, 0.8, 0.1).rank);
+  assert.equal(sent.length, 2);
+  for (const req of sent) for (const [k, v] of Object.entries(opts)) assert.deepEqual(req[k], v);
+});

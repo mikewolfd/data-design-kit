@@ -511,3 +511,21 @@ def test_build_federation_skips_stale_overridden_catalog_offer_with_strict_defau
     files = build_federation(override_profile, peers, drop_missing_offers=False)
     fed_doc = json.loads(next(v for k, v in files.items() if k.endswith("/federation.json")))
     assert [e["url"] for e in fed_doc["rowSearch"]] == ["https://override.example/works"]
+
+
+@pytest.mark.parametrize("field", ["rowSearch", "exactKeyIndex", "graphIndex", "browserGraph"])
+def test_public_federation_excludes_internal_binding(federation, field):
+    from ddk.federation import _public_offers, require_public_endpoints
+
+    profile, peers, _ = federation
+    private = {"catalog": "works", "url": "https://row-search.INTERNAL.:444/works"}
+    public = {"catalog": "books", "url": "https://example.org/books"}
+    mixed = {field: [private, public]}
+    assert _public_offers(mixed) == {field: [public]}
+    with pytest.raises(CodedError, match="Private endpoint"):
+        require_public_endpoints(mixed)
+    if field == "rowSearch":
+        private.update(tables=[{"dataset": "works", "title": "code", "text": []}])
+        private["url"] = "https://row-search.internal/works"
+        files = build_federation({**profile, field: [private]}, peers, drop_missing_offers=True)
+        assert all(b"row-search.internal" not in value for value in files.values())

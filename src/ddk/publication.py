@@ -43,9 +43,9 @@ from blake3 import blake3
 
 from .catalog_access import (
     DEFAULT_HTTP_USER_AGENT, CatalogError, _cache_parquet_span, _norm_etag, _strong_etags_match,
-    field_at, field_type, row_identity_names,
+    field_at, field_type, is_binary_field, row_identity_names,
 )
-from .catalog_delivery import CatalogArtifacts, FrozenCatalogRelease, export_frozen_catalog_release
+from .catalog_delivery import CatalogArtifacts, FrozenCatalogArtifact, FrozenCatalogRelease, export_frozen_catalog_release
 from .catalog_descriptions import LAYERS
 from .catalog_managed_jobs import managed_job_publication_inputs
 from .catalog_review import release_values, review_before_publishing, shared_values
@@ -969,6 +969,102 @@ def federation_link(url: str) -> dict[str, Any]:
             "description": "Follow for related catalogs, bidirectional record joins and DuckDB examples."}
 
 
+def _search_routing_artifact(
+    release: FrozenCatalogRelease, row_search_url: str | None,
+) -> FrozenCatalogArtifact | None:
+    """Pin only public, whole-column grants and unambiguous versions from the frozen bytes."""
+    from .catalog_query import disclosed_dataset_columns
+    from .federation_offers import _require_https_endpoint
+    from .index_ports import INDEX_OFFERS_EXT
+
+    if release.catalog.get("audience") != "public":
+        return None
+    if row_search_url is None and INDEX_OFFERS_EXT not in (release.catalog.get("extensions") or {}):
+        return None
+    artifact = next((item for item in release.artifacts if item.name == "catalog.ddk.json"), None)
+    if artifact is None:
+        return None
+    _need(sha256(artifact.bytes).hexdigest() == artifact.sha256 == release.catalog_sha256,
+          "Search routing requires the exact frozen catalog digest")
+    catalog = parse_json(artifact.bytes)
+    if catalog.get("audience") != "public":
+        return None
+    extensions = catalog.get("extensions") or {}
+    offer = (extensions.get(INDEX_OFFERS_EXT) or {}).get("rowSearch") or {}
+    url = row_search_url if row_search_url is not None else offer.get("url")
+    if url is None:
+        return None
+    _require_https_endpoint(url, "Search routing requires an HTTPS endpoint with a path")
+    host = urlsplit(url).hostname or ""
+    _need(len(host) <= 253 and not host.endswith(".internal")
+          and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split("."))
+          and re.fullmatch("[a-z]{2,63}", host.split(".")[-1]), "Search routing requires a public hostname")
+
+    # A list of offered tables can be much smaller than the full catalog.
+    offered = {entry["dataset"] for entry in offer.get("tables", ())}
+    choice = catalog.get("currentSelection") or {}
+    selected = {s["release"] for s in catalog.get("selections", ())
+                if all(s.get(k) == v for k, v in choice.items())}
+    releases = [r for r in catalog.get("releases", ()) if
+                (r["id"] in selected if selected else r["membership"] == "complete")]
+    if len(selected) > 1 or (catalog.get("releases") and len(releases) != 1):
+        return None
+    members = set(releases[0]["members"]) if releases else None
+    versions: dict[str, list[str]] = {}
+    for version in catalog.get("versions", ()):
+        if members is None or version["id"] in members:
+            versions.setdefault(version["dataset"], []).append(version["id"])
+    definitions = (extensions.get("urn:ddk:catalog:assembly") or {}).get("datasetDefinitions") or {}
+    identities = {i["dataset"]: i for i in catalog.get("identities", ()) if i.get("kind") == "key"}
+    datasets = []
+    seen: set[str] = set()
+    for dataset in catalog.get("datasets", ()):
+        alias, identifier = dataset["alias"], dataset["id"]
+        if offered and alias not in offered and identifier not in offered:
+            continue
+        ids = [version for ref in {alias, identifier} for version in versions.get(ref, ())]
+        if len(ids) != 1:
+            continue
+        _need(not seen.intersection((alias, identifier)), "Ambiguous dataset in search routing")
+        seen.update((alias, identifier))
+        definition = definitions.get(alias) or {}
+        fields = {p["name"]: p for p in definition.get("properties", ())}
+        identity = identities.get(alias) or identities.get(identifier) or {}
+        key_fields = identity.get("fields", ())
+        keys = [f["path"][0]["field"] for f in key_fields
+                if len(f.get("path", ())) == 1 and "field" in f["path"][0] and not f.get("virtual")]
+        if not key_fields:
+            keys = row_identity_names(definition) or []
+        withheld = sorted(set(dataset.get("withheldColumns", ())) | set(definition.get("withheldColumns", ())))
+        try:
+            shown = disclosed_dataset_columns(catalog, dataset) or []
+        except CatalogError as exc:
+            if exc.code != "CATALOG-DISCLOSURE-WITHHELD":
+                raise
+            shown = []
+        if (key_fields and len(keys) != len(key_fields)) or not set(keys) <= set(shown):
+            shown = []
+        binary = [col for col in keys if is_binary_field(fields.get(col, {}))
+                  or any(is_binary_field(f) and f["path"][0].get("field") == col for f in key_fields)]
+        datasets.append({
+            "id": identifier, "alias": alias, "versionId": ids[0], "keyColumns": keys if shown else [],
+            **({"binaryKeyColumns": binary} if binary and shown else {}),
+            "disclosure": "withheld" if not shown else "partial" if withheld or dataset.get("disclosure") == "partial" else "disclosed",
+            "disclosedColumns": shown, "withheldColumns": withheld,
+        })
+    if not datasets:
+        return None
+    doc = {
+        "schema_version": "ddk-search-routing-v1", "audience": "public", "catalogSha256": release.catalog_sha256,
+        "catalogId": catalog["id"], "title": catalog.get("title") or (catalog.get("project") or {}).get("id") or catalog["id"],
+        "rowSearchUrl": url, "datasets": datasets,
+    }
+    raw = json_dumps(doc, compact=True).encode("utf-8")
+    _need(len(raw) < 64 * 1024, "Search routing exceeds its byte limit. Narrow the offered tables.")
+    return FrozenCatalogArtifact("search-routing.json", JSON_CONTENT_TYPE, len(raw),
+                                 sha256(raw).hexdigest(), blake3(raw).hexdigest(), raw)
+
+
 def build_remote_publication_plan(
     *,
     job_inputs: Mapping[str, Any],
@@ -985,6 +1081,7 @@ def build_remote_publication_plan(
     release_id: str | None = None,
     compact_pointer: bool = True,
     federation_url: str | None = None,
+    row_search_url: str | None = None,
     pointer_cache_control: str = DEFAULT_POINTER_CACHE_CONTROL,
     authority: dict[str, Any] | None = None,
     witness_reader: Callable[..., Any] | None = None,
@@ -1120,6 +1217,7 @@ def build_remote_publication_plan(
         seen_snap_locs.add(extra_snap.metadata_location)
         collected_snapshots.append(extra_snap)
 
+    routing = _search_routing_artifact(frozen_catalog, row_search_url)
     snap_id_basis = [s.to_manifest_dict() for s in collected_snapshots]
 
     if release_id is None:
@@ -1148,6 +1246,8 @@ def build_remote_publication_plan(
                 **({"iceberg_snapshot": table.iceberg_snapshot.to_manifest_dict()} if table.iceberg_snapshot else {}),
             })
         release_id = _compute_release_id(job_inputs, frozen_catalog, id_basis, private_set, snap_id_basis)
+        if routing:
+            release_id = sha256(_canonical_json_bytes([release_id, routing.sha256])).hexdigest()
     else:
         _need(isinstance(release_id, str) and bool(_HEX64.fullmatch(release_id)),
               "Explicit release_id must be 64-character lowercase hex")
@@ -1290,7 +1390,9 @@ def build_remote_publication_plan(
         }
         for art_dict, r_key in staged_iceberg_artifacts
     ]
-    for art in frozen_catalog.artifacts:
+    # This derived file belongs to the release manifest, outside the frozen lock inventory.
+    release_artifacts = frozen_catalog.artifacts + ((routing,) if routing else ())
+    for art in release_artifacts:
         _safe_rel_path(art.name, allow_equals=False)
         remote_key = f"{prefix}/catalog/{art.name}"
         _need(remote_key not in used_remote_keys, f"Duplicate remote key {remote_key!r}")
@@ -4660,6 +4762,7 @@ def build_external_generation_bundle(
     user_agent: str | None = None,
     compact_pointer: bool = True,
     federation_url: str | None = None,
+    row_search_url: str | None = None,
     epoch: int = 1,
     selection_revision: int = 1,
     max_workers: int = 8,
@@ -5189,6 +5292,7 @@ def build_external_generation_bundle(
         ),
         "source_release_id": parsed_desc.get("source_release_id"),
         "disclosure_policy_sha256": policy_digest,
+        **({"row_search_url": row_search_url} if row_search_url is not None and audience == "public" else {}),
         "synthesize_iceberg": synthesize_iceberg,
         "owned_prefix": destination.owned_prefix,
         "release_prefix": destination.release_prefix,
@@ -5947,6 +6051,7 @@ def build_external_generation_bundle(
         release_id=seed_hex,
         compact_pointer=compact_pointer,
         federation_url=federation_url,
+        row_search_url=row_search_url,
         constants={alias: shared_values(files) for alias, files in values_by_alias.items()},
     )
 

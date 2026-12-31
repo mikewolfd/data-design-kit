@@ -45,7 +45,15 @@ import { answerPages, tablesOf } from '../../server/answer-page';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator, validateJsonSchema } from '../../lib/json-schema';
-import { fsgxPolicySchema, graphEdgeIdsSchema, isFsgxPolicy } from '../../lib/graph-policy';
+import { graphAnalytics, validAnalytics } from '../../lib/graph-analytics';
+import { isNonPublicAudience } from '../../lib/search-params';
+import {
+  graphClocks,
+  validGraphClocks,
+  fsgxPolicySchema,
+  graphEdgeIdsSchema,
+  isFsgxPolicy,
+} from '../../lib/graph-policy';
 export { resolveCatalogDatasetBinding } from '../../server/read-binding';
 import type { APIRoute } from 'astro';
 import { Server } from '@modelcontextprotocol/sdk/server';
@@ -1291,6 +1299,16 @@ const graphNodeSchema = {
 } as const;
 
 export const MCP_GRAPH_TOOLS = [
+  ...graphAnalytics.map(({ capability, description, schema }) => ({
+    name: 'catalog_' + capability,
+    annotations: readsOnly,
+    description,
+    inputSchema: {
+      ...schema,
+      required: ['catalogId', ...schema.required],
+      properties: { catalogId: { type: 'string', pattern: '\\S' }, ...schema.properties },
+    },
+  })),
   {
     name: 'catalog_graph_neighbors',
     annotations: readsOnly,
@@ -1305,8 +1323,7 @@ export const MCP_GRAPH_TOOLS = [
         direction: { type: 'string', enum: ['out', 'in', 'both'] },
         edgeIds: graphEdgeIdsSchema,
         fsgxPolicy: fsgxPolicySchema,
-        currentOnly: { type: 'boolean' },
-        asOfYear: { type: ['integer', 'null'], minimum: 0, maximum: 9999 },
+        ...graphClocks,
         limit: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxNeighbors },
         cursor: { type: ['string', 'null'] },
       },
@@ -1331,8 +1348,7 @@ export const MCP_GRAPH_TOOLS = [
         fsgxPolicy: fsgxPolicySchema,
         minHops: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxHops },
         maxHops: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxHops },
-        currentOnly: { type: 'boolean' },
-        asOfYear: { type: ['integer', 'null'], minimum: 0, maximum: 9999 },
+        ...graphClocks,
         limit: { type: 'integer', minimum: 1, maximum: LIMITS.graphMaxNeighbors },
       },
       additionalProperties: false,
@@ -2256,16 +2272,20 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           audience: targetSnap.audience,
           signal: deps.signal,
         });
-      } else if (toolName === 'catalog_graph_neighbors' || toolName === 'catalog_graph_paths') {
+      } else if (MCP_GRAPH_TOOLS.some((t) => t.name === toolName)) {
         if (!deps.graphQuery) {
           fail('search_not_supported', 'Graph query is not configured on this instance.', 501);
         }
         // The SDK checks the call structure. Check the tool's arguments before reading a catalog.
         const tool = MCP_GRAPH_TOOLS.find(({ name }) => name === toolName);
+        const analytics = graphAnalytics.find((t) => 'catalog_' + t.capability === toolName);
+        if (isNonPublicAudience(args)) fail('disclosure_refused', 'Graph access refused.', 403);
+        const { catalogId: _catalog, ...graphArgs } = args;
         if (
           !tool ||
           typeof args.catalogId !== 'string' ||
           !validateJsonSchema(tool.inputSchema, args) ||
+          !(analytics ? validAnalytics(analytics, graphArgs) : validGraphClocks(args)) ||
           (args.fsgxPolicy !== undefined && !isFsgxPolicy(args.fsgxPolicy))
         ) {
           fail(
@@ -2279,13 +2299,18 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const snapshot =
           resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId, deps.signal));
         const options = { snapshot, audience: snapshot.audience, signal: deps.signal };
-        toolOutput =
-          toolName === 'catalog_graph_neighbors'
-            ? await deps.graphQuery.neighbors(
-                args as unknown as GraphNeighborsRequestInput,
-                options,
-              )
-            : await deps.graphQuery.paths(args as unknown as GraphPathsRequestInput, options);
+        if (analytics) {
+          if (!deps.graphQuery.analytics)
+            fail('search_not_supported', 'Graph analytics unavailable.', 501);
+          toolOutput = await deps.graphQuery.analytics(analytics.capability, graphArgs, options);
+        } else
+          toolOutput =
+            toolName === 'catalog_graph_neighbors'
+              ? await deps.graphQuery.neighbors(
+                  args as unknown as GraphNeighborsRequestInput,
+                  options,
+                )
+              : await deps.graphQuery.paths(args as unknown as GraphPathsRequestInput, options);
       } else {
         throw rpcError(ErrorCode.MethodNotFound, `Unknown MCP tool: ${String(toolName)}`);
       }

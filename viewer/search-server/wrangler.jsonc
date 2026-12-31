@@ -21,7 +21,10 @@
   "preview_urls": false,
   // Leave the bucket private. The Worker is the only reader.
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
-  "services": [{ "binding": "SHARD_WORKERS", "service": "ddk-row-search-shard" }],
+  "services": [
+    { "binding": "SHARD_WORKERS", "service": "ddk-row-search-shard" },
+    { "binding": "QUERY_ENCODER", "service": "ddk-query-encoder" }
+  ],
   // Search by meaning (`mode: "hybrid"`) needs this. Only a request that asks for that mode uses it,
   // and then the words typed go to Cloudflare's model.
   "ai": { "binding": "AI" },

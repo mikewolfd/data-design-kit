@@ -291,6 +291,10 @@ def _parser():
         metavar="DATASET",
         help="Route a declared dataset exclusively to olap_only (repeatable)",
     )
+    idx_build.add_argument("--csr-exclude", action="append", default=[], metavar="DATASET",
+                           help="Exclude a dataset from graph nodes and edges (repeatable)")
+    idx_build.add_argument("--include-alias-table", action="append", default=[], metavar="DATASET",
+                           help="Also index a keyed table's disclosed scalar columns (repeatable)")
     idx_build.add_argument("--include-external-stubs", action=argparse.BooleanOptionalAction, default=True)
     idx_build.set_defaults(severity=())
 
@@ -976,6 +980,8 @@ def _index_build(args):
         conduit_mode=args.conduit_mode,
         include_external_graph_stubs=bool(args.include_external_stubs),
         explicit_planes={ds: ("olap_only",) for ds in args.olap_only},
+        csr_exclude=frozenset(args.csr_exclude),
+        include_alias_tables=frozenset(args.include_alias_table),
     )
     return build_catalog_indexes(
         read_json(args.profile).value,

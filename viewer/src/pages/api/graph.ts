@@ -1,7 +1,13 @@
+import { graphAnalytics, validAnalytics } from '../../lib/graph-analytics';
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import type { GraphDirection, GraphNodeRefInput } from '../../domain/types';
-import { graphRequestFields, isFsgxPolicy, isGraphEdgeIds } from '../../lib/graph-policy';
+import {
+  graphRequestFields,
+  validGraphClocks,
+  isFsgxPolicy,
+  isGraphEdgeIds,
+} from '../../lib/graph-policy';
 import { isNonPublicAudience, isNonPublicRequestScope } from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
@@ -49,16 +55,12 @@ function parseCommonGraphArgs(payload: Record<string, unknown>) {
   if (fsgxPolicy !== undefined && !isFsgxPolicy(fsgxPolicy)) {
     fail('invalid_search_request', 'Check the fields and values in fsgxPolicy.', 400);
   }
-  if (payload.currentOnly !== undefined && typeof payload.currentOnly !== 'boolean') {
-    fail('invalid_search_request', 'currentOnly must be a boolean.', 400);
-  }
-  if (
-    payload.asOfYear !== undefined &&
-    payload.asOfYear !== null &&
-    (typeof payload.asOfYear !== 'number' || !Number.isInteger(payload.asOfYear))
-  ) {
-    fail('invalid_search_request', 'asOfYear must be an integer or null.', 400);
-  }
+  if (!validGraphClocks(payload))
+    fail(
+      'invalid_search_request',
+      'Check asOf, observed, asOfYear and currentOnly for conflicting or invalid values.',
+      400,
+    );
   if (
     payload.limit !== undefined &&
     (typeof payload.limit !== 'number' || !Number.isInteger(payload.limit))
@@ -69,7 +71,9 @@ function parseCommonGraphArgs(payload: Record<string, unknown>) {
     ...(direction !== undefined ? { direction: direction as GraphDirection } : {}),
     ...(edgeIds !== undefined ? { edgeIds } : {}),
     ...(fsgxPolicy !== undefined ? { fsgxPolicy } : {}),
-    ...(payload.currentOnly !== undefined ? { currentOnly: payload.currentOnly } : {}),
+    ...(payload.asOf !== undefined ? { asOf: payload.asOf as [number, number] } : {}),
+    ...(payload.observed !== undefined ? { observed: payload.observed as number } : {}),
+    ...(payload.currentOnly !== undefined ? { currentOnly: payload.currentOnly as boolean } : {}),
     ...(payload.asOfYear !== undefined ? { asOfYear: payload.asOfYear as number | null } : {}),
     ...(payload.limit !== undefined ? { limit: payload.limit as number } : {}),
   };
@@ -105,7 +109,23 @@ export const POST: APIRoute = ({ request, locals }) =>
     }
     const action: unknown = payload.action;
     if (action !== 'neighbors' && action !== 'paths') {
-      fail('invalid_search_request', 'action must be "neighbors" or "paths".', 400);
+      const tool = graphAnalytics.find((t) => t.path === action || t.capability === action);
+      const { catalogId: _catalog, action: _action, ...args } = payload;
+      if (!tool || !validAnalytics(tool, args))
+        fail('invalid_search_request', 'Check the graph action and its arguments.', 400);
+      if (!container.graphQuery.analytics)
+        fail('search_not_supported', 'Graph analytics unavailable.', 501);
+      const snapshot = await container.catalogService.snapshot(catalogId, request.signal);
+      const expected = request.headers.get('x-ddk-catalog-sha256');
+      if (expected !== null && expected !== snapshot.identity.catalogSha256)
+        fail('catalog_mismatch', 'Reopen this catalog before querying the graph.', 409);
+      return json(
+        await container.graphQuery.analytics(tool.capability, args, {
+          snapshot,
+          audience: snapshot.audience,
+          signal: request.signal,
+        }),
+      );
     }
     if (
       Object.keys(payload).some(

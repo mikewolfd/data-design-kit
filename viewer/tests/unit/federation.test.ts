@@ -15,7 +15,7 @@ type Spec = { id: string; current: string; title?: string };
 type Settings = ConstructorParameters<typeof CloudflareEdgeCatalogService>[1];
 
 /** A made-up host with a published list on it. The site is told the list's address, and `settings` if given. */
-function remoteFederation(settings: Settings = []) {
+function remoteFederation(settings: Settings = [], ttl = 0) {
   const files = new Map<string, string>();
   const fetcher: typeof fetch = async (url) => {
     const text = files.get(String(url));
@@ -156,7 +156,7 @@ function remoteFederation(settings: Settings = []) {
     'public',
     true,
     fetcher,
-    0,
+    ttl,
     undefined,
     undefined,
     profile.id + 'current.json',
@@ -727,4 +727,28 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
     if (prevAudience === undefined) delete process.env.DDK_VIEWER_AUDIENCE;
     else process.env.DDK_VIEWER_AUDIENCE = prevAudience;
   }
+});
+
+test('federation SWR rotates only after verification and refuses a failed refresh at the hard ceiling', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const { service, release } = remoteFederation([], 30_000);
+  const work: Promise<unknown>[] = [];
+  const request = () => service.forRequest((p) => work.push(p));
+  release(1);
+  const first = await service.forRequest();
+  release(2);
+  now += 30_000;
+  const stale = await Promise.all([request(), request()]);
+  assert.ok(stale.every((selected) => Object.getPrototypeOf(selected) === first));
+  assert.equal(work.length, 1);
+  await work[0];
+  const next = await service.forRequest();
+  assert.notEqual(next, first);
+  release(3, 'graph');
+  now += 30_000;
+  assert.equal(Object.getPrototypeOf(await request()), next);
+  await work[1];
+  now += 270_000;
+  await assert.rejects(request(), /federation failed verification/);
 });

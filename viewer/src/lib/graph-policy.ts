@@ -92,7 +92,48 @@ export const graphEdgeIdsSchema = {
 export const isGraphEdgeIds = (value: unknown): value is string[] =>
   validateJsonSchema(graphEdgeIdsSchema, value);
 
-const common = ['direction', 'edgeIds', 'fsgxPolicy', 'currentOnly', 'asOfYear', 'limit'];
+export const observedSchema = day;
+export const graphClocks = {
+  currentOnly: { type: 'boolean' },
+  asOfYear: { type: ['integer', 'null'], minimum: 0, maximum: 9999 },
+  observed: observedSchema,
+  asOf: { type: 'array', minItems: 2, maxItems: 2, items: observedSchema },
+} as const;
+
+export function validGraphClocks({
+  currentOnly,
+  asOfYear,
+  asOf,
+  observed,
+}: {
+  currentOnly?: unknown;
+  asOfYear?: unknown;
+  asOf?: unknown;
+  observed?: unknown;
+}): boolean {
+  if (currentOnly !== undefined && typeof currentOnly !== 'boolean') return false;
+  if (observed !== undefined && !Number.isSafeInteger(observed)) return false;
+  if (asOf !== undefined) {
+    if (
+      !Array.isArray(asOf) ||
+      asOf.length !== 2 ||
+      !asOf.every(Number.isSafeInteger) ||
+      (asOfYear != null && asOfYear !== asOf[0]) ||
+      (observed !== undefined && observed !== asOf[1])
+    )
+      return false;
+    [asOfYear, observed] = asOf;
+  }
+  if (
+    asOfYear != null &&
+    (typeof asOfYear !== 'number' || !Number.isInteger(asOfYear) || asOfYear < 0 || asOfYear > 9999)
+  )
+    return false;
+  // The engine defaults to current records except when a transaction time is supplied.
+  return observed !== undefined ? currentOnly !== true : asOfYear == null || currentOnly === false;
+}
+
+const common = ['direction', 'edgeIds', 'fsgxPolicy', ...Object.keys(graphClocks), 'limit'];
 export const graphRequestFields = {
   neighbors: new Set([...common, 'node', 'cursor']),
   paths: new Set([...common, 'start', 'target', 'targetDataset', 'minHops', 'maxHops']),

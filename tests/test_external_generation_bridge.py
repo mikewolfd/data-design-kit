@@ -1059,8 +1059,9 @@ def test_e2e_generation_family_layout_cas_guardrails_and_viewer(tmp_path: Path) 
             import shutil
 
             viewer_mount = tmp_path / "viewer_mount"
-            shutil.copytree(viewer_dir / "src", viewer_mount / "src")
-            shutil.copytree(viewer_dir / "deployments", viewer_mount / "deployments")
+            viewer_mount.mkdir()
+            for directory in ("src", "style-guide", "search-server"):
+                os.symlink(viewer_dir / directory, viewer_mount / directory, target_is_directory=True)
             profile = Path("deploy/spicygov/federation.json")
             (tmp_path / profile.parent).mkdir(parents=True, exist_ok=True)
             shutil.copy2(repo_root / profile, tmp_path / profile)

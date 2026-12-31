@@ -4,6 +4,8 @@
  * Dependency tier: browser- and Worker-safe pure TypeScript (zero Node or server imports).
  */
 
+import { isCalibratedRank, type CalibratedRank } from './search-rank';
+
 export type ScoreScale = 'calibrated' | 'raw_bm25';
 
 export type CrossCatalogGroup<T = unknown> = {
@@ -45,6 +47,7 @@ type Candidate<T> = {
   urnKey: string | undefined;
   localKey: string | undefined;
   canonicalKey: string | undefined;
+  rank?: CalibratedRank;
   rawScore: number | undefined;
   degraded: boolean;
   richness: number;
@@ -219,11 +222,18 @@ function makeCandidate<T>(
     urnKey,
     localKey,
     canonicalKey: urnKey ?? localKey,
+    rank: isRecord(item) && isCalibratedRank(item.rank) ? item.rank : undefined,
     rawScore: finiteScore(item),
     degraded: Boolean(group.degraded),
     richness: itemRichness(item),
     exact,
   };
+}
+
+// Keep legacy scores on their own scale. Exact identifier matches remain pinned above the body.
+function compareRank<T>(a: Candidate<T>, b: Candidate<T>) {
+  if (!a.rank || !b.rank) return Number(!!b.rank) - Number(!!a.rank);
+  return a.rank.tier - b.rank.tier || b.rank.effectiveScore - a.rank.effectiveScore;
 }
 
 function isBetterDuplicate<T>(
@@ -232,6 +242,8 @@ function isBetterDuplicate<T>(
   incumbent: Candidate<T>,
   incumbentScore: number | undefined,
 ): boolean {
+  const ranked = compareRank(challenger, incumbent);
+  if (ranked) return ranked < 0;
   const cHas = challengerScore !== undefined;
   const iHas = incumbentScore !== undefined;
   if (cHas !== iHas) return cHas;
@@ -424,19 +436,21 @@ export function mergeCrossCatalogResults<T = unknown>(
   const dedupBody = deduplicateByIdentity(bodyCandidates, baseScoreOf, pinnedUrns, pinnedLocals);
   const deduplicatedCount = dedupExact.dropped + dedupBody.dropped;
 
-  const orderedExact = anyScored
-    ? [...dedupExact.kept].sort(
-        (a, b) =>
-          (baseScoreOf(b) ?? 0) - (baseScoreOf(a) ?? 0) ||
-          compareText(a.catalogId, b.catalogId) ||
-          compareText(a.dataset, b.dataset) ||
-          compareText(a.canonicalKey ?? '', b.canonicalKey ?? '') ||
-          a.sourceIndex - b.sourceIndex ||
-          a.itemIndex - b.itemIndex,
-      )
-    : dedupExact.kept;
+  const orderedExact =
+    anyScored || dedupExact.kept.some((c) => c.rank)
+      ? [...dedupExact.kept].sort(
+          (a, b) =>
+            compareRank(a, b) ||
+            (baseScoreOf(b) ?? 0) - (baseScoreOf(a) ?? 0) ||
+            compareText(a.catalogId, b.catalogId) ||
+            compareText(a.dataset, b.dataset) ||
+            compareText(a.canonicalKey ?? '', b.canonicalKey ?? '') ||
+            a.sourceIndex - b.sourceIndex ||
+            a.itemIndex - b.itemIndex,
+        )
+      : dedupExact.kept;
 
-  if (!anyScored) {
+  if (!anyScored && !dedupBody.kept.some((c) => c.rank)) {
     // Legacy unscored catalogs keep round-robin interleaving, while still pushing duplicate titles back.
     const byCatalog = new Map<string, Candidate<T>[]>();
     for (const c of dedupBody.kept) {
@@ -529,6 +543,7 @@ export function mergeCrossCatalogResults<T = unknown>(
 
   scored.sort(
     (a, b) =>
+      compareRank(a, b) ||
       b.finalScore - a.finalScore ||
       b.dampedScore - a.dampedScore ||
       b.baseScore - a.baseScore ||

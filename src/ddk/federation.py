@@ -552,6 +552,30 @@ def is_federation_asset_key(prefix: str, key: str) -> bool:
     return bool(_FEDERATION_ASSET_REL_RE.fullmatch(rel))
 
 
+def _public_offers(document: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep private service bindings in the local profile, outside both public artifacts."""
+    public = dict(document)
+    for field in INDEX_OFFER_FIELDS:
+        if field not in document:
+            continue
+        visible = []
+        for offer in document[field]:
+            if isinstance(offer, Mapping) and isinstance(offer.get("url"), str):
+                try:
+                    host = (urlsplit(offer["url"]).hostname or "").rstrip(".").lower()
+                except ValueError:
+                    _require(False, f"Invalid endpoint in public {field}")
+                if host.endswith(".internal"):
+                    continue
+            visible.append(offer)
+        public[field] = visible
+    return public
+
+
+def require_public_endpoints(document: Mapping[str, Any]) -> None:
+    _require(_public_offers(document) == document, "Private endpoint in public federation")
+
+
 def _canonical_profile(base, profile, specs):
     """Build the canonical declarative policy profile without volatile member release pins."""
     canonical = {
@@ -670,7 +694,7 @@ def _build(
     websites = check_websites(profile.get("websites", {}), specs)
     ref = asset("record-graph.json", _bytes(graph))
     ontology_ref = build_ontology_slices(catalogs, members, graph, asset)
-    profile_ref = asset("profile.json", _bytes(_canonical_profile(base, profile, specs)))
+    profile_ref = asset("profile.json", _bytes(_public_offers(_canonical_profile(base, profile, specs))))
     federation = {
         **_discovery(base, profile["title"], members, graph, ref, websites),
         "schema_version": "ddk-federation-v1", "catalogs": members, "graph": ref,
@@ -741,6 +765,7 @@ def _build(
             **example, "duckdb": asset("traverse.sql", sql.encode()),
             "routes": asset("routes.sql", _routes(graph, ref, example)),
         }
+    federation = _public_offers(federation)
     manifest = asset("federation.json", _bytes(federation), "releases")
     files["current.json"] = _bytes({
         "schema_version": "ddk-federation-pointer-v1", "id": base, "title": profile["title"],

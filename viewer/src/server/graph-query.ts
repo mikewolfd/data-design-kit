@@ -1,4 +1,12 @@
 /** Clients for exact secondary-key resolution and bounded CSR graph traversal via the index Worker. */
+import {
+  graphAnalytics,
+  analyticsBody,
+  publicGraphResult,
+  validAnalytics,
+  type GraphCapability,
+} from '../lib/graph-analytics';
+import { isNonPublicAudience } from '../lib/search-params';
 import { isObject } from '../domain/exact';
 import type {
   CatalogSnapshot,
@@ -21,6 +29,7 @@ import { disclosedDatasetColumns } from './read-disclosure';
 import {
   defaultGraphPolicy,
   graphRequestFields,
+  validGraphClocks,
   isFsgxPolicy,
   isGraphEdgeIds,
 } from '../lib/graph-policy';
@@ -227,16 +236,12 @@ function validateGraphOptions(
   if (fsgxPolicy !== undefined && !isFsgxPolicy(fsgxPolicy)) {
     fail('invalid_search_request', 'Check the fields and values in fsgxPolicy.');
   }
-  if (options.currentOnly !== undefined && typeof options.currentOnly !== 'boolean') {
-    fail('invalid_search_request', 'currentOnly must be a boolean.');
-  }
-  if (
-    options.asOfYear !== undefined &&
-    options.asOfYear !== null &&
-    (!Number.isInteger(options.asOfYear) || options.asOfYear < 0 || options.asOfYear > 9999)
-  ) {
-    fail('invalid_search_request', 'asOfYear must be a year integer from 0 to 9999 or null.');
-  }
+  if (!validGraphClocks(options))
+    fail(
+      'invalid_search_request',
+      'Check asOf, observed, asOfYear and currentOnly for conflicting or invalid values.',
+      400,
+    );
   const limit = options.limit ?? (action === 'paths' ? 10 : 20);
   if (!Number.isInteger(limit) || limit < 1 || limit > LIMITS.graphMaxNeighbors) {
     fail(
@@ -255,6 +260,8 @@ function validateGraphOptions(
     limit,
     ...(options.edgeIds !== undefined ? { edgeIds: options.edgeIds } : {}),
     ...(fsgxPolicy !== undefined ? { fsgxPolicy } : {}),
+    ...(options.asOf !== undefined ? { asOf: options.asOf as [number, number] } : {}),
+    ...(options.observed !== undefined ? { observed: options.observed as number } : {}),
     ...(options.currentOnly !== undefined ? { currentOnly: options.currentOnly } : {}),
     ...(options.asOfYear !== undefined ? { asOfYear: options.asOfYear } : {}),
   };
@@ -707,6 +714,98 @@ export class GraphQueryClient implements GraphQueryPort {
         ? { weight: hop.weight }
         : {}),
     };
+  }
+
+  async analytics(
+    capability: GraphCapability,
+    body: Record<string, unknown>,
+    {
+      snapshot,
+      audience,
+      signal,
+    }: { snapshot: CatalogSnapshot; audience?: string; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>> {
+    const tool = graphAnalytics.find((t) => t.capability === capability);
+    const base = resolveWorkerCatalogUrl(snapshot.graphIndexUrl, this.baseUrl, snapshot.id);
+    if (!tool || !base) fail('search_not_supported', 'This graph query is unavailable.', 501);
+    if (
+      snapshot.audience !== 'public' ||
+      (audience !== undefined && audience !== 'public') ||
+      isNonPublicAudience(body)
+    )
+      fail('disclosure_refused', 'Graph access refused.', 403);
+    if (!validAnalytics(tool, body))
+      fail('invalid_search_request', 'Check graph query arguments.', 400);
+    const pin = snapshot.identity.catalogSha256;
+    if (!SHA256_HEX_RE.test(pin)) broken();
+    // A numeric ID cannot be remapped across catalog releases. Check the exact pin twice.
+    let reply;
+    try {
+      reply = await fetchIndex(
+        (url, init) => (this.service ? this.service.fetch(url, init) : this.fetchImpl(url, init)),
+        base + '/capabilities?tables=1',
+        { method: 'GET', headers: { 'x-ddk-catalog-sha256': pin } },
+        signal,
+        LIMITS.graphQueryMs,
+      );
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof Error && error.name === 'TimeoutError') interrupted();
+      broken();
+    }
+    if ([404, 405].includes(reply.response.status))
+      fail('search_not_supported', 'Graph capabilities unavailable.', 501);
+    const caps = workerReply(reply);
+    if (
+      !isObject(caps) ||
+      caps.schema_version !== 'ddk-search-graph-v2' ||
+      !Array.isArray(caps.capabilities) ||
+      !caps.capabilities.includes(capability)
+    )
+      fail('search_not_supported', 'The index does not support this graph query.', 501);
+    if (caps.catalog !== snapshot.catalog.id || caps.catalogSha256 !== pin)
+      fail('catalog_mismatch', 'Reopen this graph.', 409);
+    const graph = isObject(caps.tables) ? caps.tables.graph : undefined;
+    // Aggregate counts can reveal a hidden relationship even if no node IDs are returned.
+    if (
+      isNonPublicAudience(caps, 32) ||
+      !isObject(graph) ||
+      !Array.isArray(graph.nodeTables) ||
+      !graph.nodeTables.length ||
+      !graph.nodeTables.every(
+        (node) =>
+          isObject(node) &&
+          (node.external === true ||
+            (typeof node.datasetId === 'string' &&
+              typeof node.dataset === 'string' &&
+              isStringArray(node.key, 16) &&
+              node.key.length > 0 &&
+              isStringArray(node.edgeColumns ?? [], 256) &&
+              isDisclosedLocalDataset(snapshot, node.dataset, [
+                ...node.key,
+                ...((node.edgeColumns ?? []) as string[]),
+              ])?.id === node.datasetId)),
+      ) ||
+      !Array.isArray(graph.edgeTypes) ||
+      !graph.edgeTypes.every(
+        (edge) => isObject(edge) && typeof edge.id === 'string' && !linkIsHidden(snapshot, edge.id),
+      )
+    )
+      fail('disclosure_refused', 'The complete graph is not disclosed for this query.', 403);
+    const raw = await postWorkerJson(
+      { service: this.service, fetchImpl: this.fetchImpl },
+      base + '/graph/' + tool.path,
+      analyticsBody(tool, body),
+      LIMITS.graphQueryMs,
+      signal,
+      pin,
+    );
+    if (!isObject(raw) || (raw.catalog !== undefined && raw.catalog !== snapshot.catalog.id))
+      broken();
+    if (isNonPublicAudience(raw)) fail('disclosure_refused', 'Graph result refused.', 403);
+    const result = publicGraphResult(capability, raw);
+    if (!result) broken();
+    return { catalog: snapshot.catalog.id, catalogSha256: pin, ...result };
   }
 
   async neighbors(

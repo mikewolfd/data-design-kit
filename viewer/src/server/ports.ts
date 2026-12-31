@@ -132,6 +132,9 @@ export interface SereneDbSearchRequestInput {
   configVersion?: string | null;
   configVersions?: Record<string, string>;
   hybrid?: { model: string; exact: boolean };
+  collapseGroups?: boolean;
+  groupCollapseStage?: 'edition_collapse' | 'window_rollup';
+  useSuperIndex?: boolean;
   search_fields?: SearchFieldScopeInput | null;
   queryVector?: number[];
   queryVectorSpace?: QueryVectorSpaceRef | null;
@@ -255,6 +258,8 @@ interface GraphRequestInput {
   fsgxPolicy?: FsgxPolicy;
   currentOnly?: boolean;
   asOfYear?: number | null;
+  asOf?: [number, number];
+  observed?: number;
   limit?: number;
 }
 
@@ -273,6 +278,11 @@ export interface GraphPathsRequestInput extends GraphRequestInput {
 }
 
 export interface GraphQueryPort {
+  analytics?(
+    capability: import('../lib/graph-analytics').GraphCapability,
+    body: Record<string, unknown>,
+    options: { snapshot: CatalogSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>>;
   isConfigured(): boolean;
   supportsCatalog?(snapshot: CatalogSnapshot): boolean;
   neighbors(

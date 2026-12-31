@@ -343,6 +343,8 @@ class IndexRoutingPolicy:
     include_external_graph_stubs: bool = DEFAULT_INCLUDE_EXTERNAL_GRAPH_STUBS
     explicit_planes: Mapping[str, tuple[Plane, ...]] = field(default_factory=dict)
     edge_cap_opt_in: frozenset[str] = field(default_factory=frozenset)
+    csr_exclude: frozenset[str] = field(default_factory=frozenset)
+    include_alias_tables: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)
@@ -507,6 +509,8 @@ def resolve_catalog_planes(
     graph_participants = _relationship_datasets(catalog, alias_map)
     in_degrees = relationship_in_degrees(catalog, alias_map)
     conduit_threshold = active_policy.conduit_in_rel_threshold or 0
+    excluded = {alias_map.get(name, name) for name in active_policy.csr_exclude}
+    aliases = {alias_map.get(name, name) for name in active_policy.include_alias_tables}
     normalized_explicit: dict[str, tuple[Plane, ...]] = {}
     for raw_name, raw_planes in active_policy.explicit_planes.items():
         norm = alias_map.get(raw_name, raw_name)
@@ -531,6 +535,8 @@ def resolve_catalog_planes(
     checked_tables = list(dict.fromkeys([
         *(requested_tables or ()),
         *active_policy.explicit_planes.keys(),
+        *sorted(active_policy.csr_exclude),
+        *sorted(active_policy.include_alias_tables),
         *(edge_counts or {}).keys(),
         *active_policy.edge_cap_opt_in,
         *active_policy.conduit_opt_out,
@@ -601,7 +607,7 @@ def resolve_catalog_planes(
                 reasons.append(f"edge count {est} exceeds edge_cap {active_policy.edge_cap}")
         else:
             planes = []
-            if pk and (not search_datasets or alias in search_datasets):
+            if pk and (not search_datasets or alias in search_datasets or alias in aliases):
                 planes.append("search_bundle")
                 reasons.append("keyed search table")
             if lookups:
@@ -620,6 +626,12 @@ def resolve_catalog_planes(
             if not planes:
                 planes.append("olap_only")
                 reasons.append("no index plane declared")
+
+        if "csr_graph" in planes and (alias in excluded or "olap_only" in planes):
+            planes.remove("csr_graph")
+            if not planes:
+                planes.append("olap_only")
+            reasons.append("excluded from graph by policy")
 
         if is_conduit:
             if active_policy.conduit_mode == "fsgx_conduit" and "csr_graph" in planes:

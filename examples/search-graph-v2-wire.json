@@ -1026,7 +1026,7 @@
         "urn:example:harbor:rel:voyages:vessels",
         "urn:example:federation:rel:vessels:insurers"
       ],
-      "currentOnly": true,
+      "currentOnly": false,
       "asOfYear": 2026,
       "limit": 20,
       "cursor": null
@@ -1109,7 +1109,7 @@
         "urn:example:federation:rel:vessels:insurers"
       ],
       "maxHops": 2,
-      "currentOnly": true,
+      "currentOnly": false,
       "asOfYear": 2026,
       "limit": 10
     },

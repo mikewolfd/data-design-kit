@@ -14,11 +14,13 @@ import {
   isValidPassagesBody,
   isValidSearchFields,
   isValidSearchMode,
+  validSearchOptions,
   isWithinJsonByteCap,
   SEARCH_QUERY_BYTES_CAP,
   searchFieldTextColumns,
   validateQueryVectorPair,
 } from '../lib/search-params';
+import { publicRanking, validRanking } from '../lib/search-rank';
 import { mergeCrossCatalogResults } from '../lib/unified-merge';
 import type {
   CloudflareServiceFetcherLike,
@@ -27,6 +29,7 @@ import type {
   SearchEnginePort,
   SereneDbSearchRequestInput,
 } from './ports';
+import { Revalidation, type WaitUntil } from './revalidation';
 import { IndexPins, isCurrent, showsEveryColumn } from './index-match';
 import { findDatasetByAliasOrId } from './read-binding';
 import { disclosedDatasetColumns, withheldDatasetColumns } from './read-disclosure';
@@ -156,7 +159,7 @@ const V1_UNDERSTOOD = new Set(
 );
 
 const V2_BASE_UNDERSTOOD = new Set(
-  'catalogId catalogIds dataset query identifier limit page matching searchMode search_fields audienceScope audience_scope'.split(
+  'catalogId catalogIds dataset query identifier limit page matching searchMode search_fields audienceScope audience_scope collapseGroups groupCollapseStage useSuperIndex'.split(
     ' ',
   ),
 );
@@ -309,6 +312,8 @@ function translateV2Request(
       403,
     );
   }
+  if (!validSearchOptions(request))
+    fail('invalid_search_request', 'Check collapseGroups, groupCollapseStage and useSuperIndex.');
   const qvCheck = validateQueryVectorPair(request as unknown as Record<string, unknown>);
   if (!qvCheck.ok) {
     fail('invalid_search_request', qvCheck.message);
@@ -406,6 +411,11 @@ function translateV2Request(
     ...(request.search_fields !== undefined && request.search_fields !== null
       ? { search_fields: request.search_fields }
       : {}),
+    ...(request.collapseGroups !== undefined ? { collapseGroups: request.collapseGroups } : {}),
+    ...(request.groupCollapseStage !== undefined
+      ? { groupCollapseStage: request.groupCollapseStage }
+      : {}),
+    ...(request.useSuperIndex !== undefined ? { useSuperIndex: request.useSuperIndex } : {}),
     ...(qvCheck.hasQueryVector ? { queryVector: request.queryVector } : {}),
     ...(qvCheck.hasQueryVectorSpace ? { queryVectorSpace: request.queryVectorSpace } : {}),
     limit,
@@ -475,11 +485,13 @@ const isTable = (value: unknown): value is RowTable =>
   texts(value.text) &&
   optional(value.date) &&
   optional(value.link) &&
+  optional(value.group_by) &&
   (value.facets === undefined || texts(value.facets)) &&
   (value.metadataFields === undefined || texts(value.metadataFields));
 
 const isRow = (value: unknown): value is FoundRow =>
   isObject(value) &&
+  validRanking(value) &&
   texts([value.dataset, value.title]) &&
   Array.isArray(value.key) &&
   value.key.every((part) => typeof part === 'string' || Number.isSafeInteger(part)) &&
@@ -523,6 +535,7 @@ function shownTable(snapshot: SearchSnapshot, table: RowTable) {
     ...table.text,
     ...(table.date ? [table.date] : []),
     ...(table.link ? [table.link] : []),
+    ...(table.group_by ? [table.group_by] : []),
     ...(table.facets ?? []),
     ...(table.metadataFields ?? []),
   ];
@@ -546,6 +559,7 @@ function projectDisclosedMap(
 
 export class RowSearch implements SearchEnginePort {
   /** Stores only plain completed capability descriptors (never unresolved Promises or AbortSignals). */
+  private readonly capabilityRefresh = new Revalidation<NegotiatedCaps>();
   private readonly capabilityCache = new Map<string, NegotiatedCaps>();
   private readonly reach: IndexFetch = (url, init) =>
     this.service ? this.service.fetch(url, init) : this.fetchImpl(url, init);
@@ -557,6 +571,7 @@ export class RowSearch implements SearchEnginePort {
     private readonly service?: CloudflareServiceFetcherLike,
     private readonly fetchImpl: typeof fetch = (...request) => fetch(...request),
     private readonly defaultBaseUrl?: string,
+    private readonly waitUntil?: WaitUntil,
   ) {}
 
   isConfigured(): boolean {
@@ -1077,12 +1092,7 @@ export class RowSearch implements SearchEnginePort {
       ...own.map((snapshot) => ({
         ids: [snapshot.id],
         run: () =>
-          this.rowsOr(
-            part,
-            snapshot,
-            () => this.ask(part, [snapshot], options),
-            options.signal,
-          ),
+          this.rowsOr(part, snapshot, () => this.ask(part, [snapshot], options), options.signal),
       })),
       ...(rest.length
         ? [{ ids: rest.map(({ id }) => id), run: () => this.ask(part, rest, options) }]
@@ -1189,9 +1199,18 @@ export class RowSearch implements SearchEnginePort {
     signal?: AbortSignal,
   ): Promise<NegotiatedCaps> {
     const cached = this.capabilityCache.get(baseUrl);
-    if (cached && Date.now() - cached.checkedAt < LIMITS.manifestRevalidationTtlMs) {
-      return cached;
-    }
+    signal?.throwIfAborted();
+    return this.capabilityRefresh.read(
+      baseUrl,
+      cached,
+      cached?.checkedAt,
+      LIMITS.manifestRevalidationTtlMs,
+      (background) => this.readCapabilities(baseUrl, background ? undefined : signal),
+      this.waitUntil,
+    );
+  }
+
+  private async readCapabilities(baseUrl: string, signal?: AbortSignal): Promise<NegotiatedCaps> {
     const reply = await this.requestIndex(`${baseUrl}/capabilities`, { method: 'GET' }, signal);
     if (reply.response.status === 404 || reply.response.status === 405) {
       return this.cacheCaps(baseUrl, {
@@ -1201,6 +1220,7 @@ export class RowSearch implements SearchEnginePort {
       });
     }
     const said = workerReply(reply);
+    if (isNonPublicAudience(said)) fail('disclosure_refused', 'This search index is private.', 403);
     if (
       isObject(said) &&
       said.schema_version === 'ddk-search-graph-v2' &&
@@ -1223,7 +1243,9 @@ export class RowSearch implements SearchEnginePort {
         checkedAt: Date.now(),
       });
     }
-    // Unrecognized 200 payload: do not cache; fall through to v1 POST where response validation rejects mismatches.
+    // A malformed refresh cannot downgrade a negotiated Worker to a legacy endpoint.
+    if (this.capabilityCache.has(baseUrl) || !isObject(said) || 'schema_version' in said) broken();
+    // A legacy server can answer GET with its ordinary row response. Never cache it.
     return {
       version: 'v1',
       capabilities: new Set(['sparse']),
@@ -1366,6 +1388,7 @@ export class RowSearch implements SearchEnginePort {
           ...(row.date ? { publication_date: row.date } : {}),
           ...(row.link ? { source_url: row.link } : {}),
           ...(row.snippet ? { snippet: row.snippet } : {}),
+          ...publicRanking(row),
           ...(typeof row.score === 'number' ? { score: row.score } : {}),
           ...(facets ? { facets } : {}),
           ...(metadata ? { metadata } : {}),

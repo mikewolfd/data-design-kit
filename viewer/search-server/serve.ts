@@ -1,4 +1,11 @@
 /** Answers searches, exact-key lookups, and graph traversals from index files in R2. A pluggable engine reads the files, and `rows.ts` picks sparse rows. */
+import {
+  graphAnalytics,
+  analyticsBody,
+  validAnalytics,
+  type GraphCapability,
+} from '../src/lib/graph-analytics';
+import { readBoundedText } from '../src/lib/bounded-text';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   limits,
@@ -14,6 +21,7 @@ import {
 import {
   defaultGraphPolicy,
   graphRequestFields,
+  validGraphClocks,
   hasGraphExtMeta,
   isFsgxPolicy,
   isGraphEdgeIds,
@@ -24,6 +32,7 @@ import {
   isValidPassagesBody,
   isValidSearchFields,
   isValidSearchMode,
+  validSearchOptions,
   validateQueryVectorPair,
 } from '../src/lib/search-params';
 
@@ -72,6 +81,7 @@ export type Env = {
   CATALOG_ROOT_PREFIX?: string;
   /** Optional private multiplexed shard Worker Service Binding (`ddk-row-search-shard`). */
   SHARD_WORKERS?: ShardWorkerBinding;
+  QUERY_ENCODER?: ShardWorkerBinding;
   /** Optional shard ID -> Service Binding name mapping object expected by shard fanout transports. */
   SHARD_BINDINGS?: Record<string, string>;
   /** Optional JSON string form of `SHARD_BINDINGS` (parsed into a null-prototype object). */
@@ -149,6 +159,10 @@ export interface SearchGraphWorkerEngine {
     request: Record<string, unknown>,
     context: SearchGraphWorkerContext,
   ) => Promise<unknown>;
+  graphSparql?: SearchGraphWorkerEngine['graphPaths'];
+  graphFourCycle?: SearchGraphWorkerEngine['graphPaths'];
+  graphScoutSplits?: SearchGraphWorkerEngine['graphPaths'];
+  graphScoutLinks?: SearchGraphWorkerEngine['graphPaths'];
   dispose?: () => void;
 }
 
@@ -479,39 +493,6 @@ function searchTablesOf(manifest: AnyRowManifest): RowTable[] {
     : manifest.tables;
 }
 
-async function readBoundedText(request: Request, maxBytes: number): Promise<string | undefined> {
-  if (!request.body) return '';
-  const contentLength = request.headers.get('content-length');
-  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
-    await request.body.cancel().catch(() => {});
-    return undefined;
-  }
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) {
-        await reader.cancel().catch(() => {});
-        return undefined;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  const joined = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder('utf-8', { fatal: true }).decode(joined);
-}
-
 function questionOf(value: unknown): RowQuestion | undefined {
   if (!isRecord(value)) return undefined;
   const query = value.query;
@@ -566,7 +547,7 @@ function isValidSearchV2Request(value: unknown): value is Record<string, unknown
     !isValidSearchFields(value.search_fields)
   )
     return false;
-  if (!validateQueryVectorPair(value).ok) return false;
+  if (!validSearchOptions(value) || !validateQueryVectorPair(value).ok) return false;
   return true;
 }
 
@@ -658,16 +639,7 @@ function isValidGraphRequest(
   )
     return false;
   if (value.edgeIds !== undefined && !isGraphEdgeIds(value.edgeIds)) return false;
-  if (value.currentOnly !== undefined && typeof value.currentOnly !== 'boolean') return false;
-  if (
-    value.asOfYear !== undefined &&
-    value.asOfYear !== null &&
-    (typeof value.asOfYear !== 'number' ||
-      !Number.isInteger(value.asOfYear) ||
-      value.asOfYear < 0 ||
-      value.asOfYear > 9999)
-  )
-    return false;
+  if (!validGraphClocks(value)) return false;
   if (
     value.limit !== undefined &&
     (typeof value.limit !== 'number' ||
@@ -731,12 +703,13 @@ type MatchedRoute = {
     | 'facets'
     | 'resolve'
     | 'graph_neighbors'
-    | 'graph_paths';
+    | 'graph_paths'
+    | GraphCapability;
 };
 
 function matchRoute(pathname: string): MatchedRoute | undefined {
   const match =
-    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|passages\/search|facets|resolve|graph\/neighbors|graph\/paths))?$/.exec(
+    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|passages\/search|facets|resolve|graph\/[a-z-]+(?:\/[a-z-]+)?))?$/.exec(
       pathname,
     );
   if (!match) return undefined;
@@ -750,6 +723,8 @@ function matchRoute(pathname: string): MatchedRoute | undefined {
   if (tail === 'resolve') return { catalog, route: 'resolve' };
   if (tail === 'graph/neighbors') return { catalog, route: 'graph_neighbors' };
   if (tail === 'graph/paths') return { catalog, route: 'graph_paths' };
+  const analytics = graphAnalytics.find(({ path }) => tail === 'graph/' + path);
+  if (analytics) return { catalog, route: analytics.capability };
   return undefined;
 }
 
@@ -772,6 +747,7 @@ function indexedTables({ planes }: SearchGraphManifestV2) {
           ...table.text,
           ...(table.date ? [table.date] : []),
           ...(table.link ? [table.link] : []),
+          ...(table.group_by ? [table.group_by] : []),
           ...(table.facets ?? []),
           ...(table.metadataFields ?? []),
         ]),
@@ -838,12 +814,25 @@ function capabilitiesPayload(
   if (engine.graphNeighbors && manifest.planes.graph) supported.add('graph_neighbors');
   if (engine.graphPaths && manifest.planes.graph) supported.add('graph_paths');
 
+  for (const { method, capability } of graphAnalytics) {
+    if (engine[method] && manifest.planes.graph) supported.add(capability);
+  }
+  // Older packers describe the block graph but predate per-query capability names.
+  const declared = [...manifest.capabilities];
+  if (
+    manifest.planes.graph?.blockShards?.format === 'graph_block_shards_v1' &&
+    declared.includes('graph_paths') &&
+    !graphAnalytics.some((t) => declared.includes(t.capability))
+  ) {
+    declared.push(...graphAnalytics.map((t) => t.capability));
+  }
+
   const manifestAllowsPassages =
     manifest.capabilities.includes('passages') || manifest.capabilities.includes('hybrid');
   const capabilities =
     hasExplicitCaps && engineCaps.size === 0
       ? []
-      : manifest.capabilities.filter((cap) => {
+      : declared.filter((cap) => {
           if (!supported.has(cap)) return false;
           // Engines may expose searchPassages under 'hybrid' without listing 'passages' separately.
           if (cap === 'passages') return allowsPassages;
@@ -1089,6 +1078,9 @@ export function searchGraphWorker(
       }
 
       // Validate request shape before reading R2 current.json.
+      const analytics = graphAnalytics.find(({ capability }) => capability === route);
+      if (analytics && (!isRecord(parsedBody) || !validAnalytics(analytics, parsedBody)))
+        return problem('question', 400);
       if (route === 'search_v1' && !questionOf(parsedBody)) return problem('question', 400);
       if (route === 'search_v2' && !isValidSearchV2Request(parsedBody))
         return problem('question', 400);
@@ -1201,7 +1193,10 @@ export function searchGraphWorker(
             (body.cursor === undefined || body.cursor === null) &&
             (body.search_fields === undefined || body.search_fields === null) &&
             body.queryVector === undefined &&
-            body.queryVectorSpace === undefined;
+            body.queryVectorSpace === undefined &&
+            body.collapseGroups === undefined &&
+            body.groupCollapseStage === undefined &&
+            body.useSuperIndex === undefined;
           if (!sparseOnly || !engine.search) return problem('unsupported', 501);
           const question = questionOf({
             query: body.query,
@@ -1273,6 +1268,29 @@ export function searchGraphWorker(
             subrequestBudget,
             budget.used,
           );
+        }
+
+        if (analytics) {
+          const query = engine[analytics.method];
+          if (
+            !query ||
+            manifest.schema_version !== 'ddk-search-graph-v2' ||
+            !capabilitiesPayload(manifest, engine, false).capabilities.includes(
+              analytics.capability,
+            )
+          )
+            return problem('unsupported', 501);
+          const body = analyticsBody(analytics, parsedBody as Record<string, unknown>)!;
+          if (
+            route === 'graph_sparql' &&
+            !body.fsgxPolicy &&
+            hasGraphExtMeta(manifest.planes.graph!)
+          )
+            body.fsgxPolicy = defaultGraphPolicy;
+          const result = await query.call(engine, bucket, manifest, body, workerCtx);
+          if (isNonPublicAudience(result))
+            return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+          return sayWithinBudget(result, route, body, subrequestBudget, budget.used);
         }
 
         if (route === 'graph_neighbors' || route === 'graph_paths') {

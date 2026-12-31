@@ -7,6 +7,7 @@ import {
   isNonPublicRequestScope,
   isValidSearchFields,
   isValidSearchMode,
+  validSearchOptions,
   isWithinJsonByteCap,
   normalizeFloatFields,
   SEARCH_QUERY_BYTES_CAP,
@@ -29,6 +30,28 @@ function readSearchMode(params: URLSearchParams): Pick<SereneDbSearchRequestInpu
     );
   }
   return { searchMode: values[0] };
+}
+
+function readIndexOptions(params: URLSearchParams): Partial<SereneDbSearchRequestInput> {
+  const options: Record<string, unknown> = {};
+  for (const key of ['collapseGroups', 'groupCollapseStage', 'useSuperIndex', 'queryVector', 'queryVectorSpace']) {
+    const values = params.getAll(key);
+    if (!values.length) continue;
+    if (values.length > 1) fail('invalid_search_request', 'Specify each search option once.', 400);
+    const value = values[0]!;
+    if (value.length > SEARCH_QUERY_BYTES_CAP) fail('invalid_search_request', 'Search option too large.', 413);
+    if (key === 'groupCollapseStage' || (key === 'queryVectorSpace' && !value.startsWith('{'))) {
+      options[key] = value;
+    } else {
+      try { options[key] = JSON.parse(value); }
+      catch { fail('invalid_search_request', 'Invalid search option.', 400); }
+    }
+  }
+  if (isNonPublicAudience(options)) fail('disclosure_refused', 'This index is private.', 403);
+  if (!validSearchOptions(options) || !validateQueryVectorPair(options).ok) {
+    fail('invalid_search_request', 'Check grouping, index and vector options.', 400);
+  }
+  return options;
 }
 
 function readSearchScope(params: URLSearchParams): Partial<SereneDbSearchRequestInput> {
@@ -62,7 +85,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         403,
       );
     }
-    const searchModeScope = readSearchMode(url.searchParams);
+    const searchModeScope = { ...readSearchMode(url.searchParams), ...readIndexOptions(url.searchParams) };
     const catalogId = url.searchParams.get('catalogId')?.trim() || undefined;
     const rawCatalogIds = url.searchParams.get('catalogIds')?.trim() || undefined;
     if (catalogId && rawCatalogIds) {
@@ -208,6 +231,9 @@ export const POST: APIRoute = ({ request, locals }) =>
         `Search request exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
         413,
       );
+    }
+    if (!validSearchOptions(payload)) {
+      fail('invalid_search_request', 'Check collapseGroups, groupCollapseStage and useSuperIndex.', 400);
     }
     const hasCatalogId = payload.catalogId !== undefined;
     const hasCatalogIds = payload.catalogIds !== undefined;

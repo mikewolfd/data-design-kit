@@ -370,6 +370,7 @@ def resolve_graph_specs(
     edge_counts: Mapping[str, int] | None = None,
     graph_offer: Mapping[str, Any] | None = None,
     excluded_datasets: Container[str] = (),
+    csr_exclude: Container[str] = (),
     list_columns: Mapping[str, Container[str]] | None = None,
     conduit_in_rel_threshold: int | None = None,
     conduit_mode: str = DEFAULT_CONDUIT_MODE,
@@ -405,7 +406,8 @@ def resolve_graph_specs(
         counts[norm] = raw_count
     opt_in = {alias_map.get(name, name) for name in edge_cap_opt_in}
     normalized_conduit_opt_out = {alias_map.get(name, name) for name in conduit_opt_out}
-    excluded = {alias_map.get(name, name) for name in excluded_datasets}
+    # Apply both gates before allocating nodes, including the explicit offer path.
+    excluded = {alias_map.get(name, name) for names in (excluded_datasets, csr_exclude) for name in names}
     same_catalog_names = {n for n in (catalog.get("id"), catalog_alias) if isinstance(n, str) and n}
     rel_map = _edge_spec_lookup_map(catalog, federation_links)
 

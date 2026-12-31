@@ -39,7 +39,7 @@ export interface StructuredSortSpec {
 
 export const LIMITS = Object.freeze({
   lockBytes: 4 * 1024 * 1024,
-  searchRoutingBytes: 8 * 1024,
+  searchRoutingBytes: 64 * 1024,
   fileBytes: 16 * 1024 * 1024,
   retainedBytes: 128 * 1024 * 1024,
   files: 2048,
@@ -64,6 +64,7 @@ export const LIMITS = Object.freeze({
   graphMaxHops: 6,
   graphMaxNeighbors: 100,
   exactResolveMaxMatches: 50,
+  maxStaleMs: 5 * 60_000,
   manifestRevalidationTtlMs: 30_000,
 });
 

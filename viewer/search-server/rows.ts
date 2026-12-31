@@ -20,6 +20,7 @@ export type RowTable = {
   link?: string;
   facets?: string[];
   metadataFields?: string[];
+  group_by?: string;
   vectorSpace?: RowVectorSpace;
   passages?: Record<string, unknown> | string;
   shardDirectory?: unknown;
@@ -109,7 +110,7 @@ export type RowQuestion = {
   limit: number;
   page: number;
 };
-export type FoundRow = {
+export type FoundRow = import('../src/lib/search-rank').RowRanking & {
   dataset: string;
   key: (string | number)[];
   title: string;

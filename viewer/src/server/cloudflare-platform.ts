@@ -80,6 +80,8 @@ import {
   ViewerError,
 } from './shared';
 
+import { Revalidation, forBackgroundWork, type WaitUntil } from './revalidation';
+
 const ASSEMBLY_EXT = 'urn:ddk:catalog:assembly';
 const OUTPUT_MANIFEST_EXT = 'urn:ddk:catalog:output-set';
 const DDK_VIEWER_USER_AGENT = 'ddk-viewer/0.1';
@@ -87,7 +89,7 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 // Every catalog of a published list stays resident, and at least this many others, so that
 // /api/ontology and cross-catalog search avoid thrash-evicting active catalogs. The byte limit still holds.
 const EDGE_PARSED_CATALOGS = 6;
-const EDGE_RETAINED_BYTES = 16 * 1024 * 1024;
+const EDGE_RETAINED_BYTES = 24 * 1024 * 1024;
 
 function edgeReadDeadlineMs(): number {
   const raw = Number((globalThis as any).process?.env?.DDK_EDGE_READ_DEADLINE_MS);
@@ -510,6 +512,9 @@ interface CachedRelease {
 const undescribed = 'This catalog doesn’t say what it holds. Look for a subject in its tables.';
 
 export class CloudflareEdgeCatalogService implements CatalogServicePort {
+  private readonly federationRefresh = new Revalidation<CloudflareEdgeCatalogService>();
+  private readonly releaseRefresh = new Revalidation<CachedRelease>();
+  private readonly root = this;
   private active?: { service: CloudflareEdgeCatalogService; checked: number };
   private readonly registrations = new Map<string, CloudflareCatalogRegistrationConfig>();
   private readonly perOriginStores = new Map<string, ObjectByteStorePort>();
@@ -528,6 +533,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     private readonly queryServer?: CloudflareServiceFetcherLike,
     /** The published list the public catalogs come from. */
     private readonly federationUrl?: string,
+    private readonly waitUntil?: WaitUntil,
   ) {
     if (federationUrl) federationBase(federationUrl);
     if (registrations.length > LIMITS.files)
@@ -544,16 +550,30 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
 
   // Keep a single verified release for the lifetime of a request, including
   // nested row actions. A new selection gets a separate parsed catalog cache.
-  async forRequest(): Promise<CloudflareEdgeCatalogService> {
-    if (this.selection || this.defaultAudience !== 'public' || !this.federationUrl) return this;
+  async forRequest(waitUntil = this.waitUntil): Promise<CloudflareEdgeCatalogService> {
+    if (this.selection || this.defaultAudience !== 'public' || !this.federationUrl)
+      return forBackgroundWork(this, waitUntil);
     const last = this.active;
-    if (last && Date.now() - last.checked < this.pointerTtlMs) return last.service;
+    const url = this.federationUrl;
+    const selected = await this.federationRefresh.read(
+      url,
+      last?.service,
+      last?.checked,
+      this.pointerTtlMs,
+      () => this.refreshFederation(url),
+      waitUntil,
+    );
+    return forBackgroundWork(selected, waitUntil);
+  }
+
+  private async refreshFederation(url: string): Promise<CloudflareEdgeCatalogService> {
+    const last = this.active;
     const store = new CloudflareR2ObjectStore({
-      publicBaseUrl: new URL(this.federationUrl).origin,
+      publicBaseUrl: new URL(url).origin,
       fetchImpl: this.fetchImpl,
     });
     try {
-      const selected = await selectFederation(store, this.federationUrl, last?.service.selection);
+      const selected = await selectFederation(store, url, last?.service.selection);
       const service =
         last?.service.selection === selected
           ? last.service
@@ -571,7 +591,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       if (this.active === last) this.active = { service, checked: Date.now() };
       return service;
     } catch (error) {
-      if (!last) throw error;
+      // Zero TTL is the legacy synchronous rotation mode.
+      if (!last || this.pointerTtlMs || Date.now() - last.checked >= LIMITS.maxStaleMs) throw error;
       console.warn(
         'DDK federation refresh failed, retaining verified release',
         last.service.selection?.digest,
@@ -817,6 +838,44 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       return existing;
     }
 
+    if (reg.pointerKey && !this.selection?.members.has(id) && existing?.pointerManifestSha256) {
+      this.cache.delete(id);
+      this.cache.set(id, existing);
+      return this.releaseRefresh.read(
+        id,
+        existing,
+        existing.pointerCheckedAt,
+        this.pointerTtlMs,
+        async (background) => {
+          const fresh = await this.readRelease(
+            id,
+            reg,
+            store,
+            existing,
+            background ? undefined : signal,
+          );
+          // A new manifest alone cannot replace a verified snapshot. Admit the corresponding bytes first.
+          if (background && fresh !== existing) {
+            if (existing.search) await this.readSearch(id, fresh, undefined, false);
+            if (existing.bundle?.snapshot) await this.hydrateBundle(id, fresh, undefined, false);
+            else if (existing.bundle) await this.loadCatalog(id, fresh, undefined, false);
+            if (this.cache.get(id) === existing) this.retain(id, fresh);
+          }
+          return fresh;
+        },
+        this.waitUntil,
+      );
+    }
+    return this.readRelease(id, reg, store, existing, signal);
+  }
+
+  private async readRelease(
+    id: string,
+    reg: CloudflareCatalogRegistrationConfig,
+    store: ObjectByteStorePort,
+    existing?: CachedRelease,
+    signal?: AbortSignal,
+  ): Promise<CachedRelease> {
     let resolvedPrefix = reg.prefix;
     let lockKey = this.resolveKey(resolvedPrefix, 'catalog.lock.json');
     let effectiveLockSha = reg.lockSha256;
@@ -835,17 +894,6 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         sha256: member.catalogSha256,
       });
     } else if (reg.pointerKey) {
-      if (
-        this.pointerTtlMs > 0 &&
-        existing &&
-        existing.pointerManifestSha256 &&
-        existing.pointerCheckedAt !== undefined &&
-        Date.now() - existing.pointerCheckedAt < this.pointerTtlMs
-      ) {
-        this.cache.delete(id);
-        this.cache.set(id, existing);
-        return existing;
-      }
       const pointerBytes = await store.getBytes(reg.pointerKey, {
         signal,
         maxBytes: LIMITS.lockBytes,
@@ -965,6 +1013,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     id: string,
     release: CachedRelease,
     signal?: AbortSignal,
+    admit = true,
   ): Promise<CatalogBundle> {
     if (release.bundle) return release.bundle;
     const reg = this.registrations.get(id)!;
@@ -1144,7 +1193,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       },
     };
     release.sourceBytes += lockBytes + catalogBytes;
-    this.retain(id, release);
+    if (admit) this.retain(id, release);
     return release.bundle;
   }
 
@@ -1177,7 +1226,16 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
 
   async searchSnapshot(id: string, signal?: AbortSignal): Promise<SearchSnapshot> {
     const release = await this.resolveRelease(id, undefined, signal);
-    if (!release.routing) return (await this.loadCatalog(id, release, signal)).metadata;
+    return this.readSearch(id, release, signal);
+  }
+
+  private async readSearch(
+    id: string,
+    release: CachedRelease,
+    signal?: AbortSignal,
+    admit = true,
+  ): Promise<SearchSnapshot> {
+    if (!release.routing) return (await this.loadCatalog(id, release, signal, admit)).metadata;
     if (release.search) return release.search;
     if (!release.catalog)
       throw new EdgeViewerError('catalog_mismatch', 'Search routing requires a catalog pin.', 409);
@@ -1190,22 +1248,32 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       LIMITS.searchRoutingBytes,
     );
     if (sourceBytes >= LIMITS.searchRoutingBytes)
-      throw new EdgeViewerError('file_budget', 'Search routing must be smaller than 8 KiB.', 413);
+      throw new EdgeViewerError('file_budget', 'Search routing must be smaller than 64 KiB.', 413);
+    const root = this.root;
     const search = parseSearchRouting(
       document,
       reg,
       { catalogSha256: release.catalog.sha256, lockSha256: release.lock.sha256 },
-      (caller) => this.snapshot(id, caller),
+      (caller) => root.snapshot(id, caller),
     );
     if (release.search) return release.search;
     release.search = search;
     release.sourceBytes += sourceBytes;
-    this.retain(id, release);
+    if (admit) this.retain(id, release);
     return search;
   }
 
   private async loadBundle(id: string, pin?: string, signal?: AbortSignal) {
     const release = await this.resolveRelease(id, pin, signal);
+    return this.hydrateBundle(id, release, signal);
+  }
+
+  private async hydrateBundle(
+    id: string,
+    release: CachedRelease,
+    signal?: AbortSignal,
+    admit = true,
+  ) {
     const readReport = (pin: Artifact) =>
       this.loadPinnedKey<CatalogReport>(
         this.storeFor(this.registrations.get(id)!),
@@ -1216,7 +1284,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     // A full cold read can still overlap all three manifest-pinned downloads.
     const pending = !release.bundle && release.report ? readReport(release.report) : undefined;
     pending?.catch(() => {});
-    const bundle = await this.loadCatalog(id, release, signal);
+    const bundle = await this.loadCatalog(id, release, signal, admit);
     if (!bundle.snapshot) {
       const { document: report, sourceBytes } = await (pending ?? readReport(bundle.report));
       if (!bundle.snapshot) {

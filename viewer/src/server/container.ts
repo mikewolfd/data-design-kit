@@ -18,6 +18,7 @@ import type {
   ViewerPlatformContainer,
 } from './ports';
 import { createMeaningFromEnv } from './meaning';
+import { forBackgroundWork, type WaitUntil } from './revalidation';
 import { RowSearch } from './row-search';
 import { getCloudflareWorkerEnv, loadNodeCatalogService } from './runtime-target';
 import { SereneDbSearchClient } from './serenedb-search';
@@ -283,18 +284,34 @@ export function readLegacyLocalsEnv(locals?: unknown): CloudflareWorkerEnv | und
   }
 }
 
-async function forRequest(container: ViewerPlatformContainer) {
+async function forRequest(container: ViewerPlatformContainer, locals?: unknown) {
   const service = container.catalogService;
   if (!(service instanceof CloudflareEdgeCatalogService)) return container;
-  const catalogService = await service.forRequest();
+  let waitUntil: WaitUntil | undefined;
+  try {
+    type Context = { waitUntil?: WaitUntil };
+    const local = locals as
+      { cfContext?: Context; executionCtx?: Context; runtime?: { ctx?: Context } } | undefined;
+    const ctx = local?.cfContext ?? local?.executionCtx ?? local?.runtime?.ctx;
+    waitUntil = ctx?.waitUntil?.bind(ctx);
+  } catch {
+    // Astro can expose a throwing legacy runtime getter outside workerd.
+  }
+  const catalogService = await service.forRequest(waitUntil);
+  const rowSearch =
+    container.rowSearch instanceof RowSearch
+      ? forBackgroundWork(container.rowSearch, waitUntil)
+      : container.rowSearch;
   /* Swap to rowSearch whenever any catalog declares rowSearchUrl OR a default Worker URL is active. */
   const searchEngine =
     ((catalogService.hasRowSearch() || container.searchEngine === container.rowSearch) &&
-      container.rowSearch) ||
+      rowSearch) ||
     container.searchEngine;
-  return catalogService === service && searchEngine === container.searchEngine
+  return catalogService === service &&
+    searchEngine === container.searchEngine &&
+    rowSearch === container.rowSearch
     ? container
-    : { ...container, catalogService, searchEngine };
+    : { ...container, catalogService, searchEngine, rowSearch };
 }
 
 async function mergedRequestEnv(locals?: unknown): Promise<CloudflareWorkerEnv> {
@@ -386,7 +403,7 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
     if (cached) {
       pool.delete(key);
       pool.set(key, cached);
-      return forRequest(cached);
+      return forRequest(cached, locals);
     }
     const created = createPlatformContainer({ provider: 'cloudflare', env: mergedEnv });
     if (pool.size >= MAX_ISOLATE_CONTAINERS) {
@@ -394,7 +411,7 @@ export async function resolveRequestContainer(locals?: unknown): Promise<ViewerP
       if (oldest !== undefined) pool.delete(oldest);
     }
     pool.set(key, created);
-    return forRequest(created);
+    return forRequest(created, locals);
   }
 
   cachedNodeContainer ??= (async () => {

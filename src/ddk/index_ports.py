@@ -96,6 +96,7 @@ class SearchTableSpec:
     suggest_filters: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     vector_space: Mapping[str, Any] | None = None
     live: bool = False
+    group_by: str | None = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,7 @@ class SearchRowRecord:
     vector: bytes | None = None
     vector_space: Mapping[str, Any] | None = None
     suggest_filters: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    group_key: str | int | None = None
 
 
 @dataclass(frozen=True)

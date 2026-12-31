@@ -328,7 +328,7 @@ export function catalogText(origin: string, catalog: CompactCatalog, from: numbe
 }
 
 /** One row a search found. The search service leaves out what its publisher withholds. */
-export type RowHit = {
+export type RowHit = import('../search-rank').RowRanking & {
   title?: string;
   publication_date?: string | null;
   source_url?: string;

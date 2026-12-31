@@ -354,3 +354,17 @@ export function normalizeFloatFields(record: Record<string, unknown>): Record<st
   }
   return out;
 }
+
+export function validSearchOptions(value: {
+  collapseGroups?: unknown;
+  groupCollapseStage?: unknown;
+  useSuperIndex?: unknown;
+}): boolean {
+  return (
+    (value.collapseGroups === undefined || typeof value.collapseGroups === 'boolean') &&
+    (value.useSuperIndex === undefined || typeof value.useSuperIndex === 'boolean') &&
+    (value.groupCollapseStage === undefined ||
+      value.groupCollapseStage === 'edition_collapse' ||
+      value.groupCollapseStage === 'window_rollup')
+  );
+}

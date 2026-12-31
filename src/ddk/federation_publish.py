@@ -11,6 +11,7 @@ from .federation import (
     _https,
     _require,
     build_federation,
+    require_public_endpoints,
     is_federation_asset_key as is_federation_asset_key,
 )
 from .platform import ObjectStoragePort
@@ -67,6 +68,7 @@ def _publish_files(base, files, *, storage, expected_pointer, read_public, befor
     pointer = files["current.json"]
     selected = parse_json(pointer)
     federation = parse_json(files[selected["federation"]["url"].removeprefix(base)])
+    require_public_endpoints(federation)
     for member in federation["catalogs"].values():
         _verify(read_public(member["lockUrl"]), member["lockSha256"])
         _verify(read_public(member["url"]), member["catalogSha256"])

@@ -1,8 +1,22 @@
-/** The Worker that Wrangler deploys: supports both legacy search functions and v2 search/exact-key/graph engines supplied in engine.mjs. */
+/** Wrangler bundles these optional modules only for staged engines with a block graph. */
 import * as engineMod from './engine.mjs';
+import { withBlockGraph } from './block-graph';
 import { searchGraphWorker } from './serve';
 
-export default searchGraphWorker(engineMod.engine, {
+function stagedGraph() {
+  try {
+    // Literal optional imports let the same entry point bundle a legacy sparse-only engine.
+    const { createGraphHandler } = require('./.engine/vendor/cloudflare-worker/graph_routes.mjs');
+    const wasm = require('./.engine/vendor/cloudflare-worker/vpack-wasm-pkg/vpack_wasm.js');
+    return () => createGraphHandler({ wasm });
+  } catch {
+    return undefined;
+  }
+}
+const blocks = stagedGraph();
+export default searchGraphWorker(withBlockGraph(engineMod.engine, blocks), {
   createEngineForEnv:
-    typeof engineMod.createEngine === 'function' ? engineMod.createEngine : undefined,
+    typeof engineMod.createEngine === 'function'
+      ? (options) => withBlockGraph(engineMod.createEngine(options), blocks)
+      : undefined,
 });

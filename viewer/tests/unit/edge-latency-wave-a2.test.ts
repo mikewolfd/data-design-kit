@@ -109,7 +109,7 @@ test('one stable bucket per binding reuses completed metadata and isolates inter
   assert.equal((await ask(43, true, cold)).status, 200);
 });
 
-test('row search binds only the private shard service and leaves its allowlist closed', () => {
+test('row search binds the private shard and encoder services and leaves its allowlist closed', () => {
   const config = (suffix: string) =>
     parse(
       readFileSync(
@@ -121,7 +121,10 @@ test('row search binds only the private shard service and leaves its allowlist c
   assert.equal(shard.workers_dev, false);
   assert.equal(shard.vars.SHARD_MANIFEST_ALLOWLIST_JSON, '{}');
   assert.equal(shard.name, 'ddk-row-search-shard');
-  assert.deepEqual(config('').services, [{ binding: 'SHARD_WORKERS', service: shard.name }]);
+  assert.deepEqual(config('').services, [
+    { binding: 'SHARD_WORKERS', service: shard.name },
+    { binding: 'QUERY_ENCODER', service: 'ddk-query-encoder' },
+  ]);
 });
 
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
@@ -215,7 +218,7 @@ function fixture(routing?: Record<string, unknown>, reportPin?: string) {
     },
     async getBytes(key, opts) {
       reads.push(key);
-      if (key === routingKey) assert.equal(opts?.maxBytes, 8192);
+      if (key === routingKey) assert.equal(opts?.maxBytes, 65536);
       const bytes = files.get(key);
       assert.ok(bytes, key);
       return bytes;
@@ -237,7 +240,7 @@ function fixture(routing?: Record<string, unknown>, reportPin?: string) {
       undefined,
       ttl,
     );
-  return { service, files, reads, publish, catalogSha256, lockSha256 };
+  return { service, files, reads, publish, catalogSha256, lockSha256, store };
 }
 
 const requestBody = { catalogId: 'harbor', dataset: 'vessels', query: 'boat' };
@@ -531,13 +534,13 @@ test('the routing file must be small, pinned, unambiguous and match the catalog'
     status: 409,
   });
   assert.deepEqual(unpinned.reads, ['current', 'manifest']);
-  for (const size of [8191, 8192, 8193]) {
+  for (const size of [65535, 65536, 65537]) {
     const f = fixture({});
     const data = new TextDecoder().decode(f.files.get(routingKey));
     f.files.set(routingKey, new TextEncoder().encode(data.padEnd(size)));
     f.publish();
     const result = f.service().searchSnapshot('harbor');
-    if (size < 8192) assert.equal((await result).catalog.id, catalogId);
+    if (size < 65536) assert.equal((await result).catalog.id, catalogId);
     else await assert.rejects(result, { code: 'file_budget', status: 413 });
   }
 });
@@ -863,50 +866,46 @@ test('cross-catalog searchAll bounds concurrent catalog calls to 3 across 6 cata
   }));
 
   const { RowSearch } = await import('../../src/server/row-search');
-  const engine = new RowSearch(
-    { isConfigured: () => false } as never,
-    undefined,
-    async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      if (url.endsWith('/capabilities')) {
-        return new Response(
-          JSON.stringify({
-            schema_version: 'ddk-search-graph-v2',
-            capabilities: ['sparse'],
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        );
-      }
-      const cat = new URL(url).pathname.split('/')[1]!;
-      started.push(cat);
-      active += 1;
-      if (active > peak) peak = active;
-      await new Promise((r) => setTimeout(r, 15));
-      active -= 1;
+  const engine = new RowSearch({ isConfigured: () => false } as never, undefined, async (input) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith('/capabilities')) {
       return new Response(
         JSON.stringify({
           schema_version: 'ddk-search-graph-v2',
-          catalog: `urn:test:${cat}`,
-          tables: [
-            {
-              dataset: 'items',
-              datasetId: `urn:test:${cat}:ds`,
-              versionId: 'v1',
-              title: 'id',
-              key: ['id'],
-              text: ['id'],
-              facets: [],
-              metadataFields: [],
-            },
-          ],
-          rows: [{ dataset: 'items', key: [`row-${cat}`], title: `Hit ${cat}`, score: 1.0 }],
-          more: false,
-          unread: false,
+          capabilities: ['sparse'],
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
-    },
-  );
+    }
+    const cat = new URL(url).pathname.split('/')[1]!;
+    started.push(cat);
+    active += 1;
+    if (active > peak) peak = active;
+    await new Promise((r) => setTimeout(r, 15));
+    active -= 1;
+    return new Response(
+      JSON.stringify({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: `urn:test:${cat}`,
+        tables: [
+          {
+            dataset: 'items',
+            datasetId: `urn:test:${cat}:ds`,
+            versionId: 'v1',
+            title: 'id',
+            key: ['id'],
+            text: ['id'],
+            facets: [],
+            metadataFields: [],
+          },
+        ],
+        rows: [{ dataset: 'items', key: [`row-${cat}`], title: `Hit ${cat}`, score: 1.0 }],
+        more: false,
+        unread: false,
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  });
 
   const out = (await engine.searchAll(
     { query: 'dual eligibles', limit: 10, page: 1, catalogIds: 'all' },
@@ -915,4 +914,103 @@ test('cross-catalog searchAll bounds concurrent catalog calls to 3 across 6 cata
   assert.equal(started.length, 6);
   assert.ok(peak <= 3, `expected peak concurrent catalog calls <= 3, got ${peak}`);
   assert.equal(out.results.length, 6);
+});
+
+test('release SWR serves verified routing during one stalled refresh, then blocks at five minutes', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const f = fixture({});
+  const work: Promise<unknown>[] = [];
+  const service = await f.service(true, 30_000).forRequest((p) => work.push(p));
+  const cached = await service.searchSnapshot('harbor');
+  const read = f.store.getBytes.bind(f.store);
+  let resume!: () => void;
+  const stalled = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  let probes = 0;
+  f.store.getBytes = async (key, options) => {
+    if (key === 'current') {
+      probes++;
+      await stalled;
+    }
+    return read(key, options);
+  };
+  now += 29_999;
+  assert.equal(await service.searchSnapshot('harbor'), cached);
+  assert.equal(probes, 0);
+  now++;
+  const stale = await Promise.all([
+    service.searchSnapshot('harbor'),
+    service.searchSnapshot('harbor'),
+  ]);
+  assert.ok(stale.every((s) => s === cached));
+  assert.equal(probes, 1);
+  assert.equal(work.length, 1);
+  f.files.set('current', encode({}));
+  now = 1000 + LIMITS.maxStaleMs;
+  let done = false;
+  const hard = service.searchSnapshot('harbor').finally(() => {
+    done = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(done, false);
+  resume();
+  await assert.rejects(hard, { code: 'invalid_pointer' });
+  await Promise.all(work);
+  assert.equal(probes, 1);
+  await assert.rejects(service.searchSnapshot('harbor'), { code: 'invalid_pointer' });
+  await assert.rejects(f.service().searchSnapshot('harbor'), { code: 'invalid_pointer' });
+});
+
+test('a mismatched replacement routing digest cannot displace a verified snapshot', async (t) => {
+  let now = 1000;
+  t.mock.method(Date, 'now', () => now);
+  const f = fixture({});
+  const work: Promise<unknown>[] = [];
+  const service = await f.service(true, 20).forRequest((p) => work.push(p));
+  const trusted = await service.searchSnapshot('harbor');
+  const original = f.files.get(routingKey)!;
+  const next = { ...JSON.parse(new TextDecoder().decode(original)), title: 'Updated' };
+  f.files.set(routingKey, encode(next));
+  f.publish();
+  f.files.set(routingKey, original);
+  now += 20;
+  assert.equal(await service.searchSnapshot('harbor'), trusted);
+  await work[0];
+  f.files.set(routingKey, encode(next));
+  assert.equal(await service.searchSnapshot('harbor'), trusted);
+  await work[1];
+  assert.equal((await service.searchSnapshot('harbor')).title, 'Updated');
+  assert.equal(work.length, 2);
+});
+
+test('GET and POST pass only validated grouping and super-index options to search', async () => {
+  const f = fixture({});
+  const captured: Record<string, unknown>[] = [];
+  const reach = responder(f.catalogSha256);
+  setup(f.service(), async (url, init) => {
+    if (String(url).endsWith('/search')) captured.push(JSON.parse(String(init?.body)));
+    return reach(url, init);
+  });
+  const params = 'catalogId=harbor&dataset=vessels&q=boat';
+  assert.equal((await get(params + '&collapseGroups=1')).status, 400);
+  assert.equal((await post(search, { ...requestBody, groupCollapseStage: 'unknown' })).status, 400);
+  assert.deepEqual(f.reads, []);
+  const opts = {
+    collapseGroups: true,
+    groupCollapseStage: 'edition_collapse',
+    useSuperIndex: false,
+  };
+  assert.equal((await post(search, { ...requestBody, ...opts })).status, 200);
+  assert.equal(
+    (
+      await get(
+        params + '&collapseGroups=true&groupCollapseStage=edition_collapse&useSuperIndex=false',
+      )
+    ).status,
+    200,
+  );
+  assert.equal(captured.length, 2);
+  for (const req of captured) for (const [k, v] of Object.entries(opts)) assert.equal(req[k], v);
 });

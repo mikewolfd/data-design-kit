@@ -130,7 +130,7 @@ def resolve_row_search(searches: Any, tables: Tables) -> tuple[list[Any], list[s
     _require(isinstance(searches, list) and len(searches) <= _MOST, f"rowSearch must be a list of at most {_MOST}")
     kept, missing, seen = [], [], set()
     allowed_search_keys = {"catalog", "url", "tables", "schemaVersion", "capabilities"}
-    allowed_table_keys = {"dataset", "title", "text", "date", "link", "facets", "metadataFields", "suggestFilters"}
+    allowed_table_keys = {"dataset", "title", "text", "date", "link", "facets", "metadataFields", "suggestFilters", "group_by"}
     for search in searches:
         _require(
             isinstance(search, Mapping)
@@ -204,7 +204,7 @@ def searched_columns(table: Mapping[str, Any]) -> list[str]:
     return list(dict.fromkeys([
         table["title"],
         *table["text"],
-        *(table[k] for k in ("date", "link") if k in table),
+        *(table[k] for k in ("date", "link", "group_by") if k in table),
         *(table.get("facets") or ()),
         *(table.get("metadataFields") or ()),
         *suggest_cols,
