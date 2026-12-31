@@ -240,7 +240,9 @@ function List({
     <section style={{ marginTop: 32 }}>
       <div className="head">
         <h2 style={{ fontSize: 'var(--size-record)' }}>
-          {shownMore ? `At least ${count(shownHits.length, 'row')}` : count(shownHits.length, 'row')}{' '}
+          {shownMore
+            ? `At least ${count(shownHits.length, 'row')}`
+            : count(shownHits.length, 'row')}{' '}
           in <a href={href}>{title}</a>
         </h2>
       </div>

@@ -62,14 +62,7 @@ type ViewProps = {
 };
 
 /** Pure presentational facet-filter view so SSR tests can verify every state cleanly. */
-export function FacetPanelView({
-  state,
-  filters,
-  onOpen,
-  onToggle,
-  onClear,
-  onRetry,
-}: ViewProps) {
+export function FacetPanelView({ state, filters, onOpen, onToggle, onClear, onRetry }: ViewProps) {
   const activeCount = activeFilterCount(filters);
   if (state.kind === 'unsupported') return null;
 
@@ -241,7 +234,10 @@ export function RowFacets({ catalogId, dataset, query, filters, onFiltersChange 
       abortRef.current?.abort();
       const abort = new AbortController();
       abortRef.current = abort;
-      setState({ kind: 'loading', ...(lastAnswerRef.current ? { previous: lastAnswerRef.current } : {}) });
+      setState({
+        kind: 'loading',
+        ...(lastAnswerRef.current ? { previous: lastAnswerRef.current } : {}),
+      });
       try {
         const body: Record<string, unknown> = {
           catalogId,
@@ -259,7 +255,10 @@ export function RowFacets({ catalogId, dataset, query, filters, onFiltersChange 
         );
         if (abort.signal.aborted) return;
         if (!answer || typeof answer.facets !== 'object' || Array.isArray(answer.facets)) {
-          setState({ kind: 'failed', message: 'Filter counts didn’t arrive in a readable format.' });
+          setState({
+            kind: 'failed',
+            message: 'Filter counts didn’t arrive in a readable format.',
+          });
           return;
         }
         lastAnswerRef.current = answer;
@@ -267,7 +266,11 @@ export function RowFacets({ catalogId, dataset, query, filters, onFiltersChange 
       } catch (error) {
         if (abort.signal.aborted) return;
         if (error instanceof RequestError) {
-          if (error.status === 501 || error.code === 'search_not_supported' || error.status === 404) {
+          if (
+            error.status === 501 ||
+            error.code === 'search_not_supported' ||
+            error.status === 404
+          ) {
             setState({ kind: 'unsupported' });
             return;
           }

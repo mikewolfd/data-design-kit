@@ -63,7 +63,9 @@ function neighborNotes(hop: NeighborHop): string[] {
   const hasStart = typeof hop.startYear === 'number';
   const hasEnd = typeof hop.endYear === 'number';
   if (hasStart && hasEnd) {
-    notes.push(hop.startYear === hop.endYear ? `${hop.startYear}` : `${hop.startYear}–${hop.endYear}`);
+    notes.push(
+      hop.startYear === hop.endYear ? `${hop.startYear}` : `${hop.startYear}–${hop.endYear}`,
+    );
   } else if (hasStart) {
     notes.push(`from ${hop.startYear}`);
   } else if (hasEnd) {
@@ -211,12 +213,7 @@ export function NeighborsAnswerView({
       )}
       {answer?.nextCursor && (
         <div className="actions" style={{ marginTop: 8 }}>
-          <button
-            type="button"
-            className="link strong"
-            disabled={loadingMore}
-            onClick={onLoadMore}
-          >
+          <button type="button" className="link strong" disabled={loadingMore} onClick={onLoadMore}>
             {loadingMore ? 'Loading more…' : 'Load more neighbors'}
           </button>
         </div>
@@ -273,7 +270,12 @@ export function RowNeighborsPanel({
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const fetchNeighbors = useCallback(
-    async (opts: { cursor?: string | null; append?: boolean; dir: GraphDirection; edge: string }) => {
+    async (opts: {
+      cursor?: string | null;
+      append?: boolean;
+      dir: GraphDirection;
+      edge: string;
+    }) => {
       if (!startNode) return;
       abortRef.current?.abort();
       const abort = new AbortController();
@@ -413,7 +415,11 @@ export function RowNeighborsPanel({
           </label>
         )}
         <button type="submit" className="main" disabled={state.kind === 'loading'}>
-          {state.kind === 'loading' ? 'Loading…' : state.kind === 'ready' ? 'Refresh' : 'Inspect neighbors'}
+          {state.kind === 'loading'
+            ? 'Loading…'
+            : state.kind === 'ready'
+              ? 'Refresh'
+              : 'Inspect neighbors'}
         </button>
       </form>
       <NeighborsAnswerView
@@ -515,7 +521,9 @@ export function ResolveAnswerView({ state }: { state: ResolveState }) {
   return (
     <div style={{ marginTop: 12 }}>
       <p className="small quiet" role="status">
-        {more || unread ? `At least ${count(matches.length, 'match')}` : count(matches.length, 'match')}
+        {more || unread
+          ? `At least ${count(matches.length, 'match')}`
+          : count(matches.length, 'match')}
       </p>
       <ul className="rules begin" style={{ marginTop: 8 }}>
         {matches.map((match, idx) => {
@@ -524,7 +532,12 @@ export function ResolveAnswerView({ state }: { state: ResolveState }) {
             whereOf(match.locator.primaryKey, Object.keys(match.locator.primaryKey));
           const href =
             where && match.locator
-              ? trailHref([{ place: { catalog: match.locator.catalogId, dataset: match.locator.dataset }, where }])
+              ? trailHref([
+                  {
+                    place: { catalog: match.locator.catalogId, dataset: match.locator.dataset },
+                    where,
+                  },
+                ])
               : undefined;
           const label = match.primaryKey ? formatKey(match.primaryKey) : match.dataset;
           return (
@@ -570,7 +583,8 @@ export function RowResolveLookup({
     [exactKey.datasets],
   );
   const [dataset, setDataset] = useState(datasetOptions[0]?.alias ?? '');
-  const activeDataset = datasetOptions.find((entry) => entry.alias === dataset) ?? datasetOptions[0];
+  const activeDataset =
+    datasetOptions.find((entry) => entry.alias === dataset) ?? datasetOptions[0];
   const [indexName, setIndexName] = useState(activeDataset?.lookupIndexes[0]?.name ?? '');
   const [keyText, setKeyText] = useState('');
   const [inputError, setInputError] = useState('');
@@ -693,14 +707,20 @@ export function RowResolveLookup({
             type="text"
             className="pick"
             value={keyText}
-            placeholder={activeIndex.fields.length === 1 ? 'Exact value' : activeIndex.fields.join(', ')}
+            placeholder={
+              activeIndex.fields.length === 1 ? 'Exact value' : activeIndex.fields.join(', ')
+            }
             onChange={(event) => {
               setKeyText(event.target.value);
               setInputError('');
             }}
           />
         </label>
-        <button type="submit" className="main" disabled={!keyText.trim() || state.kind === 'loading'}>
+        <button
+          type="submit"
+          className="main"
+          disabled={!keyText.trim() || state.kind === 'loading'}
+        >
           {state.kind === 'loading' ? 'Looking…' : 'Look up key'}
         </button>
         {inputError && <p role="alert">{inputError}</p>}

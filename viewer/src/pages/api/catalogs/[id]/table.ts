@@ -46,9 +46,7 @@ export const GET: APIRoute = ({ params, url, locals, request }) =>
     const supportsExact = exactResolveClient?.supportsCatalog
       ? exactResolveClient.supportsCatalog(snapshot)
       : Boolean(exactResolveClient?.isConfigured() && (snapshot.exactKeyUrl || exactKeyOffer));
-    const exactKey = supportsExact
-      ? disclosedExactKeyMetadata(snapshot, exactKeyOffer)
-      : undefined;
+    const exactKey = supportsExact ? disclosedExactKeyMetadata(snapshot, exactKeyOffer) : undefined;
     const source: RowSource = {
       place: { ...view.place, dataset: dataset.alias },
       title: view.title,

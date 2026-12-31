@@ -186,11 +186,23 @@ test('searchGraphWorker enforces 403 ordering, nested audience scope, SHARD_BIND
   };
   const body = JSON.stringify({ node: { dataset: 'vessels', key: ['v1'] } });
   assert.equal(
-    (await worker.fetch(new Request('https://index.example/harbor/graph/neighbors', { method: 'POST', body }), env, {})).status,
+    (
+      await worker.fetch(
+        new Request('https://index.example/harbor/graph/neighbors', { method: 'POST', body }),
+        env,
+        {},
+      )
+    ).status,
     200,
   );
   assert.equal(
-    (await worker.fetch(new Request('https://index.example/harbor/graph/neighbors', { method: 'POST', body }), env, {})).status,
+    (
+      await worker.fetch(
+        new Request('https://index.example/harbor/graph/neighbors', { method: 'POST', body }),
+        env,
+        {},
+      )
+    ).status,
     200,
   );
   assert.equal(seenFactoryCalls.length, 2);
@@ -258,11 +270,23 @@ test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Pre
 
   // Wrong path / method.
   assert.equal(
-    (await worker.fetch(new Request('https://shard.internal/other', { method: 'POST' }), baseEnv, {})).status,
+    (
+      await worker.fetch(
+        new Request('https://shard.internal/other', { method: 'POST' }),
+        baseEnv,
+        {},
+      )
+    ).status,
     404,
   );
   assert.equal(
-    (await worker.fetch(new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'GET' }), baseEnv, {})).status,
+    (
+      await worker.fetch(
+        new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'GET' }),
+        baseEnv,
+        {},
+      )
+    ).status,
     405,
   );
 
@@ -338,7 +362,10 @@ test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Pre
   assert.equal(
     (
       await worker.fetch(
-        new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'POST', body: validBody() }),
+        new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, {
+          method: 'POST',
+          body: validBody(),
+        }),
         { ROW_SEARCH_BUCKET: bucket },
         {},
       )
@@ -350,7 +377,10 @@ test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Pre
   assert.equal(
     (
       await worker.fetch(
-        new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'POST', body: validBody() }),
+        new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, {
+          method: 'POST',
+          body: validBody(),
+        }),
         baseEnv,
         {},
       )
@@ -394,16 +424,25 @@ test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Pre
     },
   });
   const budgetRes = await greedyWorker.fetch(
-    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'POST', body: validBody() }),
+    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, {
+      method: 'POST',
+      body: validBody(),
+    }),
     { ...baseEnv, MAX_SUBREQUESTS: '2' },
     {},
   );
   assert.equal(budgetRes.status, 504);
-  assert.deepEqual(await budgetRes.json(), { problem: 'interrupted', code: 'shard_subrequest_budget' });
+  assert.deepEqual(await budgetRes.json(), {
+    problem: 'interrupted',
+    code: 'shard_subrequest_budget',
+  });
 
   // R2-1: Missing ROW_SEARCH_BUCKET fails closed 503 search_unavailable.
   const missingBucketRes = await greedyWorker.fetch(
-    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'POST', body: validBody() }),
+    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, {
+      method: 'POST',
+      body: validBody(),
+    }),
     {
       ROW_SEARCH_BUCKET: undefined as unknown as Bucket,
       SHARD_MANIFEST_ALLOWLIST_JSON: allowlist,
@@ -411,7 +450,10 @@ test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Pre
     {},
   );
   assert.equal(missingBucketRes.status, 503);
-  assert.deepEqual(await missingBucketRes.json(), { problem: 'broken', code: 'search_unavailable' });
+  assert.deepEqual(await missingBucketRes.json(), {
+    problem: 'broken',
+    code: 'search_unavailable',
+  });
 
   // R2-1: Same raw ROW_SEARCH_BUCKET yields identical stable proxy reference (WeakMap bucketIds)
   // while concurrent overlapping requests enforce independent AsyncLocalStorage subrequest budgets.
@@ -440,13 +482,19 @@ test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Pre
     },
   });
   const p1 = concurrentWorker.fetch(
-    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'POST', body: validBody() }),
+    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, {
+      method: 'POST',
+      body: validBody(),
+    }),
     { ...baseEnv, MAX_SUBREQUESTS: '2' },
     {},
   );
   await firstReady;
   const p2 = concurrentWorker.fetch(
-    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, { method: 'POST', body: validBody() }),
+    new Request(`https://shard.internal${SHARD_SEARCH_PATH}`, {
+      method: 'POST',
+      body: validBody(),
+    }),
     { ...baseEnv, MAX_SUBREQUESTS: '2' },
     {},
   );
