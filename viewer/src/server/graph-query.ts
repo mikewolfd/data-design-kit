@@ -30,6 +30,7 @@ import {
   defaultGraphPolicy,
   graphRequestFields,
   validGraphClocks,
+  withGraphClockDefaults,
   isFsgxPolicy,
   isGraphEdgeIds,
 } from '../lib/graph-policy';
@@ -255,7 +256,7 @@ function validateGraphOptions(
       fsgxPolicy = defaultGraphPolicy;
     }
   }
-  return {
+  return withGraphClockDefaults({
     direction,
     limit,
     ...(options.edgeIds !== undefined ? { edgeIds: options.edgeIds } : {}),
@@ -264,7 +265,7 @@ function validateGraphOptions(
     ...(options.observed !== undefined ? { observed: options.observed as number } : {}),
     ...(options.currentOnly !== undefined ? { currentOnly: options.currentOnly } : {}),
     ...(options.asOfYear !== undefined ? { asOfYear: options.asOfYear } : {}),
-  };
+  });
 }
 
 /* Said in words, because an assistant reads an empty list as "not connected", whatever `unread` says. */

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { createEncoder } from '../../query-encoder/encode-core';
+import {
+  createEncoder,
+  createEncoderWorker,
+  type EncoderEnv,
+} from '../../query-encoder/encode-core';
 
 const bytes = new Uint8Array([19, 37]).buffer;
 const digest = (input: ArrayBuffer) =>
@@ -87,4 +91,87 @@ test('encoder refuses invalid, private and oversized requests before R2', async 
     assert.equal((await f.fetch(post(input))).status, status);
   assert.equal((await fixture('enclave_private').fetch(post(text))).status, 403);
   assert.deepEqual(f.counts(), [0, 0]);
+});
+
+function workerFixture() {
+  const keys: string[] = [];
+  const freed: number[] = [];
+  let loads = 0;
+  const env: EncoderEnv = {
+    MODEL_DIM: '2',
+    MODEL_KEY: 'a',
+    MODEL_SPACE: 'sample',
+    MODEL_SHA256: digest(bytes),
+    AUDIENCE_SCOPE: 'public',
+    ROW_SEARCH_BUCKET: {
+      async get(key) {
+        keys.push(key);
+        return { size: bytes.byteLength, arrayBuffer: async () => bytes };
+      },
+    },
+  };
+  const worker = createEncoderWorker({
+    sha256: async (input) => digest(input),
+    async loadWasm() {
+      return () => {
+        const id = ++loads;
+        return {
+          encodeText(_text, out) {
+            assert.ok(!freed.includes(id));
+            out.set([id, 1]);
+            return 2;
+          },
+          free() {
+            freed.push(id);
+          },
+        };
+      };
+    },
+  });
+  const ask = (patch: Partial<EncoderEnv> = {}) => worker.fetch(post(text), { ...env, ...patch });
+  return { env, keys, freed, ask };
+}
+
+test('encoder reuses a bucket across env wrappers and isolates model pins, settings and buckets', async () => {
+  const { env, keys, ask } = workerFixture();
+  const replies = await Promise.all([ask(), ask(), ask()]);
+  for (const res of replies) assert.deepEqual((await res.json()).queryVector, [1, 1]);
+  assert.equal((await ask()).status, 200);
+  assert.deepEqual(keys, ['a']);
+  assert.equal((await ask({ MODEL_SHA256: '0'.repeat(64) })).status, 503);
+  assert.deepEqual((await (await ask({ MODEL_KEY: 'b' })).json()).queryVector, [2, 1]);
+  const other = await ask({ ROW_SEARCH_BUCKET: { ...env.ROW_SEARCH_BUCKET } });
+  assert.deepEqual((await other.json()).queryVector, [3, 1]);
+  assert.equal((await ask({ MODEL_DIM: '3' })).status, 503);
+  assert.equal((await (await ask({ MODEL_SPACE: 'new' })).json()).queryVectorSpace, 'new');
+  assert.equal((await ask({ AUDIENCE_SCOPE: 'enclave_private' })).status, 403);
+  assert.deepEqual(keys, ['a', 'a', 'b', 'a', 'a', 'a']);
+});
+
+test('encoder evicts the least recently used idle model and frees its WASM handle exactly once', async () => {
+  const { ask, keys, freed } = workerFixture();
+  for (const MODEL_KEY of ['a', 'b', 'a', 'c', 'a', 'b'])
+    assert.equal((await ask({ MODEL_KEY })).status, 200);
+  assert.deepEqual(keys, ['a', 'b', 'c', 'b']);
+  assert.deepEqual(freed, [2, 3]);
+});
+
+test('a busy encoder cannot be freed while another configuration loads', async () => {
+  const { ask, env, freed } = workerFixture();
+  const read = env.ROW_SEARCH_BUCKET.get;
+  let resume!: () => void;
+  const loading = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  env.ROW_SEARCH_BUCKET.get = async (key) => {
+    await loading;
+    return read(key);
+  };
+  const pending = [ask(), ask({ MODEL_KEY: 'b' })];
+  assert.equal((await ask({ MODEL_KEY: 'c' })).status, 503);
+  assert.deepEqual(freed, []);
+  resume();
+  for (const result of await Promise.all(pending)) assert.equal(result.status, 200);
+  assert.equal((await ask({ MODEL_KEY: 'c' })).status, 200);
+  assert.equal(freed.length, 1);
 });

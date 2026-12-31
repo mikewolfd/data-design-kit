@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import type { SearchGraphManifestV2 } from '../../search-server/rows';
+import { withBlockGraph } from '../../search-server/block-graph';
 import {
   rowSearchWorker,
   searchGraphWorker,
@@ -2205,6 +2206,7 @@ test('both traversal routes preserve the two clocks and reject conflicts before 
       { asOf: [2020, 1], currentOnly: true },
       { asOfYear: 2020, currentOnly: true },
       { asOf: [2020, 1], asOfYear: 2021 },
+      { asOf: [2020, 1], asOfYear: null },
       { asOf: [2020, 1], observed: 2 },
       { observed: 1.2 },
       { observed: Number.MAX_SAFE_INTEGER + 1 },
@@ -2228,6 +2230,38 @@ test('both traversal routes preserve the two clocks and reject conflicts before 
     );
     assert.deepEqual(h.graphRequests[0]!.asOf, [2022, 43]);
     assert.equal(h.graphRequests[0]!.observed, 43);
+  }
+});
+
+test('historical graph queries default to all versions at both translation boundaries', async () => {
+  for (const action of ['neighbors', 'paths']) {
+    const h = createV2Harness();
+    const args = action === 'neighbors' ? { node: vessel } : { start: vessel };
+    const sent: Record<string, unknown>[] = [];
+    const capture: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method === 'POST') sent.push(await request.clone().json());
+      return h.fetcher(request);
+    };
+    for (const clocks of [{ asOfYear: 2020 }, { asOfYear: 2020, currentOnly: false }]) {
+      const body = { ...args, ...clocks };
+      assert.equal((await askGraph(action, body, capture)).status, 200);
+      assert.equal(sent.at(-1)?.currentOnly, false);
+      assert.equal(
+        (
+          await h.fetcher('https://index.example/harbor/graph/' + action, {
+            method: 'POST',
+            body: JSON.stringify(body),
+          })
+        ).status,
+        200,
+      );
+    }
+    assert.equal(h.graphRequests.length, 4);
+    for (const req of h.graphRequests) {
+      assert.equal(req.asOfYear, 2020);
+      assert.equal(req.currentOnly, false);
+    }
   }
 });
 
@@ -2506,13 +2540,158 @@ test('MCP checks clocks before reading a catalog and reports unsupported graph a
       .isError,
     true,
   );
+  assert.equal(
+    (
+      await call('catalog_graph_paths', {
+        start: vessel,
+        asOf: [2020, 42],
+        asOfYear: null,
+      })
+    ).result.isError,
+    true,
+  );
   assert.equal(snapshots, 0);
   const ok = await call('catalog_graph_paths', { start: vessel, asOf: [2020, 42] });
   assert.ok(!ok.result.isError);
   assert.deepEqual(h.graphRequests[0]!.asOf, [2020, 42]);
+  const yearOnly = await call('catalog_graph_neighbors', { node: vessel, asOfYear: 2020 });
+  assert.ok(!yearOnly.result.isError);
+  assert.equal(h.graphRequests.at(-1)?.currentOnly, false);
   for (const { cap, body } of analyticsCases) {
     const result = await call('catalog_' + cap, body);
     assert.equal(result.result.isError, true);
     assert.match(JSON.stringify(result), /search_not_supported/);
   }
+});
+
+function blockHarness() {
+  const calls: { key: unknown; path: string; body: unknown }[] = [];
+  let status = 200;
+  const disposed: string[] = [];
+  const manifests = new Map<string, SearchGraphManifestV2>();
+  for (const [name, prefix] of [
+    ['harbor', 'a'],
+    ['cove', 'b'],
+  ] as const) {
+    const manifest = structuredClone(contract.bucket_manifest) as SearchGraphManifestV2;
+    manifest.catalog = name;
+    manifest.capabilities = ['graph_paths'];
+    manifest.planes.graph!.index = prefix.repeat(64);
+    manifest.planes.graph!.blockShards = {
+      format: 'graph_block_shards_v1',
+      nbytes: 100,
+      url: 'blocks.json',
+      sha256: 'c'.repeat(64),
+    };
+    manifests.set(name, manifest);
+  }
+  const engine = withBlockGraph(
+    {
+      graphPaths: async () => ({}),
+      capabilities: ['graph_paths'],
+      dispose() {
+        disposed.push('engine');
+      },
+    },
+    () => ({
+      async fetch(request, env) {
+        const key = env.GRAPH_MANIFEST_KEY;
+        calls.push({ key, path: new URL(request.url).pathname, body: await request.json() });
+        return Response.json({ key }, { status });
+      },
+      clearCache() {
+        disposed.push('handler');
+      },
+    }),
+  );
+  assert.ok(typeof engine !== 'function');
+  const worker = searchGraphWorker(engine);
+  const bucket = {
+    async get(key: string) {
+      const manifest = manifests.get(key.split('/')[0]!);
+      return manifest ? { json: async () => manifest } : null;
+    },
+  };
+  const ask = (name: string, item?: (typeof analyticsCases)[number]) =>
+    worker.fetch(
+      new Request(
+        'https://index.example/' + name + (item ? '/graph/' + item.path : '/capabilities'),
+        item ? { method: 'POST', body: JSON.stringify(item.body) } : {},
+      ),
+      { ROW_SEARCH_BUCKET: bucket, MANIFEST_TTL_MS: '0' },
+      {},
+    );
+  return {
+    ask,
+    calls,
+    manifests,
+    disposed,
+    dispose: engine.dispose!,
+    setStatus(value: number) {
+      status = value;
+    },
+  };
+}
+
+test('the block adapter derives legacy capabilities, isolates catalog keys and disposes both caches', async () => {
+  const h = blockHarness();
+  assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, [
+    'graph_paths',
+    ...analyticsCases.map(({ cap }) => cap),
+  ]);
+  for (const name of ['harbor', 'cove', 'harbor']) {
+    const key = name + '/' + (name === 'harbor' ? 'a' : 'b').repeat(64) + '/graph_manifest.json';
+    for (const item of analyticsCases) {
+      const response = await h.ask(name, item);
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { key });
+      assert.deepEqual(h.calls.at(-1), {
+        key,
+        path: '/' + name + '/graph/' + item.path,
+        body: item.body,
+      });
+    }
+  }
+  h.dispose();
+  assert.deepEqual(h.disposed, ['handler', 'engine']);
+});
+
+test('the block adapter requires shards and respects explicit capability limits', async () => {
+  const h = blockHarness();
+  const legacy = h.manifests.get('harbor')!;
+  delete legacy.planes.graph!.blockShards;
+  assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, ['graph_paths']);
+  assert.equal((await h.ask('harbor', analyticsCases[0])).status, 501);
+  legacy.capabilities.push('graph_sparql');
+  assert.equal((await h.ask('harbor', analyticsCases[0])).status, 501);
+  h.manifests.get('cove')!.capabilities.push('graph_four_cycle');
+  assert.equal((await h.ask('cove', analyticsCases[0])).status, 501);
+  assert.equal(h.calls.length, 0);
+  const unavailable = { graphPaths: async () => ({}), capabilities: [] };
+  assert.equal(
+    withBlockGraph(unavailable, () => assert.fail('disabled engine')),
+    unavailable,
+  );
+  assert.equal(withBlockGraph(unavailable), unavailable);
+});
+
+test('the block adapter maps refused, unsupported and failed handler responses to Worker problems', async () => {
+  const h = blockHarness();
+  for (const [upstream, expected, problem] of [
+    [400, 400, 'question'],
+    [403, 403, 'unsupported'],
+    [404, 404, 'missing'],
+    [501, 501, 'unsupported'],
+    [504, 504, 'interrupted'],
+    [500, 503, 'broken'],
+  ] as const) {
+    h.setStatus(upstream);
+    const response = await h.ask('harbor', analyticsCases[0]);
+    assert.equal(response.status, expected);
+    assert.deepEqual(
+      await response.json(),
+      upstream === 403 ? { problem, code: 'disclosure_refused' } : { problem },
+    );
+  }
+  assert.equal(h.calls.length, 6);
 });

@@ -118,7 +118,7 @@ export function validGraphClocks({
       !Array.isArray(asOf) ||
       asOf.length !== 2 ||
       !asOf.every(Number.isSafeInteger) ||
-      (asOfYear != null && asOfYear !== asOf[0]) ||
+      (asOfYear !== undefined && asOfYear !== asOf[0]) ||
       (observed !== undefined && observed !== asOf[1])
     )
       return false;
@@ -129,8 +129,16 @@ export function validGraphClocks({
     (typeof asOfYear !== 'number' || !Number.isInteger(asOfYear) || asOfYear < 0 || asOfYear > 9999)
   )
     return false;
-  // The engine defaults to current records except when a transaction time is supplied.
-  return observed !== undefined ? currentOnly !== true : asOfYear == null || currentOnly === false;
+  return currentOnly !== true || (observed === undefined && asOfYear == null);
+}
+
+// A year-only query must include superseded edges. The engine otherwise defaults to current records.
+export function withGraphClockDefaults<T extends { currentOnly?: unknown; asOfYear?: unknown }>(
+  options: T,
+): T {
+  return options.asOfYear != null && options.currentOnly === undefined
+    ? { ...options, currentOnly: false }
+    : options;
 }
 
 const common = ['direction', 'edgeIds', 'fsgxPolicy', ...Object.keys(graphClocks), 'limit'];

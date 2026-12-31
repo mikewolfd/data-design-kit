@@ -22,6 +22,7 @@ import {
   defaultGraphPolicy,
   graphRequestFields,
   validGraphClocks,
+  withGraphClockDefaults,
   hasGraphExtMeta,
   isFsgxPolicy,
   isGraphEdgeIds,
@@ -1294,7 +1295,7 @@ export function searchGraphWorker(
         }
 
         if (route === 'graph_neighbors' || route === 'graph_paths') {
-          const body = parsedBody as Record<string, unknown>;
+          const body = withGraphClockDefaults(parsedBody as Record<string, unknown>);
           const query = route === 'graph_neighbors' ? engine.graphNeighbors : engine.graphPaths;
           if (!query) return problem('unsupported', 501);
           if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {

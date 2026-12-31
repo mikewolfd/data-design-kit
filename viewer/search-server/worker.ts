@@ -7,6 +7,8 @@ function stagedGraph() {
   try {
     // Literal optional imports let the same entry point bundle a legacy sparse-only engine.
     const { createGraphHandler } = require('./.engine/vendor/cloudflare-worker/graph_routes.mjs');
+    // The static engine.mjs import runs initSync with the compiled module before this lookup.
+    // Use the same wasm-bindgen module so the graph handler shares that initialized instance.
     const wasm = require('./.engine/vendor/cloudflare-worker/vpack-wasm-pkg/vpack_wasm.js');
     return () => createGraphHandler({ wasm });
   } catch {
