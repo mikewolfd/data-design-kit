@@ -248,14 +248,49 @@ async function readBoundedArrayBuffer(response: Response, limit: number): Promis
   return joined.buffer;
 }
 
+function splitOutsideQuotes(input: string, delimiter: string): string[] | undefined {
+  const parts: string[] = [];
+  let start = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (inQuotes) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inQuotes = false;
+      continue;
+    }
+    if (ch === '"') inQuotes = true;
+    else if (ch === delimiter) {
+      parts.push(input.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (inQuotes || escaped) return undefined;
+  parts.push(input.slice(start));
+  return parts;
+}
+
 function prefersBinaryOctetStream(acceptHeader: string | null): boolean {
   if (!acceptHeader) return false;
+  const ranges = splitOutsideQuotes(acceptHeader, ',');
+  if (!ranges) return false;
   let bestBinary = -1;
-  let bestJson = -1;
-  for (const rawRange of acceptHeader.split(',')) {
-    const parts = rawRange.trim().split(';');
+  let explicitJson = -1;
+  let wildApp = -1;
+  let wildAll = -1;
+  for (const rawRange of ranges) {
+    const parts = splitOutsideQuotes(rawRange.trim(), ';');
+    if (!parts) return false;
     const mediaType = parts[0]?.trim().toLowerCase();
-    if (mediaType !== 'application/octet-stream' && mediaType !== 'application/json') continue;
+    if (
+      mediaType !== 'application/octet-stream' &&
+      mediaType !== 'application/json' &&
+      mediaType !== 'application/*' &&
+      mediaType !== '*/*'
+    )
+      continue;
     let q = 1.0;
     let valid = true;
     let sawQ = false;
@@ -276,9 +311,12 @@ function prefersBinaryOctetStream(acceptHeader: string | null): boolean {
     }
     if (!valid) continue;
     if (mediaType === 'application/octet-stream') bestBinary = Math.max(bestBinary, q);
-    else bestJson = Math.max(bestJson, q);
+    else if (mediaType === 'application/json') explicitJson = Math.max(explicitJson, q);
+    else if (mediaType === 'application/*') wildApp = Math.max(wildApp, q);
+    else wildAll = Math.max(wildAll, q);
   }
-  return bestBinary > 0 && bestBinary >= bestJson;
+  const effectiveJson = explicitJson >= 0 ? explicitJson : wildApp >= 0 ? wildApp : wildAll;
+  return bestBinary > 0 && bestBinary >= effectiveJson;
 }
 
 function bindWaitUntil(
