@@ -1315,7 +1315,9 @@ export class RowSearch implements SearchEnginePort {
     const implicit =
       request.useSuperIndex === undefined &&
       request.catalogIds === 'all' &&
-      this.superIndexUrl &&
+      Boolean(this.superIndexUrl) &&
+      options.snapshots.length > 0 &&
+      options.snapshots.some((snapshot) => snapshot.audience === 'public') &&
       !request.dataset &&
       !identifierOf(request) &&
       !asksForDates(request) &&
@@ -1324,59 +1326,22 @@ export class RowSearch implements SearchEnginePort {
       !isSet(request.search_fields) &&
       (!request.searchMode || request.searchMode === 'interpreted');
     if (request.useSuperIndex === true || implicit) {
-      const url = this.titleIndexUrl(options.snapshots);
-      if (!url) fail('search_not_supported', 'No public title index is configured.', 501);
-      if (request.search_fields != null || identifierOf(request))
-        fail(
-          'invalid_search_request',
-          'Title search does not support column or identifier filters.',
-        );
-      const {
-        payload,
-        asked: { limit, page },
-      } = translateV2Request(
-        { ...request, useSuperIndex: true },
-        new Set(['hybrid']),
-        request.dataset,
-      );
-      const answer = await this.callPost(url + '/search', payload, options.signal);
-      if (
-        !isObject(answer) ||
-        isNonPublicAudience(answer) ||
-        !Array.isArray(answer.rows) ||
-        answer.rows.length > limit ||
-        (answer.tables !== undefined &&
-          (!Array.isArray(answer.tables) || !answer.tables.every(isTable)))
-      )
-        broken();
-      // Keep pending metadata reads inside this request's I/O context.
-      const pending = new Map<SearchSnapshot, Promise<CatalogMetadata | undefined>>();
-      const hydrate = (route: SearchSnapshot) => {
-        let load = pending.get(route);
-        if (!load) {
-          load = this.titleMetadata(route, options.signal).catch(() => {
-            options.signal?.throwIfAborted();
-            return undefined;
-          });
-          pending.set(route, load);
-        }
-        return load;
-      };
-      const cards = await Promise.all(
-        answer.rows.map((hit) =>
-          disclosedTitle(hit, options.snapshots, answer.tables ?? [], hydrate, request.dataset),
-        ),
-      );
-      const results = cards.filter((card) => card !== undefined);
-      return {
-        results,
-        page,
-        limit,
-        hasMore: answer.more === true || (answer.unread === true && results.length > 0),
-        ...(answer.degraded === true || results.length !== answer.rows.length
-          ? { degraded: true }
-          : {}),
-      };
+      try {
+        return await this.searchSuperIndex(request, options);
+      } catch (error) {
+        options.signal?.throwIfAborted();
+        if (
+          request.useSuperIndex === true ||
+          !(
+            isHttpErrorLike(error) &&
+            (UNANSWERED.has(error.code) || error.code === 'search_not_indexed')
+          )
+        )
+          throw error;
+        console.warn('super-index unavailable, falling back to per-catalog search', {
+          code: error.code,
+        });
+      }
     }
     const own = options.snapshots.filter((snapshot) => this.targetUrl(snapshot));
     const rest = options.snapshots.filter((snapshot) => !this.targetUrl(snapshot));
@@ -1478,6 +1443,65 @@ export class RowSearch implements SearchEnginePort {
       ...(found.some(({ degraded }) => degraded) ? { degraded: true } : {}),
       ...(found.some(({ pageLimitReached }) => pageLimitReached) ? { pageLimitReached: true } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
+    };
+  }
+
+  private async searchSuperIndex(
+    request: SereneDbSearchRequestInput,
+    options: Parameters<NonNullable<SearchEnginePort['searchAll']>>[1],
+  ): Promise<Record<string, unknown>> {
+    const url = this.titleIndexUrl(options.snapshots);
+    if (!url) fail('search_not_supported', 'No public title index is configured.', 501);
+    if (request.search_fields != null || identifierOf(request))
+      fail(
+        'invalid_search_request',
+        'Title search does not support column or identifier filters.',
+      );
+    const {
+      payload,
+      asked: { limit, page },
+    } = translateV2Request(
+      { ...request, useSuperIndex: true },
+      new Set(['hybrid']),
+      request.dataset,
+    );
+    const answer = await this.callPost(url + '/search', payload, options.signal);
+    if (
+      !isObject(answer) ||
+      isNonPublicAudience(answer) ||
+      !Array.isArray(answer.rows) ||
+      answer.rows.length > limit ||
+      (answer.tables !== undefined &&
+        (!Array.isArray(answer.tables) || !answer.tables.every(isTable)))
+    )
+      broken();
+    // Keep pending metadata reads inside this request's I/O context.
+    const pending = new Map<SearchSnapshot, Promise<CatalogMetadata | undefined>>();
+    const hydrate = (route: SearchSnapshot) => {
+      let load = pending.get(route);
+      if (!load) {
+        load = this.titleMetadata(route, options.signal).catch(() => {
+          options.signal?.throwIfAborted();
+          return undefined;
+        });
+        pending.set(route, load);
+      }
+      return load;
+    };
+    const cards = await Promise.all(
+      answer.rows.map((hit) =>
+        disclosedTitle(hit, options.snapshots, answer.tables ?? [], hydrate, request.dataset),
+      ),
+    );
+    const results = cards.filter((card) => card !== undefined);
+    return {
+      results,
+      page,
+      limit,
+      hasMore: answer.more === true || (answer.unread === true && results.length > 0),
+      ...(answer.degraded === true || results.length !== answer.rows.length
+        ? { degraded: true }
+        : {}),
     };
   }
 

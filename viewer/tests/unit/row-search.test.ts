@@ -1328,3 +1328,54 @@ test('code queries returning exactKeys-only tables in answer.tables succeed and 
     assert.equal((withheld.results as Answer['results']).length, 0, JSON.stringify(bad));
   }
 });
+
+test('implicit super-index falls back to per-catalog fanout on outage and skips non-public snapshots', async () => {
+  const seen: string[] = [];
+  const fetcher: typeof fetch = async (url) => {
+    const pathname = new URL(String(url)).pathname;
+    seen.push(pathname);
+    if (pathname === '/all-titles/search') {
+      return new Response(JSON.stringify({ problem: 'broken' }), { status: 503 });
+    }
+    if (pathname.endsWith('/capabilities')) {
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        capabilities: ['sparse'],
+      });
+    }
+    return Response.json({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:sea',
+      tables: [describe('ships')],
+      rows: [{ dataset: 'ships', key: ['s-1'], title: 'Fallback Ship', score: 0.9 }],
+      more: false,
+      unread: false,
+    });
+  };
+  const pub = snapshot('sea');
+  const engine = new RowSearch(none, undefined, fetcher, undefined, undefined, 'https://index.example/all-titles');
+
+  const recovered = await engine.searchAll(
+    { catalogIds: 'all', query: 'ship', limit: 5, page: 1 },
+    { snapshots: [pub] },
+  );
+  assert.equal((recovered.results as Answer['results'])[0]?.title, 'Fallback Ship');
+  assert.ok(seen.includes('/all-titles/search') && seen.includes('/sea/search'));
+
+  // Explicit useSuperIndex: true still fails closed on super-index outage.
+  await assert.rejects(
+    engine.searchAll({ catalogIds: 'all', query: 'ship', limit: 5, page: 1, useSuperIndex: true }, { snapshots: [pub] }),
+    { code: 'search_unavailable' },
+  );
+
+  // Local-audience snapshot never routes implicitly through the public super-index.
+  seen.length = 0;
+  const localSnap = { ...snapshot('sea'), audience: 'local' as const };
+  const localRes = await engine.searchAll(
+    { catalogIds: 'all', query: 'ship', limit: 5, page: 1 },
+    { snapshots: [localSnap] },
+  );
+  assert.equal((localRes.results as Answer['results'])[0]?.title, 'Fallback Ship');
+  assert.ok(!seen.includes('/all-titles/search'));
+});
