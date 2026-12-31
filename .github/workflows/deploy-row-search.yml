@@ -112,6 +112,7 @@ jobs:
         if: inputs.deploy_query_encoder != 'disabled'
         run: |
           set -euo pipefail
+          mkdir -p viewer/query-encoder/.assets
           if [[ ! -s viewer/query-encoder/engine.mjs || ! -s viewer/query-encoder/.engine/vpack_enc_bg.wasm ]]; then
             tree="$(git -C _engine_src ls-tree -r --name-only HEAD)"
             packages=()
@@ -152,6 +153,27 @@ jobs:
           npm run check
           npx tsx --test tests/unit/query-encoder.test.ts tests/unit/revalidation.test.ts tests/unit/index-match.test.ts tests/unit/edge-latency-wave-a2.test.ts tests/unit/unified-ranking-merge.test.ts tests/unit/juice-w2b-ddk-scale.test.ts tests/unit/search-server-files.test.ts tests/unit/row-search.test.ts tests/unit/graph-query.test.ts tests/unit/search-graph-v2-contract.test.ts tests/unit/juice-w1b-ddk-wiring.test.ts
           npx tsx --test search-server/.engine/engine.test.ts
+
+      - name: Stage verified query encoder model asset from R2
+        if: steps.config.outputs.should_deploy == 'true' && steps.encoder.outputs.ready == 'true'
+        working-directory: viewer/query-encoder
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          MODEL_KEY="models/query-encoder/champion_bge_4l_h384_256d.fsq1"
+          EXPECTED_SHA256="d558f98bab192b01ed1ba5b134691f35a35e03682508ebc094ef79d851ae955a"
+          OUT_FILE=".assets/champion_bge_4l_h384_256d.fsq1"
+          mkdir -p .assets
+          rm -f "$OUT_FILE"
+          npx --yes wrangler@4 r2 object get "ddk-row-search/${MODEL_KEY}" --remote --file "$OUT_FILE"
+          ACTUAL_SHA256="$(sha256sum "$OUT_FILE" | awk '{print $1}')"
+          if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+            echo "::error::Query encoder asset SHA-256 mismatch: expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256}."
+            rm -f "$OUT_FILE"
+            exit 1
+          fi
 
       - name: Deploy private ddk-query-encoder Worker
         if: steps.config.outputs.should_deploy == 'true' && steps.encoder.outputs.ready == 'true'
@@ -209,4 +231,4 @@ jobs:
         if: always()
         run: |
           node viewer/query-encoder/stage.mjs --clean
-          rm -rf viewer/search-server/.engine viewer/search-server/engine.mjs _engine_src
+          rm -rf viewer/query-encoder/.assets viewer/search-server/.engine viewer/search-server/engine.mjs _engine_src

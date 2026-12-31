@@ -5,8 +5,21 @@
   "main": "worker.ts",
   "workers_dev": false,
   "preview_urls": false,
-  "compatibility_date": "2026-03-01",
-  "observability": { "enabled": true },
+  "compatibility_date": "2026-11-17",
+  "placement": { "region": "aws:us-east-1" },
+  "limits": { "cpu_ms": 2000, "subrequests": 20 },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  },
+  "upload_source_maps": true,
+  "cache": { "enabled": true, "cross_version_cache": true },
+  "exports": {
+    "default": { "type": "worker", "cache": { "enabled": false } },
+    "CachedEncode": { "type": "worker", "cache": { "enabled": true } }
+  },
+  "assets": { "directory": ".assets", "binding": "ASSETS", "run_worker_first": true },
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
   "vars": {
     "AUDIENCE_SCOPE": "public",

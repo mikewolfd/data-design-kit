@@ -18,3 +18,4 @@ search-server/vendor/
 query-encoder/.engine/
 query-encoder/engine.mjs
 query-encoder/*.wasm
+query-encoder/.assets/
