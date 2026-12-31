@@ -145,10 +145,7 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
         assert.deepEqual(obj.httpMetadata, {});
         assert.deepEqual(await obj.json(), { ok: true });
         assert.equal(new TextDecoder().decode(await obj.arrayBuffer!()), '{"ok":true}');
-        assert.equal(
-          await (obj as unknown as { text(): Promise<string> }).text(),
-          '{"ok":true}',
-        );
+        assert.equal(await (obj as unknown as { text(): Promise<string> }).text(), '{"ok":true}');
         engineReads += 1;
       } else if (mode === 'range') {
         await bucket.get(`sea/${shaB}/meta.json`, { range: { offset: 0, length: 4 } });
@@ -181,13 +178,17 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
   const metaCache = makeFakeEdgeCache<undefined>((request) =>
     entrypoints.cachedR2MetaFetch(request, env),
   );
-  const ctx = { exports: { CachedR2Meta: { fetch: (req: Request) => metaCache.fetch(req, undefined) } } };
+  const ctx = {
+    exports: { CachedR2Meta: { fetch: (req: Request) => metaCache.fetch(req, undefined) } },
+  };
 
   // Direct negative controls on CachedR2Meta entrypoint.
   assert.equal(
     (
       await entrypoints.cachedR2MetaFetch(
-        new Request(`https://row-search.internal/__r2meta/v1/${encodeURIComponent('sea/current.json')}`),
+        new Request(
+          `https://row-search.internal/__r2meta/v1/${encodeURIComponent('sea/current.json')}`,
+        ),
         env,
       )
     ).status,
@@ -196,7 +197,9 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
   assert.equal(
     (
       await entrypoints.cachedR2MetaFetch(
-        new Request(`https://row-search.internal/__r2meta/v1/${encodeURIComponent('current.json')}`),
+        new Request(
+          `https://row-search.internal/__r2meta/v1/${encodeURIComponent('current.json')}`,
+        ),
         env,
       )
     ).status,
@@ -205,7 +208,9 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
   assert.equal(
     (
       await entrypoints.cachedR2MetaFetch(
-        new Request(`https://row-search.internal/__r2meta/v1/${encodeURIComponent('sea/../secret')}`),
+        new Request(
+          `https://row-search.internal/__r2meta/v1/${encodeURIComponent('sea/../secret')}`,
+        ),
         env,
       )
     ).status,
@@ -241,7 +246,9 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
     403,
   );
   const directMeta = await entrypoints.cachedR2MetaFetch(
-    new Request(`https://row-search.internal/__r2meta/v1/${encodeURIComponent(`sea/${shaB}/meta.json`)}`),
+    new Request(
+      `https://row-search.internal/__r2meta/v1/${encodeURIComponent(`sea/${shaB}/meta.json`)}`,
+    ),
     env,
   );
   assert.equal(directMeta.status, 200);
@@ -249,7 +256,12 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
   assert.equal(directMeta.headers.get('etag'), '"etag123"');
   assert.equal(directMeta.headers.get('x-r2-etag'), 'etag123');
   assert.equal(directMeta.headers.get('content-length'), String(metaBody.byteLength));
-  for (const uncacheable of [`sea/${shaB}/big.bin`, `sea/${shaB}/encoded.bin`, `sea/${shaB}/weak.bin`, `sea/${shaB}/missing.bin`]) {
+  for (const uncacheable of [
+    `sea/${shaB}/big.bin`,
+    `sea/${shaB}/encoded.bin`,
+    `sea/${shaB}/weak.bin`,
+    `sea/${shaB}/missing.bin`,
+  ]) {
     const res = await entrypoints.cachedR2MetaFetch(
       new Request(`https://row-search.internal/__r2meta/v1/${encodeURIComponent(uncacheable)}`),
       env,
@@ -258,9 +270,12 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
   }
   // Range header directly to CachedR2Meta is refused with 400 no-store (never 206).
   const directRange = await entrypoints.cachedR2MetaFetch(
-    new Request(`https://row-search.internal/__r2meta/v1/${encodeURIComponent(`sea/${shaB}/meta.json`)}`, {
-      headers: { range: 'bytes=0-3' },
-    }),
+    new Request(
+      `https://row-search.internal/__r2meta/v1/${encodeURIComponent(`sea/${shaB}/meta.json`)}`,
+      {
+        headers: { range: 'bytes=0-3' },
+      },
+    ),
     env,
   );
   assert.equal(directRange.status, 400);
@@ -389,7 +404,8 @@ test('CachedQuery runs strictly after 403/409 gates, bypasses queryVector/cursor
 
   // Planted negative controls: 403 disclosure_refused and 409 shaPin NEVER invoke CachedQuery.
   assert.equal(
-    (await call('/sea/search', { query: 'swift' }, { 'x-audience-scope': 'enclave_private' })).status,
+    (await call('/sea/search', { query: 'swift' }, { 'x-audience-scope': 'enclave_private' }))
+      .status,
     403,
   );
   assert.equal(
@@ -402,14 +418,26 @@ test('CachedQuery runs strictly after 403/409 gates, bypasses queryVector/cursor
   );
   manifest = v2Manifest({ audienceScope: 'enclave_private' });
   assert.equal(
-    (await call('/sea/search', { query: 'swift' }, {}, { ROW_SEARCH_BUCKET: freshManifestBucket() }))
-      .status,
+    (
+      await call(
+        '/sea/search',
+        { query: 'swift' },
+        {},
+        { ROW_SEARCH_BUCKET: freshManifestBucket() },
+      )
+    ).status,
     403,
   );
   manifest = v2Manifest({ passages: { audienceScope: 'enclave_private' } });
   assert.equal(
-    (await call('/sea/search', { query: 'swift' }, {}, { ROW_SEARCH_BUCKET: freshManifestBucket() }))
-      .status,
+    (
+      await call(
+        '/sea/search',
+        { query: 'swift' },
+        {},
+        { ROW_SEARCH_BUCKET: freshManifestBucket() },
+      )
+    ).status,
     403,
   );
   assert.equal(queryExportCalls, 0);
@@ -513,8 +541,18 @@ test('CachedQuery runs strictly after 403/409 gates, bypasses queryVector/cursor
     planes: { superIndex: { audienceScope: 'public' } },
   };
   const titlesBucket = freshManifestBucket();
-  const t1 = await call('/all-titles/search', { query: 'bill' }, {}, { ROW_SEARCH_BUCKET: titlesBucket });
-  const t2 = await call('/all-titles/search', { query: 'bill' }, {}, { ROW_SEARCH_BUCKET: titlesBucket });
+  const t1 = await call(
+    '/all-titles/search',
+    { query: 'bill' },
+    {},
+    { ROW_SEARCH_BUCKET: titlesBucket },
+  );
+  const t2 = await call(
+    '/all-titles/search',
+    { query: 'bill' },
+    {},
+    { ROW_SEARCH_BUCKET: titlesBucket },
+  );
   assert.equal(t1.headers.get('x-row-search-cache'), 'MISS');
   assert.equal(t2.headers.get('x-row-search-cache'), 'HIT');
 });

@@ -43,16 +43,18 @@ function installFakeCaches(t: test.TestContext) {
   return { entries, matchUrls, putUrls };
 }
 
-function makeFixture(overrides: {
-  audience?: 'public' | 'local';
-  datasets?: unknown[];
-  versions?: unknown[];
-  definitions?: Record<string, unknown>;
-  disclosedPaths?: Record<string, unknown> | null;
-  withheldOnDataset?: boolean;
-  includeRoutingUrl?: boolean;
-  padTitleLength?: number;
-} = {}) {
+function makeFixture(
+  overrides: {
+    audience?: 'public' | 'local';
+    datasets?: unknown[];
+    versions?: unknown[];
+    definitions?: Record<string, unknown>;
+    disclosedPaths?: Record<string, unknown> | null;
+    withheldOnDataset?: boolean;
+    includeRoutingUrl?: boolean;
+    padTitleLength?: number;
+  } = {},
+) {
   const files = new Map<string, Uint8Array>();
   const reads: string[] = [];
   const put = (key: string, value: unknown) => {
@@ -85,7 +87,11 @@ function makeFixture(overrides: {
     project: { id: 'Harbor', version: '1' },
     audience: overrides.audience ?? 'public',
     datasets: overrides.datasets ?? [
-      { id: 'urn:vessels', alias: 'vessels', ...(overrides.withheldOnDataset ? { withheldColumns: ['secret'] } : {}) },
+      {
+        id: 'urn:vessels',
+        alias: 'vessels',
+        ...(overrides.withheldOnDataset ? { withheldColumns: ['secret'] } : {}),
+      },
     ],
     identities: [{ dataset: 'vessels', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
     versions: overrides.versions ?? [{ dataset: 'vessels', id: 'v1', retention: 'present' }],
@@ -128,13 +134,15 @@ function makeFixture(overrides: {
       return bytes;
     },
   };
-  const makeService = (opts: {
-    searchConfigured?: boolean;
-    defaultAudience?: 'public' | 'local';
-    url?: string | null;
-    pointer?: boolean;
-    waitUntil?: (work: Promise<unknown>) => void;
-  } = {}) =>
+  const makeService = (
+    opts: {
+      searchConfigured?: boolean;
+      defaultAudience?: 'public' | 'local';
+      url?: string | null;
+      pointer?: boolean;
+      waitUntil?: (work: Promise<unknown>) => void;
+    } = {},
+  ) =>
     new CloudflareEdgeCatalogService(
       store,
       [
@@ -143,7 +151,10 @@ function makeFixture(overrides: {
           prefix: '',
           ...(opts.url === null
             ? {}
-            : { rowSearchUrl: opts.url ?? (overrides.includeRoutingUrl === false ? undefined : rowSearchUrl) }),
+            : {
+                rowSearchUrl:
+                  opts.url ?? (overrides.includeRoutingUrl === false ? undefined : rowSearchUrl),
+              }),
           ...(opts.pointer === false ? { lockSha256 } : { pointerKey: 'current' }),
           ...(opts.defaultAudience === 'local' ? { audience: 'local' } : {}),
         },
@@ -173,9 +184,14 @@ test('zero-backfill search-routing-v1 caches projected public metadata and hits 
   assert.ok(routingPut);
   assert.match(
     routingPut,
-    new RegExp(`^https://ddk\\.spicygov\\.ai/_ddk-cache/search-routing-v1/${f.lockSha256}/${f.catalogSha256}/[a-f0-9]{64}$`),
+    new RegExp(
+      `^https://ddk\\.example/_ddk-cache/search-routing-v1/${f.lockSha256}/${f.catalogSha256}/[a-f0-9]{64}$`,
+    ),
   );
-  assert.equal(caches.entries.get(routingPut)?.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(
+    caches.entries.get(routingPut)?.headers.get('cache-control'),
+    'public, max-age=31536000, immutable',
+  );
 
   // Warm isolate with release.bundle already loaded returns CatalogMetadata (never downgrades to RoutingSnapshot).
   const warmSnap = await cold1.searchSnapshot('harbor');
@@ -191,7 +207,10 @@ test('zero-backfill search-routing-v1 caches projected public metadata and hits 
   assert.deepEqual(f.reads, ['current']);
   assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.lockSha256), false);
   assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.catalogSha256), false);
-  assert.deepEqual([...(disclosedDatasetColumns(snap2, 'urn:vessels', true) ?? [])].sort(), ['id', 'name']);
+  assert.deepEqual([...(disclosedDatasetColumns(snap2, 'urn:vessels', true) ?? [])].sort(), [
+    'id',
+    'name',
+  ]);
 
   // Registration rowSearchUrl change rotates regHash and misses search-routing-v1 cache.
   f.reads.length = 0;
@@ -208,7 +227,11 @@ test('zero-backfill search-routing-v1 caches projected public metadata and hits 
   try {
     caches.putUrls.length = 0;
     await f.makeService().searchSnapshot('harbor');
-    assert.ok(caches.putUrls.some((u) => u.startsWith('https://custom.example.org/_ddk-cache/search-routing-v1/')));
+    assert.ok(
+      caches.putUrls.some((u) =>
+        u.startsWith('https://custom.example.org/_ddk-cache/search-routing-v1/'),
+      ),
+    );
   } finally {
     if (prevSite === undefined) delete process.env.DDK_SITE_URL;
     else process.env.DDK_SITE_URL = prevSite;
@@ -249,7 +272,10 @@ test('whole=true projection excludes partially disclosed nested columns and refu
   assert.equal('fullSnapshot' in snap2, true);
   assert.deepEqual([...(disclosedDatasetColumns(snap2, 'urn:vessels', true) ?? [])], ['id']);
   await assert.rejects(
-    prepareSearchSnapshot(cold2, 'harbor', undefined, { dataset: 'vessels', filters: { meta: ['x'] } }),
+    prepareSearchSnapshot(cold2, 'harbor', undefined, {
+      dataset: 'vessels',
+      filters: { meta: ['x'] },
+    }),
     { code: 'disclosure_refused', status: 403 },
   );
 });
@@ -258,7 +284,10 @@ test('fail-closed guards skip caching for local audience, undefined disclosure, 
   const cases: Array<{ label: string; run: () => Promise<object> }> = [
     {
       label: 'local audience',
-      run: () => makeFixture({ audience: 'local' }).makeService({ defaultAudience: 'local' }).searchSnapshot('harbor'),
+      run: () =>
+        makeFixture({ audience: 'local' })
+          .makeService({ defaultAudience: 'local' })
+          .searchSnapshot('harbor'),
     },
     {
       label: 'undefined disclosedDatasetColumns',
@@ -356,7 +385,10 @@ test('corrupt cached search-routing-v1 entry falls through cleanly and cancels r
         cancelled = true;
       },
     }),
-    { status: 206, headers: { 'content-type': 'application/json', 'content-range': 'bytes 0-1/2' } },
+    {
+      status: 206,
+      headers: { 'content-type': 'application/json', 'content-range': 'bytes 0-1/2' },
+    },
   );
   Object.defineProperty(globalThis, 'caches', {
     configurable: true,

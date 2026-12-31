@@ -489,7 +489,23 @@ interface CachedRelease {
   pointerCheckedAt?: number;
 }
 
-const DEFAULT_SITE_ORIGIN = 'https://ddk.spicygov.ai';
+const DEFAULT_SITE_ORIGIN = 'https://ddk.example';
+
+type DefaultCacheLike = {
+  match(request: string): Promise<Response | undefined>;
+  put(request: string, response: Response): Promise<void>;
+};
+
+function getDefaultEdgeCache(): DefaultCacheLike | undefined {
+  const cachesObj = (globalThis as { caches?: unknown }).caches;
+  if (!cachesObj || typeof cachesObj !== 'object') return undefined;
+  const candidate = (cachesObj as { default?: unknown }).default;
+  if (!candidate || typeof candidate !== 'object') return undefined;
+  const match = (candidate as { match?: unknown }).match;
+  const put = (candidate as { put?: unknown }).put;
+  if (typeof match !== 'function' || typeof put !== 'function') return undefined;
+  return candidate as DefaultCacheLike;
+}
 
 function parseZoneHttpsOrigin(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined;
@@ -529,7 +545,9 @@ function fallbackKeyNames(definition: CatalogField | undefined): string[] {
   if (rowIdentities.length > 0) {
     return rowIdentities.length === 1 &&
       Array.isArray(rowIdentities[0]!.value) &&
-      rowIdentities[0]!.value.every((v: unknown): v is string => typeof v === 'string' && v.length > 0)
+      rowIdentities[0]!.value.every(
+        (v: unknown): v is string => typeof v === 'string' && v.length > 0,
+      )
       ? rowIdentities[0]!.value
       : [];
   }
@@ -1451,7 +1469,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     if (release.bundle) return release.bundle.metadata;
     if (release.search) return release.search;
     const reg = this.registrations.get(id)!;
-    const cacheStorage = (globalThis as any).caches?.default;
+    const cacheStorage = getDefaultEdgeCache();
     const canCache =
       Boolean(cacheStorage) &&
       !this.searchConfigured &&
@@ -1460,7 +1478,9 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       Boolean(release.catalog?.sha256) &&
       SHA256_HEX_RE.test(release.catalog!.sha256) &&
       SHA256_HEX_RE.test(release.lock.sha256);
-    if (!canCache) return (await this.loadCatalog(id, release, signal, admit)).metadata;
+    if (!canCache || !cacheStorage) {
+      return (await this.loadCatalog(id, release, signal, admit)).metadata;
+    }
 
     const identity = {
       catalogSha256: release.catalog!.sha256,

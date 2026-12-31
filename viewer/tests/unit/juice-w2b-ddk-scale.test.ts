@@ -225,7 +225,7 @@ test('searchGraphWorker enforces 403 ordering, nested audience scope, SHARD_BIND
   assert.equal(disposedCount, 2);
 });
 
-test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Prefix, allowlist, null-proto, and <=45 bucket proxy', async () => {
+test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Prefix, allowlist, null-proto, and <=120 bucket proxy', async () => {
   const { bucket, reads } = makeCountingBucket({ 'shards/shard_0000/a.bin': { ok: true } });
   const seenCalls: Array<{
     resolved: { shardId: string; manifestKey: string; r2Prefix: string };
@@ -394,7 +394,7 @@ test('createMultiplexedShardWorker enforces AUDIENCE_SCOPE, trailing-slash r2Pre
       r2Prefix: 'shards/shard_0000',
     },
     manifestKey: 'shards/shard_0000/range_manifest.json',
-    maxSub: '45',
+    maxSub: '120',
     hasSearchBucket: true,
   });
 

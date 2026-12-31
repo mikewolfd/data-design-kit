@@ -10,7 +10,10 @@ import { selectFederation } from '../../src/server/selected-federation';
 const sha = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const encode = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 
-const baseRoutingDoc = (catalogSha256: string, rowSearchUrl = 'https://search.example/spicygov') => ({
+const baseRoutingDoc = (
+  catalogSha256: string,
+  rowSearchUrl = 'https://search.example/spicygov',
+) => ({
   schema_version: 'ddk-search-routing-v1',
   audience: 'public',
   catalogSha256,

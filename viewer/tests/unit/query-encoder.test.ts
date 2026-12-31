@@ -18,7 +18,8 @@ import {
 const bytes = new Uint8Array([19, 37]).buffer;
 const digest = (input: ArrayBuffer) =>
   createHash('sha256').update(new Uint8Array(input)).digest('hex');
-const unit = (x: number) => Array.from(new Float32Array([x / Math.hypot(x, 1), 1 / Math.hypot(x, 1)]));
+const unit = (x: number) =>
+  Array.from(new Float32Array([x / Math.hypot(x, 1), 1 / Math.hypot(x, 1)]));
 const post = (body: string, headers?: HeadersInit) =>
   new Request('https://encoder/encode', { method: 'POST', body, headers });
 const text = '{"query":"harbor"}';
@@ -489,11 +490,23 @@ test('512-entry LRU skips WASM on hits, resists mutation, and evicts oldest entr
     const res = await fetch(post(JSON.stringify({ query: `q${i}` })));
     assert.equal(res.headers.get('x-encode-cache'), 'MISS');
   }
-  assert.equal((await fetch(post(JSON.stringify({ query: 'q0' })))).headers.get('x-encode-cache'), 'LRU');
+  assert.equal(
+    (await fetch(post(JSON.stringify({ query: 'q0' })))).headers.get('x-encode-cache'),
+    'LRU',
+  );
   // Adding q512 evicts q1 (LRU), keeping q0 warm.
-  assert.equal((await fetch(post(JSON.stringify({ query: 'q512' })))).headers.get('x-encode-cache'), 'MISS');
-  assert.equal((await fetch(post(JSON.stringify({ query: 'q0' })))).headers.get('x-encode-cache'), 'LRU');
-  assert.equal((await fetch(post(JSON.stringify({ query: 'q1' })))).headers.get('x-encode-cache'), 'MISS');
+  assert.equal(
+    (await fetch(post(JSON.stringify({ query: 'q512' })))).headers.get('x-encode-cache'),
+    'MISS',
+  );
+  assert.equal(
+    (await fetch(post(JSON.stringify({ query: 'q0' })))).headers.get('x-encode-cache'),
+    'LRU',
+  );
+  assert.equal(
+    (await fetch(post(JSON.stringify({ query: 'q1' })))).headers.get('x-encode-cache'),
+    'MISS',
+  );
   assert.equal(seenQueries.length, 514);
 });
 
@@ -596,7 +609,10 @@ test('CachedEncode returns canonical binary Float32Array with 0-ULP JSON parity 
   assert.equal(binRes.headers.get('x-vector-dim'), String(dim));
   assert.equal(binRes.headers.get('x-vector-space'), 'space-256');
   assert.equal(loopbackCalls.length, 1);
-  assert.match(loopbackCalls[0].url, /^https:\/\/query-encoder\.internal\/__encode\/v1\/[0-9a-f]{64}$/);
+  assert.match(
+    loopbackCalls[0].url,
+    /^https:\/\/query-encoder\.internal\/__encode\/v1\/[0-9a-f]{64}$/,
+  );
   assert.deepEqual(loopbackCalls[0].headers, []);
   const binBuf = await binRes.arrayBuffer();
   assert.equal(binBuf.byteLength, 1024);
@@ -655,11 +671,9 @@ test('CachedEncode returns canonical binary Float32Array with 0-ULP JSON parity 
   const validProps = loopbackCalls[0].props;
   assert.equal(
     (
-      await runtime.cachedEncodeFetch(
-        new Request(loopbackCalls[0].url, { method: 'POST' }),
-        env,
-        { props: validProps },
-      )
+      await runtime.cachedEncodeFetch(new Request(loopbackCalls[0].url, { method: 'POST' }), env, {
+        props: validProps,
+      })
     ).status,
     400,
   );
@@ -848,7 +862,10 @@ test('RFC 9110 Accept parsing chooses binary only when octet-stream has q > 0 an
     ['*/*, application/octet-stream; q=0.5', 'application/json'],
     ['application/*;q=0.8, application/octet-stream;q=0.5', 'application/json'],
     ['application/*;q=0.4, application/octet-stream;q=0.5', 'application/octet-stream'],
-    ['application/json;q=0.4, */*;q=0.9, application/octet-stream;q=0.5', 'application/octet-stream'],
+    [
+      'application/json;q=0.4, */*;q=0.9, application/octet-stream;q=0.5',
+      'application/octet-stream',
+    ],
     ['application/octet-stream+foo', 'application/json'],
     ['application/octet-stream; foo="a,b"; q=0', 'application/json'],
     ['application/json; foo="a, application/octet-stream; q=1, b"', 'application/json'],
@@ -866,7 +883,10 @@ test('RFC 9110 Accept parsing chooses binary only when octet-stream has q > 0 an
   for (const [accept, expectedType] of cases) {
     const res = await f.fetch(post(text, accept ? { accept } : undefined));
     assert.equal(res.status, 200);
-    assert.ok(res.headers.get('content-type')?.startsWith(expectedType), `${accept} -> ${res.headers.get('content-type')}`);
+    assert.ok(
+      res.headers.get('content-type')?.startsWith(expectedType),
+      `${accept} -> ${res.headers.get('content-type')}`,
+    );
   }
 });
 
@@ -972,11 +992,7 @@ test('CachedEncode hardens scope, query string, and queryPrefix bytes; /health a
 
   // Non-function ctx.exports.CachedEncode falls back cleanly to local encodeVector.
   const fallbackCtx = { exports: { CachedEncode: { fetch: async () => new Response('nope') } } };
-  const okRes = await runtime.fetch(
-    post(text),
-    env,
-    fallbackCtx as unknown as EncoderContext,
-  );
+  const okRes = await runtime.fetch(post(text), env, fallbackCtx as unknown as EncoderContext);
   assert.equal(okRes.status, 200);
   assert.equal(loads, 1);
 

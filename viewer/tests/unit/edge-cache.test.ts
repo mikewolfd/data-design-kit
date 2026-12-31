@@ -23,7 +23,12 @@ const SHA_B = 'b'.repeat(64);
 const LOCK_A = '1'.repeat(64);
 const LOCK_B = '2'.repeat(64);
 
-function makeSnapshot(id: string, catalogSha256 = SHA_A, audience: 'public' | 'local' = 'public', lockSha256 = LOCK_A): CatalogSnapshot {
+function makeSnapshot(
+  id: string,
+  catalogSha256 = SHA_A,
+  audience: 'public' | 'local' = 'public',
+  lockSha256 = LOCK_A,
+): CatalogSnapshot {
   return {
     id,
     title: id.toUpperCase(),
@@ -31,7 +36,14 @@ function makeSnapshot(id: string, catalogSha256 = SHA_A, audience: 'public' | 'l
     mode: 'application',
     audience,
     identity: { catalogSha256, reportSha256: '3'.repeat(64), lockSha256 },
-    capabilities: { read: true, structuredRead: true, query: false, inBrowser: true, search: true, graph: true },
+    capabilities: {
+      read: true,
+      structuredRead: true,
+      query: false,
+      inBrowser: true,
+      search: true,
+      graph: true,
+    },
     catalog: {
       id: `urn:${id}`,
       version: '1',
@@ -144,11 +156,15 @@ function setupContainer(options: {
     },
     async search() {
       searchCalls++;
-      return options.searchResult ? options.searchResult() : { results: [{ title: 'Ship' }], hasMore: false };
+      return options.searchResult
+        ? options.searchResult()
+        : { results: [{ title: 'Ship' }], hasMore: false };
     },
     async searchAll() {
       searchAllCalls++;
-      return options.searchAllResult ? options.searchAllResult() : { results: [{ title: 'All Ship' }], hasMore: false };
+      return options.searchAllResult
+        ? options.searchAllResult()
+        : { results: [{ title: 'All Ship' }], hasMore: false };
     },
     async facets() {
       return {};
@@ -202,7 +218,10 @@ test('PUBLIC_CORS_HEADERS exposes Server-Timing and X-DDK-Cache with Timing-Allo
 });
 
 test('canonical cache keys ignore object/pin order and rotate on pin changes', async () => {
-  assert.equal(canonicalJson({ b: 2, a: { d: 4, c: 3, u: undefined } }), '{"a":{"c":3,"d":4},"b":2}');
+  assert.equal(
+    canonicalJson({ b: 2, a: { d: 4, c: 3, u: undefined } }),
+    '{"a":{"c":3,"d":4},"b":2}',
+  );
   const k1 = await buildEdgeCacheKey({
     endpoint: '/api/search',
     pins: [
@@ -236,7 +255,7 @@ test('canonical cache keys ignore object/pin order and rotate on pin changes', a
     params: { page: 1, q: 'harbor' },
   });
   assert.equal(k1, k2);
-  assert.match(k1, /^https:\/\/ddk\.spicygov\.ai\/_ddk-api-cache\/v1\/api\/search\/[a-f0-9]{64}$/);
+  assert.match(k1, /^https:\/\/ddk\.example\/_ddk-api-cache\/v1\/api\/search\/[a-f0-9]{64}$/);
   assert.notEqual(k1, kRotatedCatalog);
   assert.notEqual(k1, kRotatedLock);
 
@@ -246,7 +265,10 @@ test('canonical cache keys ignore object/pin order and rotate on pin changes', a
     pins: [{ id: 'alpha', catalogSha256: SHA_A, lockSha256: LOCK_A }],
     params: { q: 'harbor' },
   });
-  assert.match(customOriginKey, /^https:\/\/custom\.example\.org\/_ddk-api-cache\/v1\/api\/search\/[a-f0-9]{64}$/);
+  assert.match(
+    customOriginKey,
+    /^https:\/\/custom\.example\.org\/_ddk-api-cache\/v1\/api\/search\/[a-f0-9]{64}$/,
+  );
 
   const prevSite = process.env.DDK_SITE_URL;
   process.env.DDK_SITE_URL = 'https://zone.example.org';
@@ -271,7 +293,10 @@ test('canonical cache keys ignore object/pin order and rotate on pin changes', a
 
 test('matchEdgeCache cancels rejected response bodies cleanly', async () => {
   const cases: ResponseInit[] = [
-    { status: 206, headers: { 'content-type': 'application/json', 'content-range': 'bytes 0-1/2' } },
+    {
+      status: 206,
+      headers: { 'content-type': 'application/json', 'content-range': 'bytes 0-1/2' },
+    },
     { status: 200, headers: { 'content-type': 'text/plain' } },
     { status: 500, headers: { 'content-type': 'application/json' } },
   ];
@@ -285,12 +310,15 @@ test('matchEdgeCache cancels rejected response bodies cleanly', async () => {
       }),
       bad,
     );
-    const hit = await matchEdgeCache('https://ddk.spicygov.ai/_ddk-api-cache/v1/api/search/' + SHA_A, {
-      async match() {
-        return response;
+    const hit = await matchEdgeCache(
+      'https://ddk.spicygov.ai/_ddk-api-cache/v1/api/search/' + SHA_A,
+      {
+        async match() {
+          return response;
+        },
+        async put() {},
       },
-      async put() {},
-    });
+    );
     assert.equal(hit, undefined);
     assert.equal(cancelled, true);
   }
@@ -299,7 +327,10 @@ test('matchEdgeCache cancels rejected response bodies cleanly', async () => {
 test('request eligibility and write guards fail closed on every planted negative control', async (t) => {
   withPublicEnv(t);
   const baseUrl = new URL('https://ddk.spicygov.ai/api/search?catalogId=alpha&q=test');
-  assert.equal(await isEdgeCacheRequestEligible({ request: new Request(baseUrl), url: baseUrl }), true);
+  assert.equal(
+    await isEdgeCacheRequestEligible({ request: new Request(baseUrl), url: baseUrl }),
+    true,
+  );
   assert.equal(
     await isEdgeCacheRequestEligible({
       request: new Request(baseUrl, { headers: { Authorization: 'Bearer secret' } }),
@@ -330,15 +361,27 @@ test('request eligibility and write guards fail closed on every planted negative
     false,
   );
   assert.equal(
-    await isEdgeCacheRequestEligible({ request: new Request(baseUrl), url: baseUrl, queryVectorPresent: true }),
+    await isEdgeCacheRequestEligible({
+      request: new Request(baseUrl),
+      url: baseUrl,
+      queryVectorPresent: true,
+    }),
     false,
   );
   assert.equal(
-    await isEdgeCacheRequestEligible({ request: new Request(baseUrl), url: baseUrl, isCatalogsMeta: true }),
+    await isEdgeCacheRequestEligible({
+      request: new Request(baseUrl),
+      url: baseUrl,
+      isCatalogsMeta: true,
+    }),
     false,
   );
   assert.equal(
-    await isEdgeCacheRequestEligible({ request: new Request(baseUrl), url: baseUrl, isRecordLookup: true }),
+    await isEdgeCacheRequestEligible({
+      request: new Request(baseUrl),
+      url: baseUrl,
+      isRecordLookup: true,
+    }),
     false,
   );
 
@@ -387,13 +430,22 @@ test('GET and POST /api/search cache eligible public answers with synthetic GET 
   assert.equal(g1.status, 200);
   assert.equal(g1.headers.get('X-DDK-Cache'), 'MISS');
   assert.equal(g1.headers.get('cache-control'), 'no-store');
-  assert.match(g1.headers.get('Server-Timing') ?? '', /^cache;desc=miss, snap;dur=\d+, upstream;dur=\d+, total;dur=\d+$/);
+  assert.match(
+    g1.headers.get('Server-Timing') ?? '',
+    /^cache;desc=miss, snap;dur=\d+, upstream;dur=\d+, total;dur=\d+$/,
+  );
   assert.equal(counters.searchCalls, 1);
-  assert.equal(fake.entries.get(fake.putKeys[0]!)?.headers.get('cache-control'), 'public, max-age=300');
+  assert.equal(
+    fake.entries.get(fake.putKeys[0]!)?.headers.get('cache-control'),
+    'public, max-age=300',
+  );
 
   const g2 = await getReq();
   assert.equal(g2.headers.get('X-DDK-Cache'), 'HIT');
-  assert.match(g2.headers.get('Server-Timing') ?? '', /^cache;desc=hit, snap;dur=\d+, upstream;dur=0, total;dur=\d+$/);
+  assert.match(
+    g2.headers.get('Server-Timing') ?? '',
+    /^cache;desc=hit, snap;dur=\d+, upstream;dur=0, total;dur=\d+$/,
+  );
   assert.equal(counters.searchCalls, 1);
 
   // Rotate catalogSha256 -> instant miss
@@ -404,13 +456,20 @@ test('GET and POST /api/search cache eligible public answers with synthetic GET 
   assert.equal(counters.searchCalls, 2);
 
   // POST /api/search uses synthetic GET key so caches.default never throws on POST
-  const postSearch = (headers: Record<string, string> = {}, extra: Record<string, unknown> = {}) => {
+  const postSearch = (
+    headers: Record<string, string> = {},
+    extra: Record<string, unknown> = {},
+  ) => {
     const req = new Request('https://ddk.spicygov.ai/api/search', {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify({ catalogIds: ['alpha'], query: 'ship', ...extra }),
     });
-    return searchPost({ request: req, url: new URL(req.url), locals } as never) as Promise<Response>;
+    return searchPost({
+      request: req,
+      url: new URL(req.url),
+      locals,
+    } as never) as Promise<Response>;
   };
   const p1 = await postSearch();
   await Promise.all(waited);
@@ -430,11 +489,11 @@ test('GET and POST /api/search cache eligible public answers with synthetic GET 
     await postSearch({ Authorization: 'Bearer tok' }),
     await postSearch({ Cookie: 'sid=1' }),
     await postSearch({}, { queryVector: [1, 0] }),
-    await searchGet({
+    (await searchGet({
       url: new URL('https://ddk.spicygov.ai/api/search?catalogId=alpha&record=r1'),
       request: new Request('https://ddk.spicygov.ai/api/search?catalogId=alpha&record=r1'),
       locals,
-    } as never) as Response,
+    } as never)) as Response,
   ]) {
     assert.equal(res.headers.get('X-DDK-Cache'), 'BYPASS');
   }
@@ -455,7 +514,11 @@ test('non-public audience and degraded/unread/truncated/skipped payloads never e
     withPublicEnv(t);
     setupContainer({ snapshots: snaps, searchResult: () => badPayload });
     const url = new URL('https://ddk.spicygov.ai/api/search?catalogId=alpha&q=ship');
-    const res = await (searchGet({ url, request: new Request(url), locals: {} } as never) as Promise<Response>);
+    const res = await (searchGet({
+      url,
+      request: new Request(url),
+      locals: {},
+    } as never) as Promise<Response>);
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('X-DDK-Cache'), 'BYPASS');
   }
@@ -470,7 +533,11 @@ test('non-public audience and degraded/unread/truncated/skipped payloads never e
   });
   const matchesBefore = fake.matchKeys.length;
   const url = new URL('https://ddk.spicygov.ai/api/search?catalogId=alpha&q=ship');
-  const localRes = await (searchGet({ url, request: new Request(url), locals: {} } as never) as Promise<Response>);
+  const localRes = await (searchGet({
+    url,
+    request: new Request(url),
+    locals: {},
+  } as never) as Promise<Response>);
   assert.equal(localRes.headers.get('X-DDK-Cache'), 'BYPASS');
   assert.equal(fake.matchKeys.length, matchesBefore);
   assert.equal(fake.putKeys.length, 0);
@@ -498,14 +565,22 @@ test('POST /api/graph caches neighbors/paths with synthetic GET keys and enforce
     return graphPost({ request: req, url: new URL(req.url), locals } as never) as Promise<Response>;
   };
 
-  const n1 = await ask({ catalogId: 'alpha', action: 'neighbors', node: { dataset: 'items', key: ['1'] } });
+  const n1 = await ask({
+    catalogId: 'alpha',
+    action: 'neighbors',
+    node: { dataset: 'items', key: ['1'] },
+  });
   await Promise.all(waited);
   assert.equal(n1.status, 200);
   assert.equal(n1.headers.get('X-DDK-Cache'), 'MISS');
   assert.equal(counters.graphCalls, 1);
   assert.ok(fake.putMethods.every((m) => m === 'GET'));
 
-  const n2 = await ask({ catalogId: 'alpha', action: 'neighbors', node: { dataset: 'items', key: ['1'] } });
+  const n2 = await ask({
+    catalogId: 'alpha',
+    action: 'neighbors',
+    node: { dataset: 'items', key: ['1'] },
+  });
   assert.equal(n2.headers.get('X-DDK-Cache'), 'HIT');
   assert.equal(counters.graphCalls, 1);
 
@@ -515,10 +590,20 @@ test('POST /api/graph caches neighbors/paths with synthetic GET keys and enforce
   );
   assert.equal(mismatched.status, 409);
 
-  const p1 = await ask({ catalogId: 'alpha', action: 'paths', start: { dataset: 'items', key: ['1'] }, maxHops: 2 });
+  const p1 = await ask({
+    catalogId: 'alpha',
+    action: 'paths',
+    start: { dataset: 'items', key: ['1'] },
+    maxHops: 2,
+  });
   await Promise.all(waited);
   assert.equal(p1.headers.get('X-DDK-Cache'), 'MISS');
-  const p2 = await ask({ catalogId: 'alpha', action: 'paths', start: { dataset: 'items', key: ['1'] }, maxHops: 2 });
+  const p2 = await ask({
+    catalogId: 'alpha',
+    action: 'paths',
+    start: { dataset: 'items', key: ['1'] },
+    maxHops: 2,
+  });
   assert.equal(p2.headers.get('X-DDK-Cache'), 'HIT');
   assert.equal(counters.graphCalls, 2);
 });

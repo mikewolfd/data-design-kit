@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import type { SearchGraphManifestV2 } from '../../search-server/rows';
+import { limits, type SearchGraphManifestV2 } from '../../search-server/rows';
 import { withBlockGraph } from '../../search-server/block-graph';
 import {
   rowSearchWorker,
@@ -2130,9 +2130,9 @@ test('searchGraphWorker routes /passages/search, gates hybrid/passages capabilit
   assert.equal(enclaveErrRes.status, 403);
   assert.equal(((await enclaveErrRes.json()) as { code?: string }).code, 'disclosure_refused');
 
-  // sayWithinBudget counts result.telemetry.totalSubrequests (46 -> 504, negative/NaN -> 503).
+  // sayWithinBudget counts result.telemetry.totalSubrequests (limits.maxSubrequests + 1 -> 504, negative/NaN -> 503).
   for (const [totalSubrequests, expectedStatus] of [
-    [46, 504],
+    [limits.maxSubrequests + 1, 504],
     [-1, 503],
     [Number.NaN, 503],
   ] as const) {

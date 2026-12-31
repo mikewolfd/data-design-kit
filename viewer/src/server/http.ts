@@ -89,17 +89,11 @@ function jsonHeaders(extraHeaders?: HeadersInit): Headers {
   return headers;
 }
 
-export const jsonText = (
-  rawJson: string,
-  status = 200,
-  extraHeaders?: HeadersInit,
-): Response => new Response(rawJson, { status, headers: jsonHeaders(extraHeaders) });
+export const jsonText = (rawJson: string, status = 200, extraHeaders?: HeadersInit): Response =>
+  new Response(rawJson, { status, headers: jsonHeaders(extraHeaders) });
 
-export const json = (
-  value: unknown,
-  status = 200,
-  extraHeaders?: HeadersInit,
-): Response => jsonText(JSON.stringify(value), status, extraHeaders);
+export const json = (value: unknown, status = 200, extraHeaders?: HeadersInit): Response =>
+  jsonText(JSON.stringify(value), status, extraHeaders);
 export async function withApi(action: () => Promise<Response>): Promise<Response> {
   if (active >= MAX_ACTIVE) {
     const response = json(

@@ -14,7 +14,7 @@ import { sha256HexWeb } from './shared';
 
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const DEFAULT_TTL_SEC = 300;
-const DEFAULT_SITE_ORIGIN = 'https://ddk.spicygov.ai';
+const DEFAULT_SITE_ORIGIN = 'https://ddk.example';
 const CACHE_PATH_PREFIX = '/_ddk-api-cache/v1';
 
 function parseHttpsPublicOrigin(raw: unknown): string | undefined {
@@ -102,8 +102,7 @@ export function extractWaitUntil(locals?: unknown): WaitUntil | undefined {
   try {
     type Context = { waitUntil?: WaitUntil };
     const local = locals as
-      | { cfContext?: Context; executionCtx?: Context; runtime?: { ctx?: Context } }
-      | undefined;
+      { cfContext?: Context; executionCtx?: Context; runtime?: { ctx?: Context } } | undefined;
     const ctx = local?.cfContext ?? local?.executionCtx ?? local?.runtime?.ctx;
     return ctx?.waitUntil?.bind(ctx);
   } catch {

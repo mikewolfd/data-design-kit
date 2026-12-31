@@ -32,14 +32,14 @@ EXACT_KEY_SHARD_HASHES = (EXACT_KEY_SHARD_HASH, COMPACT_SHARD_HASH)
 MANIFEST_REVALIDATION_TTL_MS = 30_000
 MANIFEST_CACHE_CONTROL = "no-store"
 MAX_ROW_SEARCH_TABLES_PER_QUERY = 24
-WORKER_MAX_SINGLE_TABLE_SUBREQUESTS = 45
+WORKER_MAX_SINGLE_TABLE_SUBREQUESTS = 120
 WORKER_MAX_SUBREQUESTS = WORKER_MAX_SINGLE_TABLE_SUBREQUESTS
-WORKER_MAX_FANOUT_SUBREQUESTS = 180
+WORKER_MAX_FANOUT_SUBREQUESTS = 250
 ENTRY_POINT_GROUP = "ddk.index_engines"
 
 
 def validate_subrequest_budgets(single_table: int, fanout: int) -> tuple[int, int]:
-    """Validate single-table (Workers Free-safe, <= 45) and fanout (Workers Paid, <= 180) subrequest caps."""
+    """Validate single-table (Workers Paid default, <= 120) and fanout (<= 250) subrequest caps."""
     if type(single_table) is not int or not (1 <= single_table <= WORKER_MAX_SINGLE_TABLE_SUBREQUESTS):
         raise CodedError(
             "CATALOG-INDEX-POLICY",

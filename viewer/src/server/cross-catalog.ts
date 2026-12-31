@@ -78,10 +78,7 @@ export async function loadCrossCatalogSnapshots(
     const allListed = listed.catalogs ?? [];
     const preSkipped: Array<{ catalogId: string; reason: string }> = [];
     const searchable: typeof allListed = [];
-    const implicitSuper = isImplicitSuperIndexRequest(
-      request,
-      options?.superIndexEnabled === true,
-    );
+    const implicitSuper = isImplicitSuperIndexRequest(request, options?.superIndexEnabled === true);
     const unsearchableIds = new Set<string>();
     for (const entry of allListed) {
       if (entry.capabilities?.search === false) {

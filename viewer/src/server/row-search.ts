@@ -1453,14 +1453,9 @@ export class RowSearch implements SearchEnginePort {
     const url = this.titleIndexUrl(options.snapshots);
     if (!url) fail('search_not_supported', 'No public title index is configured.', 501);
     if (request.search_fields != null || identifierOf(request))
-      fail(
-        'invalid_search_request',
-        'Title search does not support column or identifier filters.',
-      );
+      fail('invalid_search_request', 'Title search does not support column or identifier filters.');
     const defaultMode: 'sparse' | 'hybrid' =
-      request.searchMode === 'literal' || request.searchMode === 'identifier'
-        ? 'sparse'
-        : 'hybrid';
+      request.searchMode === 'literal' || request.searchMode === 'identifier' ? 'sparse' : 'hybrid';
     const {
       payload,
       asked: { limit, page },
