@@ -121,7 +121,7 @@ export type FoundRow = import('../src/lib/search-rank').RowRanking & {
   date?: string;
   link?: string;
   score?: number;
-  snippet?: { text: string; spans: [number, number][] };
+  snippet?: { text: string; spans: [number, number][] } | null;
   facets?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
 };

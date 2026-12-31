@@ -970,6 +970,7 @@ test('one public title index resolves named keys against the active snapshots an
     key: ['7'],
     date: '2026-01-02',
     link: 'https://ships.example/7',
+    snippet: null,
     groupId: 0,
     duplicateCount: 3,
     rank: { ...rank, secret: true },

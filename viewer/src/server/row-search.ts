@@ -541,6 +541,7 @@ const isRow = (value: unknown): value is FoundRow =>
   (value.facets === undefined || isObject(value.facets)) &&
   (value.metadata === undefined || isObject(value.metadata)) &&
   (value.snippet === undefined ||
+    value.snippet === null ||
     (isObject(value.snippet) &&
       typeof value.snippet.text === 'string' &&
       Array.isArray(value.snippet.spans)));
