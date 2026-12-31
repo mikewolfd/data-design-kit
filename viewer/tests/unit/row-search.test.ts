@@ -1268,3 +1268,52 @@ test('explicit title requests use the bound prefix or one common origin and neve
   await bound.searchAll(query, { snapshots });
   assert.deepEqual(calls, ['/all-titles/search', '/all-titles/search']);
 });
+
+test('code queries returning exactKeys-only tables in answer.tables succeed and enforce payloadFields disclosure', async () => {
+  const catalog = snapshot('sea', ['ships', 'sam-entities'], true, 'note');
+  const exactTable = (payloadFields: string[]) => ({
+    dataset: 'sam-entities',
+    datasetId: 'urn:sam-entities',
+    versionId: 'v1',
+    key: ['id'],
+    lookupIndexes: [{ name: 'by_id', fields: ['id'], keyEncoding: 'raw', cardinality: 'one-to-one' }],
+    payloadFields,
+    index: 'sam-exact-index',
+    rows: 10,
+  });
+  const searchWith = (payloadFields: string[]) =>
+    new RowSearch(none, undefined, async (url) => {
+      if (String(url).includes('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:sea',
+          capabilities: ['sparse', 'exact_resolve'],
+        });
+      }
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        tables: [describe('ships'), exactTable(payloadFields)],
+        rows: [
+          {
+            dataset: 'sam-entities',
+            key: ['CMS-2442-F'],
+            title: 'CMS Entity',
+            score: 1,
+          },
+        ],
+        more: false,
+        unread: false,
+      });
+    }).search({ catalogId: 'sea', query: 'CMS-2442-F', limit: 5 }, { snapshot: catalog });
+
+  const allowed = await searchWith(['id', 'name']);
+  const allowedHits = allowed.results as Answer['results'];
+  assert.equal(allowedHits.length, 1);
+  assert.equal(allowedHits[0]?.title, 'CMS Entity');
+
+  // Negative control: exactKeys table exposing a withheld payloadField is filtered fail-closed.
+  const withheld = await searchWith(['id', 'note']);
+  const withheldHits = withheld.results as Answer['results'];
+  assert.equal(withheldHits.length, 0);
+});

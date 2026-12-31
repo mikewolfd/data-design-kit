@@ -125,10 +125,11 @@ export type FoundRow = import('../src/lib/search-rank').RowRanking & {
   facets?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
 };
+export type AnswerTable = RowTable | ExactKeyTableMeta;
 export type RowAnswer = {
   schema_version?: string;
   catalog: string;
-  tables: RowTable[];
+  tables: AnswerTable[];
   rows: FoundRow[];
   more: boolean;
   /** The best candidates were read and others were not, so a row that matches may be missing. */

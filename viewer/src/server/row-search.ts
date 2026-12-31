@@ -1,5 +1,7 @@
 /** Asks a catalog's own row search (`search-server/`), supporting both v1 and v2 capability negotiation. */
 import type {
+  AnswerTable,
+  ExactKeyTableMeta,
   FoundRow,
   RowAnswer,
   RowProblem,
@@ -489,7 +491,10 @@ const texts = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((one) => typeof one === 'string');
 const optional = (value: unknown) => value === undefined || typeof value === 'string';
 
-const isTable = (value: unknown): value is RowTable =>
+const isLookupIndex = (value: unknown): value is { fields: string[] } =>
+  isObject(value) && texts(value.fields);
+
+const isSearchTable = (value: unknown): value is RowTable =>
   isObject(value) &&
   texts([value.dataset, value.datasetId, value.versionId, value.title]) &&
   texts(value.key) &&
@@ -503,6 +508,25 @@ const isTable = (value: unknown): value is RowTable =>
   optional(value.group_by) &&
   (value.facets === undefined || texts(value.facets)) &&
   (value.metadataFields === undefined || texts(value.metadataFields));
+
+const isExactKeyTable = (value: unknown): value is ExactKeyTableMeta =>
+  isObject(value) &&
+  texts([value.dataset, value.datasetId, value.versionId]) &&
+  texts(value.key) &&
+  value.title === undefined &&
+  value.text === undefined &&
+  Array.isArray(value.lookupIndexes) &&
+  value.lookupIndexes.every(isLookupIndex) &&
+  (value.payloadFields === undefined || texts(value.payloadFields)) &&
+  (value.statusField === undefined ||
+    value.statusField === null ||
+    typeof value.statusField === 'string') &&
+  (value.successorField === undefined ||
+    value.successorField === null ||
+    typeof value.successorField === 'string');
+
+const isTable = (value: unknown): value is AnswerTable =>
+  isSearchTable(value) || isExactKeyTable(value);
 
 const isRow = (value: unknown): value is FoundRow =>
   isObject(value) &&
@@ -540,21 +564,30 @@ function checked(value: unknown, snapshot: SearchSnapshot): RowAnswer {
 }
 
 /** The table as the catalog has it now, or nothing when it is gone or now hides any indexed, faceted, or metadata column. */
-function shownTable(snapshot: SearchSnapshot, table: RowTable) {
+function shownTable(snapshot: SearchSnapshot, table: AnswerTable) {
   const dataset = snapshot.catalog.datasets.find(({ id }) => id === table.datasetId);
   if (!dataset || dataset.alias !== table.dataset) return undefined;
   const public_ = disclosedDatasetColumns(snapshot, dataset.id, true);
-  const used = [
-    ...table.key,
-    table.title,
-    ...table.text,
-    ...(table.identifiers ?? []),
-    ...(table.date ? [table.date] : []),
-    ...(table.link ? [table.link] : []),
-    ...(table.group_by ? [table.group_by] : []),
-    ...(table.facets ?? []),
-    ...(table.metadataFields ?? []),
-  ];
+  const used =
+    'title' in table
+      ? [
+          ...table.key,
+          table.title,
+          ...table.text,
+          ...(table.identifiers ?? []),
+          ...(table.date ? [table.date] : []),
+          ...(table.link ? [table.link] : []),
+          ...(table.group_by ? [table.group_by] : []),
+          ...(table.facets ?? []),
+          ...(table.metadataFields ?? []),
+        ]
+      : [
+          ...table.key,
+          ...table.lookupIndexes.flatMap((idx) => idx.fields),
+          ...(table.payloadFields ?? []),
+          ...(typeof table.statusField === 'string' ? [table.statusField] : []),
+          ...(typeof table.successorField === 'string' ? [table.successorField] : []),
+        ];
   return public_ && !used.every((column) => public_.has(column))
     ? undefined
     : { dataset, disclosed: public_ };
@@ -571,7 +604,7 @@ function titleOffers(metadata: CatalogMetadata) {
 async function disclosedTitle(
   hit: unknown,
   snapshots: readonly SearchSnapshot[],
-  tables: readonly RowTable[],
+  tables: readonly AnswerTable[],
   hydrate: (snapshot: SearchSnapshot) => Promise<CatalogMetadata | undefined>,
   filter?: string,
 ) {
@@ -653,22 +686,25 @@ async function disclosedTitle(
   const declared = table ?? (matchingOffers?.length === 1 ? matchingOffers[0] : undefined);
   const date = hit.date ?? hit.publication_date ?? undefined;
   const link = hit.link ?? hit.source_url ?? undefined;
-  if (declared?.title) {
+  const declaredRowTable =
+    declared && 'title' in declared && typeof declared.title === 'string' ? declared : undefined;
+  if (declaredRowTable) {
     const used = [
-      declared.title,
-      ...(declared.text ?? []),
-      ...(declared.identifiers ?? []),
-      declared.date,
-      declared.link,
-      declared.group_by,
-      ...(declared.facets ?? []),
-      ...(declared.metadataFields ?? []),
+      declaredRowTable.title,
+      ...(declaredRowTable.text ?? []),
+      ...(declaredRowTable.identifiers ?? []),
+      declaredRowTable.date,
+      declaredRowTable.link,
+      declaredRowTable.group_by,
+      ...(declaredRowTable.facets ?? []),
+      ...(declaredRowTable.metadataFields ?? []),
     ];
     if (used.some((c) => c !== undefined && !columns.has(c))) return;
   } else if (!whole) return;
   if (
     !whole &&
-    ((date !== undefined && !declared?.date) || (link !== undefined && !declared?.link))
+    ((date !== undefined && !declaredRowTable?.date) ||
+      (link !== undefined && !declaredRowTable?.link))
   )
     return;
 
@@ -690,7 +726,7 @@ async function disclosedTitle(
     ...(row.link ? { source_url: row.link } : {}),
     ...(row.score !== undefined ? { score: row.score } : {}),
     ...publicRanking(row),
-    ...(row.recencyPolicy === 'none' || declared?.recencyPolicy === 'none'
+    ...(row.recencyPolicy === 'none' || declaredRowTable?.recencyPolicy === 'none'
       ? { recencyPolicy: 'none' }
       : {}),
     locator: {
@@ -1590,7 +1626,7 @@ export class RowSearch implements SearchEnginePort {
         ? 'hidden_columns'
         : table.live || !isCurrent(snapshot, table)
           ? 'older_index'
-          : table.long
+          : 'long' in table && table.long
             ? 'long_rows'
             : undefined;
       return reason ? [{ catalogId, reason: `${table.dataset}:${reason}` }] : [];
@@ -1599,8 +1635,13 @@ export class RowSearch implements SearchEnginePort {
       const from = shown.get(row.dataset);
       if (!from) return [];
       if (row.key.length !== from.table.key.length) broken();
-      const facets = projectDisclosedMap(row.facets, from.table.facets, from.disclosed);
-      const metadata = projectDisclosedMap(row.metadata, from.table.metadataFields, from.disclosed);
+      const searchTable = 'title' in from.table ? from.table : undefined;
+      const facets = projectDisclosedMap(row.facets, searchTable?.facets, from.disclosed);
+      const metadata = projectDisclosedMap(
+        row.metadata,
+        'title' in from.table ? from.table.metadataFields : from.table.payloadFields,
+        from.disclosed,
+      );
       return [
         {
           title: row.title,
@@ -1608,7 +1649,7 @@ export class RowSearch implements SearchEnginePort {
           ...(row.link ? { source_url: row.link } : {}),
           ...(row.snippet ? { snippet: row.snippet } : {}),
           ...publicRanking(row),
-          ...(row.recencyPolicy === 'none' || from.table.recencyPolicy === 'none'
+          ...(row.recencyPolicy === 'none' || searchTable?.recencyPolicy === 'none'
             ? { recencyPolicy: 'none' }
             : {}),
           ...(typeof row.score === 'number' ? { score: row.score } : {}),
