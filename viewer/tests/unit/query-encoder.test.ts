@@ -228,6 +228,8 @@ test('wrangler config pins Wave 1C Workers Cache, placement, limits, observabili
     directory: '.assets',
     binding: 'ASSETS',
     run_worker_first: true,
+    html_handling: 'none',
+    not_found_handling: 'none',
   });
 });
 
@@ -713,6 +715,279 @@ test('CachedEncode returns canonical binary Float32Array with 0-ULP JSON parity 
     (await coldRuntime.fetch(post('{"query":"tampered"}'), env, badExportCtx)).status,
     503,
   );
+});
+
+test('cold load attaches waitUntil with bound receiver, waiter retries abandoned load, and single-flight shares handle', async () => {
+  const waitUntilCalls: Promise<unknown>[] = [];
+  const receivers: unknown[] = [];
+  const freed: number[] = [];
+  let attempt = 0;
+  let markStarted!: () => void;
+  const startedFirst = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  let rejectFirst!: (err: Error) => void;
+  const env: EncoderEnv = {
+    MODEL_DIM: '2',
+    MODEL_SPACE: 'sample',
+    MODEL_KEY: 'sample.fsq1',
+    MODEL_SHA256: digest(bytes),
+    AUDIENCE_SCOPE: 'public',
+    ASSETS: {
+      async fetch() {
+        attempt++;
+        if (attempt === 1) {
+          markStarted();
+          return new Promise<Response>((_, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return new Response(bytes.slice(0), {
+          status: 200,
+          headers: { 'content-length': String(bytes.byteLength) },
+        });
+      },
+    },
+  };
+  let nextHandleId = 0;
+  const runtime = createEncoderRuntime({
+    sha256: async (input) => digest(input),
+    async loadWasm() {
+      return () => {
+        const id = ++nextHandleId;
+        return {
+          encodeText(q, out) {
+            out.set([q.length, id]);
+            return 2;
+          },
+          free() {
+            freed.push(id);
+          },
+        };
+      };
+    },
+  });
+  const ctx1: EncoderContext = {
+    waitUntil(promise) {
+      receivers.push(this);
+      waitUntilCalls.push(promise);
+    },
+  };
+  const ctx2: EncoderContext = {
+    waitUntil(promise) {
+      receivers.push(this);
+      waitUntilCalls.push(promise);
+    },
+  };
+
+  // Request 1 starts cold load and stalls; Request 2 waits on the same promise.
+  const p1 = runtime.fetch(post(text), env, ctx1);
+  await startedFirst;
+  const p2 = runtime.fetch(post(text), env, ctx2);
+  // Wait for p2 to parse body and attach onto p1's in-flight load promise.
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(attempt, 1);
+  assert.equal(waitUntilCalls.length, 1);
+  assert.equal(receivers[0], ctx1);
+
+  // Request 1's load fails as if its IoContext died; Request 2 retries inside its own IoContext and succeeds.
+  rejectFirst(new Error('IoContext cancelled'));
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(r1.status, 503);
+  assert.equal(r2.status, 200);
+  assert.equal(attempt, 2);
+  assert.equal(waitUntilCalls.length, 2);
+  assert.equal(receivers[1], ctx2);
+  await Promise.all(waitUntilCalls);
+
+  // Subsequent request succeeds immediately without wedging on 503.
+  assert.equal((await runtime.fetch(post(text), env, ctx2)).status, 200);
+  assert.equal(attempt, 2);
+
+  // Racing load test: ensure losing load frees its extra WASM handle instead of leaking.
+  let releaseMeta!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseMeta = resolve;
+  });
+  const raceFreed: number[] = [];
+  let raceId = 0;
+  let loadCalls = 0;
+  const raceEnc = createEncoder(env, {
+    sha256: async (input) => digest(input),
+    async loadWasm() {
+      loadCalls++;
+      if (loadCalls === 1) await gate;
+      return () => {
+        const id = ++raceId;
+        return {
+          encodeText(_q, out) {
+            out.set([1, 1]);
+            return 2;
+          },
+          free() {
+            raceFreed.push(id);
+          },
+        };
+      };
+    },
+  });
+  const r1Race = raceEnc.encodeVector('a', undefined);
+  await Promise.resolve();
+  // Wait for first load to enter loadWasm, then verify concurrent request joins cleanly and frees zero.
+  releaseMeta();
+  await Promise.all([r1Race, raceEnc.encodeVector('a', undefined)]);
+  assert.equal(loadCalls, 1);
+  assert.deepEqual(raceFreed, []);
+});
+
+test('RFC 9110 Accept parsing chooses binary only when octet-stream has q > 0 and q >= json', async () => {
+  const f = fixture();
+  const cases: [string | undefined, string][] = [
+    [undefined, 'application/json'],
+    ['*/*', 'application/json'],
+    ['application/octet-stream;q=0', 'application/json'],
+    ['application/json, application/octet-stream;q=0.5', 'application/json'],
+    ['application/octet-stream;q=bad', 'application/json'],
+    ['application/octet-stream;q=1.5', 'application/json'],
+    ['application/octet-stream, application/json;q=0.9', 'application/octet-stream'],
+    ['APPLICATION/OCTET-STREAM', 'application/octet-stream'],
+    ['application/octet-stream, application/json', 'application/octet-stream'],
+  ];
+  for (const [accept, expectedType] of cases) {
+    const res = await f.fetch(post(text, accept ? { accept } : undefined));
+    assert.equal(res.status, 200);
+    assert.ok(res.headers.get('content-type')?.startsWith(expectedType), `${accept} -> ${res.headers.get('content-type')}`);
+  }
+});
+
+test('CachedEncode hardens scope, query string, and queryPrefix bytes; /health and invalid paths never evict', async () => {
+  const modelSha256 = digest(bytes);
+  const env: EncoderEnv = {
+    MODEL_DIM: '2',
+    MODEL_SPACE: 'sample',
+    MODEL_KEY: 'a',
+    MODEL_SHA256: modelSha256,
+    AUDIENCE_SCOPE: 'public',
+    ASSETS: {
+      async fetch() {
+        return new Response(bytes.slice(0), {
+          status: 200,
+          headers: { 'content-length': String(bytes.byteLength) },
+        });
+      },
+    },
+  };
+  const freed: number[] = [];
+  let loads = 0;
+  const runtime = createEncoderRuntime({
+    sha256: async (input) => digest(input),
+    loadWasm: async () => () => {
+      const id = ++loads;
+      return {
+        encodeText(_q, out) {
+          out.set([id, 1]);
+          return 2;
+        },
+        free() {
+          freed.push(id);
+        },
+      };
+    },
+  });
+  const baseProps: CachedEncodeProps = {
+    query: 'harbor',
+    queryPrefix: '',
+    modelSpace: 'sample',
+    modelDim: 2,
+    modelSha256,
+  };
+  const hash = createHash('sha256')
+    .update(JSON.stringify([modelSha256, 'sample', 2, '', 'harbor']))
+    .digest('hex');
+  const validUrl = `https://query-encoder.internal/__encode/v1/${hash}`;
+
+  assert.equal(
+    (await runtime.cachedEncodeFetch(new Request(validUrl + '?foo=bar'), env, { props: baseProps }))
+      .status,
+    400,
+  );
+  assert.equal(
+    (
+      await runtime.cachedEncodeFetch(
+        new Request(validUrl + '?audienceScope=enclave_private'),
+        env,
+        { props: baseProps },
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await runtime.cachedEncodeFetch(
+        new Request(validUrl, { headers: { 'x-audience-scope': 'enclave_private' } }),
+        env,
+        { props: baseProps },
+      )
+    ).status,
+    403,
+  );
+  const bigPrefix = 'p'.repeat(32_765);
+  const bigHash = createHash('sha256')
+    .update(JSON.stringify([modelSha256, 'sample', 2, bigPrefix, 'harbor']))
+    .digest('hex');
+  assert.equal(
+    (
+      await runtime.cachedEncodeFetch(
+        new Request(`https://query-encoder.internal/__encode/v1/${bigHash}`),
+        env,
+        { props: { ...baseProps, queryPrefix: bigPrefix } },
+      )
+    ).status,
+    400,
+  );
+
+  // Content-length mismatch on ASSETS fails closed.
+  const mismatchEnv: EncoderEnv = {
+    ...env,
+    ASSETS: {
+      async fetch() {
+        return new Response(new Uint8Array([19]), {
+          status: 200,
+          headers: { 'content-length': '2' },
+        });
+      },
+    },
+  };
+  assert.equal((await runtime.fetch(post(text), mismatchEnv)).status, 503);
+
+  // Non-function ctx.exports.CachedEncode falls back cleanly to local encodeVector.
+  const fallbackCtx = { exports: { CachedEncode: { fetch: async () => new Response('nope') } } };
+  const okRes = await runtime.fetch(
+    post(text),
+    env,
+    fallbackCtx as unknown as EncoderContext,
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(loads, 1);
+
+  // GET /health and invalid paths for another MODEL_KEY must NOT evict the active handle or LRU.
+  const healthOther = await runtime.fetch(new Request('https://encoder/health'), {
+    ...env,
+    MODEL_KEY: 'b',
+  });
+  assert.equal(healthOther.status, 200);
+  assert.equal((await healthOther.json()).loaded, false);
+  const badPathOther = await runtime.fetch(new Request('https://encoder/unknown'), {
+    ...env,
+    MODEL_KEY: 'b',
+  });
+  assert.equal(badPathOther.status, 400);
+  assert.deepEqual(freed, []);
+  const warmHit = await runtime.fetch(post(text), env);
+  assert.equal(warmHit.headers.get('x-encode-cache'), 'LRU');
+  assert.equal(loads, 1);
+  const healthSame = await runtime.fetch(new Request('https://encoder/health'), env);
+  assert.equal((await healthSame.json()).loaded, true);
 });
 
 test('two model loads initialize the staged WASM module exactly once', async () => {

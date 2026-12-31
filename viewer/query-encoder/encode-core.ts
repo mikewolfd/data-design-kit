@@ -47,10 +47,9 @@ export type CachedEncodeBinding = {
 
 export type EncoderContext = {
   props?: Partial<CachedEncodeProps>;
+  waitUntil?(promise: Promise<unknown>): void;
   exports?: {
-    CachedEncode?:
-      | CachedEncodeBinding
-      | ((options: { props: CachedEncodeProps }) => CachedEncodeBinding);
+    CachedEncode?: (options: { props: CachedEncodeProps }) => CachedEncodeBinding;
   };
 };
 
@@ -73,7 +72,9 @@ const maxModelBytes = 48 * 1024 * 1024;
 const maxLruEntries = 512;
 const maxModelsPerBucket = 1;
 const hex64Re = /^[0-9a-f]{64}$/;
+// Bump v1 if encoder output math changes without rotating MODEL_SHA256.
 const cachedPathRe = /^\/__encode\/v1\/([0-9a-f]{64})$/;
+const qValueRe = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
 const utf8Encoder = new TextEncoder();
 const NO_ASSETS = {};
 const NO_BUCKET = {};
@@ -183,8 +184,9 @@ type VectorLru = ReturnType<typeof createVectorLru>;
 
 async function readBoundedArrayBuffer(response: Response, limit: number): Promise<ArrayBuffer> {
   const contentLength = response.headers.get('content-length');
+  let expected: number | undefined;
   if (contentLength && /^\d+$/.test(contentLength)) {
-    const expected = Number(contentLength);
+    expected = Number(contentLength);
     if (!Number.isSafeInteger(expected) || expected < 1 || expected > limit) {
       await response.body?.cancel?.().catch(() => {});
       throw new Error('Model unavailable');
@@ -192,12 +194,36 @@ async function readBoundedArrayBuffer(response: Response, limit: number): Promis
   }
   if (!response.body) {
     const buffer = await response.arrayBuffer();
-    if (buffer.byteLength < 1 || buffer.byteLength > limit) throw new Error('Model unavailable');
+    if (
+      buffer.byteLength < 1 ||
+      buffer.byteLength > limit ||
+      (expected !== undefined && buffer.byteLength !== expected)
+    )
+      throw new Error('Model unavailable');
     return buffer;
   }
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
   let total = 0;
+  if (expected !== undefined) {
+    const out = new Uint8Array(expected);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (total + value.byteLength > expected) {
+          await reader.cancel().catch(() => {});
+          throw new Error('Model unavailable');
+        }
+        out.set(value, total);
+        total += value.byteLength;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (total !== expected) throw new Error('Model unavailable');
+    return out.buffer;
+  }
+  const chunks: Uint8Array[] = [];
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -222,6 +248,48 @@ async function readBoundedArrayBuffer(response: Response, limit: number): Promis
   return joined.buffer;
 }
 
+function prefersBinaryOctetStream(acceptHeader: string | null): boolean {
+  if (!acceptHeader) return false;
+  let bestBinary = -1;
+  let bestJson = -1;
+  for (const rawRange of acceptHeader.split(',')) {
+    const parts = rawRange.trim().split(';');
+    const mediaType = parts[0]?.trim().toLowerCase();
+    if (mediaType !== 'application/octet-stream' && mediaType !== 'application/json') continue;
+    let q = 1.0;
+    let valid = true;
+    let sawQ = false;
+    for (let i = 1; i < parts.length; i++) {
+      const param = parts[i].trim();
+      if (!param) continue;
+      const eq = param.indexOf('=');
+      if (eq < 0) continue;
+      const name = param.slice(0, eq).trim().toLowerCase();
+      if (name !== 'q') continue;
+      const rawQ = param.slice(eq + 1).trim();
+      if (sawQ || !qValueRe.test(rawQ)) {
+        valid = false;
+        break;
+      }
+      sawQ = true;
+      q = Number(rawQ);
+    }
+    if (!valid) continue;
+    if (mediaType === 'application/octet-stream') bestBinary = Math.max(bestBinary, q);
+    else bestJson = Math.max(bestJson, q);
+  }
+  return bestBinary > 0 && bestBinary >= bestJson;
+}
+
+function bindWaitUntil(
+  ctx?: EncoderContext,
+): ((promise: Promise<unknown>) => void) | undefined {
+  if (typeof ctx?.waitUntil !== 'function') return undefined;
+  return (promise) => {
+    ctx.waitUntil?.(promise);
+  };
+}
+
 function formatEncodeResponse(
   request: Request,
   vector: Float32Array,
@@ -230,8 +298,7 @@ function formatEncodeResponse(
   started: number,
   cacheStatus: EncodeCacheStatus,
 ): Response {
-  const wantsBinary = request.headers.get('accept')?.includes('application/octet-stream') === true;
-  if (wantsBinary) {
+  if (prefersBinaryOctetStream(request.headers.get('accept'))) {
     return new Response(float32ToBytesLE(vector), {
       status: 200,
       headers: {
@@ -312,13 +379,13 @@ async function parseEncodeRequest(
 }
 
 async function fetchViaCachedExport(
-  cachedExport: NonNullable<NonNullable<EncoderContext['exports']>['CachedEncode']>,
+  cachedExport: (options: { props: CachedEncodeProps }) => CachedEncodeBinding,
   deps: Dependencies,
   cacheKey: string,
   props: CachedEncodeProps,
 ): Promise<{ ok: true; vector: Float32Array; cacheStatus: EncodeCacheStatus } | { ok: false; response: Response }> {
   const keyHash = await deps.sha256(encodeUtf8Buffer(cacheKey));
-  const target = typeof cachedExport === 'function' ? cachedExport({ props }) : cachedExport;
+  const target = cachedExport({ props });
   const cachedRes = await target.fetch(
     new Request('https://query-encoder.internal/__encode/v1/' + keyHash, { method: 'GET' }),
   );
@@ -379,8 +446,13 @@ export function createEncoder(env: EncoderEnv, deps: Dependencies, sharedLru?: V
     bytes = undefined;
     try {
       const meta = encoder.metaJson ? JSON.parse(encoder.metaJson()) : undefined;
-      prefix = meta?.tokenizer?.queryPrefix ?? meta?.queryPrefix ?? headerPrefix;
-      if (typeof prefix !== 'string') throw new Error('Invalid tokenizer prefix');
+      const nextPrefix = meta?.tokenizer?.queryPrefix ?? meta?.queryPrefix ?? headerPrefix;
+      if (typeof nextPrefix !== 'string') throw new Error('Invalid tokenizer prefix');
+      if (handle) {
+        encoder.free?.();
+        return handle;
+      }
+      prefix = nextPrefix;
       return (handle = encoder);
     } catch (error) {
       encoder.free?.();
@@ -388,12 +460,47 @@ export function createEncoder(env: EncoderEnv, deps: Dependencies, sharedLru?: V
     }
   }
 
-  async function encodeVector(query: string, queryPrefix: string | undefined): Promise<Float32Array> {
-    const encoder =
-      handle ??
-      (await (loading ??= load().finally(() => {
-        loading = undefined;
-      })));
+  async function ensureEncoder(
+    waitUntil?: (promise: Promise<unknown>) => void,
+  ): Promise<EncoderHandle> {
+    if (handle) return handle;
+    let pending = loading;
+    let isCreator = false;
+    if (!pending) {
+      isCreator = true;
+      pending = load().finally(() => {
+        if (loading === pending) loading = undefined;
+      });
+      loading = pending;
+      // Keep the initiating request's IoContext alive even if the caller aborts mid-load.
+      waitUntil?.(pending.catch(() => {}));
+    }
+    try {
+      return await pending;
+    } catch (error) {
+      if (handle) return handle;
+      if (loading === pending) loading = undefined;
+      if (!isCreator) {
+        // Retry once inside the waiter's own IoContext if the creator's promise died.
+        const current = loading;
+        if (current) return await current;
+        const retry = load().finally(() => {
+          if (loading === retry) loading = undefined;
+        });
+        loading = retry;
+        waitUntil?.(retry.catch(() => {}));
+        return await retry;
+      }
+      throw error;
+    }
+  }
+
+  async function encodeVector(
+    query: string,
+    queryPrefix: string | undefined,
+    waitUntil?: (promise: Promise<unknown>) => void,
+  ): Promise<Float32Array> {
+    const encoder = await ensureEncoder(waitUntil);
     if (queryPrefix && queryPrefix !== prefix) throw new InvalidPrefixError('Invalid queryPrefix');
     const raw = new Float32Array(dimension);
     if (
@@ -445,7 +552,7 @@ export function createEncoder(env: EncoderEnv, deps: Dependencies, sharedLru?: V
       let vector: Float32Array;
       let cacheStatus: EncodeCacheStatus = 'MISS';
       const cachedExport = ctx?.exports?.CachedEncode;
-      if (cachedExport) {
+      if (typeof cachedExport === 'function') {
         const res = await fetchViaCachedExport(cachedExport, deps, cacheKey, {
           query: parsed.query,
           queryPrefix: normalizedPrefix,
@@ -456,7 +563,7 @@ export function createEncoder(env: EncoderEnv, deps: Dependencies, sharedLru?: V
         if (!res.ok) return res.response;
         ({ vector, cacheStatus } = res);
       } else {
-        vector = await encodeVector(parsed.query, normalizedPrefix || undefined);
+        vector = await encodeVector(parsed.query, normalizedPrefix || undefined, bindWaitUntil(ctx));
       }
       lru.set(cacheKey, vector);
       return formatEncodeResponse(request, vector, dimension, env.MODEL_SPACE, started, cacheStatus);
@@ -468,6 +575,9 @@ export function createEncoder(env: EncoderEnv, deps: Dependencies, sharedLru?: V
 
   return Object.assign(encode, {
     encodeVector,
+    isLoaded() {
+      return Boolean(handle);
+    },
     checkPrefix(queryPrefix: string | undefined) {
       return !(handle && queryPrefix && queryPrefix !== prefix);
     },
@@ -551,16 +661,29 @@ export function createEncoderRuntime(deps: Dependencies) {
     const config = snapshotEnv(env);
     const state = getPool(env);
     const path = new URL(request.url).pathname;
+    const configKey = configKeyFor(config);
+    const existing = state.models.get(configKey);
+
+    // Handle /health and invalid paths/methods before acquiring or evicting any model slot.
+    if (path === '/health' && request.method === 'GET')
+      return reply(200, {
+        ok: true,
+        loaded: existing?.encode.isLoaded() ?? false,
+        space: config.MODEL_SPACE,
+        dim: dimension,
+        modelKey: config.MODEL_KEY,
+        audienceScope: config.AUDIENCE_SCOPE,
+      });
+    if (path !== '/encode' || request.method !== 'POST') return invalid();
 
     // When Workers Cache entrypoint is present, validate + check LRU before acquiring a model slot
     // so pure cache HITs on cold isolates never load or evict WASM models.
     const cachedExport = ctx?.exports?.CachedEncode;
-    if (cachedExport && path === '/encode' && request.method === 'POST') {
+    if (typeof cachedExport === 'function') {
       const started = performance.now();
       const parsed = await parseEncodeRequest(request, dimension, config.MODEL_SPACE);
       if (!parsed.ok) return parsed.response;
       const normalizedPrefix = parsed.queryPrefix ?? '';
-      const existing = state.models.get(configKeyFor(config));
       if (existing && !existing.encode.checkPrefix(normalizedPrefix || undefined)) return invalid();
       const cacheKey = canonicalKeyText(
         modelSha256,
@@ -598,7 +721,7 @@ export function createEncoderRuntime(deps: Dependencies) {
     const entry = acquireEntry(state, config);
     if (!entry) return unavailable();
     try {
-      return await entry.encode(request);
+      return await entry.encode(request, ctx);
     } finally {
       entry.active--;
     }
@@ -609,10 +732,12 @@ export function createEncoderRuntime(deps: Dependencies) {
     env: EncoderEnv,
     ctx?: EncoderContext,
   ): Promise<Response> {
+    if (env.AUDIENCE_SCOPE !== 'public' || isNonPublicRequestScope(request)) return refused();
     if (request.method !== 'GET') return invalid();
-    const match = cachedPathRe.exec(new URL(request.url).pathname);
+    const url = new URL(request.url);
+    if (url.search) return invalid();
+    const match = cachedPathRe.exec(url.pathname);
     if (!match) return invalid();
-    if (env.AUDIENCE_SCOPE !== 'public') return refused();
     if (!env.ASSETS && !env.ROW_SEARCH_BUCKET) return unavailable();
     const dimension = Number(env.MODEL_DIM);
     if (!hasValidConfig(env, dimension)) return unavailable();
@@ -627,9 +752,10 @@ export function createEncoderRuntime(deps: Dependencies) {
       (props.queryPrefix !== undefined && typeof props.queryPrefix !== 'string')
     )
       return invalid();
-    const queryBytes = encodeUtf8Buffer(props.query);
-    if (queryBytes.byteLength > SEARCH_QUERY_BYTES_CAP) return invalid();
     const normalizedPrefix = props.queryPrefix ?? '';
+    const queryBytes = encodeUtf8Buffer(props.query);
+    const prefixBytes = encodeUtf8Buffer(normalizedPrefix);
+    if (queryBytes.byteLength + prefixBytes.byteLength > SEARCH_QUERY_BYTES_CAP) return invalid();
     const cacheKey = canonicalKeyText(
       env.MODEL_SHA256,
       env.MODEL_SPACE,
@@ -645,7 +771,11 @@ export function createEncoderRuntime(deps: Dependencies) {
     const entry = acquireEntry(state, config);
     if (!entry) return unavailable();
     try {
-      const vector = await entry.encode.encodeVector(props.query, normalizedPrefix || undefined);
+      const vector = await entry.encode.encodeVector(
+        props.query,
+        normalizedPrefix || undefined,
+        bindWaitUntil(ctx),
+      );
       state.lru.set(cacheKey, vector);
       return new Response(float32ToBytesLE(vector), {
         status: 200,

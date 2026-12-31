@@ -159,19 +159,42 @@ jobs:
         working-directory: viewer/query-encoder
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          # CLOUDFLARE_API_TOKEN requires Workers R2 Storage:Read to fetch the model asset from R2.
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           set -euo pipefail
-          MODEL_KEY="models/query-encoder/champion_bge_4l_h384_256d.fsq1"
-          EXPECTED_SHA256="d558f98bab192b01ed1ba5b134691f35a35e03682508ebc094ef79d851ae955a"
-          OUT_FILE=".assets/champion_bge_4l_h384_256d.fsq1"
-          mkdir -p .assets
-          rm -f "$OUT_FILE"
-          npx --yes wrangler@4 r2 object get "ddk-row-search/${MODEL_KEY}" --remote --file "$OUT_FILE"
+          read -r BUCKET_NAME MODEL_KEY EXPECTED_SHA256 ASSET_FILE < <(node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const { parse } = require("../node_modules/jsonc-parser");
+            const cfg = parse(fs.readFileSync("wrangler.jsonc", "utf8"));
+            const bucket = cfg?.r2_buckets?.[0]?.bucket_name;
+            const key = cfg?.vars?.MODEL_KEY;
+            const sha = cfg?.vars?.MODEL_SHA256;
+            const file = typeof key === "string" ? path.posix.basename(key) : "";
+            if (
+              typeof bucket !== "string" || !bucket || /\s/.test(bucket) ||
+              typeof key !== "string" || !key || /\s/.test(key) ||
+              !/^[0-9a-f]{64}$/.test(sha || "") ||
+              !file || file === "." || file === ".."
+            ) {
+              throw new Error("Invalid bucket/model config in wrangler.jsonc");
+            }
+            console.log(`${bucket} ${key} ${sha} ${file}`);
+          ')
+          OUT_FILE=".assets/${ASSET_FILE}"
+          rm -rf .assets && mkdir -p .assets
+          npx --yes wrangler@4 r2 object get "${BUCKET_NAME}/${MODEL_KEY}" --remote --file "$OUT_FILE"
+          BYTES="$(wc -c < "$OUT_FILE" | tr -d '[:space:]')"
+          if [[ "$BYTES" -lt 1 || "$BYTES" -gt 26214400 ]]; then
+            echo "::error::Query encoder asset size ${BYTES} bytes is outside Static Assets limit (1..26214400 bytes)."
+            rm -rf .assets
+            exit 1
+          fi
           ACTUAL_SHA256="$(sha256sum "$OUT_FILE" | awk '{print $1}')"
           if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
             echo "::error::Query encoder asset SHA-256 mismatch: expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256}."
-            rm -f "$OUT_FILE"
+            rm -rf .assets
             exit 1
           fi
 

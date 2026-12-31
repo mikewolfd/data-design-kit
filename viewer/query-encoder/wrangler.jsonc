@@ -19,7 +19,13 @@
     "default": { "type": "worker", "cache": { "enabled": false } },
     "CachedEncode": { "type": "worker", "cache": { "enabled": true } }
   },
-  "assets": { "directory": ".assets", "binding": "ASSETS", "run_worker_first": true },
+  "assets": {
+    "directory": ".assets",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "html_handling": "none",
+    "not_found_handling": "none"
+  },
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
   "vars": {
     "AUDIENCE_SCOPE": "public",
