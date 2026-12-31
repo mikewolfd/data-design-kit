@@ -2,8 +2,9 @@
 """Metadata-only backfill CLI for canonical `search-routing.json` release artifacts.
 
 Dry-run is the default and writes zero remote or local objects. Explicit `--execute`
-requires `--output-dir` and stages immutable `search-routing.json` plus updated
-`release.manifest.json` files locally without mutating live pointers or `catalog.lock.json`.
+requires `--output-dir` and atomically stages immutable `search-routing.json` plus
+updated `release.manifest.json` files locally without mutating live pointers or
+`catalog.lock.json`.
 """
 
 from __future__ import annotations
@@ -11,10 +12,12 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 from typing import Any, Callable
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, build_opener
@@ -31,6 +34,7 @@ from ddk.publication import (
     JSON_CONTENT_TYPE,
     _NoRedirectHttpHandler,
     _canonical_json_bytes,
+    _safe_rel_path,
     _search_routing_artifact,
     _validate_external_http_url,
 )
@@ -40,6 +44,7 @@ MAX_META_BYTES = 2 << 20
 MAX_CATALOG_BYTES = 64 << 20
 MAX_SEARCH_ROUTING_BYTES = 64 * 1024
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_CATALOG_REL_RE = re.compile(r"^[0-9a-f]{64}/catalog/catalog\.ddk\.json$")
 _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 _PUBLIC_TLD_RE = re.compile(r"^[a-z]{2,63}$")
 _PATH_SEG_RE = re.compile(r"^[\w.~-]+$")
@@ -78,28 +83,37 @@ def _is_routing_name(value: Any) -> bool:
     )
 
 
-def _validate_public_row_search_url(raw_url: Any, label: str) -> str:
-    """Match `viewer/src/server/search-routing.ts` + `offers.ts` public HTTPS rules."""
+def _validate_public_https_url(raw_url: Any, label: str) -> str:
+    """Validate a public HTTPS URL with no credentials, query, fragment, or `.internal` host."""
     if not isinstance(raw_url, str) or not raw_url or any(ch.isspace() for ch in raw_url):
-        _fail(f"{label}: rowSearchUrl must be a nonempty HTTPS URL without whitespace")
+        _fail(f"{label}: URL must be a nonempty HTTPS string without whitespace")
     if not raw_url.startswith("https://"):
-        _fail(f"{label}: rowSearchUrl must use https://")
+        _fail(f"{label}: URL must use https://")
     parsed = urlsplit(raw_url)
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
-        _fail(f"{label}: rowSearchUrl must not include credentials, query, or fragment")
+        _fail(f"{label}: URL must not include credentials, query, or fragment")
     try:
         port = parsed.port
     except ValueError:
-        _fail(f"{label}: rowSearchUrl has an invalid port")
+        _fail(f"{label}: URL has an invalid port")
     if port is not None and not (1 <= port <= 65535):
-        _fail(f"{label}: rowSearchUrl port out of range")
+        _fail(f"{label}: URL port out of range")
     raw_host = parsed.hostname or ""
     norm_host = raw_host.rstrip(".").lower()
     if norm_host.endswith(".internal"):
-        _fail(f"{label}: private .internal rowSearchUrl is forbidden in search-routing.json")
+        _fail(f"{label}: private .internal hostname is forbidden")
     if raw_host != norm_host:
-        _fail(f"{label}: rowSearchUrl hostname must not carry trailing dots")
-    if norm_host in ("localhost",) or norm_host.endswith(".localhost") or len(norm_host) > 253:
+        _fail(f"{label}: URL hostname must not carry trailing dots")
+    _validate_external_http_url(raw_url, allow_insecure_http=False, allow_query=False)
+    return raw_url
+
+
+def _validate_public_row_search_url(raw_url: Any, label: str) -> str:
+    """Match `viewer/src/server/search-routing.ts` + `offers.ts` public HTTPS rules."""
+    url = _validate_public_https_url(raw_url, label)
+    parsed = urlsplit(url)
+    norm_host = (parsed.hostname or "").rstrip(".").lower()
+    if norm_host == "localhost" or norm_host.endswith(".localhost") or len(norm_host) > 253:
         _fail(f"{label}: rowSearchUrl requires a public hostname")
     labels = norm_host.split(".")
     if (
@@ -113,8 +127,7 @@ def _validate_public_row_search_url(raw_url: Any, label: str) -> str:
         seg not in ("", ".", "..") and _PATH_SEG_RE.fullmatch(seg) for seg in parts[1:]
     ):
         _fail(f"{label}: rowSearchUrl requires a safe non-empty path")
-    _validate_external_http_url(raw_url, allow_insecure_http=False, allow_query=False)
-    return raw_url
+    return url
 
 
 def _validate_routing_document(
@@ -212,16 +225,14 @@ assert.equal(parsed.rowSearchUrl, rowSearchUrl);
 
 
 def _http_fetch(url: str, max_bytes: int) -> bytes:
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.username or parsed.password:
-        _fail(f"Refusing non-HTTPS or credentialed fetch: {url}")
-    req = Request(url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
+    safe_url = _validate_public_https_url(url, "fetch")
+    req = Request(safe_url, headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"})
     with build_opener(_NoRedirectHttpHandler()).open(req, timeout=60) as resp:
         if resp.status != 200:
-            _fail(f"HTTP {resp.status} fetching {url}")
+            _fail(f"HTTP {resp.status} fetching {safe_url}")
         body = resp.read(max_bytes + 1)
     if len(body) > max_bytes:
-        _fail(f"Response exceeded {max_bytes} bytes for {url}")
+        _fail(f"Response exceeded {max_bytes} bytes for {safe_url}")
     return body
 
 
@@ -229,8 +240,14 @@ def _make_local_mirror_fetch(root: Path) -> Callable[[str, int], bytes]:
     resolved_root = root.resolve(strict=True)
 
     def _fetch(url: str, max_bytes: int) -> bytes:
-        rel = urlsplit(url).path.lstrip("/")
-        target = (resolved_root / rel).resolve(strict=True)
+        _validate_public_https_url(url, "mirror fetch")
+        rel = _safe_rel_path(urlsplit(url).path.lstrip("/"), allow_equals=False)
+        cursor = resolved_root
+        for part in rel.split("/"):
+            cursor = cursor / part
+            if cursor.is_symlink():
+                _fail(f"Local mirror contains symlink component: {rel}")
+        target = cursor.resolve(strict=True)
         if not target.is_relative_to(resolved_root) or not target.is_file():
             _fail(f"Local mirror path escaped root or missing: {rel}")
         data = target.read_bytes()
@@ -239,6 +256,50 @@ def _make_local_mirror_fetch(root: Path) -> Callable[[str, int], bytes]:
         return data
 
     return _fetch
+
+
+def _safe_atomic_write(output_dir: Path, rel_key: str, data: bytes) -> None:
+    """Reject symlink components under `output_dir`, assert containment, and write atomically."""
+    clean_rel = _safe_rel_path(rel_key, allow_equals=False)
+    if output_dir.is_symlink():
+        _fail(f"output_dir must not be a symlink: {output_dir}")
+    parts = clean_rel.split("/")
+    cursor = output_dir
+    for part in parts[:-1]:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            _fail(f"Refusing symlink directory under output_dir: {clean_rel}")
+    target = cursor / parts[-1]
+    if target.is_symlink():
+        _fail(f"Refusing symlink target under output_dir: {clean_rel}")
+    output_dir.mkdir(parents=True, exist_ok=True)
+    base_resolved = output_dir.resolve(strict=True)
+    cursor = output_dir
+    for part in parts[:-1]:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            _fail(f"Refusing symlink directory under output_dir: {clean_rel}")
+        cursor.mkdir(exist_ok=True)
+        if not cursor.resolve(strict=True).is_relative_to(base_resolved):
+            _fail(f"Output directory escaped root: {clean_rel}")
+    if target.is_symlink() or not target.parent.resolve(strict=True).is_relative_to(base_resolved):
+        _fail(f"Output target escaped root: {clean_rel}")
+    if target.exists() and not target.resolve().is_relative_to(base_resolved):
+        _fail(f"Existing output target escaped root: {clean_rel}")
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".tmp-", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if target.is_symlink():
+            _fail(f"Refusing symlink target under output_dir: {clean_rel}")
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 def _parse_overrides(entries: list[str]) -> dict[str, str]:
@@ -265,12 +326,33 @@ def _process_catalog(
     output_dir: Path | None,
     verify_viewer: bool,
 ) -> dict[str, Any]:
-    cat_url = member["url"]
-    lock_url = member.get("lockUrl") or urljoin(cat_url, "catalog.lock.json")
+    if not isinstance(member, dict):
+        _fail(f"{name}: invalid catalog member entry")
+    current_url = _validate_public_https_url(member.get("current"), f"{name}.current")
+    if not urlsplit(current_url).path.endswith("/current.json"):
+        _fail(f"{name}: member current URL must end with /current.json")
+    cat_url = _validate_public_https_url(member.get("url"), f"{name}.url")
+    releases_root = urljoin(urljoin(current_url, "."), "releases/")
+    if not cat_url.startswith(releases_root) or not _CATALOG_REL_RE.fullmatch(cat_url.removeprefix(releases_root)):
+        _fail(f"{name}: catalog URL must sit under {releases_root}<hex64>/catalog/catalog.ddk.json")
+    expected_lock_url = urljoin(cat_url, "catalog.lock.json")
+    lock_url = expected_lock_url if "lockUrl" not in member else _validate_public_https_url(member["lockUrl"], f"{name}.lockUrl")
+    if lock_url != expected_lock_url:
+        _fail(f"{name}: member lockUrl must equal {expected_lock_url}")
     manifest_url = urljoin(cat_url, "release.manifest.json")
-    expected_cat_sha = member["catalogSha256"]
-    expected_lock_sha = member["lockSha256"]
-    if not (_HEX64_RE.fullmatch(expected_cat_sha) and _HEX64_RE.fullmatch(expected_lock_sha)):
+    expected_cat_key = _safe_rel_path(urlsplit(cat_url).path.lstrip("/"), allow_equals=False)
+    release_key_prefix = expected_cat_key.rsplit("/", 1)[0]
+    routing_remote_key = _safe_rel_path(f"{release_key_prefix}/search-routing.json", allow_equals=False)
+    manifest_remote_key = _safe_rel_path(f"{release_key_prefix}/release.manifest.json", allow_equals=False)
+
+    expected_cat_sha = member.get("catalogSha256")
+    expected_lock_sha = member.get("lockSha256")
+    if not (
+        isinstance(expected_cat_sha, str)
+        and _HEX64_RE.fullmatch(expected_cat_sha)
+        and isinstance(expected_lock_sha, str)
+        and _HEX64_RE.fullmatch(expected_lock_sha)
+    ):
         _fail(f"{name}: invalid catalog/lock sha256 in federation.json")
 
     if name in overrides:
@@ -312,6 +394,8 @@ def _process_catalog(
     lock_art = orig_by_name.get("catalog.lock.json")
     if not cat_art or cat_art.get("sha256") != expected_cat_sha:
         _fail(f"{name}: release.manifest.json catalog.ddk.json pin mismatch")
+    if cat_art.get("remote_key") != expected_cat_key:
+        _fail(f"{name}: release.manifest.json catalog.ddk.json remote_key mismatch")
     if not lock_art or lock_art.get("sha256") != expected_lock_sha:
         _fail(f"{name}: release.manifest.json catalog.lock.json pin mismatch")
 
@@ -347,7 +431,6 @@ def _process_catalog(
             routing.bytes, expected_cat_sha, expected_lock_sha, name, catalog["id"], row_search_url
         )
 
-    routing_remote_key = str(cat_art["remote_key"]).rsplit("/", 1)[0] + "/search-routing.json"
     routing_pin = {
         "name": "search-routing.json",
         "remote_key": routing_remote_key,
@@ -358,7 +441,12 @@ def _process_catalog(
     already_present = False
     if "search-routing.json" in orig_by_name:
         existing_pin = orig_by_name["search-routing.json"]
-        if existing_pin.get("sha256") != routing.sha256 or existing_pin.get("remote_key") != routing_remote_key:
+        if (
+            existing_pin.get("sha256") != routing.sha256
+            or existing_pin.get("blake3") != routing.blake3
+            or existing_pin.get("size") != routing.size
+            or existing_pin.get("remote_key") != routing_remote_key
+        ):
             _fail(f"{name}: existing search-routing.json pin conflicts with computed artifact")
         updated_artifacts = orig_artifacts
         already_present = True
@@ -368,25 +456,23 @@ def _process_catalog(
     updated_manifest = {**manifest, "catalog_artifacts": updated_artifacts}
     updated_manifest_bytes = _canonical_json_bytes(updated_manifest)
 
-    # Strict immutability assertions: only search-routing.json may be added.
+    # Strict immutability assertions against serialized output bytes: only search-routing.json may be added.
+    parsed_updated = json.loads(updated_manifest_bytes.decode("utf-8"))
     orig_tables_bytes = _canonical_json_bytes(manifest.get("logical_tables"))
-    new_tables_bytes = _canonical_json_bytes(updated_manifest.get("logical_tables"))
-    tables_unchanged = orig_tables_bytes == new_tables_bytes
-    other_unchanged = all(
-        updated_manifest["catalog_artifacts"][i] == orig_artifacts[i]
-        for i in range(len(orig_artifacts))
+    new_tables_bytes = _canonical_json_bytes(parsed_updated.get("logical_tables"))
+    tables_unchanged = (
+        orig_tables_bytes == new_tables_bytes
+        and parsed_updated.get("logical_tables") == manifest.get("logical_tables")
     )
+    other_unchanged = parsed_updated["catalog_artifacts"][: len(orig_artifacts)] == orig_artifacts
     lock_unchanged = sha256(lock_bytes).hexdigest() == expected_lock_sha
     if not (tables_unchanged and other_unchanged and lock_unchanged):
         _fail(f"{name}: immutability invariant failed")
 
     if execute:
         assert output_dir is not None
-        routing_out = output_dir / routing_remote_key
-        manifest_out = output_dir / (str(cat_art["remote_key"]).rsplit("/", 1)[0] + "/release.manifest.json")
-        routing_out.parent.mkdir(parents=True, exist_ok=True)
-        routing_out.write_bytes(routing.bytes)
-        manifest_out.write_bytes(updated_manifest_bytes)
+        _safe_atomic_write(output_dir, routing_remote_key, routing.bytes)
+        _safe_atomic_write(output_dir, manifest_remote_key, updated_manifest_bytes)
 
     return {
         "catalog": name,
@@ -437,9 +523,8 @@ def main(argv: list[str] | None = None) -> int:
     if execute and args.output_dir is None:
         parser.error("--execute requires --output-dir (never mutates remote R2 pointers directly)")
 
-    fed_url = args.federation_url
-    parsed_fed = urlsplit(fed_url)
-    if parsed_fed.scheme != "https" or not parsed_fed.path.endswith("/current.json"):
+    fed_url = _validate_public_https_url(args.federation_url, "--federation-url")
+    if not urlsplit(fed_url).path.endswith("/current.json"):
         parser.error("--federation-url must be an HTTPS URL ending in /current.json")
     overrides = _parse_overrides(args.row_search_url)
     fetch = _make_local_mirror_fetch(args.local_mirror) if args.local_mirror is not None else _http_fetch
@@ -455,8 +540,17 @@ def main(argv: list[str] | None = None) -> int:
         or pointer.get("release_id") != fed_ref.get("sha256")
     ):
         _fail("Invalid federation current.json pointer")
-    fed_bytes = fetch(fed_ref["url"], int(fed_ref["size"]))
-    if len(fed_bytes) != fed_ref["size"] or sha256(fed_bytes).hexdigest() != fed_ref["sha256"]:
+    fed_sha = fed_ref.get("sha256")
+    fed_size = fed_ref.get("size")
+    if not (isinstance(fed_sha, str) and _HEX64_RE.fullmatch(fed_sha)):
+        _fail("Invalid federation.json sha256 in pointer")
+    if type(fed_size) is not int or not (0 < fed_size <= MAX_META_BYTES):
+        _fail("Invalid federation.json size in pointer")
+    expected_fed_url = base_url + f"releases/{fed_sha}/federation.json"
+    if fed_ref.get("url") != expected_fed_url:
+        _fail(f"federation.json URL must equal {expected_fed_url}")
+    fed_bytes = fetch(expected_fed_url, fed_size)
+    if len(fed_bytes) != fed_size or sha256(fed_bytes).hexdigest() != fed_sha:
         _fail("federation.json size or SHA-256 mismatch")
     federation_doc = parse_json(fed_bytes)
     catalogs = federation_doc.get("catalogs") if isinstance(federation_doc, dict) else None
@@ -478,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
             overrides,
             fetch,
             execute=execute,
-            output_dir=args.output_dir.resolve() if args.output_dir is not None else None,
+            output_dir=args.output_dir,
             verify_viewer=bool(args.verify_viewer),
         )
         for name in targets

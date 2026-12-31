@@ -995,6 +995,7 @@ def _search_routing_artifact(
     if url is None:
         return None
     message = "Search routing requires an HTTPS endpoint with a path"
+    _need(isinstance(url, str), message)
     try:
         parsed = urlsplit(url)
         raw_host = (parsed.hostname or "").rstrip(".").lower()

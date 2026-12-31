@@ -227,7 +227,7 @@ function parseValidatedWorkerUrl(
 
 /** True when a hostname ends in the private `.internal` suffix (case- and trailing-dot-insensitive). */
 export const isInternalHostname = (hostname: string): boolean =>
-  hostname.trim().toLowerCase().replace(/\.$/, '').endsWith('.internal');
+  hostname.trim().toLowerCase().replace(/\.+$/, '').endsWith('.internal');
 
 /** An address that may answer row searches, exact-key lookups, or graph queries. Plain `http` only on localhost. */
 export const isRowSearchUrl = (url: string): boolean =>
