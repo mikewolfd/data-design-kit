@@ -129,3 +129,118 @@ def test_malformed_routing_url_is_a_publication_error(federation, url):
     with pytest.raises(CatalogError, match="Search routing requires an HTTPS endpoint") as err:
         _plan(release, url)
     assert err.value.code == "CATALOG-PUBLICATION"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://rows.internal/works",
+        "https://rows.INTERNAL/works",
+        "https://rows.internal./works",
+        "https://rows.INTERNAL./works",
+    ],
+)
+def test_internal_explicit_routing_url_is_rejected_and_internal_offer_is_skipped(federation, url):
+    _, peers, _ = federation
+    catalog_path = Path(peers["works"]) / "catalog.ddk.json"
+    lock_path = catalog_path.with_name("catalog.lock.json")
+    catalog = parse_json(catalog_path.read_bytes())
+    catalog["extensions"][INDEX_OFFERS_EXT] = {"rowSearch": {
+        "url": url,
+        "tables": [{"dataset": "works", "title": "code", "text": []}],
+    }}
+    raw = json.dumps(catalog).encode()
+    catalog_path.write_bytes(raw)
+    lock = parse_json(lock_path.read_bytes())
+    for entry in lock["extensions"]["urn:ddk:catalog:output-set"]:
+        if entry["path"] == catalog_path.name:
+            entry["sha256"] = sha256(raw).hexdigest()
+    lock_path.write_text(json.dumps(lock))
+    release = export_frozen_catalog_release(peers["works"])
+
+    # When row_search_url is omitted and the catalog offer is private `.internal`, omit search-routing.json cleanly.
+    plan = _plan(release, None)
+    assert "search-routing.json" not in {a["name"] for a in plan.publish_command["catalog_artifacts"]}
+
+    # When row_search_url is supplied explicitly with `.internal` (any case / trailing dot), fail closed.
+    with pytest.raises(CatalogError, match="Search routing requires a public hostname") as err:
+        _plan(release, url)
+    assert err.value.code == "CATALOG-PUBLICATION"
+
+
+def test_federation_emits_verified_search_routing_pin_and_rejects_bad_pins(federation):
+    from ddk.federation import build_federation
+
+    profile, peers, _ = federation
+    release = export_frozen_catalog_release(peers["works"])
+    plan = _plan(release, "https://search.example/works")
+    manifest = parse_json(plan.manifest_bytes)
+    cat_url = profile["catalogs"]["works"]["url"]
+    rel_prefix = cat_url.split("/releases/", 1)[0]
+    rel_id = cat_url.split("/releases/", 1)[1].split("/", 1)[0]
+    # Align manifest remote_key with federation fixture release prefix.
+    routing_pin = next(a for a in manifest["catalog_artifacts"] if a["name"] == "search-routing.json")
+    fixed_artifacts = []
+    for entry in manifest["catalog_artifacts"]:
+        if entry["name"] == "search-routing.json":
+            fixed_artifacts.append({
+                **entry,
+                "remote_key": f"works/releases/{rel_id}/catalog/search-routing.json",
+            })
+        else:
+            fixed_artifacts.append(entry)
+    manifest_fixed = {**manifest, "catalog_artifacts": fixed_artifacts}
+
+    files = build_federation(profile, peers, release_manifests={"works": manifest_fixed})
+    pointer = parse_json(files["current.json"])
+    fed_path = pointer["federation"]["url"].removeprefix(profile["id"])
+    fed_doc = parse_json(files[fed_path])
+    expected_url = f"{rel_prefix}/releases/{rel_id}/catalog/search-routing.json"
+    assert fed_doc["catalogs"]["works"]["searchRouting"] == {
+        "url": expected_url,
+        "sha256": routing_pin["sha256"],
+        "size": routing_pin["size"],
+    }
+    assert "searchRouting" not in fed_doc["catalogs"]["authors"]
+
+    # Direct spec searchRouting pin also validates and emits cleanly.
+    spec_profile = {
+        **profile,
+        "catalogs": {
+            **profile["catalogs"],
+            "works": {
+                **profile["catalogs"]["works"],
+                "searchRouting": {
+                    "url": expected_url,
+                    "sha256": routing_pin["sha256"],
+                    "size": routing_pin["size"],
+                },
+            },
+        },
+    }
+    files_spec = build_federation(spec_profile, peers)
+    fed_spec = parse_json(files_spec[parse_json(files_spec["current.json"])["federation"]["url"].removeprefix(profile["id"])])
+    assert fed_spec["catalogs"]["works"]["searchRouting"]["sha256"] == routing_pin["sha256"]
+
+    # Reject oversized (>= 64 KiB) or cross-release routing pins.
+    bad_size = {
+        **manifest_fixed,
+        "catalog_artifacts": [
+            {**e, "size": 65536} if e["name"] == "search-routing.json" else e
+            for e in manifest_fixed["catalog_artifacts"]
+        ],
+    }
+    with pytest.raises(Exception, match="Invalid searchRouting size"):
+        build_federation(profile, peers, release_manifests={"works": bad_size})
+
+    bad_key = {
+        **manifest_fixed,
+        "catalog_artifacts": [
+            {**e, "remote_key": "other/releases/" + ("0" * 64) + "/catalog/search-routing.json"}
+            if e["name"] == "search-routing.json"
+            else e
+            for e in manifest_fixed["catalog_artifacts"]
+        ],
+    }
+    with pytest.raises(Exception, match="remote_key escaped"):
+        build_federation(profile, peers, release_manifests={"works": bad_key})

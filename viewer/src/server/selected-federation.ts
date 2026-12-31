@@ -8,7 +8,7 @@ import type {
   Website,
 } from '../domain/types';
 import { isLayerId } from '../lib/dataset-layer';
-import { readOffers, type Offers } from '../lib/offers';
+import { isInternalHostname, readOffers, type Offers } from '../lib/offers';
 import { readPicks, type Picks } from '../lib/screens/picks';
 import { readWebsites } from '../lib/websites';
 import type {
@@ -29,6 +29,7 @@ type Member = {
   prefix: string;
   catalogSha256: string;
   releaseId: string;
+  routing?: { remoteKey: string; sha256: string; size: number };
 };
 
 export type OntologyAssetRef = {
@@ -545,6 +546,32 @@ function listedMember(registration: string, m: unknown): Member {
       /^[0-9a-f]{64}\/catalog\/catalog\.ddk\.json$/.test(m.url.slice(root.href.length)) &&
       m.lockUrl === new URL('catalog.lock.json', m.url).href,
   );
+  let routing: Member['routing'];
+  if (m.searchRouting !== undefined) {
+    const expectedRoutingUrl = new URL('search-routing.json', m.url);
+    const catalogRoot = new URL('.', current);
+    const relRoutingPath = expectedRoutingUrl.href.startsWith(catalogRoot.href)
+      ? expectedRoutingUrl.href.slice(catalogRoot.href.length)
+      : '';
+    requireValid(
+      isObject(m.searchRouting) &&
+        !isInternalHostname(expectedRoutingUrl.hostname) &&
+        typeof m.searchRouting.url === 'string' &&
+        m.searchRouting.url === expectedRoutingUrl.href &&
+        /^releases\/[0-9a-f]{64}\/catalog\/search-routing\.json$/.test(relRoutingPath) &&
+        typeof m.searchRouting.sha256 === 'string' &&
+        digest.test(m.searchRouting.sha256) &&
+        typeof m.searchRouting.size === 'number' &&
+        Number.isSafeInteger(m.searchRouting.size) &&
+        m.searchRouting.size > 0 &&
+        m.searchRouting.size < LIMITS.searchRoutingBytes,
+    );
+    routing = {
+      remoteKey: expectedRoutingUrl.pathname.slice(1),
+      sha256: m.searchRouting.sha256,
+      size: m.searchRouting.size,
+    };
+  }
   return {
     pin: { registration, id: m.id, lockSha256: m.lockSha256, audience: 'public' },
     title: m.title ?? registration,
@@ -552,6 +579,7 @@ function listedMember(registration: string, m: unknown): Member {
     prefix: new URL('.', m.url).pathname.slice(1, -1),
     catalogSha256: m.catalogSha256,
     releaseId: m.releaseId,
+    ...(routing ? { routing } : {}),
   };
 }
 

@@ -225,9 +225,23 @@ function parseValidatedWorkerUrl(
   return (rawHost === 'localhost' || rawHost === '127.0.0.1') && parsed.port !== '';
 }
 
+/** True when a hostname ends in the private `.internal` suffix (case- and trailing-dot-insensitive). */
+export const isInternalHostname = (hostname: string): boolean =>
+  hostname.trim().toLowerCase().replace(/\.$/, '').endsWith('.internal');
+
 /** An address that may answer row searches, exact-key lookups, or graph queries. Plain `http` only on localhost. */
 export const isRowSearchUrl = (url: string): boolean =>
   parseValidatedWorkerUrl(url, { allowLocalHttp: true, allowEmptyPath: false });
+
+/** True when a validated row-search URL targets a private `.internal` Service Binding hostname. */
+export function isInternalRowSearchUrl(rawUrl: string): boolean {
+  if (!isRowSearchUrl(rawUrl)) return false;
+  try {
+    return isInternalHostname(new URL(rawUrl).hostname);
+  } catch {
+    return false;
+  }
+}
 
 /** Base origin (or origin + path prefix) for a search/graph Worker before appending `/{catalog}`. */
 export const isRowSearchBaseUrl = (url: string): boolean =>

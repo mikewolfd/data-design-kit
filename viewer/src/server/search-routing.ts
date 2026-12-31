@@ -1,6 +1,6 @@
 import { isObject } from '../domain/exact';
 import type { CatalogSnapshot } from '../domain/types';
-import { isRowSearchUrl } from '../lib/offers';
+import { isInternalRowSearchUrl, isRowSearchUrl } from '../lib/offers';
 import { isNonPublicAudience, searchFieldTextColumns } from '../lib/search-params';
 import type { CatalogServicePort, RoutingDataset, RoutingSnapshot, SearchSnapshot } from './ports';
 import { findDatasetByAliasOrId } from './read-binding';
@@ -45,6 +45,11 @@ function mismatch(): never {
   );
 }
 
+export type ParseSearchRoutingOptions = {
+  /** Only for local synthetic cache projections verified against trusted registration config. */
+  allowInternalRowSearchUrl?: boolean;
+};
+
 /** Only the pinned release manifest may opt into this public, whole-column search summary. */
 export function parseSearchRouting(
   value: unknown,
@@ -57,6 +62,7 @@ export function parseSearchRouting(
   },
   identity: { catalogSha256: string; lockSha256: string },
   load: RoutingSnapshot['fullSnapshot'],
+  options?: ParseSearchRoutingOptions,
 ): RoutingSnapshot {
   if (!isObject(value)) invalid();
   if (
@@ -74,16 +80,22 @@ export function parseSearchRouting(
     !name(value.rowSearchUrl) ||
     !value.rowSearchUrl.startsWith('https://') ||
     !isRowSearchUrl(value.rowSearchUrl) ||
+    (isInternalRowSearchUrl(value.rowSearchUrl) &&
+      (!options?.allowInternalRowSearchUrl || registration.rowSearchUrl !== value.rowSearchUrl)) ||
     !Array.isArray(value.datasets) ||
     !value.datasets.length
   )
     invalid();
   const { catalogId, rowSearchUrl } = value;
+  const regIsInternal = Boolean(
+    registration.rowSearchUrl && isInternalRowSearchUrl(registration.rowSearchUrl),
+  );
   if (
     (registration.catalogId && registration.catalogId !== catalogId) ||
-    (registration.rowSearchUrl && registration.rowSearchUrl !== rowSearchUrl)
+    (registration.rowSearchUrl && !regIsInternal && registration.rowSearchUrl !== rowSearchUrl)
   )
     mismatch();
+  const effectiveRowSearchUrl = regIsInternal ? registration.rowSearchUrl! : rowSearchUrl;
 
   const seen = new Set<string>();
   const datasets: RoutingDataset[] = [];
@@ -138,7 +150,7 @@ export function parseSearchRouting(
     id: registration.id,
     title: registration.navigationLabel ?? value.title ?? registration.id,
     audience: 'public',
-    rowSearchUrl,
+    rowSearchUrl: effectiveRowSearchUrl,
     catalog: { id: catalogId, datasets },
     identity,
     async fullSnapshot(signal) {
@@ -148,7 +160,7 @@ export function parseSearchRouting(
         full.catalog.id !== catalogId ||
         full.identity.catalogSha256 !== identity.catalogSha256 ||
         full.identity.lockSha256 !== identity.lockSha256 ||
-        (full.rowSearchUrl && full.rowSearchUrl !== rowSearchUrl)
+        (full.rowSearchUrl && full.rowSearchUrl !== effectiveRowSearchUrl)
       )
         mismatch();
       return full;

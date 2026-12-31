@@ -996,10 +996,19 @@ def _search_routing_artifact(
         return None
     message = "Search routing requires an HTTPS endpoint with a path"
     try:
+        parsed = urlsplit(url)
+        raw_host = (parsed.hostname or "").rstrip(".").lower()
+    except ValueError as exc:
+        raise CatalogError("CATALOG-PUBLICATION", message) from exc
+    if parsed.scheme == "https" and raw_host.endswith(".internal"):
+        if row_search_url is None:
+            return None
+        raise CatalogError("CATALOG-PUBLICATION", "Search routing requires a public hostname")
+    try:
         _require_https_endpoint(url, message)
     except CodedError as exc:
         raise CatalogError("CATALOG-PUBLICATION", message) from exc
-    host = urlsplit(url).hostname or ""
+    host = (urlsplit(url).hostname or "").rstrip(".").lower()
     _need(len(host) <= 253 and not host.endswith(".internal")
           and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split("."))
           and re.fullmatch("[a-z]{2,63}", host.split(".")[-1]), "Search routing requires a public hostname")
