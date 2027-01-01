@@ -609,11 +609,18 @@ function projectSearchRouting(
     }
   }
 
-  const identitiesByDataset = new Map<string, (typeof catalog.identities)[number]>();
-  for (const ident of catalog.identities ?? []) {
+  // Match datasetKeyColumns() in index-match.ts: keep the first kind === 'key' identity in array order.
+  const firstKeyByDataset = new Map<
+    string,
+    { index: number; ident: (typeof catalog.identities)[number] }
+  >();
+  const keyIdentities = catalog.identities ?? [];
+  for (let i = 0; i < keyIdentities.length; i++) {
+    const ident = keyIdentities[i]!;
     if (ident.kind !== 'key') continue;
-    if (identitiesByDataset.has(ident.dataset)) return undefined;
-    identitiesByDataset.set(ident.dataset, ident);
+    if (!firstKeyByDataset.has(ident.dataset)) {
+      firstKeyByDataset.set(ident.dataset, { index: i, ident });
+    }
   }
 
   const datasets: RoutingDataset[] = [];
@@ -631,7 +638,9 @@ function projectSearchRouting(
       const list = versionsByDataset.get(ref);
       if (list) versionIds.push(...list);
     }
-    if (versionIds.length !== 1 || !isRoutingName(versionIds[0])) return undefined;
+    if (versionIds.length > 1 || (versionIds.length === 1 && !isRoutingName(versionIds[0]))) {
+      return undefined;
+    }
 
     const shownSet = disclosedDatasetColumns(metadata, ds.id, true);
     if (shownSet === undefined) return undefined;
@@ -639,7 +648,14 @@ function projectSearchRouting(
     const definition = metadata.definitions?.[ds.alias];
     const props = definition?.properties;
     const propByName = new Map((props ?? []).map((prop) => [prop.name, prop]));
-    const ident = identitiesByDataset.get(ds.alias) ?? identitiesByDataset.get(ds.id);
+    const byAlias = firstKeyByDataset.get(ds.alias);
+    const byId = firstKeyByDataset.get(ds.id);
+    const ident =
+      byAlias && byId
+        ? byAlias.index <= byId.index
+          ? byAlias.ident
+          : byId.ident
+        : (byAlias?.ident ?? byId?.ident);
     const keyFields = ident?.fields ?? [];
     const directKeys = keyFields.flatMap((field) => {
       const step = field.path.length === 1 ? field.path[0] : undefined;
@@ -704,7 +720,7 @@ function projectSearchRouting(
     datasets.push({
       id: ds.id,
       alias: ds.alias,
-      versionId: versionIds[0],
+      versionId: versionIds.length === 1 ? versionIds[0]! : null,
       keyColumns: rowKeys,
       ...(binaryKeyColumns.length > 0 ? { binaryKeyColumns } : {}),
       disclosure,
@@ -728,7 +744,10 @@ function projectSearchRouting(
   try {
     return {
       raw,
-      search: parseSearchRouting(doc, reg, identity, load, { allowInternalRowSearchUrl: true }),
+      search: parseSearchRouting(doc, reg, identity, load, {
+        allowInternalRowSearchUrl: true,
+        allowUnversionedDatasets: true,
+      }),
     };
   } catch {
     return undefined;
@@ -797,48 +816,38 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const baseFetch = this.fetchImpl ?? fetch;
     const cacheStorage = getDefaultEdgeCache();
     const cachedOrigin = cacheStorage ? await resolveRoutingCacheOrigin() : undefined;
+    const fastJsonHits = new Set<string>();
+    const cacheHits = new Set<string>();
+    const nonCacheableShas = new Set<string>();
     const cachedFetch: typeof fetch =
       cacheStorage && cachedOrigin
         ? async (input, init) => {
             const reqUrl =
               typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-            const immMatch = /\/releases\/([a-f0-9]{64})\/federation\.json$/.exec(reqUrl);
+            const immMatch =
+              /\/releases\/([a-f0-9]{64})\/federation\.json$|\/objects\/([a-f0-9]{64})\/record-graph\.json$/.exec(
+                reqUrl,
+              );
             if (!immMatch || (init?.method && init.method.toUpperCase() !== 'GET')) {
               return baseFetch(input, init);
             }
-            const cacheKey = `${cachedOrigin}/_ddk-cache/federation-v1/${immMatch[1]}`;
+            const expectedSha = immMatch[1] ?? immMatch[2]!;
+            const namespace = immMatch[1] ? 'federation-v1' : 'federation-object-v1';
+            const cacheKey = `${cachedOrigin}/_ddk-cache/${namespace}/${expectedSha}`;
             try {
               const hit = await cacheStorage.match(cacheKey);
-              if (hit && hit.status === 200 && !hit.headers.has('content-range')) return hit;
+              if (hit && hit.status === 200 && !hit.headers.has('content-range')) {
+                cacheHits.add(expectedSha);
+                if (hit.headers.get('x-ddk-json-fast') === '1') fastJsonHits.add(expectedSha);
+                return hit;
+              }
               if (hit) await hit.body?.cancel().catch(() => {});
             } catch {
               // Fall through to origin fetch.
             }
             const res = await baseFetch(input, init);
-            if (res.status === 200 && !res.headers.has('content-range') && res.body) {
-              const clone = res.clone();
-              const write = Promise.resolve()
-                .then(async () => {
-                  const bytes = await readBoundedBody(clone.body, LIMITS.fileBytes);
-                  if (
-                    bytes.byteLength > 0 &&
-                    bytes.byteLength <= LIMITS.fileBytes &&
-                    (await sha256HexWeb(bytes)) === immMatch[1]
-                  ) {
-                    await cacheStorage.put(
-                      cacheKey,
-                      new Response(bytes as unknown as BodyInit, {
-                        headers: {
-                          'content-type': 'application/json; charset=utf-8',
-                          'cache-control': 'public, max-age=31536000, immutable',
-                        },
-                      }),
-                    );
-                  }
-                })
-                .catch(() => {});
-              if (this.waitUntil) this.waitUntil(write);
-              else await write;
+            if (res.status !== 200 || res.headers.has('content-range')) {
+              nonCacheableShas.add(expectedSha);
             }
             return res;
           }
@@ -847,8 +856,53 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       publicBaseUrl: new URL(url).origin,
       fetchImpl: cachedFetch,
     });
+    const toCache: Array<{
+      kind: 'federation' | 'record-graph';
+      sha256: string;
+      bytes: Uint8Array;
+      fastJsonSafe: boolean;
+    }> = [];
     try {
-      const selected = await selectFederation(store, url, last?.service.selection);
+      const selected = await selectFederation(store, url, last?.service.selection, {
+        canUseFastJson: (sha256) => fastJsonHits.has(sha256),
+        onVerifiedJson: (entry) => {
+          const needsUpgrade = entry.fastJsonSafe && !fastJsonHits.has(entry.sha256);
+          if (
+            cacheStorage &&
+            cachedOrigin &&
+            (!cacheHits.has(entry.sha256) || needsUpgrade) &&
+            !nonCacheableShas.has(entry.sha256) &&
+            entry.bytes.byteLength > 0 &&
+            entry.bytes.byteLength <= LIMITS.fileBytes
+          ) {
+            toCache.push(entry);
+          }
+        },
+      });
+      if (cacheStorage && cachedOrigin && toCache.length > 0) {
+        const write = Promise.all(
+          toCache.map(async (entry) => {
+            const namespace =
+              entry.kind === 'federation' ? 'federation-v1' : 'federation-object-v1';
+            const cacheKey = `${cachedOrigin}/_ddk-cache/${namespace}/${entry.sha256}`;
+            const headers: Record<string, string> = {
+              'content-type': 'application/json; charset=utf-8',
+              'cache-control': 'public, max-age=31536000, immutable',
+              ...(entry.fastJsonSafe ? { 'x-ddk-json-fast': '1' } : {}),
+            };
+            try {
+              await cacheStorage.put(
+                cacheKey,
+                new Response(entry.bytes as unknown as BodyInit, { headers }),
+              );
+            } catch {
+              // Best-effort edge cache write.
+            }
+          }),
+        );
+        if (this.waitUntil) this.waitUntil(write);
+        else await write;
+      }
       const service =
         last?.service.selection === selected
           ? last.service
@@ -1568,6 +1622,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
             const doc = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
             const search = parseSearchRouting(doc, reg, identity, loadFull, {
               allowInternalRowSearchUrl: true,
+              allowUnversionedDatasets: true,
             });
             if (release.search) return release.search;
             release.search = search;

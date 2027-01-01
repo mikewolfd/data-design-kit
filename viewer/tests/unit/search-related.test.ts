@@ -35,14 +35,16 @@ const noneEngine = {
   catalogs: async () => ({ catalogs: [] }),
 } as unknown as SearchEnginePort;
 
-function spicygovSnapshot(opts: {
-  audience?: 'public' | 'local';
-  graphIndexUrl?: string | null;
-  withholdDocketKey?: boolean;
-  withholdLabelCol?: boolean;
-  withholdJoinCol?: boolean;
-  graphIndexHasExtMeta?: boolean;
-} = {}): CatalogSnapshot {
+function spicygovSnapshot(
+  opts: {
+    audience?: 'public' | 'local';
+    graphIndexUrl?: string | null;
+    withholdDocketKey?: boolean;
+    withholdLabelCol?: boolean;
+    withholdJoinCol?: boolean;
+    graphIndexHasExtMeta?: boolean;
+  } = {},
+): CatalogSnapshot {
   const frCols = ['document_number', 'publication_date', 'title', 'rin'];
   const docketCols = opts.withholdDocketKey ? ['title'] : ['docket_id', 'title'];
   const rinCols = opts.withholdLabelCol ? ['rin'] : ['rin', 'title', 'secret_note'];
@@ -397,7 +399,10 @@ test('CMS-2442-F exact hit triggers 1-hop graph expansion, keeps primary #1, ded
     { query: 'CMS-2442-F', page: 1 },
     { snapshot: sg },
   )) as {
-    results: Array<{ title: string; locator: { dataset: string; primaryKey: Record<string, unknown> } }>;
+    results: Array<{
+      title: string;
+      locator: { dataset: string; primaryKey: Record<string, unknown> };
+    }>;
     related?: RelatedItem[];
     relatedStatus?: string;
     degraded?: boolean;
@@ -554,7 +559,15 @@ test('slow/hanging graph lookup aborts cleanly within budget, leaves listeners c
     results: [
       {
         title: 'Medicaid Program',
-        rank: { scoreScale: 'calibrated_v1', tier: 0, score: 0.68, effectiveScore: 0.68, plane: 'sparse', rawScore: 18, authorityWeight: 1 },
+        rank: {
+          scoreScale: 'calibrated_v1',
+          tier: 0,
+          score: 0.68,
+          effectiveScore: 0.68,
+          plane: 'sparse',
+          rawScore: 18,
+          authorityWeight: 1,
+        },
         locator: {
           catalogId: 'spicygov',
           dataset: 'federal-register',
@@ -697,15 +710,14 @@ test('fail-closed security controls block non-public snapshots, RoutingSnapshot,
         },
       ],
     },
-    fullSnapshot: async () => assert.fail('must never hydrate RoutingSnapshot without graphIndexUrl'),
+    fullSnapshot: async () =>
+      assert.fail('must never hydrate RoutingSnapshot without graphIndexUrl'),
   };
   assert.equal(shouldExpandRelated({ query: 'CMS-2442-F' }, baseAnswer, [localSnap]), false);
   assert.equal(
-    shouldExpandRelated(
-      { query: 'CMS-2442-F', audienceScope: 'enclave_private' },
-      baseAnswer,
-      [spicygovSnapshot()],
-    ),
+    shouldExpandRelated({ query: 'CMS-2442-F', audienceScope: 'enclave_private' }, baseAnswer, [
+      spicygovSnapshot(),
+    ]),
     false,
   );
   await expandSearchRelated({ query: 'CMS-2442-F' }, baseAnswer, {
@@ -935,7 +947,10 @@ test('all-titles (searchSuperIndex) expands top 2 anchors, resolves external Ref
     undefined,
     'https://titles.example/all-titles',
   );
-  const vague = await engine.searchAll({ query: 'health', catalogIds: 'all' }, { snapshots: [sg, rs] });
+  const vague = await engine.searchAll(
+    { query: 'health', catalogIds: 'all' },
+    { snapshots: [sg, rs] },
+  );
   assert.equal('related' in vague, false);
   assert.equal(graphCalls, 0);
 
@@ -974,8 +989,7 @@ test('all-titles (searchSuperIndex) expands top 2 anchors, resolves external Ref
   assert.equal(
     enriched.related.some(
       (item) =>
-        item.locator.dataset === 'dockets' &&
-        item.locator.primaryKey.docket_id === 'CMS-2023-0070',
+        item.locator.dataset === 'dockets' && item.locator.primaryKey.docket_id === 'CMS-2023-0070',
     ),
     false,
   );
@@ -1062,14 +1076,22 @@ test('parseSearchRouting propagates trusted graphIndexUrl and drops invalid URLs
   const load = async () => spicygovSnapshot();
   const valid = parseSearchRouting(
     doc,
-    { id: 'spicygov', rowSearchUrl: 'https://rows.example/spicygov', graphIndexUrl: 'https://graph.example/spicygov' },
+    {
+      id: 'spicygov',
+      rowSearchUrl: 'https://rows.example/spicygov',
+      graphIndexUrl: 'https://graph.example/spicygov',
+    },
     identity,
     load,
   );
   assert.equal(valid.graphIndexUrl, 'https://graph.example/spicygov');
   const invalid = parseSearchRouting(
     doc,
-    { id: 'spicygov', rowSearchUrl: 'https://rows.example/spicygov', graphIndexUrl: 'http://evil.example/spicygov' },
+    {
+      id: 'spicygov',
+      rowSearchUrl: 'https://rows.example/spicygov',
+      graphIndexUrl: 'http://evil.example/spicygov',
+    },
     identity,
     load,
   );
@@ -1116,7 +1138,8 @@ test('RoutingSnapshot disclosed fast path skips fullSnapshot, drops partial targ
         },
       ],
     },
-    fullSnapshot: async () => assert.fail('disclosed RoutingSnapshot must not hydrate fullSnapshot'),
+    fullSnapshot: async () =>
+      assert.fail('disclosed RoutingSnapshot must not hydrate fullSnapshot'),
   };
   const rsRouting: RoutingSnapshot = {
     id: 'refspec',
@@ -1482,7 +1505,8 @@ test('deterministic 404/501 stay cacheable without relatedStatus while 503/409 m
   for (const status of [404, 501]) {
     const out = await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
       snapshots: [sg],
-      reach: async () => Response.json({ problem: status === 404 ? 'missing' : 'unsupported' }, { status }),
+      reach: async () =>
+        Response.json({ problem: status === 404 ? 'missing' : 'unsupported' }, { status }),
     });
     assert.equal('related' in out, false);
     assert.equal('relatedStatus' in out, false);
@@ -1523,7 +1547,11 @@ test('fs-43ba: substantive multi-term queries (>5 tokens / >64 chars) expand Top
       // Non-graph-anchored hit at rank 0 must be skipped cleanly.
       {
         title: 'Unanchored CFR summary',
-        locator: { catalogId: 'no-graph', dataset: 'cfr-parts', primaryKey: { title: '40', part: '262' } },
+        locator: {
+          catalogId: 'no-graph',
+          dataset: 'cfr-parts',
+          primaryKey: { title: '40', part: '262' },
+        },
       },
       // Graph-anchored anchor #1
       {
@@ -1567,10 +1595,17 @@ test('fs-43ba: substantive multi-term queries (>5 tokens / >64 chars) expand Top
     { query: 'a b' },
     { query: 'medicare' },
   ] satisfies SereneDbSearchRequestInput[]) {
-    assert.equal(shouldExpandRelated(blocked, answer, [sg, unanchored]), false, JSON.stringify(blocked));
+    assert.equal(
+      shouldExpandRelated(blocked, answer, [sg, unanchored]),
+      false,
+      JSON.stringify(blocked),
+    );
   }
   assert.equal(shouldExpandRelated({ query: longQuery, page: 1 }, { results: [] }, [sg]), false);
-  assert.equal(shouldExpandRelated({ query: longQuery, page: 1 }, answer, [privatePeerSnapshot()]), false);
+  assert.equal(
+    shouldExpandRelated({ query: longQuery, page: 1 }, answer, [privatePeerSnapshot()]),
+    false,
+  );
   assert.equal(shouldExpandRelated({ query: longQuery, page: 1 }, answer, [sg, unanchored]), true);
 
   const queried: string[] = [];
@@ -1593,9 +1628,106 @@ test('fs-43ba: substantive multi-term queries (>5 tokens / >64 chars) expand Top
       });
     },
   })) as { related?: RelatedItem[] };
-  assert.deepEqual(queried, [
-    'federal-register:2025-00001',
-    'dockets:EPA-HQ-OLEM-2019-0341',
-  ]);
+  assert.deepEqual(queried, ['federal-register:2025-00001', 'dockets:EPA-HQ-OLEM-2019-0341']);
   assert.equal(out.related?.length, RELATED_LIMITS.maxItems);
+});
+
+test('RoutingSnapshot with versionId: null drops local unversioned target and omits versionId on external peer target', async () => {
+  const localRouting: RoutingSnapshot = {
+    id: 'spicygov',
+    title: 'SpicyGov',
+    audience: 'public',
+    rowSearchUrl: 'https://rows.example/spicygov',
+    graphIndexUrl: 'https://graph.example/spicygov',
+    identity: { catalogSha256: SHA_SG, lockSha256: '2'.repeat(64) },
+    catalog: {
+      id: 'urn:spicy-regs:catalog:public',
+      datasets: [
+        {
+          id: 'urn:spicy-regs:dataset:federal-register',
+          alias: 'federal-register',
+          versionId: 'v-fr',
+          keyColumns: ['document_number', 'publication_date'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['document_number', 'publication_date', 'title'],
+          withheldColumns: [],
+        },
+        {
+          id: 'urn:spicy-regs:dataset:dockets',
+          alias: 'dockets',
+          versionId: null,
+          keyColumns: ['docket_id'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['docket_id', 'title'],
+          withheldColumns: [],
+        },
+      ],
+    },
+    fullSnapshot: async () =>
+      assert.fail('disclosed RoutingSnapshot must not hydrate fullSnapshot'),
+  };
+  const peerRoutingNullVersion: RoutingSnapshot = {
+    id: 'refspec',
+    title: 'RefSpec',
+    audience: 'public',
+    rowSearchUrl: 'https://rows.example/refspec',
+    identity: { catalogSha256: SHA_RS, lockSha256: '4'.repeat(64) },
+    catalog: {
+      id: 'urn:refspec:catalog:public',
+      datasets: [
+        {
+          id: 'urn:refspec:dataset:cfr-parts',
+          alias: 'cfr-parts',
+          versionId: null,
+          keyColumns: ['title', 'part'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['title', 'part'],
+          withheldColumns: [],
+        },
+      ],
+    },
+    fullSnapshot: async () => assert.fail('unexpected peer hydration'),
+  };
+  const answer = {
+    results: [
+      {
+        title: 'Rule',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'federal-register',
+          primaryKey: { document_number: '2024-08363', publication_date: '2024-05-10' },
+        },
+      },
+    ],
+  };
+  const out = (await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+    snapshots: [localRouting, peerRoutingNullVersion],
+    reach: async () =>
+      Response.json({
+        catalog: 'urn:spicy-regs:catalog:public',
+        neighbors: [
+          // Local target with versionId: null must be dropped fail-closed.
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: ['CMS-2023-0070'], external: false },
+          },
+          // External peer target with versionId: null keeps locator without versionId.
+          {
+            edgeId: 'edge:fr-cfr',
+            direction: 'out',
+            target: {
+              dataset: 'cfr-parts',
+              key: ['42', '438'],
+              external: true,
+              externalCatalog: 'refspec',
+            },
+          },
+        ],
+      }),
+  })) as { related?: RelatedItem[] };
+  assert.equal(out.related?.length, 1);
+  assert.equal(out.related?.[0]?.locator.catalogId, 'refspec');
+  assert.equal(out.related?.[0]?.locator.dataset, 'cfr-parts');
+  assert.equal(out.related?.[0]?.locator.versionId, undefined);
 });

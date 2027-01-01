@@ -140,7 +140,8 @@ const normalizeDatasetAlias = (value: string): string =>
 
 function stableKeyValue(value: unknown): unknown {
   if (typeof value === 'string') return value.trim().toLowerCase();
-  if (typeof value === 'number') return Number.isFinite(value) ? value : { $nonFinite: String(value) };
+  if (typeof value === 'number')
+    return Number.isFinite(value) ? value : { $nonFinite: String(value) };
   if (typeof value === 'boolean' || value === null) return value;
   if (typeof value === 'bigint') return { $bigint: value.toString() };
   if (Array.isArray(value)) return value.map(stableKeyValue);
@@ -148,7 +149,9 @@ function stableKeyValue(value: unknown): unknown {
     const entries = Object.keys(value)
       .map((rawKey) => ({ rawKey, normKey: rawKey.trim().toLowerCase() }))
       .sort((a, b) => compareText(a.normKey, b.normKey) || compareText(a.rawKey, b.rawKey));
-    return Object.fromEntries(entries.map(({ rawKey, normKey }) => [normKey, stableKeyValue(value[rawKey])]));
+    return Object.fromEntries(
+      entries.map(({ rawKey, normKey }) => [normKey, stableKeyValue(value[rawKey])]),
+    );
   }
   return String(value);
 }
@@ -331,7 +334,10 @@ function planAnchors(
     if (!dataset) continue;
     const disclosed = disclosedDatasetColumns(snapshot, dataset.id, true);
     const keyCols = datasetKeyColumns(snapshot, dataset);
-    if (!keyCols.length || (disclosed && (!disclosed.size || keyCols.some((c) => !disclosed.has(c)))))
+    if (
+      !keyCols.length ||
+      (disclosed && (!disclosed.size || keyCols.some((c) => !disclosed.has(c))))
+    )
       continue;
     const keyValues: (string | number)[] = [];
     let validPk = true;
@@ -455,7 +461,7 @@ function projectNeighbor(
       }
       let versionId: string | undefined;
       if (isPublicRoutingSnapshot(extSnap)) {
-        versionId = extSnap.catalog.datasets.find((d) => d.id === extDs.id)?.versionId;
+        versionId = extSnap.catalog.datasets.find((d) => d.id === extDs.id)?.versionId ?? undefined;
       } else {
         try {
           versionId = resolveCatalogDatasetBinding(extSnap, { datasetRef: extDs.id }).versionId;
@@ -504,7 +510,13 @@ function projectNeighbor(
   // Zero-R2-read RoutingSnapshot fast path: only allow fully disclosed local target datasets and omit unverified labels.
   if (isPublicRoutingSnapshot(effectiveSnapshot)) {
     const localRoute = isFullyDisclosedRoutingDataset(effectiveSnapshot, targetDsName);
-    if (!localRoute || localRoute.keyColumns.length !== targetKey.length) return undefined;
+    if (
+      !localRoute ||
+      localRoute.versionId === null ||
+      localRoute.keyColumns.length !== targetKey.length
+    ) {
+      return undefined;
+    }
     return {
       rawKey: targetKey,
       item: {
@@ -730,7 +742,9 @@ export async function expandSearchRelated(
     () => deadline.abort(new DOMException('Related graph expansion timed out.', 'TimeoutError')),
     timeoutMs,
   );
-  const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal;
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, deadline.signal])
+    : deadline.signal;
 
   let outcomes: PromiseSettledResult<AnchorOutcome>[];
   try {

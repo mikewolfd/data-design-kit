@@ -173,7 +173,7 @@ export type CatalogMetadata = Omit<CatalogSnapshot, 'report'>;
 export type RoutingDataset = {
   id: string;
   alias: string;
-  versionId: string;
+  versionId: string | null;
   keyColumns: string[];
   binaryKeyColumns?: string[];
   disclosure: 'disclosed' | 'withheld' | 'partial';

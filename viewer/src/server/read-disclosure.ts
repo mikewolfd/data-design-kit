@@ -1,6 +1,12 @@
 import { exactObjectEntries, isEscapedObject, isExactNumber, isObject } from '../domain/exact';
 import { definedColumnKind, type ColumnKind } from '../domain/read-presets';
-import type { CatalogField, CatalogSnapshot, ExactObject, ExactValue, FieldPath } from '../domain/types';
+import type {
+  CatalogField,
+  CatalogSnapshot,
+  ExactObject,
+  ExactValue,
+  FieldPath,
+} from '../domain/types';
 import type { CatalogMetadata, SearchSnapshot } from './ports';
 import { ASSEMBLY, fail, type StructuredFilterSpec, type StructuredSortSpec } from './shared';
 
@@ -12,20 +18,36 @@ export function filterDisclosedFieldPaths(
   names?: ReadonlySet<string>,
 ): FieldPath[] {
   if (!Array.isArray(paths)) return [];
-  return paths.filter((path): path is [{ field: string }, ...FieldPath] =>
-    Array.isArray(path) && isObject(path[0]) && typeof path[0].field === 'string' &&
-    !withheld.has(path[0].field) && (!names || names.has(path[0].field)) &&
-    path.every((step) => isObject(step) && Object.keys(step).length === 1 &&
-      (typeof step.field === 'string' || step.each === true)));
+  return paths.filter(
+    (path): path is [{ field: string }, ...FieldPath] =>
+      Array.isArray(path) &&
+      isObject(path[0]) &&
+      typeof path[0].field === 'string' &&
+      !withheld.has(path[0].field) &&
+      (!names || names.has(path[0].field)) &&
+      path.every(
+        (step) =>
+          isObject(step) &&
+          Object.keys(step).length === 1 &&
+          (typeof step.field === 'string' || step.each === true),
+      ),
+  );
 }
 
-export function disclosedDatasetFieldPaths(snapshot: CatalogMetadata, datasetId: string): FieldPath[] | undefined {
+export function disclosedDatasetFieldPaths(
+  snapshot: CatalogMetadata,
+  datasetId: string,
+): FieldPath[] | undefined {
   if (snapshot.audience === 'local') return undefined;
-  const dataset = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
+  const dataset = snapshot.catalog.datasets.find(
+    (d) => d.id === datasetId || d.alias === datasetId,
+  );
   if (!dataset || (dataset as Record<string, unknown>).disclosure === 'withheld') return [];
   const assembly = snapshot.catalog.extensions?.[ASSEMBLY];
-  const paths = isObject(assembly) && isObject(assembly.disclosedDefinitionPaths)
-    ? assembly.disclosedDefinitionPaths[dataset.alias] : undefined;
+  const paths =
+    isObject(assembly) && isObject(assembly.disclosedDefinitionPaths)
+      ? assembly.disclosedDefinitionPaths[dataset.alias]
+      : undefined;
   if (!Array.isArray(paths)) return [];
   const withheld = withheldDatasetColumns(snapshot, datasetId);
   const properties = snapshot.definitions?.[dataset.alias]?.properties;
@@ -72,7 +94,11 @@ export function columnUseFromGrants(
   return parent && (scalar || scalarList) ? 'whole' : 'partial';
 }
 
-export function columnUse(paths: readonly FieldPath[], column: string, kind: ColumnKind = 'unknown'): 'none' | 'whole' | 'partial' {
+export function columnUse(
+  paths: readonly FieldPath[],
+  column: string,
+  kind: ColumnKind = 'unknown',
+): 'none' | 'whole' | 'partial' {
   const grants = paths.filter(([step]) => step && 'field' in step && step.field === column);
   return columnUseFromGrants(grants, kind);
 }
@@ -83,7 +109,9 @@ export function disclosedDatasetColumns(
   whole = false,
 ): Set<string> | undefined {
   if ('fullSnapshot' in snapshot) {
-    const route = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
+    const route = snapshot.catalog.datasets.find(
+      (d) => d.id === datasetId || d.alias === datasetId,
+    );
     return new Set(route && route.disclosure !== 'withheld' ? route.disclosedColumns : []);
   }
   const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
@@ -92,21 +120,37 @@ export function disclosedDatasetColumns(
   const props = snapshot.definitions?.[ds.alias]?.properties;
   const paths = disclosedDatasetFieldPaths(snapshot, datasetId);
   if (paths !== undefined) {
-    const names = new Set(paths.map(([step]) => (step as { field: string }).field));
-    return whole ? new Set([...names].filter((name) =>
-      columnUse(paths, name, definedColumnKind(props?.find((prop) => prop.name === name))) === 'whole')) : names;
+    if (!whole) return new Set(paths.map(([step]) => (step as { field: string }).field));
+    const byColumn = indexFieldPathsByColumn(paths);
+    let propByName: Map<string, CatalogField> | undefined;
+    if (props) {
+      propByName = new Map();
+      for (const prop of props) {
+        if (!propByName.has(prop.name)) propByName.set(prop.name, prop);
+      }
+    }
+    const out = new Set<string>();
+    for (const [name, grants] of byColumn) {
+      if (columnUseFromGrants(grants, definedColumnKind(propByName?.get(name))) === 'whole') {
+        out.add(name);
+      }
+    }
+    return out;
   }
   const assembly = snapshot.catalog.extensions?.[ASSEMBLY];
   const hasPaths = isObject(assembly) && isObject(assembly.disclosedDefinitionPaths);
   const withheld = withheldDatasetColumns(snapshot, datasetId);
   if (!hasPaths && withheld.size === 0) return undefined;
-  if (props?.length) return new Set(props.map(({ name }) => name).filter((name) => !withheld.has(name)));
+  if (props?.length)
+    return new Set(props.map(({ name }) => name).filter((name) => !withheld.has(name)));
   return hasPaths ? new Set<string>() : undefined;
 }
 
 export function withheldDatasetColumns(snapshot: SearchSnapshot, datasetId: string): Set<string> {
   if ('fullSnapshot' in snapshot) {
-    const route = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
+    const route = snapshot.catalog.datasets.find(
+      (d) => d.id === datasetId || d.alias === datasetId,
+    );
     return new Set(route?.withheldColumns);
   }
   const ds = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId);
@@ -125,11 +169,21 @@ export function withheldDatasetColumns(snapshot: SearchSnapshot, datasetId: stri
 }
 
 /** Says which name was refused and what can be read, but not whether the publisher holds a column by that name. */
-function refuseColumn(use: string, column: string | undefined, allowed?: ReadonlySet<string>): never {
+function refuseColumn(
+  use: string,
+  column: string | undefined,
+  allowed?: ReadonlySet<string>,
+): never {
   const names = allowed ? [...allowed] : [];
-  const listed = names.length > 60 ? `${names.slice(0, 60).join(', ')} and ${names.length - 60} more` : names.join(', ');
-  return fail('disclosure_refused',
-    `${use} column '${String(column).slice(0, 80)}' can't be read here. Either this table has no such column, or its publisher withholds it.${listed ? ` Columns you can read: ${listed}.` : ''}`, 403);
+  const listed =
+    names.length > 60
+      ? `${names.slice(0, 60).join(', ')} and ${names.length - 60} more`
+      : names.join(', ');
+  return fail(
+    'disclosure_refused',
+    `${use} column '${String(column).slice(0, 80)}' can't be read here. Either this table has no such column, or its publisher withholds it.${listed ? ` Columns you can read: ${listed}.` : ''}`,
+    403,
+  );
 }
 
 function enforceColumnDisclosure(
@@ -141,8 +195,10 @@ function enforceColumnDisclosure(
   legacyFilter?: { path: Array<{ field?: string; each?: boolean }> },
   allowedPaths?: FieldPath[],
 ): { disclosedCols?: string[]; withheldSet: Set<string>; emptyRefusal?: boolean } {
-  const allowedSet = allowedPaths === undefined ? disclosedDatasetColumns(snapshot, datasetId)
-    : new Set(allowedPaths.flatMap(([step]) => step && 'field' in step ? [step.field] : []));
+  const allowedSet =
+    allowedPaths === undefined
+      ? disclosedDatasetColumns(snapshot, datasetId)
+      : new Set(allowedPaths.flatMap(([step]) => (step && 'field' in step ? [step.field] : [])));
   const disclosedCols = allowedSet && [...allowedSet];
   const withheldSet = withheldDatasetColumns(snapshot, datasetId);
   if (allowedSet) {
@@ -150,9 +206,17 @@ function enforceColumnDisclosure(
       return { disclosedCols, withheldSet, emptyRefusal: true };
     }
     if (reqColumns?.some((col) => !allowedSet.has(col)))
-      refuseColumn('Requested', reqColumns.find((col) => !allowedSet.has(col)), allowedSet);
+      refuseColumn(
+        'Requested',
+        reqColumns.find((col) => !allowedSet.has(col)),
+        allowedSet,
+      );
     if (reqFilters.some((flt) => !allowedSet.has(flt.column)))
-      refuseColumn('Filter', reqFilters.find((flt) => !allowedSet.has(flt.column))?.column, allowedSet);
+      refuseColumn(
+        'Filter',
+        reqFilters.find((flt) => !allowedSet.has(flt.column))?.column,
+        allowedSet,
+      );
     if (reqSort?.some((s) => !allowedSet.has(s.column)))
       refuseColumn('Sort', reqSort.find((s) => !allowedSet.has(s.column))?.column, allowedSet);
     if (legacyFilter) {
@@ -166,7 +230,10 @@ function enforceColumnDisclosure(
     }
   } else if (withheldSet.size > 0) {
     if (reqColumns?.some((col) => withheldSet.has(col)))
-      refuseColumn('Requested', reqColumns.find((col) => withheldSet.has(col)));
+      refuseColumn(
+        'Requested',
+        reqColumns.find((col) => withheldSet.has(col)),
+      );
     if (reqFilters.some((flt) => withheldSet.has(flt.column)))
       refuseColumn('Filter', reqFilters.find((flt) => withheldSet.has(flt.column))?.column);
     if (reqSort?.some((s) => withheldSet.has(s.column)))
@@ -191,8 +258,18 @@ export function enforceReadDisclosure(
   options?: { deferCatalogKindCheck?: boolean },
 ) {
   const allowedPaths = disclosedDatasetFieldPaths(snapshot, datasetId);
-  const admission = enforceColumnDisclosure(snapshot, datasetId, columns, filters, sort, legacyFilter, allowedPaths);
-  const alias = snapshot.catalog.datasets.find((d) => d.id === datasetId || d.alias === datasetId)?.alias;
+  const admission = enforceColumnDisclosure(
+    snapshot,
+    datasetId,
+    columns,
+    filters,
+    sort,
+    legacyFilter,
+    allowedPaths,
+  );
+  const alias = snapshot.catalog.datasets.find(
+    (d) => d.id === datasetId || d.alias === datasetId,
+  )?.alias;
   const datasetDefinition = alias === undefined ? undefined : snapshot.definitions?.[alias];
   if (!admission.emptyRefusal && allowedPaths !== undefined) {
     const predicateCols = [...filters, ...(sort ?? [])].map(({ column }) => column);
@@ -204,23 +281,40 @@ export function enforceReadDisclosure(
           columnUse(allowedPaths, column, 'scalar') !== 'whole' &&
           columnUse(allowedPaths, column, 'scalar-list') !== 'whole'
         ) {
-          fail('disclosure_refused', 'Filter and sort columns require a disclosed scalar or scalar array.', 403);
+          fail(
+            'disclosure_refused',
+            'Filter and sort columns require a disclosed scalar or scalar array.',
+            403,
+          );
         }
         continue;
       }
-      const kind = definedColumnKind(datasetDefinition?.properties?.find((field) => field.name === column));
+      const kind = definedColumnKind(
+        datasetDefinition?.properties?.find((field) => field.name === column),
+      );
       // A name-only definition can be resolved against the reader's physical schema.
       if (kind !== 'unknown' && columnUse(allowedPaths, column, kind) !== 'whole') {
-        fail('disclosure_refused', 'Filter and sort columns require a disclosed scalar or scalar array.', 403);
+        fail(
+          'disclosure_refused',
+          'Filter and sort columns require a disclosed scalar or scalar array.',
+          403,
+        );
       }
     }
     if (legacyFilter) {
-      const field = legacyFilter.path.reduce<CatalogField | undefined>((node, step) =>
-        step.each ? node?.items : node?.properties?.find((child) => child.name === step.field), datasetDefinition);
+      const field = legacyFilter.path.reduce<CatalogField | undefined>(
+        (node, step) =>
+          step.each ? node?.items : node?.properties?.find((child) => child.name === step.field),
+        datasetDefinition,
+      );
       const value = legacyFilter.equals;
       const kind = definedColumnKind(field);
-      if (kind === 'scalar-list' || kind === 'composite' ||
-          Array.isArray(value) || (isObject(value) && !isExactNumber(value) && !isMarkedExactScalar(value))) {
+      if (
+        kind === 'scalar-list' ||
+        kind === 'composite' ||
+        Array.isArray(value) ||
+        (isObject(value) && !isExactNumber(value) && !isMarkedExactScalar(value))
+      ) {
         fail('disclosure_refused', 'An equality filter requires a disclosed scalar field.', 403);
       }
     }
@@ -250,15 +344,23 @@ export function fixtureColumnKind(value: ExactValue | undefined, fallback: Colum
   if (Array.isArray(value)) {
     const items = value.filter((item) => item !== null);
     if (items.length === 0) return fallback === 'scalar-list' ? fallback : 'unknown';
-    return items.every((item) => fixtureColumnKind(item, 'unknown') === 'scalar') ? 'scalar-list' : 'composite';
+    return items.every((item) => fixtureColumnKind(item, 'unknown') === 'scalar')
+      ? 'scalar-list'
+      : 'composite';
   }
-  return !isObject(value) || isExactNumber(value) || isMarkedExactScalar(value) ? 'scalar' : 'composite';
+  return !isObject(value) || isExactNumber(value) || isMarkedExactScalar(value)
+    ? 'scalar'
+    : 'composite';
 }
 
-function projectExactValue(value: ExactValue, paths: FieldPath[], defNode?: CatalogField): ExactValue | undefined {
+function projectExactValue(
+  value: ExactValue,
+  paths: FieldPath[],
+  defNode?: CatalogField,
+): ExactValue | undefined {
   const leaf = paths.some((path) => path.length === 0);
   if (Array.isArray(value)) {
-    const eachPaths = paths.flatMap(([step, ...rest]) => step && 'each' in step ? [rest] : []);
+    const eachPaths = paths.flatMap(([step, ...rest]) => (step && 'each' in step ? [rest] : []));
     if (!eachPaths.length) return leaf ? [] : undefined;
     return value.flatMap((item) => {
       const projected = projectExactValue(item, eachPaths, defNode?.items);
@@ -266,8 +368,12 @@ function projectExactValue(value: ExactValue, paths: FieldPath[], defNode?: Cata
     });
   }
   const kind = definedColumnKind(defNode);
-  if (!isObject(value) || (kind !== 'composite' && kind !== 'scalar-list' &&
-      (isExactNumber(value) || isMarkedExactScalar(value)))) {
+  if (
+    !isObject(value) ||
+    (kind !== 'composite' &&
+      kind !== 'scalar-list' &&
+      (isExactNumber(value) || isMarkedExactScalar(value)))
+  ) {
     return leaf ? value : undefined;
   }
   const children = new Map<string, FieldPath[]>();
@@ -287,11 +393,14 @@ function projectExactValue(value: ExactValue, paths: FieldPath[], defNode?: Cata
     if (projected !== undefined) entries.push([name, projected]);
   }
   return entries.some(([name]) => name === '$object' || name === '$number')
-    ? { $object: entries } : Object.fromEntries(entries);
+    ? { $object: entries }
+    : Object.fromEntries(entries);
 }
 
 export function projectExactRowByFieldPaths(
-  row: ExactObject, allowedPaths: FieldPath[], datasetDefinition?: CatalogField,
+  row: ExactObject,
+  allowedPaths: FieldPath[],
+  datasetDefinition?: CatalogField,
 ): ExactObject {
   return (projectExactValue(row, allowedPaths, datasetDefinition) ?? {}) as ExactObject;
 }

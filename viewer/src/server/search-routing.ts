@@ -48,6 +48,8 @@ function mismatch(): never {
 export type ParseSearchRoutingOptions = {
   /** Only for local synthetic cache projections verified against trusted registration config. */
   allowInternalRowSearchUrl?: boolean;
+  /** Only for local synthetic cache projections covering catalog schemas with no version in the active release. */
+  allowUnversionedDatasets?: boolean;
 };
 
 /** Only the pinned release manifest may opt into this public, whole-column search summary. */
@@ -117,7 +119,7 @@ export function parseSearchRouting(
       Object.keys(row).some((key) => !datasetFields.has(key)) ||
       !name(id) ||
       !name(alias) ||
-      !name(versionId) ||
+      !(name(versionId) || (options?.allowUnversionedDatasets === true && versionId === null)) ||
       seen.has(id) ||
       seen.has(alias) ||
       !names(keyColumns) ||

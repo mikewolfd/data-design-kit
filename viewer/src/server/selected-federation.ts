@@ -83,6 +83,21 @@ export type Selection = {
   ontology?: FederationOntologyLoader;
 };
 
+export type VerifiedFederationJson = {
+  kind: 'federation' | 'record-graph';
+  sha256: string;
+  bytes: Uint8Array;
+  /** True only when `parseMetadata` verified zero `$number`/`$object` tags or prototype-risk keys. */
+  fastJsonSafe: boolean;
+};
+
+export type SelectFederationOptions = {
+  /** Called only after size, SHA-256, strict `parseMetadata`, and full structural validation succeed. */
+  onVerifiedJson?: (entry: VerifiedFederationJson) => void;
+  /** Returns true only for digests that previously passed strict `parseMetadata` + structural validation. */
+  canUseFastJson?: (sha256: string) => boolean;
+};
+
 const digest = /^[a-f0-9]{64}$/;
 const shardIdRe = /^concepts-\d{3,}$/;
 const safeRegRe = /^[A-Za-z0-9._-]+$/;
@@ -583,10 +598,43 @@ function listedMember(registration: string, m: unknown): Member {
   };
 }
 
+function isFastJsonSafe(text: string, value: unknown): boolean {
+  if (
+    text.includes('$number') ||
+    text.includes('$object') ||
+    text.includes('__proto__') ||
+    text.includes('constructor') ||
+    text.includes('prototype')
+  ) {
+    return false;
+  }
+  const stack: unknown[] = [value];
+  while (stack.length > 0) {
+    const cur = stack.pop();
+    if (!cur || typeof cur !== 'object') continue;
+    if (Array.isArray(cur)) {
+      for (let i = 0; i < cur.length; i++) stack.push(cur[i]);
+      continue;
+    }
+    if (
+      Object.hasOwn(cur, '$number') ||
+      Object.hasOwn(cur, '$object') ||
+      Object.hasOwn(cur, '__proto__') ||
+      Object.hasOwn(cur, 'constructor') ||
+      Object.hasOwn(cur, 'prototype')
+    ) {
+      return false;
+    }
+    for (const child of Object.values(cur as Record<string, unknown>)) stack.push(child);
+  }
+  return true;
+}
+
 export async function selectFederation(
   store: ObjectByteStorePort,
   address: string,
   previous?: Selection,
+  options?: SelectFederationOptions,
 ): Promise<Selection> {
   const base = federationBase(address);
   const signal = AbortSignal.timeout(LIMITS.deadlineMs);
@@ -599,10 +647,36 @@ export async function selectFederation(
   function key(ref: any, folder: string, file: string) {
     return validateAssetRef(base, ref, folder, file).objectKey;
   }
-  async function verified(ref: any, path: string) {
+  async function verified(
+    ref: any,
+    path: string,
+  ): Promise<{
+    parsed: unknown;
+    bytes: Uint8Array;
+    fastJsonSafe: boolean;
+  }> {
     const bytes = await store.getBytes(path, { maxBytes: ref.size, signal });
     requireValid(bytes.byteLength === ref.size && (await sha256HexWeb(bytes)) === ref.sha256);
-    return parseFederationJsonBytes(bytes);
+    let text: string;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      fail('invalid_federation', 'The public federation failed verification.', 409);
+    }
+    if (options?.canUseFastJson?.(ref.sha256) === true) {
+      try {
+        return { parsed: JSON.parse(text), bytes, fastJsonSafe: true };
+      } catch {
+        fail('invalid_federation', 'The public federation failed verification.', 409);
+      }
+    }
+    let parsed: unknown;
+    try {
+      parsed = parseMetadata(text);
+    } catch {
+      fail('invalid_federation', 'The public federation failed verification.', 409);
+    }
+    return { parsed, bytes, fastJsonSafe: isFastJsonSafe(text, parsed) };
   }
   requireValid(
     pointer?.schema_version === 'ddk-federation-pointer-v1' &&
@@ -611,9 +685,11 @@ export async function selectFederation(
   );
   const path = key(pointer.federation, 'releases', 'federation.json');
   if (previous && previous.digest === pointer.release_id) return previous;
-  const manifest = await verified(pointer.federation, path);
+  const manifestRes = await verified(pointer.federation, path);
+  const manifest = manifestRes.parsed as Record<string, unknown> | null;
   requireValid(
-    manifest?.schema_version === 'ddk-federation-v1' &&
+    isObject(manifest) &&
+      manifest.schema_version === 'ddk-federation-v1' &&
       manifest['@id'] === base.href &&
       (manifest['dct:title'] === undefined || nonEmptyString(manifest['dct:title'])) &&
       isObject(manifest.catalogs),
@@ -628,22 +704,27 @@ export async function selectFederation(
     const ontologyRef = validateAssetRef(base, manifest.ontology, 'objects', 'ontology-index.json');
     ontology = createOntologyLoader(store, base, pointer.release_id, ontologyRef, members);
   }
-  const graph = await verified(manifest.graph, key(manifest.graph, 'objects', 'record-graph.json'));
+  const graphRef = validateAssetRef(base, manifest.graph, 'objects', 'record-graph.json');
+  const graphRes = await verified(graphRef, graphRef.objectKey);
+  const graph = graphRes.parsed as Record<string, unknown> | null;
   requireValid(
-    graph?.schema_version === 'ddk-record-graph-v1' &&
+    isObject(graph) &&
+      graph.schema_version === 'ddk-record-graph-v1' &&
       Array.isArray(graph.nodes) &&
       Array.isArray(graph.edges) &&
       graph.nodes.length <= LIMITS.files &&
       graph.edges.length <= LIMITS.files,
   );
+  const graphNodes = graph.nodes as unknown[];
+  const graphEdges = graph.edges as unknown[];
   function endpoint(side: any): FederationEndpoint {
     requireValid(Number.isSafeInteger(side?.node) && strings(side.fields) && side.fields.length);
-    const node = graph.nodes[side.node];
-    const member = members.get(node?.catalogId);
+    const node = graphNodes[side.node] as Record<string, unknown> | undefined;
+    const member = typeof node?.catalogId === 'string' ? members.get(node.catalogId) : undefined;
     requireValid(
       member &&
-        member.catalogSha256 === node.catalogSha256 &&
-        member.releaseId === node.binding?.releaseId &&
+        member.catalogSha256 === node?.catalogSha256 &&
+        member.releaseId === (node?.binding as Record<string, unknown> | undefined)?.releaseId &&
         typeof node.alias === 'string' &&
         node.alias &&
         (side.select === undefined || strings(side.select)),
@@ -672,8 +753,9 @@ export async function selectFederation(
   }
   const links: FederationLink[] = [];
   const ids = new Set<string>();
-  for (const edge of graph.edges) {
-    requireValid(typeof edge?.id === 'string' && !!edge.id && !ids.has(edge.id));
+  for (const rawEdge of graphEdges) {
+    const edge = rawEdge as Record<string, unknown> | null;
+    requireValid(isObject(edge) && typeof edge.id === 'string' && !!edge.id && !ids.has(edge.id));
     ids.add(edge.id);
     if (edge.origin === 'catalog') continue;
     requireValid(
@@ -691,10 +773,10 @@ export async function selectFederation(
       source,
       target,
       origin: edge.origin,
-      ...(edge.concept !== undefined ? { concept: edge.concept } : {}),
+      ...(typeof edge.concept === 'string' ? { concept: edge.concept } : {}),
     });
   }
-  return {
+  const selection: Selection = {
     digest: pointer.release_id,
     list: { title: manifest['dct:title'] ?? base.href, url: base.href + 'current.json' },
     members,
@@ -704,4 +786,19 @@ export async function selectFederation(
     websites: readWebsites(manifest.websites),
     ...(ontology ? { ontology } : {}),
   };
+  if (options?.onVerifiedJson) {
+    options.onVerifiedJson({
+      kind: 'federation',
+      sha256: pointer.federation.sha256,
+      bytes: manifestRes.bytes,
+      fastJsonSafe: manifestRes.fastJsonSafe,
+    });
+    options.onVerifiedJson({
+      kind: 'record-graph',
+      sha256: graphRef.sha256,
+      bytes: graphRes.bytes,
+      fastJsonSafe: graphRes.fastJsonSafe,
+    });
+  }
+  return selection;
 }
