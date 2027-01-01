@@ -2299,15 +2299,19 @@ export function searchGraphEntrypoints(
         cachedQueryFactory &&
         releasePin &&
         bodyRecord.queryVector === undefined &&
-        bodyRecord.cursor === undefined &&
+        bodyRecord.cursor == null &&
         CACHEABLE_ROUTES.has(route),
       );
       if (shouldCacheQuery) {
+        const cacheableBody =
+          bodyRecord.cursor === null
+            ? (({ cursor: _nullCursor, ...rest }) => rest)(bodyRecord)
+            : bodyRecord;
         const props: CachedQueryProps = {
           catalogName: name,
           releasePin: releasePin!,
           route,
-          body: JSON.parse(canonicalJson(bodyRecord)) as Record<string, unknown>,
+          body: JSON.parse(canonicalJson(cacheableBody)) as Record<string, unknown>,
           ...(shaPin ? { shaPin } : {}),
           rerankEnabled: env.ENABLE_AI_RERANK === 'true',
         };

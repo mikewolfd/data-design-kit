@@ -497,6 +497,17 @@ test('CachedQuery runs strictly after 403/409 gates, bypasses queryVector/cursor
   assert.equal(curRes.headers.get('x-row-search-cache'), 'BYPASS');
   assert.equal(queryExportCalls, callsBeforeBypass);
 
+  // Explicit cursor: null canonicalizes identically to omitted cursor and hits CachedQuery.
+  const engineCallsBeforeNull = engineCalls;
+  const nullCurRes = await call(
+    '/sea/search',
+    { query: 'swift', cursor: null },
+    {},
+    { ROW_SEARCH_BUCKET: cleanBucket, ENABLE_AI_RERANK: 'false' },
+  );
+  assert.equal(nullCurRes.headers.get('x-row-search-cache'), 'HIT');
+  assert.equal(engineCalls, engineCallsBeforeNull);
+
   // degraded: true, unread: true, unreadTables: ['x'], and non-public result are NEVER cached.
   for (const [label, extra] of [
     ['degraded', { degraded: true }],
