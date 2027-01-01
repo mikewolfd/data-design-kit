@@ -15,12 +15,26 @@ export const VPACK_CONTAINER_ROUTE_PREFIX = '/v1/ddk';
 const CATALOG_SHA256_HEADER = 'x-ddk-catalog-sha256';
 const AUDIENCE_SCOPE_HEADER = 'x-audience-scope';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
-const CATALOG_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/** Matches `vpack-server` `is_valid_collection_name` (`request.rs`): `[a-z][a-z0-9_-]{0,43}` excluding reserved prefixes/names. */
+const CATALOG_NAME_RE = /^[a-z][a-z0-9_-]{0,43}$/;
+const RESERVED_CATALOG_NAMES = new Set([
+  'v1',
+  'mcp',
+  'page',
+  'passage',
+  'health',
+  'healthz',
+  'search',
+  'docs',
+  'all',
+  'default',
+]);
 const MANIFEST_AUDIENCE_MAX_DEPTH = 32;
 
-const ACCELERATED_ROUTES = new Set<string>(['search_v2', 'graph_neighbors', 'graph_paths']);
+// Only search_v2 (and all-titles) are wire-compatible today; graph_neighbors/graph_paths stay on R2 until ddk_adapter.rs translates v2 graph payloads.
+const ACCELERATED_ROUTES = new Set<string>(['search_v2']);
 
-export type VpackContainerRoute = 'search_v2' | 'graph_neighbors' | 'graph_paths';
+export type VpackContainerRoute = 'search_v2';
 
 export type VpackContainerBinding = {
   fetch(request: Request | string, init?: RequestInit): Promise<Response>;
@@ -84,19 +98,22 @@ function isManifestNonPublic(manifest: AnyRowManifest): boolean {
   return (manifest.planes.search ?? []).some((table) => isNonPublicAudience(table.passages));
 }
 
-function targetPathForRoute(catalogName: string, route: VpackContainerRoute): string {
-  const tail =
-    route === 'search_v2'
-      ? 'search'
-      : route === 'graph_neighbors'
-        ? 'graph/neighbors'
-        : 'graph/paths';
-  return `${VPACK_CONTAINER_ROUTE_PREFIX}/${catalogName}/${tail}`;
+function targetPathForRoute(catalogName: string, _route: VpackContainerRoute): string {
+  return `${VPACK_CONTAINER_ROUTE_PREFIX}/${catalogName}/search`;
+}
+
+function isSuperIndexRequest(catalogName: string, body: Record<string, unknown>): boolean {
+  return body.useSuperIndex === true || (catalogName === 'all-titles' && body.useSuperIndex !== false);
+}
+
+function isValidCatalogSlug(catalogName: string): boolean {
+  return CATALOG_NAME_RE.test(catalogName) && !RESERVED_CATALOG_NAMES.has(catalogName);
 }
 
 function supportsSearchV2Body(
   env: VpackAcceleratorEnv,
   catalogName: string,
+  manifest: AnyRowManifest,
   body: Record<string, unknown>,
 ): boolean {
   if (env.ENABLE_AI_RERANK === 'true') return false;
@@ -105,10 +122,18 @@ function supportsSearchV2Body(
   if (body.dateRange !== undefined && body.dateRange !== null) return false;
   if (body.search_fields !== undefined && body.search_fields !== null) return false;
   if (body.collapseGroups === true || body.groupCollapseStage !== undefined) return false;
-  if (body.searchMode === 'identifier') return false;
+  if (body.searchMode === 'identifier' || body.searchMode === 'literal') return false;
   if (body.matching === 'any') return false;
-  if (body.queryVector !== undefined && catalogName !== 'all-titles' && body.useSuperIndex !== true) {
-    return false;
+  const superIndex = isSuperIndexRequest(catalogName, body);
+  if (!superIndex) {
+    if (body.mode === 'hybrid') return false;
+    const searchCount =
+      manifest.schema_version === 'ddk-search-graph-v2'
+        ? (manifest.planes.search?.length ?? 0)
+        : 0;
+    const hasDataset = typeof body.dataset === 'string' && body.dataset.length > 0;
+    if (!hasDataset && searchCount > 1) return false;
+    if (body.queryVector !== undefined) return false;
   }
   return true;
 }
@@ -165,10 +190,70 @@ async function readBoundedResponseText(
   return new TextDecoder('utf-8', { fatal: true }).decode(joined);
 }
 
-function validateRoutePayload(route: VpackContainerRoute, data: Record<string, unknown>): boolean {
-  if (route === 'search_v2') return Array.isArray(data.rows);
-  if (route === 'graph_neighbors') return Array.isArray(data.neighbors);
-  return Array.isArray(data.paths);
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string');
+
+const isOptionalString = (value: unknown): boolean =>
+  value === undefined || typeof value === 'string';
+
+const isKeyPart = (value: unknown): boolean =>
+  typeof value === 'string' || (typeof value === 'number' && Number.isSafeInteger(value));
+
+function isTableMetaObject(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  const isSearchTable =
+    isStringArray([value.dataset, value.datasetId, value.versionId, value.title]) &&
+    (value.dataset as string).length > 0 &&
+    isStringArray(value.key) &&
+    isStringArray(value.text) &&
+    (value.identifiers === undefined || isStringArray(value.identifiers)) &&
+    (value.recencyPolicy === undefined ||
+      value.recencyPolicy === 'none' ||
+      value.recencyPolicy === 'hyperbolic') &&
+    isOptionalString(value.date) &&
+    isOptionalString(value.link) &&
+    isOptionalString(value.group_by) &&
+    (value.facets === undefined || isStringArray(value.facets)) &&
+    (value.metadataFields === undefined || isStringArray(value.metadataFields));
+  if (isSearchTable) return true;
+  return (
+    isStringArray([value.dataset, value.datasetId, value.versionId]) &&
+    (value.dataset as string).length > 0 &&
+    isStringArray(value.key) &&
+    value.title === undefined &&
+    value.text === undefined &&
+    Array.isArray(value.lookupIndexes) &&
+    value.lookupIndexes.every((idx) => isPlainRecord(idx) && isStringArray(idx.fields)) &&
+    (value.payloadFields === undefined || isStringArray(value.payloadFields)) &&
+    (value.statusField === undefined ||
+      value.statusField === null ||
+      typeof value.statusField === 'string') &&
+    (value.successorField === undefined ||
+      value.successorField === null ||
+      typeof value.successorField === 'string')
+  );
+}
+
+function isValidSearchRow(row: unknown, superIndex: boolean): boolean {
+  if (!isPlainRecord(row)) return false;
+  if (typeof row.dataset !== 'string' || !row.dataset) return false;
+  if (typeof row.title !== 'string') return false;
+  const hasKey = Array.isArray(row.key) && row.key.every(isKeyPart);
+  if (superIndex) return hasKey || isPlainRecord(row.pk);
+  return hasKey;
+}
+
+function validateRoutePayload(
+  _route: VpackContainerRoute,
+  data: Record<string, unknown>,
+  superIndex: boolean,
+): boolean {
+  if (data.tables === undefined) {
+    if (!superIndex) return false;
+  } else if (!Array.isArray(data.tables) || !data.tables.every(isTableMetaObject)) {
+    return false;
+  }
+  return Array.isArray(data.rows) && data.rows.every((row) => isValidSearchRow(row, superIndex));
 }
 
 function resolveExpectedPins(
@@ -189,7 +274,7 @@ function resolveExpectedPins(
 
 function validateContainerResponsePayload(params: {
   route: VpackContainerRoute;
-  catalogName: string;
+  superIndex: boolean;
   manifestCatalog: string;
   expectedPin: string;
   expectedReleaseDigest?: string;
@@ -198,7 +283,7 @@ function validateContainerResponsePayload(params: {
 }): VpackAcceleratorResult {
   const {
     route,
-    catalogName,
+    superIndex,
     manifestCatalog,
     expectedPin,
     expectedReleaseDigest,
@@ -212,11 +297,7 @@ function validateContainerResponsePayload(params: {
   if (data.schema_version !== 'ddk-search-graph-v2') {
     return { kind: 'fallback', reason: 'invalid_schema', status: 200, durationMs };
   }
-  if (
-    typeof data.catalog !== 'string' ||
-    !data.catalog ||
-    (data.catalog !== manifestCatalog && data.catalog !== catalogName)
-  ) {
+  if (typeof data.catalog !== 'string' || !data.catalog || data.catalog !== manifestCatalog) {
     return { kind: 'fallback', reason: 'catalog_mismatch', status: 200, durationMs };
   }
   if (data.catalogSha256 !== undefined) {
@@ -248,7 +329,7 @@ function validateContainerResponsePayload(params: {
   ) {
     return { kind: 'fallback', reason: 'degraded_response', status: 200, durationMs };
   }
-  if (!validateRoutePayload(route, data)) {
+  if (!validateRoutePayload(route, data, superIndex)) {
     return { kind: 'fallback', reason: 'invalid_schema', status: 200, durationMs };
   }
   return { kind: 'hit', data, durationMs };
@@ -312,11 +393,12 @@ export async function tryVpackContainerAcceleration(params: {
     return { kind: 'disclosure_refused', durationMs: 0 };
   }
 
-  if (!CATALOG_NAME_RE.test(catalogName)) return { kind: 'skip' };
+  if (!isValidCatalogSlug(catalogName)) return { kind: 'skip' };
   if (manifest.schema_version !== 'ddk-search-graph-v2') return { kind: 'skip' };
 
   const typedRoute = route as VpackContainerRoute;
-  if (typedRoute === 'search_v2' && !supportsSearchV2Body(env, catalogName, body)) {
+  const superIndex = isSuperIndexRequest(catalogName, body);
+  if (!supportsSearchV2Body(env, catalogName, manifest, body)) {
     return { kind: 'skip' };
   }
 
@@ -425,7 +507,7 @@ export async function tryVpackContainerAcceleration(params: {
 
     return validateContainerResponsePayload({
       route: typedRoute,
-      catalogName,
+      superIndex,
       manifestCatalog: manifest.catalog,
       expectedPin: pins.requestPin,
       expectedReleaseDigest: pins.releaseDigest,

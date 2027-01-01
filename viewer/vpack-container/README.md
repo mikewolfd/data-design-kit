@@ -2,16 +2,18 @@
 
 Read-only horizontal accelerator for `ddk-row-search`, backed by `vpack-server` (`crates/vpack-server/Dockerfile.vpack-server`, `#![forbid(unsafe_code)]`). It has **no public address** (`workers_dev: false`, `preview_urls: false`) and is **disabled by default** (`VPACK_CONTAINER_ENABLED: "false"` in `viewer/search-server/wrangler.jsonc`).
 
-When enabled, `ddk-row-search` races public `search_v2`, `all-titles`, `graph_neighbors`, and `graph_paths` requests against this container with a strict **200 ms timeout** and **0 retries**, transparently falling back to the stateless R2 Worker path on any timeout, `409`, `5xx`, network error, or malformed payload.
+When enabled, `ddk-row-search` races eligible public `search_v2` (and `all-titles`) requests against this container with a strict **200 ms timeout** and **0 retries**, transparently falling back to the stateless R2 Worker path on any timeout, `409`, `5xx`, network error, or malformed payload.
+
+> **Current acceleration scope:** Only `search_v2` (single-table sparse non-literal queries on v2 catalogs) and `all-titles` super-index queries are accelerated today. `graph_neighbors`, `graph_paths`, non-`all-titles` `mode: "hybrid"`, multi-table searches omitting `dataset`, `ENABLE_AI_RERANK: "true"`, and filtered/cursor/identifier/literal queries remain on the R2 Worker path until `ddk_adapter.rs` implements matching v2 translation.
 
 ## Security & Wire Contract
 
-- Exposed internal routes only:
+- Exposed internal gateway routes:
   - `GET /healthz`
   - `GET /v1/ddk/<catalog>/capabilities` -> `GET /<catalog>/capabilities`
   - `POST /v1/ddk/<catalog>/search` -> `POST /<catalog>/search`
-  - `POST /v1/ddk/<catalog>/graph/neighbors` -> `POST /<catalog>/graph/neighbors`
-  - `POST /v1/ddk/<catalog>/graph/paths` -> `POST /<catalog>/graph/paths`
+  - `POST /v1/ddk/<catalog>/graph/neighbors` -> `POST /<catalog>/graph/neighbors` (reserved; not enabled in `container-accelerator.ts` yet)
+  - `POST /v1/ddk/<catalog>/graph/paths` -> `POST /<catalog>/graph/paths` (reserved; not enabled in `container-accelerator.ts` yet)
 - Every request fails closed with HTTP `403 disclosure_refused` before touching the container if `AUDIENCE_SCOPE`, `x-audience-scope`, query parameters, or JSON body fields carry any non-`public` audience scope.
 - Every `/v1/ddk/*` call requires a valid 64-hex `x-ddk-catalog-sha256` pin; `Authorization`, `Cookie`, and arbitrary client headers are never forwarded into the container.
 - Outbound container internet access is disabled (`enableInternet = false`), and `observability.redact_query_string` is `true`.

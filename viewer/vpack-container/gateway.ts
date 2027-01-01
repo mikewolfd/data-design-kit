@@ -14,13 +14,26 @@ export const VPACK_MAX_POOL_SIZE = 2;
 const CATALOG_SHA256_HEADER = 'x-ddk-catalog-sha256';
 const AUDIENCE_SCOPE_HEADER = 'x-audience-scope';
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+/** Matches `vpack-server` `is_valid_collection_name` (`request.rs`) and reserved prefixes (`ddk_adapter.rs`). */
+const CATALOG_NAME_RE = /^[a-z][a-z0-9_-]{0,43}$/;
+const RESERVED_CATALOG_NAMES = new Set([
+  'v1',
+  'mcp',
+  'page',
+  'passage',
+  'health',
+  'healthz',
+  'search',
+  'docs',
+  'all',
+  'default',
+]);
 const DDK_ROUTE_RE =
-  /^\/v1\/ddk\/([a-z0-9][a-z0-9._-]{0,63})\/(capabilities|search|graph\/neighbors|graph\/paths)$/;
+  /^\/v1\/ddk\/([^/]+)\/(capabilities|search|graph\/neighbors|graph\/paths)$/;
 
 export type VpackGatewayEnv = {
   AUDIENCE_SCOPE?: string;
   VPACK_CONTAINER_POOL_SIZE?: string;
-  VPACK_CONTAINER_SLEEP_AFTER?: string;
 };
 
 export type VpackContainerTarget = {
@@ -34,6 +47,7 @@ export type VpackGatewayDeps = {
 
 type ParsedGatewayRoute =
   | { kind: 'healthz'; method: 'GET'; targetPath: '/healthz' }
+  | { kind: 'invalid_catalog' }
   | {
       kind: 'ddk';
       catalog: string;
@@ -81,8 +95,8 @@ function parseGatewayRoute(pathname: string): ParsedGatewayRoute | undefined {
   if (!match) return undefined;
   const catalog = match[1]!;
   const tail = match[2]!;
-  if (catalog === 'v1' || catalog === 'health' || catalog === 'healthz' || catalog === 'mcp') {
-    return undefined;
+  if (!CATALOG_NAME_RE.test(catalog) || RESERVED_CATALOG_NAMES.has(catalog)) {
+    return { kind: 'invalid_catalog' };
   }
   return {
     kind: 'ddk',
@@ -110,19 +124,22 @@ function sanitizeContainerResponse(
   expectedPin?: string,
 ): Response {
   const rawRespPin = response.headers.get(CATALOG_SHA256_HEADER);
+  let verifiedUpstreamPin: string | undefined;
   if (expectedPin && rawRespPin !== null) {
     const normalizedRespPin = normalizeCatalogSha256(rawRespPin);
     if (!normalizedRespPin || normalizedRespPin !== expectedPin) {
       response.body?.cancel?.().catch(() => {});
       return sayJson({ problem: 'missing', code: 'catalog_sha_mismatch' }, 409);
     }
+    verifiedUpstreamPin = normalizedRespPin;
   }
   const headers = new Headers();
   const contentType = response.headers.get('content-type');
   if (contentType) headers.set('content-type', contentType);
   headers.set('cache-control', 'no-store');
-  if (expectedPin && response.status === 200) {
-    headers.set(CATALOG_SHA256_HEADER, expectedPin);
+  // Preserve genuine upstream pin attestation only; never synthesize expectedPin if upstream omitted it.
+  if (verifiedUpstreamPin) {
+    headers.set(CATALOG_SHA256_HEADER, verifiedUpstreamPin);
   }
   return new Response(response.body, {
     status: response.status,
@@ -149,6 +166,9 @@ export function createVpackContainerGateway(deps: VpackGatewayDeps) {
     const route = parseGatewayRoute(url.pathname);
     if (!route) {
       return sayJson({ problem: 'missing', code: 'search_not_indexed' }, 404);
+    }
+    if (route.kind === 'invalid_catalog') {
+      return sayJson({ problem: 'question', code: 'invalid_search_request' }, 400);
     }
     if (request.method !== route.method) {
       return sayJson(

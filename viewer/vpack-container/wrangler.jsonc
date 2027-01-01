@@ -21,8 +21,7 @@
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
   "vars": {
     "AUDIENCE_SCOPE": "public",
-    "VPACK_CONTAINER_POOL_SIZE": "1",
-    "VPACK_CONTAINER_SLEEP_AFTER": "15m"
+    "VPACK_CONTAINER_POOL_SIZE": "1"
   },
   "containers": [
     {

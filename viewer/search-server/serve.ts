@@ -1964,6 +1964,8 @@ export function searchGraphEntrypoints(
 
     if (route === 'graph_neighbors' || route === 'graph_paths') {
       const body = withGraphClockDefaults(parsedBody);
+      const query = route === 'graph_neighbors' ? engine.graphNeighbors : engine.graphPaths;
+      if (!query) return problem('unsupported', 501);
       if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
         return problem('missing', 404);
       }
@@ -1971,21 +1973,8 @@ export function searchGraphEntrypoints(
       if (body.fsgxPolicy === undefined && hasGraphExtMeta(manifest.planes.graph)) {
         body.fsgxPolicy = defaultGraphPolicy;
       }
-      const accel = await maybeAccelerate(body);
-      if (accel.response) return accel.response;
-      const query = route === 'graph_neighbors' ? engine.graphNeighbors : engine.graphPaths;
-      if (!query) return problem('unsupported', 501);
       const result = await query.call(engine, bucket, manifest, body, workerCtx);
-      return sayWithinBudget(
-        result,
-        route,
-        body,
-        subrequestBudget,
-        budget.used,
-        allowCache,
-        observe,
-        accel.fallbackHeaders,
-      );
+      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache, observe);
     }
 
     return problem('missing', 404);

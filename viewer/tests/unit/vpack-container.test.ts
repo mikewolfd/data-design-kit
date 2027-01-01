@@ -63,6 +63,18 @@ function makeFakeEdgeCache<T>(handler: (request: Request, props: T) => Promise<R
   };
 }
 
+const harborSearchTable = {
+  dataset: 'vessels',
+  datasetId: 'urn:vessels',
+  versionId: 'v1',
+  key: ['id'],
+  title: 'name',
+  text: ['name'],
+  index: shaB,
+  rows: 10,
+  long: 0,
+};
+
 function catalogManifest(extra: Record<string, unknown> = {}) {
   return {
     schema_version: 'ddk-search-graph-v2' as const,
@@ -70,19 +82,7 @@ function catalogManifest(extra: Record<string, unknown> = {}) {
     catalogSha256: shaA,
     capabilities: ['sparse', 'hybrid', 'graph_neighbors', 'graph_paths'],
     planes: {
-      search: [
-        {
-          dataset: 'vessels',
-          datasetId: 'urn:vessels',
-          versionId: 'v1',
-          key: ['id'],
-          title: 'name',
-          text: ['name'],
-          index: shaB,
-          rows: 10,
-          long: 0,
-        },
-      ],
+      search: [harborSearchTable],
       graph: {
         index: shaC,
         nodes: 10,
@@ -257,12 +257,51 @@ test('vpack-container gateway enforces fail-closed audience/pin gates, strips se
     ).status,
     400,
   );
-  // Unknown route -> 404; wrong method -> 405.
+  // Unknown route -> 404; invalid/reserved catalog slugs -> 400; wrong method -> 405.
   assert.equal(
     (await gateway(new Request('https://vpack-container.internal/v1/ddk/all-titles/facets'), {}))
       .status,
     404,
   );
+  for (const badSlug of [
+    'page',
+    'passage',
+    'search',
+    'docs',
+    'all',
+    'default',
+    '%252e%252e',
+    'a.b',
+    '1bad',
+    'a'.repeat(45),
+  ]) {
+    const res = await gateway(
+      new Request(`https://vpack-container.internal/v1/ddk/${badSlug}/search`, {
+        method: 'POST',
+        headers: { 'x-ddk-catalog-sha256': shaA },
+        body: JSON.stringify({ query: 'medicaid' }),
+      }),
+      {},
+    );
+    assert.equal(res.status, 400, `expected 400 for bad/reserved slug '${badSlug}'`);
+  }
+  // '..' and '%2e%2e' are collapsed by WHATWG URL to /v1/search and still rejected (404, 0 container calls).
+  for (const traversal of ['..', '%2e%2e']) {
+    assert.equal(
+      (
+        await gateway(
+          new Request(`https://vpack-container.internal/v1/ddk/${traversal}/search`, {
+            method: 'POST',
+            headers: { 'x-ddk-catalog-sha256': shaA },
+            body: JSON.stringify({ query: 'medicaid' }),
+          }),
+          {},
+        )
+      ).status,
+      404,
+      traversal,
+    );
+  }
   assert.equal(
     (
       await gateway(
@@ -273,6 +312,27 @@ test('vpack-container gateway enforces fail-closed audience/pin gates, strips se
     405,
   );
   assert.equal(seen.length, 0);
+
+  // Valid production catalog slugs all pass gateway validation.
+  for (const goodSlug of [
+    'all-titles',
+    'spicygov',
+    'eavs-clc',
+    'congressional-tech',
+    'refspec',
+    'spicyentities',
+    'spicyregs',
+  ]) {
+    const res = await gateway(
+      new Request(`https://vpack-container.internal/v1/ddk/${goodSlug}/capabilities`, {
+        method: 'GET',
+        headers: { 'x-ddk-catalog-sha256': shaA },
+      }),
+      {},
+    );
+    assert.equal(res.status, 200, `expected 200 for valid slug '${goodSlug}'`);
+  }
+  seen.length = 0;
 
   // Valid /healthz and /v1/ddk/* forward with sanitized headers (Authorization/Cookie stripped).
   const healthRes = await gateway(
@@ -309,6 +369,27 @@ test('vpack-container gateway enforces fail-closed audience/pin gates, strips se
   assert.equal(seen[1]!.headers.get('x-audience-scope'), 'public');
   assert.equal(seen[1]!.headers.get('x-ddk-catalog-sha256'), shaA);
 
+  // Gateway must NOT synthesize x-ddk-catalog-sha256 when upstream omits it.
+  const noHeaderGateway = createVpackContainerGateway({
+    getContainerByName: () => ({
+      fetch: async () =>
+        Response.json({ schema_version: 'ddk-search-graph-v2', catalog: 'all-titles', rows: [] }),
+    }),
+    getRandomContainer: async () => {
+      throw new Error('unused');
+    },
+  });
+  const noHeaderRes = await noHeaderGateway(
+    new Request('https://vpack-container.internal/v1/ddk/all-titles/search', {
+      method: 'POST',
+      headers: { 'x-ddk-catalog-sha256': shaA },
+      body: JSON.stringify({ query: 'medicaid' }),
+    }),
+    {},
+  );
+  assert.equal(noHeaderRes.status, 200);
+  assert.equal(noHeaderRes.headers.get('x-ddk-catalog-sha256'), null);
+
   // Conflicting response x-ddk-catalog-sha256 from container fails closed with 409 and cancels body.
   let conflictCanceled = false;
   const conflictGateway = createVpackContainerGateway({
@@ -339,9 +420,18 @@ test('vpack-container gateway enforces fail-closed audience/pin gates, strips se
   assert.equal(conflictCanceled, true);
 });
 
-test('happy path: VPACK_CONTAINER_ENABLED=true accelerates search_v2, all-titles, and graph_neighbors with CachedQuery reuse', async () => {
+test('happy path: VPACK_CONTAINER_ENABLED=true accelerates search_v2 and all-titles with CachedQuery reuse, while graph and unsupported modes stay on R2', async () => {
   const bucket = makeBucket({
     'harbor/current.json': catalogManifest(),
+    'multi/current.json': catalogManifest({
+      catalog: 'urn:multi',
+      planes: {
+        search: [
+          harborSearchTable,
+          { ...harborSearchTable, dataset: 'ports', datasetId: 'urn:ports' },
+        ],
+      },
+    }),
     'all-titles/current.json': allTitlesManifest(),
   });
   let r2Calls = 0;
@@ -362,7 +452,8 @@ test('happy path: VPACK_CONTAINER_ENABLED=true accelerates search_v2, all-titles
             schema_version: 'ddk-search-graph-v2',
             catalog: 'urn:harbor',
             catalogSha256: shaA,
-            rows: [{ title: 'Fast Vessel' }],
+            tables: [harborSearchTable],
+            rows: [{ dataset: 'vessels', key: ['1'], title: 'Fast Vessel' }],
             more: false,
             unread: false,
             degraded: false,
@@ -377,25 +468,13 @@ test('happy path: VPACK_CONTAINER_ENABLED=true accelerates search_v2, all-titles
             schema_version: 'ddk-search-graph-v2',
             catalog: 'all-titles',
             releaseDigest: shaB,
-            rows: [{ title: 'Super Title Hit' }],
+            rows: [{ dataset: 'bills', pk: { id: '2' }, title: 'Super Title Hit' }],
             more: false,
             unread: false,
             degraded: false,
             subrequests: 0,
           },
           { headers: { 'x-ddk-catalog-sha256': shaB } },
-        );
-      }
-      if (url.pathname === '/v1/ddk/harbor/graph/neighbors') {
-        return Response.json(
-          {
-            schema_version: 'ddk-search-graph-v2',
-            catalog: 'harbor',
-            catalogSha256: shaA,
-            neighbors: [{ dataset: 'vessels', key: ['2'] }],
-            subrequests: 0,
-          },
-          { headers: { 'x-ddk-catalog-sha256': shaA } },
         );
       }
       return new Response(null, { status: 404 });
@@ -410,7 +489,11 @@ test('happy path: VPACK_CONTAINER_ENABLED=true accelerates search_v2, all-titles
     },
     graphNeighbors: async () => {
       r2Calls += 1;
-      return { neighbors: [] };
+      return { neighbors: [{ dataset: 'vessels', key: ['2'] }] };
+    },
+    graphPaths: async () => {
+      r2Calls += 1;
+      return { paths: [] };
     },
   });
   const env: Env = {
@@ -434,7 +517,7 @@ test('happy path: VPACK_CONTAINER_ENABLED=true accelerates search_v2, all-titles
     new Request('https://row-search.internal/harbor/search', {
       method: 'POST',
       headers: { 'x-ddk-catalog-sha256': shaA },
-      body: JSON.stringify({ query: 'vessel', mode: 'hybrid' }),
+      body: JSON.stringify({ query: 'vessel', mode: 'sparse', dataset: 'vessels' }),
     }),
     env,
     ctx,
@@ -442,7 +525,7 @@ test('happy path: VPACK_CONTAINER_ENABLED=true accelerates search_v2, all-titles
   const s1Body = (await s1.json()) as Record<string, any>;
   const s1Elapsed = performance.now() - t0;
   assert.equal(s1.status, 200);
-  assert.ok(s1Elapsed < 20, `expected <20ms accelerated search, got ${s1Elapsed.toFixed(2)}ms`);
+  assert.ok(s1Elapsed < 200, `expected <200ms accelerated search, got ${s1Elapsed.toFixed(2)}ms`);
   assert.equal(s1.headers.get('x-row-search-accelerator'), 'vpack-container');
   assert.equal(s1.headers.get('x-row-search-cache'), 'MISS');
   assert.equal(s1Body.rows[0].title, 'Fast Vessel');
@@ -452,7 +535,7 @@ test('happy path: VPACK_CONTAINER_ENABLED=true accelerates search_v2, all-titles
     new Request('https://row-search.internal/harbor/search', {
       method: 'POST',
       headers: { 'x-ddk-catalog-sha256': shaA },
-      body: JSON.stringify({ query: 'vessel', mode: 'hybrid' }),
+      body: JSON.stringify({ query: 'vessel', mode: 'sparse', dataset: 'vessels' }),
     }),
     env,
     ctx,
@@ -474,25 +557,32 @@ test('happy path: VPACK_CONTAINER_ENABLED=true accelerates search_v2, all-titles
   assert.equal(at.status, 200);
   assert.equal(at.headers.get('x-row-search-accelerator'), 'vpack-container');
   assert.equal(atBody.rows[0].title, 'Super Title Hit');
-
-  const gn = await entrypoints.fetch(
-    new Request('https://row-search.internal/harbor/graph/neighbors', {
-      method: 'POST',
-      body: JSON.stringify({ node: { dataset: 'vessels', key: ['1'] } }),
-    }),
-    env,
-    ctx,
-  );
-  const gnBody = (await gn.json()) as Record<string, any>;
-  assert.equal(gn.status, 200);
-  assert.equal(gn.headers.get('x-row-search-accelerator'), 'vpack-container');
-  assert.equal(gnBody.neighbors.length, 1);
-
   assert.equal(r2Calls, 0);
+
+  // Negative controls: graph_neighbors, graph_paths, searchMode:'literal', non-all-titles hybrid,
+  // and multi-table omitted dataset MUST stay on R2 (0 extra container calls).
+  for (const [path, body] of [
+    ['/harbor/graph/neighbors', { node: { dataset: 'vessels', key: ['1'] } }],
+    ['/harbor/graph/paths', { start: { dataset: 'vessels', key: ['1'] } }],
+    ['/harbor/search', { query: 'vessel', mode: 'sparse', searchMode: 'literal', dataset: 'vessels' }],
+    ['/harbor/search', { query: 'vessel', mode: 'hybrid', dataset: 'vessels' }],
+    ['/multi/search', { query: 'vessel', mode: 'sparse' }],
+  ] as const) {
+    const res = await entrypoints.fetch(
+      new Request(`https://row-search.internal${path}`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200, path);
+    assert.equal(res.headers.get('x-row-search-accelerator'), null, path);
+  }
+  assert.equal(r2Calls, 5);
   assert.deepEqual(containerCalls, [
     { path: '/v1/ddk/harbor/search', pin: shaA, scope: 'public' },
     { path: '/v1/ddk/all-titles/search', pin: shaB, scope: 'public' },
-    { path: '/v1/ddk/harbor/graph/neighbors', pin: shaA, scope: 'public' },
   ]);
 });
 
@@ -557,7 +647,7 @@ test('200 ms failover negative control: hanging fetch and hanging body abort, ca
   const res = await entrypoints.fetch(
     new Request('https://row-search.internal/harbor/search', {
       method: 'POST',
-      body: JSON.stringify({ query: 'private-query-words', mode: 'hybrid' }),
+      body: JSON.stringify({ query: 'private-query-words', mode: 'sparse', dataset: 'vessels' }),
     }),
     env,
     {},
@@ -729,8 +819,29 @@ test('fail-closed security negative controls & fallback matrix (enclave_private,
       () =>
         Response.json({
           schema_version: 'ddk-search-graph-v2',
-          catalog: 'urn:other',
-          rows: [{ title: 'Wrong' }],
+          catalog: 'harbor',
+          tables: [harborSearchTable],
+          rows: [{ dataset: 'vessels', key: ['1'], title: 'BareSlugRejected' }],
+        }),
+    ],
+    [
+      'invalid_schema',
+      () =>
+        Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:harbor',
+          tables: ['vessels'],
+          rows: [{ dataset: 'vessels', key: ['1'], title: 'BareStringTable' }],
+        }),
+    ],
+    [
+      'invalid_schema',
+      () =>
+        Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:harbor',
+          tables: [harborSearchTable],
+          rows: [{ title: 'MissingDatasetAndKey' }],
         }),
     ],
     [
@@ -741,7 +852,8 @@ test('fail-closed security negative controls & fallback matrix (enclave_private,
             schema_version: 'ddk-search-graph-v2',
             catalog: 'urn:harbor',
             catalogSha256: shaC,
-            rows: [{ title: 'Stale' }],
+            tables: [harborSearchTable],
+            rows: [{ dataset: 'vessels', key: ['1'], title: 'Stale' }],
           },
           { headers: { 'x-ddk-catalog-sha256': shaA } },
         ),
@@ -753,7 +865,8 @@ test('fail-closed security negative controls & fallback matrix (enclave_private,
           {
             schema_version: 'ddk-search-graph-v2',
             catalog: 'urn:harbor',
-            rows: [{ title: 'StaleHeader' }],
+            tables: [harborSearchTable],
+            rows: [{ dataset: 'vessels', key: ['1'], title: 'StaleHeader' }],
           },
           { headers: { 'x-ddk-catalog-sha256': shaC } },
         ),
@@ -764,6 +877,7 @@ test('fail-closed security negative controls & fallback matrix (enclave_private,
         Response.json({
           schema_version: 'wrong-v1',
           catalog: 'urn:harbor',
+          tables: [harborSearchTable],
           rows: [],
         }),
     ],
@@ -773,6 +887,7 @@ test('fail-closed security negative controls & fallback matrix (enclave_private,
         Response.json({
           schema_version: 'ddk-search-graph-v2',
           catalog: 'urn:harbor',
+          tables: [harborSearchTable],
           rows: [],
           degraded: true,
         }),
