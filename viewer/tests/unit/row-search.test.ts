@@ -1686,7 +1686,7 @@ test('fs-43ba: H6 card fields pass through disclosed public rows, keep dates dis
       datasetId: 'urn:rules',
       title: 'Sanitized Row',
       pk: { id: 3 },
-      excerpt: 'x'.repeat(221),
+      excerpt: 'x'.repeat(641),
       stage: 42,
       agency: 'bad\x00agency',
       dateKind: 'invented',
@@ -2345,7 +2345,7 @@ test('fs-bha3: sanitizeCardExcerpt and snippet guards strip low-signal, letterle
     'placeholder',
     'bad\x00excerpt',
     '   ',
-    'x'.repeat(221),
+    'x'.repeat(641),
     42,
   ];
   for (const bad of garbageValues) {

@@ -117,7 +117,7 @@ export type RowQuestion = {
 export type DateKind = 'published' | 'currency' | 'updated';
 
 export const SEARCH_CARD_LIMITS = Object.freeze({
-  excerpt: 220,
+  excerpt: 640,
   stage: 64,
   agency: 160,
   date: 64,
