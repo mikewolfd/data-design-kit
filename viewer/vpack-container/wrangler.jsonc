@@ -28,7 +28,7 @@
       "class_name": "VpackContainer",
       // Replace with the pushed linux/amd64 vpack-server image URI (built from
       // crates/vpack-server/Dockerfile.vpack-server in fast-silicon) before deploying.
-      "image": "registry.cloudflare.com/174055408ff1560e60601c4d12c561c4/ddk-vpack-server:8755893c1-h6v4",
+      "image": "registry.cloudflare.com/174055408ff1560e60601c4d12c561c4/ddk-vpack-server:467f781bc-h6v4",
       // Bounded ENAM cost guardrail: 1..2 instances max.
       // Predefined standard-4 (4 vCPU / 12 GiB RAM / 20 GB disk) satisfies Cloudflare's
       // >=3 GiB/vCPU rule while giving 4 vCPUs for parallel FSQ1 query encoding + hot page cache.
