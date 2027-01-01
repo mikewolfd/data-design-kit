@@ -1054,6 +1054,9 @@ test('superIndex container unlock: all-titles accelerates collapseGroups/groupCo
     excerpt: 'x'.repeat(221),
     stage: 42,
     agency: 'bad\x00agency',
+    date: '2025-02-30',
+    updatedAt: 'not-a-date',
+    asOfDate: '2025-13-01',
     dateKind: 'unknown',
     link: 'javascript:alert(1)',
     source_url: 'data:text/html,boom',
@@ -1162,6 +1165,9 @@ test('superIndex container unlock: all-titles accelerates collapseGroups/groupCo
     assert.equal('excerpt' in json.rows[1]!, false);
     assert.equal('stage' in json.rows[1]!, false);
     assert.equal('agency' in json.rows[1]!, false);
+    assert.equal('date' in json.rows[1]!, false);
+    assert.equal('updatedAt' in json.rows[1]!, false);
+    assert.equal('asOfDate' in json.rows[1]!, false);
     assert.equal('dateKind' in json.rows[1]!, false);
     assert.equal('link' in json.rows[1]!, false);
     assert.equal('source_url' in json.rows[1]!, false);
@@ -1252,7 +1258,8 @@ test('superIndex container unlock: all-titles accelerates collapseGroups/groupCo
   });
   assert.equal(harborExact.kind, 'skip');
 
-  // Negative controls: superIndex (/all-titles/search) STILL skips unsupported flags, empty filters `{}`, and AI rerank.
+  // Negative controls: superIndex (/all-titles/search) STILL skips unsupported flags, empty filters `{}`,
+  // unpinned vectors, invalid superIndex tuning params, page*limit > 100, and AI rerank.
   const superSkipBodies: Record<string, unknown>[] = [
     { query: 'medicaid', mode: 'hybrid', externalIds: ['ext-1'] },
     { query: 'medicaid', mode: 'hybrid', source_id: 'federal-register' },
@@ -1261,6 +1268,32 @@ test('superIndex container unlock: all-titles accelerates collapseGroups/groupCo
     { query: 'medicaid', mode: 'hybrid', cursor: 'next-1' },
     { query: 'medicaid', mode: 'hybrid', dateRange: { from: '2025-01-01' } },
     { query: 'medicaid', mode: 'hybrid', search_fields: { include_title: true } },
+    { query: 'medicaid', mode: 'hybrid', queryVector: [0.1, 0.2] },
+    { query: 'medicaid', mode: 'hybrid', queryVector: null },
+    {
+      query: 'medicaid',
+      mode: 'hybrid',
+      queryVector: [0.1, 0.2],
+      queryVectorSpace: { vectorSpaceId: 'wrong-space', pcaBasisSha256: shaC },
+    },
+    { query: 'medicaid', mode: 'hybrid', queryVectorSpace: 'wrong-space' },
+    { query: 'medicaid', mode: 'hybrid', queryVectorSpace: null },
+    { query: 'medicaid', mode: 'hybrid', catalogFilter: '   ' },
+    { query: 'medicaid', mode: 'hybrid', catalogFilter: null },
+    { query: 'medicaid', mode: 'hybrid', dataset: '   ' },
+    { query: 'medicaid', mode: 'hybrid', dataset: null },
+    { query: 'medicaid', mode: 'hybrid', useSuperIndex: true, dataset: '   ' },
+    { query: 'medicaid', mode: 'hybrid', nprobe: null },
+    { query: 'medicaid', mode: 'hybrid', nprobe: 0 },
+    { query: 'medicaid', mode: 'hybrid', nprobe: 65 },
+    { query: 'medicaid', mode: 'hybrid', recencyWeight: null },
+    { query: 'medicaid', mode: 'hybrid', recencyWeight: -0.1 },
+    { query: 'medicaid', mode: 'hybrid', recencyPolicy: 'invalid' },
+    { query: 'medicaid', mode: 'hybrid', nowDate: 20260101 },
+    { query: 'medicaid', mode: 'dense' },
+    { query: 'medicaid', mode: 'lexical' },
+    { query: 'medicaid', mode: 'hybrid', page: 6, limit: 20 },
+    { query: 'medicaid', mode: 'hybrid', useSuperIndex: null },
     { query: 'medicaid', mode: 'hybrid', collapseGroups: null },
     { query: 'medicaid', mode: 'hybrid', collapseGroups: 'true' },
     { query: 'medicaid', mode: 'hybrid', groupCollapseStage: null },
@@ -1280,6 +1313,43 @@ test('superIndex container unlock: all-titles accelerates collapseGroups/groupCo
     });
     assert.equal(accel.kind, 'skip', `expected skip for ${JSON.stringify(body)}`);
   }
+  // recencyPolicy: 'hyperbolic' over manifest recencyPolicy: 'none' skips cleanly.
+  const recencyConflictSkip = await tryVpackContainerAcceleration({
+    env: { VPACK_CONTAINER: container, VPACK_CONTAINER_ENABLED: 'true' },
+    route: 'search_v2',
+    catalogName: 'all-titles',
+    manifest: {
+      ...allTitlesV2Manifest,
+      planes: { superIndex: { audienceScope: 'public', recencyPolicy: 'none' } },
+    },
+    body: { query: 'medicaid', mode: 'hybrid', recencyPolicy: 'hyperbolic' },
+  });
+  assert.equal(recencyConflictSkip.kind, 'skip');
+  // Manifest/route alignment negative controls:
+  // - /all-titles/search with dataset and no useSuperIndex skips
+  // - /all-titles/search with useSuperIndex: false skips
+  // - /harbor/search with useSuperIndex: true skips
+  for (const [path, body] of [
+    ['/all-titles/search', { query: 'medicaid', dataset: 'federal-register' }],
+    ['/all-titles/search', { query: 'medicaid', mode: 'hybrid', useSuperIndex: false }],
+    ['/harbor/search', { query: 'vessel', mode: 'sparse', dataset: 'vessels', useSuperIndex: true }],
+  ] as const) {
+    const res = await entrypoints.fetch(
+      new Request(`https://row-search.internal${path}`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+      env,
+      {},
+    );
+    assert.equal(res.status, 200, `${path} ${JSON.stringify(body)}`);
+    assert.equal(
+      res.headers.get('x-row-search-accelerator'),
+      null,
+      `${path} ${JSON.stringify(body)}`,
+    );
+  }
+  assert.equal(r2Calls, 9);
   const rerankSkip = await tryVpackContainerAcceleration({
     env: {
       VPACK_CONTAINER: container,
@@ -1303,10 +1373,20 @@ test('superIndex container unlock: all-titles accelerates collapseGroups/groupCo
   );
   assert.equal(emptyFiltersRes.status, 200);
   assert.equal(emptyFiltersRes.headers.get('x-row-search-accelerator'), null);
-  assert.equal(r2Calls, 7);
+  assert.equal(r2Calls, 10);
   assert.equal(forwardedBodies.length, containerCountAfterPositives);
 
-  // Security negative controls: enclave_private on superIndex refuses with 403 disclosure_refused and 0 container calls.
+  // Security negative controls: enclave_private on superIndex (env, body, header, manifest) refuses with 403 disclosure_refused and 0 container calls.
+  const enclaveEnvRes = await entrypoints.fetch(
+    new Request('https://row-search.internal/all-titles/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'medicaid', mode: 'hybrid', collapseGroups: true }),
+    }),
+    { ...env, AUDIENCE_SCOPE: 'enclave_private' },
+    {},
+  );
+  assert.equal(enclaveEnvRes.status, 403);
+  assert.deepEqual(await enclaveEnvRes.json(), { problem: 'unsupported', code: 'disclosure_refused' });
   for (const req of [
     new Request('https://row-search.internal/all-titles/search', {
       method: 'POST',
