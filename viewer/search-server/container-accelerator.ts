@@ -31,6 +31,17 @@ const RESERVED_CATALOG_NAMES = new Set([
 ]);
 const MANIFEST_AUDIENCE_MAX_DEPTH = 32;
 
+const SUPER_INDEX_SEARCH_MODES = new Set([
+  'unified',
+  'interpreted',
+  'default',
+  'natural',
+  'literal',
+  'identifier',
+  'exact',
+]);
+const GROUP_COLLAPSE_STAGES = new Set(['edition_collapse', 'window_rollup']);
+
 // Only search_v2 (and all-titles) are wire-compatible today; graph_neighbors/graph_paths stay on R2 until ddk_adapter.rs translates v2 graph payloads.
 const ACCELERATED_ROUTES = new Set<string>(['search_v2']);
 
@@ -118,14 +129,38 @@ function supportsSearchV2Body(
 ): boolean {
   if (env.ENABLE_AI_RERANK === 'true') return false;
   if (body.cursor != null) return false;
-  if (isPlainRecord(body.filters) && Object.keys(body.filters).length > 0) return false;
   if (body.dateRange !== undefined && body.dateRange !== null) return false;
   if (body.search_fields !== undefined && body.search_fields !== null) return false;
-  if (body.collapseGroups === true || body.groupCollapseStage !== undefined) return false;
-  if (body.searchMode === 'identifier' || body.searchMode === 'literal') return false;
-  if (body.matching === 'any') return false;
+  if (body.externalIds !== undefined && body.externalIds !== null) return false;
+  if (body.source_id !== undefined && body.source_id !== null) return false;
+  if (body.collapseGroups !== undefined && typeof body.collapseGroups !== 'boolean') return false;
+  if (
+    body.groupCollapseStage !== undefined &&
+    (typeof body.groupCollapseStage !== 'string' ||
+      !GROUP_COLLAPSE_STAGES.has(body.groupCollapseStage))
+  )
+    return false;
+  if (
+    body.searchMode !== undefined &&
+    (typeof body.searchMode !== 'string' || !SUPER_INDEX_SEARCH_MODES.has(body.searchMode))
+  )
+    return false;
+  if (body.matching !== undefined && body.matching !== 'all' && body.matching !== 'any')
+    return false;
   const superIndex = isSuperIndexRequest(catalogName, body);
-  if (!superIndex) {
+  if (superIndex) {
+    // ddk_adapter.rs rejects any non-null `filters` (even `{}`) on super-index requests with HTTP 400.
+    if (body.filters !== undefined && body.filters !== null) return false;
+  } else {
+    if (isPlainRecord(body.filters) && Object.keys(body.filters).length > 0) return false;
+    if (body.collapseGroups === true || body.groupCollapseStage !== undefined) return false;
+    if (
+      body.searchMode === 'identifier' ||
+      body.searchMode === 'literal' ||
+      body.searchMode === 'exact'
+    )
+      return false;
+    if (body.matching === 'any') return false;
     if (body.mode === 'hybrid') return false;
     const searchCount =
       manifest.schema_version === 'ddk-search-graph-v2'
