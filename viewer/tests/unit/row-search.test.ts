@@ -634,7 +634,7 @@ test('a deploy keeps what the search server needs', () => {
     MAX_SUBREQUESTS: '120',
     MAX_FANOUT_SUBREQUESTS: '250',
     ENABLE_AI_RERANK: 'false',
-    VPACK_CONTAINER_ENABLED: 'false',
+    VPACK_CONTAINER_ENABLED: 'true',
     VERIFY_ETAGS: 'true',
     VERIFY_META_SHA256: 'true',
   });

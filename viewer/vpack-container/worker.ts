@@ -11,6 +11,9 @@ export class VpackContainer extends Container {
   pingEndpoint = '/healthz';
   envVars = {
     VPACK_DDK_ROOT: '/data/ddk',
+    VPACK_FSQ1_MODEL: '/models/champion_bge_4l_h384_256d.fsq1',
+    VPACK_FSQ1_SHA256: 'd558f98bab192b01ed1ba5b134691f35a35e03682508ebc094ef79d851ae955a',
+    VPACK_FSQ1_POOL_SIZE: '4',
     VPACK_MAX_CONCURRENCY: '8',
     VPACK_FRAME_CACHE_MIB: '512',
   };

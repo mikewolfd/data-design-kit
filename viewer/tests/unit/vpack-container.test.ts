@@ -150,9 +150,9 @@ test('vpack-container wrangler.jsonc validates cleanly against Wrangler config-s
   });
   assert.deepEqual(cfg.migrations, [{ tag: 'v1', new_sqlite_classes: ['VpackContainer'] }]);
 
-  // search-server defaults VPACK_CONTAINER_ENABLED to "false" with zero live container binding dependency.
+  // search-server binds VPACK_CONTAINER and enables VPACK_CONTAINER_ENABLED="true" (fail-closed 200ms R2 fallback).
   const rowSearchCfg = readJsonc('../../search-server/wrangler.jsonc');
-  assert.equal((rowSearchCfg.vars as Record<string, unknown>).VPACK_CONTAINER_ENABLED, 'false');
+  assert.equal((rowSearchCfg.vars as Record<string, unknown>).VPACK_CONTAINER_ENABLED, 'true');
 });
 
 test('vpack-container gateway enforces fail-closed audience/pin gates, strips sensitive headers, and routes /v1/ddk/* & /healthz', async () => {

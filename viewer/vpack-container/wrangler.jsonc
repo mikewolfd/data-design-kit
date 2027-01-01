@@ -29,11 +29,11 @@
       "class_name": "VpackContainer",
       // Replace with the pushed linux/amd64 vpack-server image URI (built from
       // crates/vpack-server/Dockerfile.vpack-server in fast-silicon) before deploying.
-      "image": "registry.cloudflare.com/ddk-vpack-server:placeholder",
+      "image": "registry.cloudflare.com/174055408ff1560e60601c4d12c561c4/ddk-vpack-server:48fab1c52",
       // Bounded ENAM cost guardrail: 1..2 instances max.
-      // Custom 4 vCPU / 4096 MiB / 25000 MB matches Wave 3C Container Snapshot budget (~$12-$38/mo).
-      // Non-Enterprise accounts can switch to predefined "standard-1" or "standard-4" (see README.md).
-      "instance_type": { "vcpu": 4, "memory_mib": 4096, "disk_mb": 25000 },
+      // Predefined standard-4 (4 vCPU / 12 GiB RAM / 20 GB disk) satisfies Cloudflare's
+      // >=3 GiB/vCPU rule while giving 4 vCPUs for parallel FSQ1 query encoding + hot page cache.
+      "instance_type": "standard-4",
       "max_instances": 2,
       "scheduling_policy": "default",
       "constraints": { "regions": ["ENAM"] },
