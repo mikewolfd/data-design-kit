@@ -15,6 +15,7 @@ import { parseSearchRouting } from '../../src/server/search-routing';
 import {
   expandSearchRelated,
   isStructuredCodeQuery,
+  isSubstantiveMultiTermQuery,
   RELATED_LIMITS,
   shouldExpandRelated,
   type RelatedItem,
@@ -1496,4 +1497,105 @@ test('deterministic 404/501 stay cacheable without relatedStatus while 503/409 m
     assert.equal(out.relatedStatus, 'omitted');
     assert.equal(isCacheablePayload(out), false, `expected status ${status} to bypass edge cache`);
   }
+});
+
+test('fs-43ba: substantive multi-term queries (>5 tokens / >64 chars) expand Top-2 graph-anchored hits while staying fail-closed public-only', async () => {
+  const sg = spicygovSnapshot();
+  const unanchored: CatalogSnapshot = {
+    ...refspecSnapshot(),
+    id: 'no-graph',
+    title: 'NoGraph',
+    catalog: {
+      ...refspecSnapshot().catalog,
+      id: 'urn:nograph:catalog:public',
+      datasets: [{ alias: 'cfr-parts', id: 'urn:nograph:dataset:cfr-parts' }],
+    },
+  } as unknown as CatalogSnapshot;
+  const longQuery =
+    'environmental protection agency hazardous waste generator reporting requirements under RCRA subtitle C final rule 2025';
+  assert.ok(longQuery.length > RELATED_LIMITS.maxQueryChars);
+  assert.ok(longQuery.split(/\s+/).length > RELATED_LIMITS.maxQueryTokens);
+  assert.equal(isStructuredCodeQuery(longQuery), false);
+  assert.equal(isSubstantiveMultiTermQuery(longQuery), true);
+
+  const answer = {
+    results: [
+      // Non-graph-anchored hit at rank 0 must be skipped cleanly.
+      {
+        title: 'Unanchored CFR summary',
+        locator: { catalogId: 'no-graph', dataset: 'cfr-parts', primaryKey: { title: '40', part: '262' } },
+      },
+      // Graph-anchored anchor #1
+      {
+        title: 'FR Rule #1',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'federal-register',
+          primaryKey: { document_number: '2025-00001', publication_date: '2025-02-01' },
+        },
+      },
+      // Graph-anchored anchor #2
+      {
+        title: 'Docket #2',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'dockets',
+          primaryKey: { docket_id: 'EPA-HQ-OLEM-2019-0341' },
+        },
+      },
+      // Graph-anchored #3 must NOT be queried (maxAnchors === 2).
+      {
+        title: 'FR Rule #3',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'federal-register',
+          primaryKey: { document_number: '2025-00003', publication_date: '2025-03-01' },
+        },
+      },
+    ],
+  };
+
+  // Fail-closed gates still return false.
+  for (const blocked of [
+    { query: longQuery, audienceScope: 'enclave_private' },
+    { query: longQuery, audience_scope: 'local' },
+    { query: longQuery, page: 2 },
+    { query: longQuery, page: 1, after: 'cursor-xyz' },
+    { query: '' },
+    { query: 'a' },
+    { query: '   ' },
+    { query: 'a b' },
+    { query: 'medicare' },
+  ] satisfies SereneDbSearchRequestInput[]) {
+    assert.equal(shouldExpandRelated(blocked, answer, [sg, unanchored]), false, JSON.stringify(blocked));
+  }
+  assert.equal(shouldExpandRelated({ query: longQuery, page: 1 }, { results: [] }, [sg]), false);
+  assert.equal(shouldExpandRelated({ query: longQuery, page: 1 }, answer, [privatePeerSnapshot()]), false);
+  assert.equal(shouldExpandRelated({ query: longQuery, page: 1 }, answer, [sg, unanchored]), true);
+
+  const queried: string[] = [];
+  const out = (await expandSearchRelated({ query: longQuery, page: 1 }, answer, {
+    snapshots: [sg, unanchored],
+    reach: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { node: { dataset: string; key: string[] } };
+      queried.push(`${body.node.dataset}:${body.node.key[0]}`);
+      return Response.json({
+        catalog: sg.catalog.id,
+        neighbors: Array.from({ length: 6 }, (_, i) => ({
+          edgeId: 'edge:fr-cfr',
+          direction: 'out',
+          target: {
+            dataset: 'federal-register-cfr-references',
+            key: [body.node.key[0], '2025-02-01', i],
+            external: false,
+          },
+        })),
+      });
+    },
+  })) as { related?: RelatedItem[] };
+  assert.deepEqual(queried, [
+    'federal-register:2025-00001',
+    'dockets:EPA-HQ-OLEM-2019-0341',
+  ]);
+  assert.equal(out.related?.length, RELATED_LIMITS.maxItems);
 });

@@ -5,7 +5,7 @@
  */
 import { isNonPublicAudience } from '../src/lib/search-params';
 import { redactTelemetryText } from '../src/server/worker-telemetry';
-import type { AnyRowManifest } from './rows';
+import { sanitizeSearchAnswerCards, type AnyRowManifest } from './rows';
 
 export const VPACK_CONTAINER_DEFAULT_TIMEOUT_MS = 200;
 export const VPACK_CONTAINER_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -332,7 +332,7 @@ function validateContainerResponsePayload(params: {
   if (!validateRoutePayload(route, data, superIndex)) {
     return { kind: 'fallback', reason: 'invalid_schema', status: 200, durationMs };
   }
-  return { kind: 'hit', data, durationMs };
+  return { kind: 'hit', data: sanitizeSearchAnswerCards(data), durationMs };
 }
 
 /** Emits a single-line non-PII structured warning on container fallback without marking the fallback result degraded. */

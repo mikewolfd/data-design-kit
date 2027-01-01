@@ -8,7 +8,15 @@ import type {
   RowProblemKind,
   RowTable,
 } from '../../search-server/rows';
-import { limits, lookup } from '../../search-server/rows';
+import {
+  extractH6CardFields,
+  limits,
+  lookup,
+  safeCardUrl,
+  sanitizeCardDate,
+  sanitizeCardText,
+  SEARCH_CARD_LIMITS,
+} from '../../search-server/rows';
 import { isObject } from '../domain/exact';
 import { isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
 import {
@@ -609,6 +617,42 @@ function titleOffers(metadata: CatalogMetadata) {
   );
 }
 
+function isWholeDisclosedDataset(
+  snapshot: SearchSnapshot,
+  dataset: SearchSnapshot['catalog']['datasets'][number],
+  disclosed: ReadonlySet<string> | undefined,
+): boolean {
+  if (!disclosed?.size) return false;
+  if ('disclosure' in dataset && dataset.disclosure !== 'disclosed') return false;
+  if (withheldDatasetColumns(snapshot, dataset.id).size > 0) return false;
+  if ('fullSnapshot' in snapshot) return 'disclosure' in dataset && dataset.disclosure === 'disclosed';
+  const props = snapshot.definitions?.[dataset.alias]?.properties;
+  return Boolean(props && props.every((p) => disclosed.has(p.name)));
+}
+
+function sanitizeCardSnippet(value: unknown): { text: string; spans: [number, number][] } | undefined {
+  if (!isObject(value) || value.redacted === true || typeof value.text !== 'string') return undefined;
+  const text = sanitizeCardText(value.text, limits.snippet);
+  if (text === undefined || !Array.isArray(value.spans)) return undefined;
+  // Re-check against raw length so span offsets stay accurate; reject strings needing whitespace rewriting.
+  if (text !== value.text.trim() || value.text.startsWith(' ') || value.text.endsWith(' ')) return undefined;
+  const spans = value.spans.flatMap((span): [number, number][] => {
+    if (
+      Array.isArray(span) &&
+      span.length === 2 &&
+      Number.isSafeInteger(span[0]) &&
+      Number.isSafeInteger(span[1]) &&
+      span[0] >= 0 &&
+      span[1] > span[0] &&
+      span[1] <= text.length
+    ) {
+      return [[span[0], span[1]]];
+    }
+    return [];
+  });
+  return { text, spans };
+}
+
 /** A title card can name a different catalog on every row. Its key names come from that catalog. */
 async function disclosedTitle(
   hit: unknown,
@@ -669,12 +713,7 @@ async function disclosedTitle(
   )
     return;
 
-  const whole =
-    (!('disclosure' in dataset) || dataset.disclosure === 'disclosed') &&
-    !withheldDatasetColumns(snapshot, dataset.id).size &&
-    ('fullSnapshot' in snapshot
-      ? route?.disclosure === 'disclosed'
-      : snapshot.definitions?.[dataset.alias]?.properties?.every((p) => columns.has(p.name)));
+  let whole = isWholeDisclosedDataset(snapshot, dataset, columns);
   // A native bundle may omit tables. Resolve only partial hits against the same pinned release.
   let metadata: CatalogMetadata | undefined = 'fullSnapshot' in snapshot ? undefined : snapshot;
   if (!table && !whole) {
@@ -689,10 +728,12 @@ async function disclosedTitle(
     if (!fullColumns || !keys.every((k) => fullColumns.has(k))) return;
     for (const column of columns) if (!fullColumns.has(column)) columns.delete(column);
     if (texts(hit.columns) && !hit.columns.every((c) => columns.has(c))) return;
+    whole = isWholeDisclosedDataset(metadata, dataset, columns);
   }
   const offers = metadata && titleOffers(metadata);
   const matchingOffers = offers?.filter((t) => t.dataset === dataset.alias);
   const declared = table ?? (matchingOffers?.length === 1 ? matchingOffers[0] : undefined);
+  // Never let updatedAt or asOfDate overwrite true publication_date.
   const date = hit.date ?? hit.publication_date ?? undefined;
   const link = hit.link ?? hit.source_url ?? undefined;
   const declaredRowTable =
@@ -727,12 +768,34 @@ async function disclosedTitle(
   )
     return;
   const key = isObject(pk) ? keys.map((k) => pk[k]) : hit.key;
-  const row = { ...hit, key, date, link };
+  const rawSnippet = hit.snippet;
+  const row = {
+    ...hit,
+    key,
+    date,
+    link,
+    snippet: typeof rawSnippet === 'string' ? undefined : rawSnippet,
+  };
   if (!isRow(row) || row.key.length !== keys.length) return;
+  const publicationDate = sanitizeCardDate(row.date);
+  const sourceUrl = safeCardUrl(row.link);
+  // Fail closed on non-whole/partial tables: unmapped H6 fields are emitted only for wholly disclosed datasets.
+  const h6 = whole ? extractH6CardFields(hit) : {};
+  let snippetOut: { text: string; spans: [number, number][] } | undefined;
+  if (whole && (hit.excerpt === undefined || hit.excerpt === null)) {
+    if (typeof rawSnippet === 'string') {
+      const fallbackExcerpt = sanitizeCardText(rawSnippet, SEARCH_CARD_LIMITS.excerpt);
+      if (fallbackExcerpt !== undefined) h6.excerpt = fallbackExcerpt;
+    } else if (rawSnippet !== undefined && rawSnippet !== null) {
+      snippetOut = sanitizeCardSnippet(rawSnippet);
+    }
+  }
   return {
     title: row.title,
-    ...(row.date ? { publication_date: row.date } : {}),
-    ...(row.link ? { source_url: row.link } : {}),
+    ...(publicationDate ? { publication_date: publicationDate } : {}),
+    ...(sourceUrl ? { source_url: sourceUrl } : {}),
+    ...h6,
+    ...(snippetOut ? { snippet: snippetOut } : {}),
     ...(row.score !== undefined ? { score: row.score } : {}),
     ...publicRanking(row),
     ...(row.recencyPolicy === 'none' || declaredRowTable?.recencyPolicy === 'none'
@@ -1711,11 +1774,17 @@ export class RowSearch implements SearchEnginePort {
         searchTable ? searchTable.metadataFields : (from.table as ExactKeyTableMeta).payloadFields,
         from.disclosed,
       );
+      const publicationDate = sanitizeCardDate(row.date ?? row.publication_date);
+      const sourceUrl = safeCardUrl(row.link ?? row.source_url);
+      const allowH6 =
+        from.disclosed === undefined || isWholeDisclosedDataset(snapshot, from.dataset, from.disclosed);
+      const h6 = allowH6 ? extractH6CardFields(row as unknown as Record<string, unknown>) : {};
       return [
         {
           title: row.title,
-          ...(row.date ? { publication_date: row.date } : {}),
-          ...(row.link ? { source_url: row.link } : {}),
+          ...(publicationDate ? { publication_date: publicationDate } : {}),
+          ...(sourceUrl ? { source_url: sourceUrl } : {}),
+          ...h6,
           ...(row.snippet ? { snippet: row.snippet } : {}),
           ...publicRanking(row),
           ...(row.recencyPolicy === 'none' || searchTable?.recencyPolicy === 'none'

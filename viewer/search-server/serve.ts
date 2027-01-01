@@ -13,6 +13,7 @@ import {
   lookup,
   MAX_ALLOWED_SUBREQUESTS,
   pick,
+  sanitizeSearchAnswerCards,
   type AnyRowManifest,
   type ExactKeyTableMeta,
   type RowProblemKind,
@@ -1843,7 +1844,7 @@ export function searchGraphEntrypoints(
       if (accel.response) return accel.response;
       if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
         return sayWithinBudget(
-          await engine.searchV2(bucket, manifest, searchV2Body, workerCtx),
+          sanitizeSearchAnswerCards(await engine.searchV2(bucket, manifest, searchV2Body, workerCtx)),
           route,
           parsedBody,
           subrequestBudget,

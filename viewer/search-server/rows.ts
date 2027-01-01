@@ -114,13 +114,157 @@ export type RowQuestion = {
   limit: number;
   page: number;
 };
+export type DateKind = 'published' | 'currency' | 'updated';
+
+export const SEARCH_CARD_LIMITS = Object.freeze({
+  excerpt: 220,
+  stage: 64,
+  agency: 160,
+  date: 64,
+  url: 2048,
+});
+
+const DATE_KIND_SET: ReadonlySet<string> = new Set(['published', 'currency', 'updated']);
+const CARD_CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const CARD_ANY_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+
+export function isDateKind(value: unknown): value is DateKind {
+  return typeof value === 'string' && DATE_KIND_SET.has(value);
+}
+
+/** Validates an optional single-line card field, failing closed on non-string, control-char, or oversized values. */
+export function sanitizeCardText(value: unknown, maxChars: number): string | undefined {
+  if (typeof value !== 'string' || CARD_CONTROL_CHAR_RE.test(value)) return undefined;
+  const cleaned = value.replace(/[\t\n\r]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  if (!cleaned || Array.from(cleaned).length > maxChars) return undefined;
+  return cleaned;
+}
+
+/** Validates an optional date/currency string without coercing updatedAt/asOfDate into publication_date. */
+export function sanitizeCardDate(value: unknown): string | undefined {
+  if (typeof value !== 'string' || CARD_ANY_CONTROL_CHAR_RE.test(value)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || Array.from(trimmed).length > SEARCH_CARD_LIMITS.date) return undefined;
+  return trimmed;
+}
+
+/** Validates an optional external link, allowing only http: and https: URLs. */
+export function safeCardUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string' || CARD_ANY_CONTROL_CHAR_RE.test(value)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > SEARCH_CARD_LIMITS.url) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export type SanitizedCardFields = {
+  excerpt?: string;
+  stage?: string;
+  agency?: string;
+  updatedAt?: string;
+  asOfDate?: string;
+  dateKind?: DateKind;
+};
+
+/** Extracts only valid, bounded optional H6 card fields; invalid values are omitted (fail closed). */
+export function extractH6CardFields(row: Record<string, unknown>): SanitizedCardFields {
+  const out: SanitizedCardFields = {};
+  const excerpt = sanitizeCardText(row.excerpt, SEARCH_CARD_LIMITS.excerpt);
+  if (excerpt !== undefined) out.excerpt = excerpt;
+  const stage = sanitizeCardText(row.stage, SEARCH_CARD_LIMITS.stage);
+  if (stage !== undefined) out.stage = stage;
+  const agency = sanitizeCardText(row.agency, SEARCH_CARD_LIMITS.agency);
+  if (agency !== undefined) out.agency = agency;
+  const updatedAt = sanitizeCardDate(row.updatedAt);
+  if (updatedAt !== undefined) out.updatedAt = updatedAt;
+  const asOfDate = sanitizeCardDate(row.asOfDate);
+  if (asOfDate !== undefined) out.asOfDate = asOfDate;
+  if (isDateKind(row.dateKind)) out.dateKind = row.dateKind;
+  return out;
+}
+
+const H6_CHECKED_KEYS = [
+  'excerpt',
+  'stage',
+  'agency',
+  'updatedAt',
+  'asOfDate',
+  'dateKind',
+  'date',
+  'publication_date',
+  'link',
+  'source_url',
+] as const;
+
+/** Sanitizes optional H6 card/date/link fields on a wire row while preserving valid H5/H6 rows intact. */
+export function sanitizeWireRowCardFields<T extends Record<string, unknown>>(row: T): T {
+  let changed = false;
+  let next: Record<string, unknown> | undefined;
+  const set = (key: string, value: unknown) => {
+    changed = true;
+    next ??= { ...row };
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+  };
+  for (const key of H6_CHECKED_KEYS) {
+    if (!(key in row) || row[key] === undefined) continue;
+    const raw = row[key];
+    if (key === 'excerpt') {
+      const val = sanitizeCardText(raw, SEARCH_CARD_LIMITS.excerpt);
+      if (val !== raw) set(key, val);
+    } else if (key === 'stage') {
+      const val = sanitizeCardText(raw, SEARCH_CARD_LIMITS.stage);
+      if (val !== raw) set(key, val);
+    } else if (key === 'agency') {
+      const val = sanitizeCardText(raw, SEARCH_CARD_LIMITS.agency);
+      if (val !== raw) set(key, val);
+    } else if (key === 'date' || key === 'publication_date' || key === 'updatedAt' || key === 'asOfDate') {
+      const val = sanitizeCardDate(raw);
+      if (val !== raw) set(key, val);
+    } else if (key === 'dateKind') {
+      if (!isDateKind(raw)) set(key, undefined);
+    } else if (key === 'link' || key === 'source_url') {
+      const val = safeCardUrl(raw);
+      if (val !== raw) set(key, val);
+    }
+  }
+  return (changed ? next : row) as T;
+}
+
+/** Sanitizes optional H6 card/date/link fields across `answer.rows` without copying clean payloads. */
+export function sanitizeSearchAnswerCards<T>(answer: T): T {
+  if (!answer || typeof answer !== 'object' || Array.isArray(answer)) return answer;
+  const rec = answer as Record<string, unknown>;
+  if (!Array.isArray(rec.rows) || rec.rows.length === 0) return answer;
+  let changed = false;
+  const rows = rec.rows.map((row) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return row;
+    const sanitized = sanitizeWireRowCardFields(row as Record<string, unknown>);
+    if (sanitized !== row) changed = true;
+    return sanitized;
+  });
+  return (changed ? { ...rec, rows } : answer) as T;
+}
+
 export type FoundRow = import('../src/lib/search-rank').RowRanking & {
   recencyPolicy?: 'none';
   dataset: string;
   key: (string | number)[];
   title: string;
   date?: string;
+  publication_date?: string;
+  updatedAt?: string;
+  asOfDate?: string;
+  dateKind?: DateKind;
   link?: string;
+  source_url?: string;
+  excerpt?: string;
+  stage?: string;
+  agency?: string;
   score?: number;
   snippet?: { text: string; spans: [number, number][] } | null;
   facets?: Record<string, unknown>;

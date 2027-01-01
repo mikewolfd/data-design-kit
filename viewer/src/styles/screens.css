@@ -658,6 +658,81 @@ textarea.code {
     flex: 0 0 180px;
   }
 }
+/* Primary-source search hit metadata, 2-line excerpt, official URL, and 1-hop graph chips. */
+.hit-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin-top: 4px;
+}
+.hit-stage {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid var(--edge);
+  border-radius: var(--pill);
+  font-size: var(--size-tick);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.hit-stage[data-tone='final'],
+.hit-stage[data-tone='authority'] {
+  border-color: var(--mark);
+  color: var(--mark);
+  background: var(--picked);
+}
+.hit-stage[data-tone='proposed'] {
+  border-color: var(--ink);
+  color: var(--ink);
+}
+.hit-stage[data-tone='warning'] {
+  border-color: var(--against-ink);
+  color: var(--against-ink);
+}
+.hit-stage[data-tone='correction'] {
+  border-style: dashed;
+  border-color: var(--ink);
+}
+.hit-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin-top: 4px;
+}
+.hit-source {
+  display: inline-block;
+  margin-top: 4px;
+}
+.hit-related {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.hit-chip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--edge);
+  border-radius: var(--pill);
+  font-size: var(--size-tick);
+  line-height: 1.3;
+  text-decoration: none;
+}
+a.hit-chip:hover {
+  border-color: currentColor;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+}
+.hit-chip-rel::before {
+  content: '· ';
+}
+
 /* On a phone the page's own tab already says "Rows", so the rows start sooner. The words stay for screen readers. */
 @media (max-width: 600px) {
   .wide-only {

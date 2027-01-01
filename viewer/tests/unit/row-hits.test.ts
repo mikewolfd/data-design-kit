@@ -104,3 +104,94 @@ test('rows searched in an older copy are said to be possibly out of date, not un
   assert.match(both, /Some tables of Alpha have changed/);
   assert.match(both, /Some rows of Alpha can’t be searched here/);
 });
+
+test('fs-43ba: renders stage badge, agency, honest date labels, escaped 2-line excerpt, safe source_url, and related graph chips', () => {
+  const html = said({
+    results: [
+      {
+        title: 'Medicare SNF Payment Rule FY 2026',
+        stage: 'Final Rule',
+        agency: 'CMS',
+        publication_date: '2025-08-01',
+        updatedAt: '2026-01-10',
+        dateKind: 'published',
+        excerpt: 'Updates rates <script>alert(1)</script> for FY 2026.',
+        source_url: 'https://www.federalregister.gov/d/2025-14600',
+        locator: {
+          catalogId: 'a',
+          dataset: 'cases',
+          primaryKey: { document_number: '2025-14600' },
+        },
+      },
+      {
+        title: '42 CFR Part 483',
+        stage: 'CFR',
+        asOfDate: '2025-10-01',
+        dateKind: 'currency',
+        source_url: 'javascript:alert(1)',
+        locator: { catalogId: 'a', dataset: 'cases', primaryKey: { part: '483' } },
+      },
+      {
+        title: 'Withdrawn Proposal',
+        stage: 'Withdrawal',
+        updatedAt: '2026-02-01',
+        dateKind: 'updated',
+        excerpt: 'Should be hidden when redacted.',
+        snippet: { redacted: true, text: 'Secret' },
+        locator: { catalogId: 'a', dataset: 'cases', primaryKey: { id: 'w1' } },
+      },
+    ],
+    related: [
+      {
+        title: 'Correction Notice 2025-15000',
+        relation: 'Correction notice',
+        locator: {
+          catalogId: 'a',
+          dataset: 'notices',
+          primaryKey: { document_number: '2025-15000' },
+        },
+        viaAnchor: {
+          catalogId: 'a',
+          dataset: 'cases',
+          primaryKey: { document_number: '2025-14600' },
+        },
+      },
+      {
+        title: 'OIRA Meeting EO 12866',
+        relation: 'Related review',
+        locator: { catalogId: 'a', dataset: 'oira', primaryKey: { rin: '0938-AU68' } },
+        viaAnchor: { catalogId: 'a', dataset: 'cases', primaryKey: { document_number: 'collapsed-row' } },
+      },
+    ],
+  });
+
+  // Stage badges & agency
+  assert.match(html, /class="hit-stage" data-tone="final">FINAL</);
+  assert.match(html, /class="hit-stage" data-tone="authority">CFR</);
+  assert.match(html, /class="hit-stage" data-tone="warning">WITHDRAWN</);
+  assert.match(html, /class="quiet small hit-agency">CMS</);
+
+  // Honest date labeling (never mislabeling updatedAt/asOfDate as Published)
+  assert.match(html, /Published 2025-08-01 · Updated 2026-01-10/);
+  assert.match(html, /As of 2025-10-01/);
+  assert.match(html, /Updated 2026-02-01/);
+  assert.doesNotMatch(html, /Published 2026-02-01/);
+
+  // Plain-text escaped excerpt & redacted suppression
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+  assert.doesNotMatch(html, /<script>/);
+  assert.doesNotMatch(html, /Should be hidden when redacted/);
+
+  // Safe official source_url link & javascript: blocked
+  assert.match(
+    html,
+    /href="https:\/\/www\.federalregister\.gov\/d\/2025-14600"[^>]*>Official source \(federalregister\.gov\)</,
+  );
+  assert.doesNotMatch(html, /href="javascript:/);
+
+  // Related graph chips (attached to anchor + shelf fallback for unattached)
+  assert.match(html, /Correction Notice 2025-15000/);
+  assert.match(html, /Correction notice/);
+  assert.match(html, /Related records from Alpha/);
+  assert.match(html, /OIRA Meeting EO 12866/);
+});

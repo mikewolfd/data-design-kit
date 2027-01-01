@@ -1,5 +1,5 @@
 /**
- * Bounded 1-hop graph related-items expansion for exact-ID and structured-code search queries.
+ * Bounded 1-hop graph related-items expansion for structured-code, exact-ID, and substantive multi-term queries.
  *
  * Dependency tier: Worker / Web-standard runtime only (no Node, `row-search.ts`, or third-party imports).
  */
@@ -19,7 +19,11 @@ import type {
 import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
 
-/** Hard bounds keeping related-item expansion fast, deterministic, and small. */
+/**
+ * Hard bounds keeping related-item expansion fast, deterministic, and small.
+ * `maxQueryChars` and `maxQueryTokens` apply to `isStructuredCodeQuery` only;
+ * `shouldExpandRelated` also expands substantive multi-term public queries regardless of length.
+ */
 export const RELATED_LIMITS = Object.freeze({
   maxAnchors: 2,
   maxItems: 8,
@@ -214,6 +218,15 @@ export function isStructuredCodeQuery(raw: unknown): boolean {
   return STRUCTURED_CODE_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
+/** True for substantive multi-term queries (2+ alphanumeric tokens of 2+ chars), regardless of query length. */
+export function isSubstantiveMultiTermQuery(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (trimmed.length < 2) return false;
+  const tokens = trimmed.split(/\s+/).filter((token) => /[\p{L}\p{N}]{2,}/u.test(token));
+  return tokens.length >= 2;
+}
+
 function isTopHitExact(answer: Record<string, unknown>): boolean {
   if (answer.exactMatch === true) return true;
   if (!Array.isArray(answer.results) || answer.results.length === 0) return false;
@@ -222,7 +235,7 @@ function isTopHitExact(answer: Record<string, unknown>): boolean {
   return first.rank.tier === 0 && typeof first.rank.score === 'number' && first.rank.score > 0;
 }
 
-/** Strict high-precision trigger gate: page 1, no cursor, public scope, structured ID or exact top hit. */
+/** Fail-closed public-only trigger gate: page 1, no cursor, non-empty results, identifier/code/exact hit or substantive multi-term query. */
 export function shouldExpandRelated(
   request: SereneDbSearchRequestInput,
   answer: Record<string, unknown>,
@@ -236,11 +249,13 @@ export function shouldExpandRelated(
   if (!Array.isArray(answer.results) || answer.results.length === 0) return false;
   const hasIdentifier =
     typeof request.identifier === 'string' && request.identifier.trim().length > 0;
+  if (hasIdentifier || request.searchMode === 'identifier') return true;
+  const queryText = typeof request.query === 'string' ? request.query.trim() : '';
+  if (queryText.length < 2) return false;
   return (
-    hasIdentifier ||
-    request.searchMode === 'identifier' ||
     isTopHitExact(answer) ||
-    isStructuredCodeQuery(request.query)
+    isStructuredCodeQuery(queryText) ||
+    isSubstantiveMultiTermQuery(queryText)
   );
 }
 

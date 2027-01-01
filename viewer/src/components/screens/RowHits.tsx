@@ -9,9 +9,34 @@ import { RowFacets } from './RowFacets';
 import type { Shelf } from './SearchScreen';
 
 type Span = [number, number] | { start: number; end: number };
+export type RelatedAnchorRef = {
+  catalogId: string;
+  dataset: string;
+  primaryKey?: Row;
+};
+export type RelatedChip = {
+  title: string;
+  locator: {
+    catalogId: string;
+    catalogTitle?: string;
+    dataset: string;
+    primaryKey?: Row;
+    external?: boolean;
+  };
+  relation: string;
+  direction?: 'out' | 'in';
+  viaAnchor?: RelatedAnchorRef;
+};
+export type DateKind = 'published' | 'currency' | 'updated';
 export type Hit = {
   title?: string;
   publication_date?: string;
+  updatedAt?: string;
+  asOfDate?: string;
+  dateKind?: DateKind;
+  stage?: string;
+  agency?: string;
+  excerpt?: string;
   url?: string;
   source_url?: string;
   snippet?: { text?: string; spans?: Span[]; highlights?: Span[]; redacted?: boolean };
@@ -19,6 +44,7 @@ export type Hit = {
 };
 type Found = {
   results?: Hit[];
+  related?: RelatedChip[];
   hasMore?: boolean;
   degraded?: boolean;
   /** Parts of the catalog the search did not get an answer from. */
@@ -73,6 +99,124 @@ function Around({ snippet }: { snippet: NonNullable<Hit['snippet']> }) {
       {parts}
       {text.slice(at)}
     </>
+  );
+}
+
+const STAGE_BADGES: ReadonlyMap<string, { label: string; tone: 'final' | 'proposed' | 'warning' | 'correction' | 'authority' | 'neutral' }> =
+  new Map([
+    ['final rule', { label: 'FINAL', tone: 'final' }],
+    ['final', { label: 'FINAL', tone: 'final' }],
+    ['proposed rule', { label: 'PROPOSED', tone: 'proposed' }],
+    ['proposed', { label: 'PROPOSED', tone: 'proposed' }],
+    ['interim final rule', { label: 'INTERIM FINAL', tone: 'proposed' }],
+    ['withdrawal', { label: 'WITHDRAWN', tone: 'warning' }],
+    ['withdrawn', { label: 'WITHDRAWN', tone: 'warning' }],
+    ['vacated', { label: 'VACATED', tone: 'warning' }],
+    ['correction', { label: 'CORRECTION', tone: 'correction' }],
+    ['notice', { label: 'NOTICE', tone: 'neutral' }],
+    ['statute', { label: 'STATUTE', tone: 'authority' }],
+    ['public law', { label: 'STATUTE', tone: 'authority' }],
+    ['cfr', { label: 'CFR', tone: 'authority' }],
+    ['dataset', { label: 'DATASET', tone: 'neutral' }],
+  ]);
+
+function stageBadge(raw?: string): { label: string; tone: string } | undefined {
+  const trimmed = raw?.trim();
+  if (!trimmed) return undefined;
+  return STAGE_BADGES.get(trimmed.toLowerCase()) ?? { label: trimmed.toUpperCase(), tone: 'neutral' };
+}
+
+function datePart(raw?: string): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed.slice(0, 10) : undefined;
+}
+
+/** Honest date label preserving publication_date, asOfDate, and updatedAt strictly distinct. */
+function formatHitDate(hit: Hit): string | undefined {
+  const pub = datePart(hit.publication_date);
+  const asOf = datePart(hit.asOfDate);
+  const upd = datePart(hit.updatedAt);
+  const labels: string[] = [];
+  if (hit.dateKind === 'currency') {
+    if (asOf) labels.push(`As of ${asOf}`);
+    else if (pub) labels.push(`As of ${pub}`);
+    if (upd && upd !== asOf && upd !== pub) labels.push(`Updated ${upd}`);
+  } else if (hit.dateKind === 'updated') {
+    if (upd) labels.push(`Updated ${upd}`);
+    else if (pub) labels.push(`Updated ${pub}`);
+    if (asOf && asOf !== upd && asOf !== pub) labels.push(`As of ${asOf}`);
+  } else {
+    if (pub) labels.push(`Published ${pub}`);
+    if (asOf && asOf !== pub) labels.push(`As of ${asOf}`);
+    if (upd && upd !== pub && upd !== asOf) labels.push(`Updated ${upd}`);
+  }
+  return labels.length ? labels.join(' · ') : undefined;
+}
+
+function officialSource(hit: Hit): { href: string; label: string } | undefined {
+  const href = safeLink(hit.source_url ?? '') ?? safeLink(hit.url ?? '');
+  if (!href) return undefined;
+  try {
+    const host = new URL(href).hostname.replace(/^www\./, '');
+    return { href, label: host ? `Official source (${host})` : 'Official source' };
+  } catch {
+    return { href, label: 'Official source' };
+  }
+}
+
+function samePrimaryKey(a?: Row, b?: Row): boolean {
+  if (!a || !b) return false;
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (!aKeys.length || aKeys.length !== bKeys.length) return false;
+  return aKeys.every(
+    (key) =>
+      Object.hasOwn(b, key) &&
+      String(a[key]).trim().toLowerCase() === String(b[key]).trim().toLowerCase(),
+  );
+}
+
+function matchesAnchor(hit: Hit, anchor?: RelatedAnchorRef): boolean {
+  if (!anchor || !hit.locator) return false;
+  if (anchor.catalogId !== hit.locator.catalogId || anchor.dataset !== hit.locator.dataset) {
+    return false;
+  }
+  return samePrimaryKey(anchor.primaryKey, hit.locator.primaryKey);
+}
+
+function chipHref(item: RelatedChip): string | undefined {
+  const place = { catalog: item.locator.catalogId, dataset: item.locator.dataset };
+  const where =
+    item.locator.primaryKey && whereOf(item.locator.primaryKey, Object.keys(item.locator.primaryKey));
+  return where ? trailHref([{ place, where }]) : screenHref('dataset', place);
+}
+
+function RelatedChips({ items }: { items: readonly RelatedChip[] }) {
+  if (!items.length) return null;
+  return (
+    <ul className="hit-related" aria-label="Related records">
+      {items.slice(0, 8).map((item, idx) => {
+        const href = chipHref(item);
+        const label = item.title?.trim() || `${item.locator.dataset}`;
+        const relation = item.relation?.trim();
+        return (
+          <li key={`${item.locator.catalogId}/${item.locator.dataset}/${idx}`}>
+            {href ? (
+              <a className="hit-chip" href={href}>
+                <span>{label}</span>
+                {relation && <span className="quiet hit-chip-rel">{relation}</span>}
+              </a>
+            ) : (
+              <span className="hit-chip">
+                <span>{label}</span>
+                {relation && <span className="quiet hit-chip-rel">{relation}</span>}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -161,6 +305,7 @@ function List({
   dataset,
   query,
   hits,
+  related,
   title,
   href,
   more,
@@ -169,6 +314,7 @@ function List({
   dataset: string;
   query: string;
   hits: Hit[];
+  related: readonly RelatedChip[];
   title: string;
   href: string;
   more: boolean;
@@ -177,6 +323,7 @@ function List({
   const [filters, setFilters] = useState<Record<string, string[]>>({});
   const [filtered, setFiltered] = useState<{
     hits: Hit[];
+    related: RelatedChip[];
     hasMore: boolean;
     degraded: boolean;
     skippedCatalogs: { reason?: string }[];
@@ -215,6 +362,7 @@ function List({
         }
         setFiltered({
           hits: answer.results,
+          related: Array.isArray(answer.related) ? answer.related : [],
           hasMore: Boolean(answer.hasMore),
           degraded: Boolean(answer.degraded),
           skippedCatalogs: Array.isArray(answer.skippedCatalogs) ? answer.skippedCatalogs : [],
@@ -231,6 +379,8 @@ function List({
   );
 
   const shownHits = filtered ? filtered.hits : hits;
+  const activeRelated = filtered ? filtered.related : related;
+  const visibleHits = all ? shownHits : shownHits.slice(0, few);
   const filteredLate = filtered ? filtered.degraded || isLate(filtered) : false;
   const filteredCut = filtered ? cutTables(filtered).length > 0 : false;
   const filteredOlder = filtered ? isOlder(filtered) : false;
@@ -277,20 +427,44 @@ function List({
         </p>
       )}
       <ul className="rules begin">
-        {(all ? shownHits : shownHits.slice(0, few)).map((hit, at) => {
+        {visibleHits.map((hit, at) => {
           const to = hitHref(hit);
           const name = hit.title?.trim() || 'A row with no title';
+          const badge = stageBadge(hit.stage);
+          const agency = hit.agency?.trim();
+          const dateLabel = formatHitDate(hit);
+          const source = officialSource(hit);
+          const hasSnippet = Boolean(hit.snippet && !hit.snippet.redacted && hit.snippet.text);
+          const snippetRedacted = Boolean(hit.snippet?.redacted);
+          const excerpt = !snippetRedacted && !hasSnippet ? hit.excerpt?.trim() : undefined;
+          const anchorRelated = activeRelated.filter((item) => matchesAnchor(hit, item.viaAnchor));
           return (
             <li key={at}>
               <b>{to ? <a href={to}>{name}</a> : name}</b>
-              {hit.publication_date && (
-                <span className="quiet"> {hit.publication_date.slice(0, 10)}</span>
+              {(badge || agency || dateLabel) && (
+                <div className="hit-meta">
+                  {badge && (
+                    <span className="hit-stage" data-tone={badge.tone}>
+                      {badge.label}
+                    </span>
+                  )}
+                  {agency && <span className="quiet small hit-agency">{agency}</span>}
+                  {dateLabel && <span className="quiet small">{dateLabel}</span>}
+                </div>
               )}
-              {hit.snippet && !hit.snippet.redacted && hit.snippet.text && (
-                <p className="read">
-                  <Around snippet={hit.snippet} />
+              {hasSnippet ? (
+                <p className="read hit-excerpt">
+                  <Around snippet={hit.snippet!} />
                 </p>
+              ) : (
+                excerpt && <p className="read hit-excerpt">{excerpt}</p>
               )}
+              {source && (
+                <a className="small hit-source" href={source.href} rel="noopener noreferrer">
+                  {source.label}
+                </a>
+              )}
+              <RelatedChips items={anchorRelated} />
             </li>
           );
         })}
@@ -324,13 +498,15 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
     empty.filter((shelf) => closed.includes(shelf) || dated.includes(shelf)),
   ];
   const groups = read.flatMap((shelf) => {
-    const { results = [], hasMore } = inside[shelf.id] as Found;
-    return [...Map.groupBy(results, (hit) => hit.locator?.dataset ?? '')].map(
+    const { results = [], related = [], hasMore } = inside[shelf.id] as Found;
+    const validRelated = Array.isArray(related) ? related : [];
+    const grouped = [...Map.groupBy(results, (hit) => hit.locator?.dataset ?? '')].map(
       ([dataset, hits]) => ({
         key: `${shelf.id}/${dataset}`,
         catalogId: shelf.id,
         dataset,
         hits,
+        related: validRelated,
         more: Boolean(hasMore) || late.includes(shelf) || cut.includes(shelf),
         title:
           titles.get(`${shelf.id}/${dataset}`) ?? (dataset ? columnWords(dataset) : shelf.title),
@@ -339,6 +515,18 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
           : `/find?${new URLSearchParams({ catalog: shelf.id })}`,
       }),
     );
+    return grouped;
+  });
+  const shelfRelated = read.flatMap((shelf) => {
+    const { results = [], related = [] } = inside[shelf.id] as Found;
+    if (!Array.isArray(related) || !related.length) return [];
+    const visiblePerDataset = [...Map.groupBy(results, (hit) => hit.locator?.dataset ?? '')].flatMap(
+      ([, hits]) => hits.slice(0, few),
+    );
+    const unattached = related.filter(
+      (item) => !visiblePerDataset.some((hit) => matchesAnchor(hit, item.viaAnchor)),
+    );
+    return unattached.length ? [{ id: shelf.id, title: shelf.title, items: unattached }] : [];
   });
   const and = (names: string[]) =>
     names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
@@ -351,10 +539,17 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
           dataset={group.dataset}
           query={query}
           hits={group.hits}
+          related={group.related}
           title={group.title}
           href={group.href}
           more={group.more}
         />
+      ))}
+      {shelfRelated.map((entry) => (
+        <section key={`related-${entry.id}`} style={{ marginTop: 20 }}>
+          <h3 className="small quiet">Related records from {entry.title}</h3>
+          <RelatedChips items={entry.items} />
+        </section>
       ))}
       <div className="quiet read" style={{ marginTop: 24 }} role="status">
         {looking.length > 0 && (

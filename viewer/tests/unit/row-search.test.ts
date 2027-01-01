@@ -1605,3 +1605,231 @@ test('implicit super-index falls back to per-catalog fanout on outage and skips 
   assert.equal((localRes.results as Answer['results'])[0]?.title, 'Fallback Ship');
   assert.ok(!seen.includes('/all-titles/search'));
 });
+
+test('fs-43ba: H6 card fields pass through disclosed public rows, keep dates distinct, support snippet fallback, and fail closed on invalid/partial rows', async () => {
+  const baseWhole = snapshot('sea', ['rules'], true);
+  const wholeCols = ['id', 'name', 'note', 'date', 'link'];
+  const wholeSnap = {
+    ...baseWhole,
+    definitions: {
+      rules: { properties: wholeCols.map((name) => ({ name, logicalType: 'string' })) },
+    },
+    catalog: {
+      ...baseWhole.catalog,
+      extensions: {
+        [ASSEMBLY]: {
+          disclosedDefinitionPaths: {
+            rules: wholeCols.map((field) => [{ field }]),
+          },
+        },
+      },
+      identities: [{ dataset: 'rules', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+    },
+  } as CatalogSnapshot;
+  const partialSnap = {
+    ...snapshot('partial-cat', ['rules'], true, 'secret'),
+    catalog: {
+      ...snapshot('partial-cat', ['rules'], true, 'secret').catalog,
+      identities: [{ dataset: 'rules', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+    },
+  } as CatalogSnapshot;
+  const partialTable = describe('rules', {
+    text: ['name'],
+    date: undefined,
+    link: undefined,
+  });
+
+  const superRows = [
+    // Valid H6 published rule with distinct updatedAt & asOfDate.
+    {
+      catalog: 'sea',
+      dataset: 'rules',
+      datasetId: 'urn:rules',
+      title: 'Medicare SNF Payment Rule FY 2026',
+      pk: { id: 1 },
+      date: '2025-08-01',
+      updatedAt: '2026-01-10',
+      asOfDate: '2025-07-01',
+      dateKind: 'published',
+      stage: 'Final Rule',
+      agency: 'CMS',
+      excerpt: 'Updates Medicare skilled nursing facility prospective payment rates for FY 2026.',
+      link: 'https://www.federalregister.gov/d/2025-14600',
+    },
+    // Currency/updated rows must NEVER overwrite publication_date with updatedAt/asOfDate.
+    {
+      catalog: 'sea',
+      dataset: 'rules',
+      datasetId: 'urn:rules',
+      title: '42 CFR Part 483',
+      pk: { id: 2 },
+      asOfDate: '2025-10-01',
+      updatedAt: '2026-01-05',
+      dateKind: 'currency',
+      stage: 'CFR',
+      snippet: 'Plain string snippet fallback.',
+      link: 'https://www.ecfr.gov/current/title-42/part-483',
+    },
+    // Invalid / oversized / control-char / unsafe URL fields fail closed (omitted).
+    {
+      catalog: 'sea',
+      dataset: 'rules',
+      datasetId: 'urn:rules',
+      title: 'Sanitized Row',
+      pk: { id: 3 },
+      excerpt: 'x'.repeat(221),
+      stage: 42,
+      agency: 'bad\x00agency',
+      dateKind: 'invented',
+      updatedAt: '2026-02-01',
+      link: 'javascript:alert(1)',
+      snippet: 'Must not override invalid explicit excerpt.',
+    },
+    // Object snippet fallback when excerpt is absent.
+    {
+      catalog: 'sea',
+      dataset: 'rules',
+      datasetId: 'urn:rules',
+      title: 'Object Snippet Row',
+      pk: { id: 4 },
+      snippet: { text: 'Matched term appears here.', spans: [[8, 12], [99, 120]] },
+    },
+    // Partial/non-whole table with declared mapping must NOT leak unmapped H6 fields.
+    {
+      catalog: 'partial-cat',
+      dataset: 'rules',
+      datasetId: 'urn:rules',
+      title: 'Partial Row',
+      pk: { id: 5 },
+      stage: 'Final Rule',
+      agency: 'Secret Agency',
+      excerpt: 'Secret abstract text.',
+      updatedAt: '2026-01-01',
+      asOfDate: '2025-01-01',
+      dateKind: 'published',
+      snippet: 'Secret snippet.',
+    },
+  ];
+
+  const engine = new RowSearch(
+    none,
+    undefined,
+    async (url) => {
+      if (String(url).endsWith('/all-titles/search')) {
+        return Response.json({
+          catalog: 'all-titles',
+          tables: [
+            describe('rules', {
+              catalog: 'sea',
+              text: ['name'],
+            } as Partial<RowTable>),
+            { ...partialTable, catalog: 'partial-cat' },
+          ],
+          rows: superRows,
+          more: false,
+          unread: false,
+        });
+      }
+      if (String(url).endsWith('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:sea',
+          capabilities: ['sparse'],
+        });
+      }
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        tables: [describe('rules', { text: ['name'], date: 'date', link: 'link' })],
+        rows: [
+          {
+            dataset: 'rules',
+            key: [10],
+            title: 'Single Catalog H6 Rule',
+            updatedAt: '2026-02-15',
+            asOfDate: '2025-12-01',
+            dateKind: 'updated',
+            stage: 'Proposed Rule',
+            agency: 'HHS',
+            excerpt: 'Single-catalog abstract.',
+            link: 'javascript:void(0)',
+          },
+          {
+            dataset: 'rules',
+            key: [11],
+            title: 'Single Catalog Valid Link',
+            date: '2025-03-01',
+            updatedAt: '2026-02-15',
+            dateKind: 'published',
+            link: 'https://www.govinfo.gov/example',
+          },
+        ],
+        more: false,
+        unread: false,
+      });
+    },
+    undefined,
+    undefined,
+    'https://titles.example/all-titles',
+  );
+
+  const superOut = await engine.searchAll(
+    { query: 'rule', useSuperIndex: true, catalogIds: 'all' },
+    { snapshots: [wholeSnap, partialSnap] },
+  );
+  const superHits = superOut.results as Array<Record<string, unknown>>;
+  assert.equal(superHits.length, 5);
+  assert.equal(superHits[0]?.publication_date, '2025-08-01');
+  assert.equal(superHits[0]?.updatedAt, '2026-01-10');
+  assert.equal(superHits[0]?.asOfDate, '2025-07-01');
+  assert.equal(superHits[0]?.dateKind, 'published');
+  assert.equal(superHits[0]?.stage, 'Final Rule');
+  assert.equal(superHits[0]?.agency, 'CMS');
+  assert.equal(
+    superHits[0]?.excerpt,
+    'Updates Medicare skilled nursing facility prospective payment rates for FY 2026.',
+  );
+  assert.equal(superHits[0]?.source_url, 'https://www.federalregister.gov/d/2025-14600');
+
+  // Row 2: currency row has no publication_date, keeps asOfDate/updatedAt/dateKind, uses string snippet fallback.
+  assert.equal('publication_date' in superHits[1]!, false);
+  assert.equal(superHits[1]?.asOfDate, '2025-10-01');
+  assert.equal(superHits[1]?.updatedAt, '2026-01-05');
+  assert.equal(superHits[1]?.dateKind, 'currency');
+  assert.equal(superHits[1]?.excerpt, 'Plain string snippet fallback.');
+
+  // Row 3: invalid optional fields stripped; updatedAt kept distinct without populating publication_date.
+  assert.equal('excerpt' in superHits[2]!, false);
+  assert.equal('stage' in superHits[2]!, false);
+  assert.equal('agency' in superHits[2]!, false);
+  assert.equal('dateKind' in superHits[2]!, false);
+  assert.equal('source_url' in superHits[2]!, false);
+  assert.equal('publication_date' in superHits[2]!, false);
+  assert.equal(superHits[2]?.updatedAt, '2026-02-01');
+
+  // Row 4: object snippet preserved with out-of-bounds span filtered.
+  assert.deepEqual(superHits[3]?.snippet, { text: 'Matched term appears here.', spans: [[8, 12]] });
+
+  // Row 5: partial/non-whole table strips all unmapped H6 fields and snippet.
+  assert.equal(superHits[4]?.title, 'Partial Row');
+  for (const field of ['stage', 'agency', 'excerpt', 'updatedAt', 'asOfDate', 'dateKind', 'snippet']) {
+    assert.equal(field in superHits[4]!, false, `partial table must not leak ${field}`);
+  }
+
+  // Single-catalog RowSearch.rows path preserves H6 fields, strips unsafe links, keeps updatedAt separate.
+  const singleOut = await engine.search({ query: 'rule' }, { snapshot: wholeSnap });
+  const singleHits = singleOut.results as Array<Record<string, unknown>>;
+  assert.equal(singleHits.length, 2);
+  assert.equal('publication_date' in singleHits[0]!, false);
+  assert.equal('source_url' in singleHits[0]!, false);
+  assert.equal(singleHits[0]?.updatedAt, '2026-02-15');
+  assert.equal(singleHits[0]?.asOfDate, '2025-12-01');
+  assert.equal(singleHits[0]?.dateKind, 'updated');
+  assert.equal(singleHits[0]?.stage, 'Proposed Rule');
+  assert.equal(singleHits[0]?.agency, 'HHS');
+  assert.equal(singleHits[0]?.excerpt, 'Single-catalog abstract.');
+  assert.equal(singleHits[1]?.publication_date, '2025-03-01');
+  assert.equal(singleHits[1]?.updatedAt, '2026-02-15');
+  assert.equal(singleHits[1]?.dateKind, 'published');
+  assert.equal(singleHits[1]?.source_url, 'https://www.govinfo.gov/example');
+});

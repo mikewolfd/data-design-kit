@@ -918,3 +918,83 @@ test('fail-closed security negative controls & fallback matrix (enclave_private,
   }
   assert.equal(warnLines.length, cases.length);
 });
+
+test('fs-43ba: H6 card fields pass through vpack-container and Worker JS cleanly while unsafe/oversized values are stripped', async () => {
+  const validH6Row = {
+    dataset: 'federal-register',
+    pk: { document_number: '2025-14600' },
+    title: 'SNF Payment Rule',
+    excerpt: 'FY 2026 SNF payment update.',
+    stage: 'Final Rule',
+    agency: 'CMS',
+    date: '2025-08-01',
+    updatedAt: '2026-01-10',
+    asOfDate: '2025-07-01',
+    dateKind: 'published',
+    link: 'https://www.federalregister.gov/d/2025-14600',
+  };
+  const unsafeH6Row = {
+    dataset: 'federal-register',
+    pk: { document_number: '2025-14601' },
+    title: 'Unsafe Fields',
+    excerpt: 'e'.repeat(221),
+    stage: 99,
+    agency: 'bad\x00agency',
+    dateKind: 'bogus',
+    updatedAt: '2026-01-10',
+    source_url: 'javascript:alert(1)',
+  };
+  const bucket = makeBucket({ 'all-titles/current.json': allTitlesManifest() });
+  const container: VpackContainerBinding = {
+    async fetch() {
+      return Response.json(
+        {
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'all-titles',
+          releaseDigest: shaB,
+          rows: [validH6Row, unsafeH6Row],
+          more: false,
+          unread: false,
+          degraded: false,
+        },
+        { headers: { 'x-ddk-catalog-sha256': shaB } },
+      );
+    },
+  };
+  const worker = searchGraphEntrypoints({
+    capabilities: ['hybrid'],
+    searchV2: async () => ({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'all-titles',
+      releaseDigest: shaB,
+      rows: [validH6Row, unsafeH6Row],
+      more: false,
+      unread: false,
+      degraded: false,
+    }),
+  });
+
+  for (const [label, env] of [
+    ['vpack-container', { ROW_SEARCH_BUCKET: bucket, VPACK_CONTAINER: container, VPACK_CONTAINER_ENABLED: 'true' }],
+    ['worker-js', { ROW_SEARCH_BUCKET: bucket }],
+  ] as const) {
+    const res = await worker.fetch(
+      new Request('https://row-search.internal/all-titles/search', {
+        method: 'POST',
+        body: JSON.stringify({ query: 'SNF payment', mode: 'hybrid' }),
+      }),
+      env,
+      {},
+    );
+    assert.equal(res.status, 200, label);
+    const body = (await res.json()) as { rows: Array<Record<string, unknown>> };
+    assert.deepEqual(body.rows[0], validH6Row, `${label}: valid H6 row must pass through verbatim`);
+    assert.equal('excerpt' in body.rows[1]!, false, `${label}: oversized excerpt stripped`);
+    assert.equal('stage' in body.rows[1]!, false, `${label}: non-string stage stripped`);
+    assert.equal('agency' in body.rows[1]!, false, `${label}: control-char agency stripped`);
+    assert.equal('dateKind' in body.rows[1]!, false, `${label}: invalid dateKind stripped`);
+    assert.equal('source_url' in body.rows[1]!, false, `${label}: javascript URL stripped`);
+    assert.equal('date' in body.rows[1]!, false, `${label}: updatedAt must not create date`);
+    assert.equal(body.rows[1]?.updatedAt, '2026-01-10', `${label}: updatedAt preserved`);
+  }
+});
