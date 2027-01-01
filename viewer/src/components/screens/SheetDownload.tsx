@@ -5,6 +5,7 @@ import type { Sheet } from '../../lib/engine';
 import type { OpenTable } from '../../lib/engine/sql';
 import { count, sizeWords } from '../../lib/screens/names';
 import { firstPart, mostSheetRows, saveFile, sheetFile } from '../../lib/screens/sheet';
+import { currentPageContext, trackAction, trackDataPerf } from '../../lib/telemetry';
 import type { WholeFile } from '../../lib/screens/use';
 import { FullFile } from './FullFile';
 import { firstMost, lastMost } from './useAnswer';
@@ -52,6 +53,16 @@ export function SheetDownload({ source, says, name, filter = [], first, file }: 
       sheetFile(name, { filter, ...(sheet.why ? { part: firstPart(sheet.rows) } : {}) }),
       sheet.file,
     );
+    const ctx = currentPageContext();
+    trackAction({
+      surface: 'export',
+      routeTemplate: ctx.routeTemplate,
+      itemId: ctx.itemId || name,
+      actionName: 'export_csv',
+      status: sheet.why ? 'partial' : 'ok',
+      resultCount: sheet.rows,
+      bytes: sheet.file.size,
+    });
     setState({ at: 'saved', rows: sheet.rows, ...(sheet.why ? { why: sheet.why } : {}) });
   };
   const start = async (agreed: boolean) => {
@@ -62,6 +73,8 @@ export function SheetDownload({ source, says, name, filter = [], first, file }: 
     pressed.current = true;
     setState({ at: 'working', read: 0, rows: 0 });
     let stopped: typeof import('../../lib/engine').Stopped | undefined;
+    let engineStart: number | undefined;
+    let read = 0;
     try {
       const { tables } = await request<{ tables: OpenTable[] }>('/api/files', signal, source.body);
       const sizes = tables.map(({ bytes }) => bytes);
@@ -73,12 +86,12 @@ export function SheetDownload({ source, says, name, filter = [], first, file }: 
         setState({ at: 'asking', ...(bytes === undefined ? {} : { bytes }) });
         return;
       }
+      engineStart = performance.now();
       const [{ makeSheet, Stopped }, sql] = await Promise.all([
         import('../../lib/engine'),
         source.sql(),
       ]);
       stopped = Stopped;
-      let read = 0;
       let rows = 0;
       let told = 0;
       /* News arrives hundreds of times a second, faster than anyone reads. */
@@ -103,12 +116,36 @@ export function SheetDownload({ source, says, name, filter = [], first, file }: 
         },
       });
       if (signal.aborted) return;
+      const ctx = currentPageContext();
+      trackDataPerf({
+        surface: 'export',
+        routeTemplate: ctx.routeTemplate,
+        itemId: ctx.itemId || name,
+        enginePath: 'duckdb-wasm',
+        status: sheet.why ? 'degraded' : sheet.rows === 0 ? 'zero' : 'ok',
+        latencyMs: performance.now() - engineStart,
+        resultCount: sheet.rows,
+        bytes: sheet.file.size || read,
+      });
       pressed.current = true;
       if (sheet.why && !(first && sheet.why === 'rows'))
         setState({ at: 'part', sheet, why: sheet.why });
       else save(sheet);
     } catch (error) {
       if (signal.aborted) return;
+      if (engineStart !== undefined) {
+        const ctx = currentPageContext();
+        trackDataPerf({
+          surface: 'export',
+          routeTemplate: ctx.routeTemplate,
+          itemId: ctx.itemId || name,
+          enginePath: 'duckdb-wasm',
+          status: stopped && error instanceof stopped ? 'degraded' : 'error',
+          latencyMs: performance.now() - engineStart,
+          bytes: read,
+          ...(error instanceof RequestError ? { httpStatus: error.status } : {}),
+        });
+      }
       pressed.current = true;
       setState({
         at: 'failed',

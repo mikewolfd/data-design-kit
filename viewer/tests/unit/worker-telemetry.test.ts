@@ -82,12 +82,16 @@ test('all 5 Worker configs enable observability, logs, traces, source maps, and 
     );
   }
 
-  for (const path of ['../../wrangler.jsonc', '../../search-server/wrangler.jsonc']) {
-    const cfg = readJsonc(path);
-    assert.deepEqual(cfg.analytics_engine_datasets, [
-      { binding: 'SEARCH_ANALYTICS', dataset: 'ddk_search_metrics' },
-    ]);
-  }
+  const viewerCfg = readJsonc('../../wrangler.jsonc');
+  assert.deepEqual(viewerCfg.analytics_engine_datasets, [
+    { binding: 'SEARCH_ANALYTICS', dataset: 'ddk_search_metrics' },
+    { binding: 'CIVIC_EVENTS', dataset: 'civic_product_events' },
+  ]);
+
+  const searchCfg = readJsonc('../../search-server/wrangler.jsonc');
+  assert.deepEqual(searchCfg.analytics_engine_datasets, [
+    { binding: 'SEARCH_ANALYTICS', dataset: 'ddk_search_metrics' },
+  ]);
 
   const tailCfg = readJsonc('../../tail-worker/wrangler.jsonc');
   assert.equal(tailCfg.name, 'ddk-error-tail');

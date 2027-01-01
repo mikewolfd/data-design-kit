@@ -13,6 +13,9 @@ import type { QueryVectorSpaceRef, SearchFieldScopeInput } from '../lib/search-p
 import type { FederationOntologyLoader } from './selected-federation';
 import type { AnalyticsEngineDatasetLike } from './worker-telemetry';
 
+/** Structural Cloudflare Workers Analytics Engine binding interface. */
+export type AnalyticsEngineBinding = AnalyticsEngineDatasetLike;
+
 /** Minimal Cloudflare Workers R2Bucket structural interface (zero @cloudflare/workers-types runtime dependency). */
 export interface CloudflareR2ObjectBodyLike {
   readonly etag: string;
@@ -61,6 +64,10 @@ export interface CloudflareWorkerEnv {
   DDK_CATALOG_REGISTRATIONS?: string;
   /** The public address of this site, for search engines, where it answers on more than one. */
   DDK_SITE_URL?: string;
+  /** Optional HTTPS collector endpoint receiving cookieless browser telemetry beacons. */
+  DDK_TELEMETRY_ENDPOINT?: string;
+  /** Optional comma-separated sibling hostnames classified as `cross_site:<host>`. */
+  DDK_TELEMETRY_CROSS_SITE_HOSTS?: string;
   DDK_R2_PUBLIC_URL?: string;
   DDK_R2_BUCKET?: CloudflareR2BucketLike;
   SERENEDB?: CloudflareServiceFetcherLike;
@@ -73,7 +80,9 @@ export interface CloudflareWorkerEnv {
   /** Public cross-catalog title index Worker URL, including the manifest prefix. */
   DDK_SUPER_INDEX_URL?: string;
   /** Optional Workers Analytics Engine dataset binding (`ddk_search_metrics`). */
-  SEARCH_ANALYTICS?: AnalyticsEngineDatasetLike;
+  SEARCH_ANALYTICS?: AnalyticsEngineBinding;
+  /** Optional Workers Analytics Engine dataset binding (`civic_product_events`). */
+  CIVIC_EVENTS?: AnalyticsEngineBinding;
   /** Finds tables by meaning when no table has the words. Without it or DDK_MEANING_URL, this site only looks for words. */
   AI?: CloudflareAiLike;
   DDK_MEANING_URL?: string;

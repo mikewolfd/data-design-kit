@@ -6,7 +6,7 @@
 import { isObject } from '../domain/exact';
 import { isNonPublicAudience, isNonPublicRequestScope } from '../lib/search-params';
 import { readLegacyLocalsEnv } from './container';
-import { isPublicAudience, json, jsonText } from './http';
+import { isPublicAudience, jsonText } from './http';
 import type { SearchSnapshot } from './ports';
 import type { WaitUntil } from './revalidation';
 import { getCloudflareWorkerEnv } from './runtime-target';
@@ -16,6 +16,7 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const DEFAULT_TTL_SEC = 300;
 const DEFAULT_SITE_ORIGIN = 'https://ddk.example';
 const CACHE_PATH_PREFIX = '/_ddk-api-cache/v1';
+const edgeTextEncoder = new TextEncoder();
 
 function parseHttpsPublicOrigin(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined;
@@ -77,22 +78,34 @@ export interface EdgeCacheObservation {
   totalMs: number;
   degraded: boolean;
   zeroHits?: boolean;
+  resultCount?: number;
+  bytes?: number;
+}
+
+function countResultItems(value: Record<string, unknown>): number | undefined {
+  if (Array.isArray(value.results)) return value.results.length;
+  if (Array.isArray(value.rows)) return value.rows.length;
+  if (Array.isArray(value.neighbors)) return value.neighbors.length;
+  if (Array.isArray(value.paths)) return value.paths.length;
+  return undefined;
 }
 
 function observeResultFlags(value: Record<string, unknown>): {
   degraded: boolean;
   zeroHits: boolean;
+  resultCount?: number;
 } {
   const degraded =
     value.degraded === true ||
     value.unread === true ||
     (Array.isArray(value.unreadTables) && value.unreadTables.length > 0);
+  const resultCount = countResultItems(value);
   const zeroHits = Array.isArray(value.results)
     ? value.results.length === 0
     : Array.isArray(value.rows)
       ? value.rows.length === 0
       : false;
-  return { degraded, zeroHits };
+  return { degraded, zeroHits, ...(resultCount !== undefined ? { resultCount } : {}) };
 }
 
 /** Formats safe `Server-Timing` and `X-DDK-Cache` headers (never emitting keys, URLs, object names, or headers). */
@@ -346,12 +359,29 @@ export async function respondWithEdgeCache(options: {
     const hit = await matchEdgeCache(cacheKey, options.edgeCache);
     if (hit !== undefined) {
       const totalMs = performance.now() - options.totalStart;
+      let hitCount: number | undefined;
+      let hitZero: boolean | undefined;
+      try {
+        const parsed: unknown = JSON.parse(hit);
+        if (isObject(parsed)) {
+          hitCount = countResultItems(parsed);
+          hitZero =
+            Array.isArray(parsed.results) || Array.isArray(parsed.rows)
+              ? hitCount === 0
+              : undefined;
+        }
+      } catch {
+        // Ignore unparseable cached JSON when sampling telemetry counts.
+      }
       safeObserve({
         cacheStatus: 'hit',
         snapMs: options.snapMs,
         upstreamMs: 0,
         totalMs,
         degraded: false,
+        ...(hitZero !== undefined ? { zeroHits: hitZero } : {}),
+        ...(hitCount !== undefined ? { resultCount: hitCount } : {}),
+        bytes: edgeTextEncoder.encode(hit).byteLength,
       });
       return jsonText(
         hit,
@@ -370,8 +400,9 @@ export async function respondWithEdgeCache(options: {
   const upstreamMs = performance.now() - upstreamStart;
   const finalResult = options.transform ? options.transform(rawResult) : rawResult;
   const flags = observeResultFlags(finalResult);
+  const bodyText = JSON.stringify(finalResult);
+  const bytes = edgeTextEncoder.encode(bodyText).byteLength;
   if (cacheKey && isCacheablePayload(finalResult)) {
-    const bodyText = JSON.stringify(finalResult);
     await storeEdgeCache(cacheKey, bodyText, {
       cache: options.edgeCache,
       waitUntil: extractWaitUntil(options.locals),
@@ -383,6 +414,7 @@ export async function respondWithEdgeCache(options: {
       upstreamMs,
       totalMs,
       ...flags,
+      bytes,
     });
     return jsonText(
       bodyText,
@@ -402,9 +434,10 @@ export async function respondWithEdgeCache(options: {
     upstreamMs,
     totalMs,
     ...flags,
+    bytes,
   });
-  return json(
-    finalResult,
+  return jsonText(
+    bodyText,
     200,
     timingHeaders({
       cache: 'bypass',

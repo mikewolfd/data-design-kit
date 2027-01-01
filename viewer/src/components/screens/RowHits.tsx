@@ -5,6 +5,7 @@ import { whereOf, trailHref } from '../../lib/screens/follow';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count, firstTables } from '../../lib/screens/names';
 import type { Row } from '../../lib/screens/rows';
+import { trackResultClick } from '../../lib/telemetry';
 import { RowFacets } from './RowFacets';
 import type { Shelf } from './SearchScreen';
 
@@ -93,14 +94,20 @@ function hitHref({ locator, source_url, url }: Hit): string | undefined {
  * as empty.
  */
 export function useRowHits(shelves: Shelf[], query: string) {
-  const [inside, setInside] = useState<Inside>({});
+  const [state, setState] = useState<{ forQuery: string; map: Inside }>({
+    forQuery: query,
+    map: {},
+  });
   const turn = useRef<AbortController | null>(null);
   const asked = useRef(new Set<string>());
   const names = shelves.map((shelf) => shelf.id).join();
   const look = useCallback(
     async (id: string) => {
       const { signal } = turn.current!;
-      setInside((now) => ({ ...now, [id]: 'looking' }));
+      setState((now) => ({
+        forQuery: query,
+        map: { ...(now.forQuery === query ? now.map : {}), [id]: 'looking' },
+      }));
       let found: Found | 'failed';
       try {
         found = await request<Found>(
@@ -114,7 +121,11 @@ export function useRowHits(shelves: Shelf[], query: string) {
       } catch {
         found = 'failed';
       }
-      if (!signal.aborted) setInside((now) => ({ ...now, [id]: found }));
+      if (!signal.aborted)
+        setState((now) => ({
+          forQuery: query,
+          map: { ...(now.forQuery === query ? now.map : {}), [id]: found },
+        }));
     },
     [query],
   );
@@ -122,7 +133,7 @@ export function useRowHits(shelves: Shelf[], query: string) {
     const abort = new AbortController();
     turn.current = abort;
     asked.current = new Set();
-    setInside({});
+    setState({ forQuery: query, map: {} });
     return () => abort.abort();
   }, [query]);
   /* Catalogs open one after another, and a search that is already running goes on when the next one opens. */
@@ -133,6 +144,7 @@ export function useRowHits(shelves: Shelf[], query: string) {
       void look(id);
     }
   }, [names, query, look]);
+  const inside = state.forQuery === query ? state.map : {};
   const shown = Object.fromEntries(
     shelves.flatMap(({ id }) => (inside[id] ? [[id, inside[id]]] : [])),
   );
@@ -154,6 +166,10 @@ type Props = {
   /** Catalogs that answered but have no row search, so their rows went unread. */
   unread: string[];
   onLook: (id: string) => void;
+  /** Ephemeral search correlation ID linking settled search to clicked rows/datasets. */
+  searchId?: string | undefined;
+  /** Flushes the settled search beacon if the user clicks before slow row searches finish. */
+  onBeforeClick?: (() => void) | undefined;
 };
 
 function List({
@@ -164,6 +180,9 @@ function List({
   title,
   href,
   more,
+  groupRank,
+  searchId,
+  onBeforeClick,
 }: {
   catalogId: string;
   dataset: string;
@@ -172,6 +191,9 @@ function List({
   title: string;
   href: string;
   more: boolean;
+  groupRank: number;
+  searchId?: string | undefined;
+  onBeforeClick?: (() => void) | undefined;
 }) {
   const [all, setAll] = useState(false);
   const [filters, setFilters] = useState<Record<string, string[]>>({});
@@ -243,7 +265,22 @@ function List({
           {shownMore
             ? `At least ${count(shownHits.length, 'row')}`
             : count(shownHits.length, 'row')}{' '}
-          in <a href={href}>{title}</a>
+          in{' '}
+          <a
+            href={href}
+            onClick={() => {
+              if (!searchId) return;
+              onBeforeClick?.();
+              trackResultClick({
+                searchId,
+                itemId: dataset ? `${catalogId}/${dataset}` : catalogId,
+                resultKind: 'dataset',
+                rank: groupRank,
+              });
+            }}
+          >
+            {title}
+          </a>
         </h2>
       </div>
       {dataset && query && (
@@ -282,7 +319,32 @@ function List({
           const name = hit.title?.trim() || 'A row with no title';
           return (
             <li key={at}>
-              <b>{to ? <a href={to}>{name}</a> : name}</b>
+              <b>
+                {to ? (
+                  <a
+                    href={to}
+                    onClick={() => {
+                      if (!searchId) return;
+                      onBeforeClick?.();
+                      const hitItem = hit.locator
+                        ? `${hit.locator.catalogId}/${hit.locator.dataset}`
+                        : dataset
+                          ? `${catalogId}/${dataset}`
+                          : catalogId;
+                      trackResultClick({
+                        searchId,
+                        itemId: hitItem,
+                        resultKind: 'row',
+                        rank: at + 1,
+                      });
+                    }}
+                  >
+                    {name}
+                  </a>
+                ) : (
+                  name
+                )}
+              </b>
               {hit.publication_date && (
                 <span className="quiet"> {hit.publication_date.slice(0, 10)}</span>
               )}
@@ -305,7 +367,16 @@ function List({
 }
 
 /** Rows that mention the words, kept apart from datasets that are about them. */
-export function RowHits({ shelves, inside, query, titles, unread, onLook }: Props) {
+export function RowHits({
+  shelves,
+  inside,
+  query,
+  titles,
+  unread,
+  onLook,
+  searchId,
+  onBeforeClick,
+}: Props) {
   const failed = shelves.filter((shelf) => inside[shelf.id] === 'failed');
   const looking = shelves.filter((shelf) => inside[shelf.id] === 'looking');
   const read = shelves.filter((shelf) => typeof inside[shelf.id] === 'object');
@@ -344,7 +415,7 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
     names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
   return (
     <>
-      {groups.map((group) => (
+      {groups.map((group, groupIndex) => (
         <List
           key={`${query}|${group.key}`}
           catalogId={group.catalogId}
@@ -354,6 +425,9 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
           title={group.title}
           href={group.href}
           more={group.more}
+          groupRank={groupIndex + 1}
+          searchId={searchId}
+          onBeforeClick={onBeforeClick}
         />
       ))}
       <div className="quiet read" style={{ marginTop: 24 }} role="status">

@@ -22,6 +22,7 @@ import type { Column } from '../../lib/screens/names';
 import { visit } from '../../lib/screens/place';
 import { askTitle, linkedSql, ownSql } from '../../lib/screens/titles';
 import { mostTables, tableName, type Near, type SqlTable } from '../../lib/screens/tables';
+import { trackAction } from '../../lib/telemetry';
 import { Answer } from './Answer';
 import { countedIn, shownCounts, type Counted } from '../../lib/screens/counts';
 import { GuideNote } from './GuideNote';
@@ -975,7 +976,18 @@ export function Ask({
                 </button>
               )
             )}
-            <Copy text={draft ?? sql} label="Copy the SQL" />
+            <Copy
+              text={draft ?? sql}
+              label="Copy the SQL"
+              onCopy={() =>
+                trackAction({
+                  surface: 'ask',
+                  routeTemplate: '/ask',
+                  itemId: about,
+                  actionName: 'copy_sql',
+                })
+              }
+            />
           </div>
         )}
         {/* The answer is announced above. This repeats its error where the SQL is being fixed. */}

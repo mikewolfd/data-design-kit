@@ -21,6 +21,9 @@
     "DDK_FEDERATION_URL": "https://data.spicygov.ai/ddk-catalogs/federation/current.json",
     // The address search engines should list. Give your own site's, or remove the line.
     "DDK_SITE_URL": "https://ddk.spicygov.ai",
+    // Optional cookieless telemetry collector endpoint and sibling cross-site hostnames.
+    "DDK_TELEMETRY_ENDPOINT": "https://spicygov.ai/api/e",
+    "DDK_TELEMETRY_CROSS_SITE_HOSTS": "spicygov.ai,congress.spicygov.ai,docs.spicygov.ai,vote.civictechdc.org,civictechdc.github.io,ref.formspec.org",
     // Default cross-catalog (`catalogIds=all`) super-index plane served over the private ROW_SEARCH binding.
     "DDK_SUPER_INDEX_URL": "https://row-search.internal/all-titles",
     // What ddk.spicygov.ai adds to that list, mainly which catalogs the ROW_SEARCH server below can search.
@@ -44,7 +47,8 @@
     { "binding": "ROW_SEARCH", "service": "ddk-row-search" }
   ],
   "analytics_engine_datasets": [
-    { "binding": "SEARCH_ANALYTICS", "dataset": "ddk_search_metrics" }
+    { "binding": "SEARCH_ANALYTICS", "dataset": "ddk_search_metrics" },
+    { "binding": "CIVIC_EVENTS", "dataset": "civic_product_events" }
   ]
   // Optional: after deploying viewer/tail-worker/ (`ddk-error-tail`), uncomment to forward errors:
   // ,"tail_consumers": [{ "service": "ddk-error-tail" }]

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Looked, type Look } from '../../../style-guide/src/components/Looked';
 import { foldLinking } from '../../lib/linking';
 import {
@@ -33,7 +33,8 @@ import {
 } from '../../lib/screens/subjects';
 import { searchTitle } from '../../lib/screens/titles';
 import { closestSays } from '../../lib/screens/closest';
-import { hitsIn, RowHits, useRowHits } from './RowHits';
+import { newSearchId, trackResultClick, trackSearch } from '../../lib/telemetry';
+import { hitsIn, isLate, RowHits, useRowHits } from './RowHits';
 import { useClosest } from './useClosest';
 import { usePeople } from './usePeople';
 import { useTitle } from './useTitle';
@@ -69,7 +70,19 @@ function sharedStart(title: string, others: string[]): number {
   return longest >= 60 ? longest : 0;
 }
 
-function Found({ match, query, others }: { match: Match; query: string; others: string[] }) {
+function Found({
+  match,
+  query,
+  others,
+  rank,
+  onSelect,
+}: {
+  match: Match;
+  query: string;
+  others: string[];
+  rank: number;
+  onSelect?: ((itemId: string, rank: number) => void) | undefined;
+}) {
   const entry = match.entry as Entry;
   const made = madeBy(entry);
   const at = sharedStart(entry.title, others);
@@ -90,7 +103,9 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
     <li className="answer">
       <div>
         <h2 className={entry.title.length > 160 ? 'title very' : 'title'}>
-          <a href={datasetHref(entry.id)}>{title}</a>
+          <a href={datasetHref(entry.id)} onClick={() => onSelect?.(entry.id, rank)}>
+            {title}
+          </a>
           {twin && <span className="same"> from {entry.publisher}</span>}
         </h2>
         <p style={{ marginTop: 6 }}>
@@ -148,7 +163,10 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
           <p>
             {stateRows ? (
               <>
-                <a href={stateRows}>Look for {match.within.state.name} rows</a> in the column{' '}
+                <a href={stateRows} onClick={() => onSelect?.(entry.id, rank)}>
+                  Look for {match.within.state.name} rows
+                </a>{' '}
+                in the column{' '}
               </>
             ) : (
               'Has a column for the state: '
@@ -161,14 +179,29 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
   );
 }
 
-function List({ matches, query }: { matches: Match[]; query: string }) {
+function List({
+  matches,
+  query,
+  onSelect,
+}: {
+  matches: Match[];
+  query: string;
+  onSelect?: ((itemId: string, rank: number) => void) | undefined;
+}) {
   const [shown, setShown] = useState(page);
   const others = matches.map((item) => item.entry.title);
   return (
     <>
       <ol style={{ borderTop: 'var(--line-begin)', marginTop: 16 }}>
-        {matches.slice(0, shown).map((match) => (
-          <Found key={match.entry.id} match={match} query={query} others={others} />
+        {matches.slice(0, shown).map((match, index) => (
+          <Found
+            key={match.entry.id}
+            match={match}
+            query={query}
+            others={others}
+            rank={index + 1}
+            onSelect={onSelect}
+          />
         ))}
       </ol>
       {matches.length > shown && (
@@ -386,6 +419,69 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   const inTitles = elsewhere.filter((item) => !item.person && !item.thing);
   const titles = new Map(entries.map((entry) => [entry.id, entry.title]));
 
+  const trimmedQuery = query.trim();
+  const searchKey = trimmedQuery ? `${trimmedQuery}|${only}|${rowsOnly ? '1' : '0'}` : '';
+  const activeSearch = useMemo(
+    () =>
+      searchKey
+        ? {
+            id: newSearchId(),
+            startedAt: typeof performance !== 'undefined' ? performance.now() : 0,
+          }
+        : undefined,
+    [searchKey],
+  );
+  const emittedSearchIds = useRef(new Set<string>());
+  const rowsSettled = searchable.every(
+    (item) => inside[item.id] !== undefined && inside[item.id] !== 'looking',
+  );
+  const searchSettled = Boolean(activeSearch) && !looking && rowsSettled;
+  const searchDegraded =
+    missing.length > 0 ||
+    searchable.some((item) => {
+      const state = inside[item.id];
+      return (
+        state === 'failed' ||
+        (typeof state === 'object' && (Boolean(state.degraded) || isLate(state)))
+      );
+    });
+  const combinedResultCount = every.length + hits;
+  const searchFilters = [only ? `catalog=${only}` : '', rowsOnly ? 'rows_only=1' : '']
+    .filter(Boolean)
+    .join('&');
+  const emitSettledSearch = useCallback(() => {
+    if (!activeSearch || emittedSearchIds.current.has(activeSearch.id)) return;
+    emittedSearchIds.current.add(activeSearch.id);
+    const latencyMs =
+      typeof performance !== 'undefined'
+        ? Math.max(0, Math.round(performance.now() - activeSearch.startedAt))
+        : 0;
+    trackSearch({
+      query: trimmedQuery,
+      searchId: activeSearch.id,
+      latencyMs,
+      resultCount: combinedResultCount,
+      status: searchDegraded ? 'degraded' : combinedResultCount === 0 ? 'zero' : 'ok',
+      filters: searchFilters,
+    });
+  }, [activeSearch, combinedResultCount, searchDegraded, searchFilters, trimmedQuery]);
+  useEffect(() => {
+    if (searchSettled) emitSettledSearch();
+  }, [searchSettled, emitSettledSearch]);
+  const onDatasetClick = useCallback(
+    (itemId: string, rank: number) => {
+      if (!activeSearch) return;
+      emitSettledSearch();
+      trackResultClick({
+        searchId: activeSearch.id,
+        itemId,
+        resultKind: 'dataset',
+        rank,
+      });
+    },
+    [activeSearch, emitSettledSearch],
+  );
+
   return (
     <>
       <form
@@ -557,11 +653,21 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
         <section style={{ marginTop: 24 }}>
           <h2 style={{ fontSize: 'var(--size-record)' }}>The closest tables</h2>
           <p className="quiet read">{closestSays[close.by]}</p>
-          <List key={`close|${query}|${only}|${rowsOnly}`} matches={close.matches} query={query} />
+          <List
+            key={`close|${query}|${only}|${rowsOnly}`}
+            matches={close.matches}
+            query={query}
+            onSelect={onDatasetClick}
+          />
         </section>
       )}
       {main.length > 0 && (
-        <List key={`${query}|${only}|${rowsOnly}`} matches={main} query={query} />
+        <List
+          key={`${query}|${only}|${rowsOnly}`}
+          matches={main}
+          query={query}
+          onSelect={onDatasetClick}
+        />
       )}
       {inState.length > 0 && (
         <section style={{ marginTop: matches.length ? 40 : 12 }}>
@@ -574,7 +680,12 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             Each has a column for the state. We have not checked which of them have rows for {state}
             .
           </p>
-          <List key={`state|${query}|${only}|${rowsOnly}`} matches={inState} query={query} />
+          <List
+            key={`state|${query}|${only}|${rowsOnly}`}
+            matches={inState}
+            query={query}
+            onSelect={onDatasetClick}
+          />
         </section>
       )}
       {inTitles.length > 0 && (
@@ -590,7 +701,12 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             {behind.length} of the {offered.length} {behind.length === 1 ? 'shows' : 'show'} how
             other data was collected or matched
           </summary>
-          <List key={`behind|${query}|${only}|${rowsOnly}`} matches={behind} query={query} />
+          <List
+            key={`behind|${query}|${only}|${rowsOnly}`}
+            matches={behind}
+            query={query}
+            onSelect={onDatasetClick}
+          />
         </details>
       )}
       {linking.length > 0 && (
@@ -602,17 +718,32 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             Each row only says that one thing goes with another. The Connections page of a table
             shows what they link.
           </p>
-          <List key={`linking|${query}|${only}|${rowsOnly}`} matches={linking} query={query} />
+          <List
+            key={`linking|${query}|${only}|${rowsOnly}`}
+            matches={linking}
+            query={query}
+            onSelect={onDatasetClick}
+          />
         </details>
       )}
       {older.length > 0 &&
         (main.length === 0 ? (
-          <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
+          <List
+            key={`old|${query}|${only}|${rowsOnly}`}
+            matches={older}
+            query={query}
+            onSelect={onDatasetClick}
+          />
         ) : (
           <details className="more" style={{ marginTop: 24 }}>
             <summary>{count(older.length, 'earlier or supporting table')}</summary>
             <p className="quiet read">The publisher lists these, but not as its main data.</p>
-            <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
+            <List
+              key={`old|${query}|${only}|${rowsOnly}`}
+              matches={older}
+              query={query}
+              onSelect={onDatasetClick}
+            />
           </details>
         ))}
       {query && !looking && (
@@ -623,6 +754,8 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
           titles={titles}
           unread={unread}
           onLook={(id) => void look(id)}
+          searchId={activeSearch?.id}
+          onBeforeClick={emitSettledSearch}
         />
       )}
     </>

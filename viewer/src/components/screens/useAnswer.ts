@@ -4,6 +4,7 @@ import { request, RequestError } from '../../lib/client';
 import { columnWords } from '../../lib/screens/names';
 import type { Row, RowColumn } from '../../lib/screens/rows';
 import type { OpenTable } from '../../lib/engine/sql';
+import { currentPageContext, trackDataPerf } from '../../lib/telemetry';
 import type { SheetSource } from './SheetDownload';
 
 export type Asking =
@@ -59,7 +60,11 @@ export function useAnswer() {
     setAnswer({ state: 'waiting' });
   };
   const askHere = async (asking: Asking & { url: 'here' }, signal: AbortSignal) => {
+    const startedAt = performance.now();
     const most = asking.most ?? firstMost;
+    let lastRead = 0;
+    const ctx = currentPageContext();
+    const itemId = ctx.itemId || asking.body.catalogId;
     /* The engine is large, so it's fetched only by someone who asks it something. */
     const { Stopped, workOut } = await import('../../lib/engine');
     try {
@@ -74,10 +79,21 @@ export function useAnswer() {
         most,
         signal,
         onRead: (read) => {
+          lastRead = read;
           if (!signal.aborted) setAnswer({ state: 'looking', read });
         },
       });
       if (signal.aborted) return;
+      trackDataPerf({
+        surface: 'ask',
+        routeTemplate: ctx.routeTemplate,
+        itemId,
+        enginePath: 'duckdb-wasm',
+        status: rows.length === 0 ? 'zero' : 'ok',
+        latencyMs: performance.now() - startedAt,
+        resultCount: rows.length,
+        bytes: lastRead,
+      });
       setAnswer({
         state: 'found',
         rows,
@@ -91,6 +107,16 @@ export function useAnswer() {
       });
     } catch (error) {
       if (signal.aborted) return;
+      trackDataPerf({
+        surface: 'ask',
+        routeTemplate: ctx.routeTemplate,
+        itemId,
+        enginePath: 'duckdb-wasm',
+        status: error instanceof Stopped ? 'degraded' : 'error',
+        latencyMs: performance.now() - startedAt,
+        bytes: lastRead,
+        ...(error instanceof RequestError ? { httpStatus: error.status } : {}),
+      });
       if (error instanceof Stopped)
         setAnswer({
           state: 'stopped',
@@ -114,7 +140,13 @@ export function useAnswer() {
     turn.current = abort;
     setAnswer({ state: 'looking' });
     if (asking.url === 'here') return askHere(asking, abort.signal);
+    const startedAt = performance.now();
     const { url, body } = asking;
+    const enginePath = url === '/api/sql' ? 'ddk-sql' : 'ddk-query';
+    const ctx = currentPageContext();
+    const itemId =
+      ctx.itemId ||
+      ('recipeId' in body && body.recipeId ? `${body.catalogId}/${body.recipeId}` : body.catalogId);
     try {
       const result = await fitting(
         url,
@@ -123,13 +155,33 @@ export function useAnswer() {
         'patience' in asking ? asking.patience : undefined,
       );
       if (abort.signal.aborted) return;
-      if (result.status !== 'ok')
+      if (result.status !== 'ok') {
+        trackDataPerf({
+          surface: 'ask',
+          routeTemplate: ctx.routeTemplate,
+          itemId,
+          enginePath,
+          status: result.status === 'refused' ? 'error' : 'degraded',
+          latencyMs: performance.now() - startedAt,
+          resultCount: 0,
+          httpStatus: 200,
+        });
         setAnswer({
           state: 'failed',
           known: result.status === 'refused',
           says: result.reason ?? '',
         });
-      else
+      } else {
+        trackDataPerf({
+          surface: 'ask',
+          routeTemplate: ctx.routeTemplate,
+          itemId,
+          enginePath,
+          status: result.rows.length === 0 ? 'zero' : 'ok',
+          latencyMs: performance.now() - startedAt,
+          resultCount: result.rows.length,
+          httpStatus: 200,
+        });
         setAnswer({
           state: 'found',
           rows: result.rows,
@@ -139,8 +191,18 @@ export function useAnswer() {
             (result.total === undefined ? undefined : result.total > result.rows.length),
           ...(result.total === undefined ? {} : { total: result.total }),
         });
+      }
     } catch (error) {
       if (abort.signal.aborted) return;
+      trackDataPerf({
+        surface: 'ask',
+        routeTemplate: ctx.routeTemplate,
+        itemId,
+        enginePath,
+        status: 'error',
+        latencyMs: performance.now() - startedAt,
+        ...(error instanceof RequestError ? { httpStatus: error.status } : {}),
+      });
       setAnswer({
         state: 'failed',
         known: error instanceof RequestError && error.status < 500,

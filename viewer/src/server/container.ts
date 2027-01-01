@@ -1,5 +1,20 @@
 import { isRowSearchBaseUrl, isRowSearchUrl } from '../lib/offers';
 import {
+  isLoopbackUrl,
+  parseConfiguredSiteHost,
+  parseConfiguredTelemetryEndpoint,
+  parseCrossSiteHosts,
+  sanitizeCivicFilters,
+  sanitizeCivicIdentifier,
+  sanitizeCivicItemId,
+  summarizeDataResponse,
+  utf8ByteLength,
+  writeCivicApiCall,
+  type CivicApiCallInput,
+  type CivicClientTelemetryConfig,
+  type CivicTelemetryHostConfig,
+} from './civic-telemetry';
+import {
   CloudflareEdgeCatalogService,
   CloudflareR2ObjectStore,
   parseCloudflareRegistrations,
@@ -8,6 +23,7 @@ import {
 import { DigitalOceanDropletSearchHost, LocalSearchHost } from './digitalocean-host';
 import { ExactResolveClient, GraphQueryClient } from './graph-query';
 import type {
+  AnalyticsEngineBinding,
   CatalogServicePort,
   CloudflareWorkerEnv,
   ExactResolvePort,
@@ -318,6 +334,123 @@ export async function resolveSearchAnalyticsBinding(
   } catch {
     return undefined;
   }
+}
+
+export interface CivicEventsContext extends CivicTelemetryHostConfig {
+  binding: AnalyticsEngineBinding;
+}
+
+async function resolvePublicTelemetryEnv(
+  locals?: unknown,
+): Promise<CloudflareWorkerEnv | undefined> {
+  let workerEnv: unknown = readLegacyLocalsEnv(locals);
+  if (workerEnv === undefined) {
+    try {
+      workerEnv = await getCloudflareWorkerEnv();
+    } catch {
+      return undefined;
+    }
+  }
+  if (workerEnv !== undefined) {
+    if (workerEnv === null || typeof workerEnv !== 'object') return undefined;
+    try {
+      const typed = workerEnv as CloudflareWorkerEnv;
+      return typed.DDK_VIEWER_AUDIENCE === 'public' ? typed : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (
+    (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent ===
+    'Cloudflare-Workers'
+  ) {
+    return undefined;
+  }
+  const procEnv = envFromProcess();
+  return procEnv.DDK_VIEWER_AUDIENCE === 'public' ? procEnv : undefined;
+}
+
+/**
+ * Resolves the optional `CIVIC_EVENTS` (`civic_product_events`) Analytics Engine binding.
+ * Fails closed unless `DDK_VIEWER_AUDIENCE === 'public'` and `CIVIC_EVENTS` is bound; never throws.
+ */
+export async function resolveCivicEventsBinding(
+  locals?: unknown,
+): Promise<AnalyticsEngineBinding | undefined> {
+  const env = await resolvePublicTelemetryEnv(locals);
+  if (!env) return undefined;
+  try {
+    const candidate = env.CIVIC_EVENTS;
+    return candidate && typeof candidate.writeDataPoint === 'function' ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves the `CIVIC_EVENTS` binding alongside env-configured `DDK_SITE_URL` selfHost
+ * and `DDK_TELEMETRY_CROSS_SITE_HOSTS`. Fails closed outside `DDK_VIEWER_AUDIENCE=public`.
+ */
+export async function resolveCivicEventsContext(
+  locals?: unknown,
+): Promise<CivicEventsContext | undefined> {
+  const env = await resolvePublicTelemetryEnv(locals);
+  if (!env) return undefined;
+  try {
+    const candidate = env.CIVIC_EVENTS;
+    if (!candidate || typeof candidate.writeDataPoint !== 'function') return undefined;
+    const selfHost = parseConfiguredSiteHost(env.DDK_SITE_URL);
+    const crossSiteHosts = parseCrossSiteHosts(env.DDK_TELEMETRY_CROSS_SITE_HOSTS);
+    return {
+      binding: candidate,
+      ...(selfHost ? { selfHost } : {}),
+      crossSiteHosts,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves browser telemetry configuration strictly when `DDK_VIEWER_AUDIENCE === 'public'`
+ * and both `DDK_TELEMETRY_ENDPOINT` and `DDK_SITE_URL` are validly configured.
+ */
+export async function resolveClientTelemetryConfig(
+  locals?: unknown,
+): Promise<CivicClientTelemetryConfig | undefined> {
+  const env = await resolvePublicTelemetryEnv(locals);
+  if (!env) return undefined;
+  try {
+    const endpoint = parseConfiguredTelemetryEndpoint(env.DDK_TELEMETRY_ENDPOINT);
+    const prodHost = parseConfiguredSiteHost(env.DDK_SITE_URL);
+    if (!endpoint || !prodHost) return undefined;
+    const crossSiteHosts = [...parseCrossSiteHosts(env.DDK_TELEMETRY_CROSS_SITE_HOSTS)];
+    return { endpoint, prodHost, crossSiteHosts };
+  } catch {
+    return undefined;
+  }
+}
+
+export {
+  sanitizeCivicFilters,
+  sanitizeCivicIdentifier,
+  sanitizeCivicItemId,
+  summarizeDataResponse,
+  utf8ByteLength,
+  writeCivicApiCall,
+  type CivicApiCallInput,
+  type CivicClientTelemetryConfig,
+};
+
+/**
+ * Fail-safe server-side `api_call` logger for `civic_product_events`.
+ * Strictly disabled outside `DDK_VIEWER_AUDIENCE=public`, on loopback hosts, or when unbound.
+ */
+export async function recordCivicApiCall(locals: unknown, event: CivicApiCallInput): Promise<void> {
+  if (event.request && isLoopbackUrl(event.request.url)) return;
+  const ctx = await resolveCivicEventsContext(locals);
+  if (!ctx) return;
+  writeCivicApiCall(ctx.binding, event, ctx);
 }
 
 async function forRequest(container: ViewerPlatformContainer, locals?: unknown) {

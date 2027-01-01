@@ -6,6 +6,7 @@ import type { Entry } from '../../lib/screens/compact';
 import { datasetHref, keyOf } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
 import { inSql, joinLine, mostTables, type Near, type SqlTable } from '../../lib/screens/tables';
+import { trackAction } from '../../lib/telemetry';
 
 const page = 6;
 type Used = { name: string; key: string; title: string; columns?: string[]; added: boolean };
@@ -127,7 +128,18 @@ export function SqlTables({
                 <p className="sql-join">
                   <span className="quiet">The publisher says to match them like this</span>
                   <code>{line}</code>
-                  <Copy text={line} label="Copy" />
+                  <Copy
+                    text={line}
+                    label="Copy"
+                    onCopy={() =>
+                      trackAction({
+                        surface: 'ask',
+                        routeTemplate: '/ask',
+                        itemId: table.key,
+                        actionName: 'copy_sql',
+                      })
+                    }
+                  />
                 </p>
               )}
               {table.columns && table.columns.length > 0 && (

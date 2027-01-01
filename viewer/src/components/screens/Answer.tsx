@@ -15,6 +15,7 @@ import {
 } from '../../lib/screens/rows';
 import { SideScroll } from '../../../style-guide/src/components/SideScroll';
 import { firstPart, saveFile, sheetFile, sheetOf } from '../../lib/screens/sheet';
+import { currentPageContext, trackAction } from '../../lib/telemetry';
 import { Values } from './OpenRow';
 import { CountNotes } from './CountNotes';
 import { RowsTable } from './RowsTable';
@@ -90,11 +91,23 @@ export function Answer({
     ? rankingNameColumn(rows, columns, end.column, lead)
     : nameColumn(rows, columns);
   const opened = open === undefined ? undefined : rows[open];
-  const save = () =>
+  const save = () => {
+    const blob = sheetOf(rows, columns, sheet?.types);
     saveFile(
       sheetFile(file, { filter, ...(more === false ? {} : { part: firstPart(rows.length) }) }),
-      sheetOf(rows, columns, sheet?.types),
+      blob,
     );
+    const ctx = currentPageContext();
+    trackAction({
+      surface: 'export',
+      routeTemplate: ctx.routeTemplate,
+      itemId: ctx.itemId || file,
+      actionName: 'export_csv',
+      status: more === false ? 'ok' : 'partial',
+      resultCount: rows.length,
+      bytes: blob.size,
+    });
+  };
   const leading = columns[0];
   /* One row has the page to itself, so each value is shown in full. A table would cut long text short. */
   const alone = rows.length === 1 && !bars;

@@ -13,7 +13,15 @@ import {
   SEARCH_QUERY_BYTES_CAP,
   validateQueryVectorPair,
 } from '../../lib/search-params';
-import { resolveRequestContainer, resolveSearchAnalyticsBinding } from '../../server/container';
+import {
+  resolveCivicEventsContext,
+  resolveRequestContainer,
+  resolveSearchAnalyticsBinding,
+  sanitizeCivicIdentifier,
+  utf8ByteLength,
+  writeCivicApiCall,
+  type CivicEventsContext,
+} from '../../server/container';
 import {
   getDefaultEdgeCache,
   isEdgeCacheRequestEligible,
@@ -22,7 +30,7 @@ import {
   timingHeaders,
   type EdgeCacheObservation,
 } from '../../server/edge-cache';
-import { body, json, withApi } from '../../server/http';
+import { body, jsonText, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
 import { RowSearch } from '../../server/row-search';
 import { prepareSearchSnapshot, readFallbackSource } from '../../server/search-routing';
@@ -34,6 +42,85 @@ import {
   recordWorkerMetric,
   type AnalyticsEngineDatasetLike,
 } from '../../server/worker-telemetry';
+
+function civicSearchItemId(catalog: string, dataset?: string | null): string {
+  const cleanCatalog = catalog && catalog !== 'unknown' ? sanitizeCivicIdentifier(catalog) : '';
+  const cleanDataset = sanitizeCivicIdentifier(dataset);
+  if (cleanDataset && cleanCatalog && cleanCatalog !== 'all' && cleanCatalog !== 'cross') {
+    return `${cleanCatalog}/${cleanDataset}`;
+  }
+  return cleanCatalog || cleanDataset;
+}
+
+function civicSearchFilters(catalog: string): string {
+  const cleanCatalog = catalog && catalog !== 'unknown' ? sanitizeCivicIdentifier(catalog) : '';
+  return cleanCatalog ? `catalog=${cleanCatalog}` : '';
+}
+
+function recordCivicSearchObservation(
+  civicCtx: CivicEventsContext | undefined,
+  request: Request,
+  catalog: string,
+  dataset: string | null | undefined,
+  obs: EdgeCacheObservation,
+): void {
+  if (!civicCtx) return;
+  const status = obs.degraded
+    ? 'degraded'
+    : obs.zeroHits || obs.resultCount === 0
+      ? 'zero'
+      : 'ok';
+  writeCivicApiCall(
+    civicCtx.binding,
+    {
+      surface: 'api_search',
+      routeTemplate: '/api/search',
+      itemId: civicSearchItemId(catalog, dataset),
+      enginePath: 'ddk-row-search',
+      status,
+      filters: civicSearchFilters(catalog),
+      request,
+      latencyMs: obs.totalMs,
+      resultCount: obs.resultCount ?? 0,
+      bytes: obs.bytes ?? 0,
+      httpStatus: 200,
+    },
+    civicCtx,
+  );
+}
+
+function recordCivicSearchFailure(
+  civicCtx: CivicEventsContext | undefined,
+  request: Request,
+  catalog: string,
+  dataset: string | null | undefined,
+  totalStart: number,
+  error: unknown,
+): void {
+  if (!civicCtx) return;
+  const httpStatus = isHttpErrorLike(error)
+    ? error.status
+    : error instanceof SyntaxError
+      ? 400
+      : 409;
+  writeCivicApiCall(
+    civicCtx.binding,
+    {
+      surface: 'api_search',
+      routeTemplate: '/api/search',
+      itemId: civicSearchItemId(catalog, dataset),
+      enginePath: 'ddk-row-search',
+      status: 'error',
+      filters: civicSearchFilters(catalog),
+      request,
+      latencyMs: performance.now() - totalStart,
+      resultCount: 0,
+      bytes: 0,
+      httpStatus,
+    },
+    civicCtx,
+  );
+}
 
 function recordSearchObservation(
   analytics: AnalyticsEngineDatasetLike | undefined,
@@ -172,9 +259,13 @@ function mergePreSkipped(
 export const GET: APIRoute = ({ url, request, locals }) =>
   withApi(async () => {
     const totalStart = performance.now();
-    const analytics = await resolveSearchAnalyticsBinding(locals);
+    const [analytics, civicEvents] = await Promise.all([
+      resolveSearchAnalyticsBinding(locals),
+      resolveCivicEventsContext(locals),
+    ]);
     let telemetryCatalog = 'unknown';
     let telemetryMode = 'sparse';
+    let telemetryDataset: string | null | undefined;
     try {
     if (isNonPublicRequestScope(request, url)) {
       fail(
@@ -207,6 +298,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       date_from: url.searchParams.get('date_from') || null,
       date_to: url.searchParams.get('date_to') || null,
     };
+    telemetryDataset = target.dataset;
     const isCatalogsMeta = url.searchParams.get('catalogs') === '1';
     const recordId = url.searchParams.get('record')?.trim() || undefined;
     const edgeCache = getDefaultEdgeCache();
@@ -288,7 +380,10 @@ export const GET: APIRoute = ({ url, request, locals }) =>
             signal: request.signal,
           }),
         transform: (res) => mergePreSkipped(res, preSkipped),
-        onObserve: (obs) => recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs),
+        onObserve: (obs) => {
+          recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs);
+          recordCivicSearchObservation(civicEvents, request, telemetryCatalog, telemetryDataset, obs);
+        },
       });
     }
 
@@ -311,15 +406,20 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         });
         const upstreamMs = performance.now() - upstreamStart;
         const totalMs = performance.now() - totalStart;
-        recordSearchObservation(analytics, telemetryCatalog, telemetryMode, {
+        const rawJson = JSON.stringify(result);
+        const obs: EdgeCacheObservation = {
           cacheStatus: 'bypass',
           snapMs,
           upstreamMs,
           totalMs,
           degraded: false,
-        });
-        return json(
-          result,
+          resultCount: 1,
+          bytes: utf8ByteLength(rawJson),
+        };
+        recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs);
+        recordCivicSearchObservation(civicEvents, request, telemetryCatalog, telemetryDataset, obs);
+        return jsonText(
+          rawJson,
           200,
           timingHeaders({
             cache: 'bypass',
@@ -341,15 +441,20 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       });
       const upstreamMs = performance.now() - upstreamStart;
       const totalMs = performance.now() - totalStart;
-      recordSearchObservation(analytics, telemetryCatalog, telemetryMode, {
+      const rawJson = JSON.stringify(result);
+      const obs: EdgeCacheObservation = {
         cacheStatus: 'bypass',
         snapMs,
         upstreamMs,
         totalMs,
         degraded: false,
-      });
-      return json(
-        result,
+        resultCount: 1,
+        bytes: utf8ByteLength(rawJson),
+      };
+      recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs);
+      recordCivicSearchObservation(civicEvents, request, telemetryCatalog, telemetryDataset, obs);
+      return jsonText(
+        rawJson,
         200,
         timingHeaders({
           cache: 'bypass',
@@ -395,10 +500,14 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           req.dataset,
           () => engine.search(req, { snapshot, audience: snapshot.audience, signal: request.signal }),
         ),
-      onObserve: (obs) => recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs),
+      onObserve: (obs) => {
+        recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs);
+        recordCivicSearchObservation(civicEvents, request, telemetryCatalog, telemetryDataset, obs);
+      },
     });
     } catch (error) {
       recordSearchFailure(analytics, telemetryCatalog, telemetryMode, totalStart, error);
+      recordCivicSearchFailure(civicEvents, request, telemetryCatalog, telemetryDataset, totalStart, error);
       throw error;
     }
   });
@@ -406,9 +515,13 @@ export const GET: APIRoute = ({ url, request, locals }) =>
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
     const totalStart = performance.now();
-    const analytics = await resolveSearchAnalyticsBinding(locals);
+    const [analytics, civicEvents] = await Promise.all([
+      resolveSearchAnalyticsBinding(locals),
+      resolveCivicEventsContext(locals),
+    ]);
     let telemetryCatalog = 'unknown';
     let telemetryMode = 'sparse';
+    let telemetryDataset: string | null | undefined;
     try {
     if (isNonPublicRequestScope(request)) {
       fail(
@@ -444,6 +557,7 @@ export const POST: APIRoute = ({ request, locals }) =>
     const hasCatalogId = payload.catalogId !== undefined;
     const hasCatalogIds = payload.catalogIds !== undefined;
     telemetryMode = payload.mode === 'hybrid' ? 'hybrid' : 'sparse';
+    telemetryDataset = typeof payload.dataset === 'string' ? payload.dataset : undefined;
     telemetryCatalog =
       typeof payload.catalogId === 'string' && payload.catalogId.trim()
         ? payload.catalogId.trim()
@@ -530,7 +644,10 @@ export const POST: APIRoute = ({ request, locals }) =>
             signal: request.signal,
           }),
         transform: (res) => mergePreSkipped(res, preSkipped),
-        onObserve: (obs) => recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs),
+        onObserve: (obs) => {
+          recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs);
+          recordCivicSearchObservation(civicEvents, request, telemetryCatalog, telemetryDataset, obs);
+        },
       });
     }
 
@@ -552,15 +669,20 @@ export const POST: APIRoute = ({ request, locals }) =>
       });
       const upstreamMs = performance.now() - upstreamStart;
       const totalMs = performance.now() - totalStart;
-      recordSearchObservation(analytics, telemetryCatalog, telemetryMode, {
+      const rawJson = JSON.stringify(result);
+      const obs: EdgeCacheObservation = {
         cacheStatus: 'bypass',
         snapMs,
         upstreamMs,
         totalMs,
         degraded: false,
-      });
-      return json(
-        result,
+        resultCount: 1,
+        bytes: utf8ByteLength(rawJson),
+      };
+      recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs);
+      recordCivicSearchObservation(civicEvents, request, telemetryCatalog, telemetryDataset, obs);
+      return jsonText(
+        rawJson,
         200,
         timingHeaders({
           cache: 'bypass',
@@ -587,10 +709,14 @@ export const POST: APIRoute = ({ request, locals }) =>
           payload.dataset,
           () => engine.search(payload, { snapshot, audience: snapshot.audience, signal: request.signal }),
         ),
-      onObserve: (obs) => recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs),
+      onObserve: (obs) => {
+        recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs);
+        recordCivicSearchObservation(civicEvents, request, telemetryCatalog, telemetryDataset, obs);
+      },
     });
     } catch (error) {
       recordSearchFailure(analytics, telemetryCatalog, telemetryMode, totalStart, error);
+      recordCivicSearchFailure(civicEvents, request, telemetryCatalog, telemetryDataset, totalStart, error);
       throw error;
     }
   });

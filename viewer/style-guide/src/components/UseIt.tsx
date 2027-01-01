@@ -4,7 +4,7 @@ import { Copy } from './Copy';
 export type Way = { name: string; says: string; text: string; prose?: boolean };
 
 /** Ways to start, ready to paste. Each one carries the dataset's warning with it. */
-export function UseIt({ ways }: { ways: Way[] }) {
+export function UseIt({ ways, onCopy }: { ways: Way[]; onCopy?: (way: Way) => void }) {
   const [at, setAt] = useState(0);
   const way = ways[at] as Way;
   return (
@@ -31,7 +31,13 @@ export function UseIt({ ways }: { ways: Way[] }) {
           <code>{way.text}</code>
         </pre>
         <div className="actions" style={{ marginTop: 12 }}>
-          <Copy key={way.name} main text={way.text} label="Copy" />
+          <Copy
+            key={way.name}
+            main
+            text={way.text}
+            label="Copy"
+            {...(onCopy ? { onCopy: () => onCopy(way) } : {})}
+          />
         </div>
       </div>
     </div>

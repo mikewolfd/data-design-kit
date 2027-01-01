@@ -6,16 +6,19 @@ export function Copy({
   label,
   main = false,
   fallbackLabel,
+  onCopy,
 }: {
   text: string;
   label: string;
   main?: boolean;
   /** Offer text for manual copying when the original isn't visible in full. */
   fallbackLabel?: string;
+  onCopy?: () => void;
 }) {
   const [done, setDone] = useState('');
   const [manual, setManual] = useState(false);
   const copy = async () => {
+    onCopy?.();
     try {
       await navigator.clipboard.writeText(text);
       setManual(false);
