@@ -24,7 +24,7 @@ Receives Cloudflare Tail events from DDK producer Workers, discards healthy traf
 
 Forwards an event only when at least one holds:
 
-- `outcome !== "ok"` (`exception`, `exceededCpu`, `exceededMemory`, `canceled`, etc.)
+- `outcome !== "ok"` and `outcome !== "canceled"` (`exception`, `exceededCpu`, `exceededMemory`, etc.; `canceled` client disconnects are ignored unless an exception or error log is also present)
 - `exceptions` is non-empty
 - A `console` log has `level === "error"`, structured `event` ending in `.error`, or structured `status >= 500`
 

@@ -94,19 +94,27 @@ export interface StructuredLogPayload {
 
 const textEncoder = new TextEncoder();
 
+const MAX_REDACT_INPUT_CHARS = 2048;
+
 const WASM_ERROR_RE =
   /(?:RuntimeError:\s*unreachable|WebAssembly\.(?:RuntimeError|LinkError|CompileError)|memory access out of bounds|table index is out of bounds|null function or function signature mismatch|indirect call|wasm[\s_-]*trap|out of memory|exceededMemory|integer divide by zero|integer overflow|call stack size exceeded|stack overflow)/i;
 
+const CRLF_RE = /\r\n?/g;
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]+/g;
-const BEARER_OR_BASIC_RE = /\b(bearer|basic)\s+[a-z0-9._~+/=-]+/gi;
-const KV_SECRET_RE =
-  /\b(authorization|cookie|set-cookie|token|access_token|refresh_token|api[-_]?key|client[-_]?secret|cf-access-client-secret|cf-access-client-id|password|passwd|secret|webhook(?:_url)?)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;&}]+)/gi;
 const JSON_KV_SECRET_RE =
-  /"(authorization|cookie|set-cookie|token|access_token|refresh_token|api[-_]?key|client[-_]?secret|cf-access-client-secret|cf-access-client-id|password|passwd|secret|webhook(?:_url)?)"\s*:\s*(?:"[^"]*"|[^\s,}]+)/gi;
-const QUERY_SECRET_URL_RE = /(https?:\/\/[^\s?#]+)\?[^\s#]*/gi;
-const EMAIL_RE = /\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b/gi;
+  /"([a-z0-9_-]*(?:authorization|cookie|set-cookie|token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|cf-access-client-(?:secret|id)|webhook(?:_url)?|auth)[a-z0-9_-]*)"\s*:\s*(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,}]+)/gi;
+const HEADER_SECRET_RE = /\b(authorization|cookie|set-cookie)\s*:\s*[^\n]+/gi;
+const BEARER_OR_BASIC_RE = /\b(bearer|basic)\s+[a-z0-9._~+/=-]+/gi;
+const URL_USERINFO_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/\s@?#]+@/gi;
+const ABSOLUTE_URL_QUERY_RE = /(https?:\/\/[^\s?#]+)\?[^\s#]*/gi;
+const RELATIVE_URL_QUERY_RE = /(^|[\s"'(\[])(\/[a-zA-Z0-9._~:@!$&'()*+,;=%/-]*)\?[^\s#"'<>]*/g;
+const KV_SECRET_RE =
+  /\b([a-z0-9_-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|cookie|cf[_-]access[_-]client[_-](?:secret|id)|webhook(?:_url)?|auth)[a-z0-9_-]*)\s*([=:])\s*(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;&}]+)/gi;
+const EMAIL_RE = /\b[a-z0-9._%+-]{1,64}@(?:[a-z0-9-]{1,63}\.)+[a-z]{2,24}\b/gi;
 const PERSONAL_PATH_RE =
-  /(?:\/(?:Users|home)\/[^\s/:"',;]+(?:\/[^\s:"',;]*)*|[A-Za-z]:\\Users\\[^\s\\:"',;]+(?:\\[^\s:"',;]*)*)/g;
+  /(?:\/(?:Users|home)\/[^\s/:"',;]+(?:\/[^\s/:"',;]+)*\/?|[A-Za-z]:\\Users\\[^\s\\:"',;]+(?:\\[^\s\\:"',;]+)*\\?)/g;
+const IPV6_RE =
+  /(?:\[(?:[0-9a-f]{0,4}:){2,7}(?:[0-9a-f]{0,4}|\d{1,3}(?:\.\d{1,3}){3})\]|(?<![a-z0-9_:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![a-z0-9_:])|(?<![a-z0-9_:])(?:[0-9a-f]{1,4}:){1,6}:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,4}(?![a-z0-9_:])|(?<![a-z0-9_:])(?:[0-9a-f]{1,4}:){1,7}:(?=\s|$|[,;)\]}"'])|(?<![a-z0-9_:])::(?:ffff(?::0{1,4})?:)?\d{1,3}(?:\.\d{1,3}){3}(?![a-z0-9_:])|(?<![a-z0-9_:])::[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6}(?![a-z0-9_:]))/gi;
 const IPV4_RE = /\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g;
 
 function finiteNonNegative(value: number | undefined, round = false): number {
@@ -156,19 +164,25 @@ export function truncateUtf8(input: string, maxBytes: number): string {
   return out;
 }
 
-/** Redacts credentials, headers, cookies, URL query strings, emails, IPs, and personal paths. */
+/** Redacts credentials, headers, cookies, URL userinfo/queries, emails, IPs, and personal paths. */
 export function redactTelemetryText(input: unknown, maxBytes = TELEMETRY_MAX_MESSAGE_BYTES): string {
   if (input === undefined || input === null) return '';
   const raw = typeof input === 'string' ? input : errorMessageOf(input);
   if (!raw) return '';
-  const cleaned = raw
-    .replace(CONTROL_CHARS_RE, ' ')
-    .replace(QUERY_SECRET_URL_RE, '$1?[redacted]')
+  const bounded = raw.length > MAX_REDACT_INPUT_CHARS ? raw.slice(0, MAX_REDACT_INPUT_CHARS) : raw;
+  const cleaned = bounded
+    .replace(CRLF_RE, '\n')
     .replace(JSON_KV_SECRET_RE, '"$1":"[redacted]"')
+    .replace(HEADER_SECRET_RE, '$1: [redacted]')
+    .replace(URL_USERINFO_RE, '$1[redacted]@')
+    .replace(ABSOLUTE_URL_QUERY_RE, '$1?[redacted]')
+    .replace(RELATIVE_URL_QUERY_RE, '$1$2?[redacted]')
     .replace(BEARER_OR_BASIC_RE, '$1 [redacted]')
     .replace(KV_SECRET_RE, '$1$2[redacted]')
+    .replace(CONTROL_CHARS_RE, ' ')
     .replace(EMAIL_RE, '[email]')
     .replace(PERSONAL_PATH_RE, '[path]')
+    .replace(IPV6_RE, '[ip]')
     .replace(IPV4_RE, '[ip]')
     .trim();
   return truncateUtf8(cleaned, maxBytes);

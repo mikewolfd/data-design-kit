@@ -217,6 +217,7 @@ test('wrangler config pins Wave 1C Workers Cache, placement, limits, observabili
   assert.deepEqual(cfg.limits, { cpu_ms: 2000, subrequests: 20 });
   assert.deepEqual(cfg.observability, {
     enabled: true,
+    redact_query_string: true,
     logs: { enabled: true, head_sampling_rate: 1 },
     traces: { enabled: true, head_sampling_rate: 0.1 },
   });

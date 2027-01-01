@@ -67,29 +67,40 @@ const DEDUP_PREFIX_CHARS = 120;
 const WEBHOOK_TIMEOUT_MS = 3000;
 
 function isPrivateOrLocalHostname(rawHost: string): boolean {
-  const host = rawHost.toLowerCase().replace(/^\[|\]$/g, '');
+  const host = rawHost
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
   if (
     !host ||
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.internal') ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '::'
+    host.endsWith('.local') ||
+    host.endsWith('.home.arpa')
   ) {
     return true;
   }
+  // Reject all IPv6 literal hosts (covers ::ffff:*, ::/96, 64:ff9b::*, 2002::*, ULA, link-local, loopback, etc.).
+  if (host.includes(':')) return true;
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
   if (ipv4) {
     const a = Number(ipv4[1]);
     const b = Number(ipv4[2]);
-    if (a === 10 || a === 127 || a === 0) return true;
+    const c = Number(ipv4[3]);
+    const d = Number(ipv4[4]);
+    if (a > 255 || b > 255 || c > 255 || d > 255) return true;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
     if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 0 && (c === 0 || c === 2)) return true;
     if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    if (a === 198 && b === 51 && c === 100) return true;
+    if (a === 203 && b === 0 && c === 113) return true;
+    if (a >= 224) return true; // Multicast (224/4) and reserved/broadcast (240/4).
   }
-  if (/^(?:fc|fd|fe[89ab])/i.test(host) && host.includes(':')) return true;
   return false;
 }
 
@@ -245,7 +256,10 @@ function extractFailures(item: TailTraceItem): RawFailure[] {
         ...(method ? { method } : {}),
         ...(path ? { path } : {}),
         wasmError: Boolean(
-          structured?.wasmError === true || isWasmError(rawMessage) || isWasmError(errorCode),
+          structured?.wasmError === true ||
+            isWasmError(rawMessage) ||
+            isWasmError(errorCode) ||
+            outcome === 'exceededMemory',
         ),
         timestampMs:
           typeof log.timestamp === 'number' && Number.isFinite(log.timestamp)
@@ -255,7 +269,7 @@ function extractFailures(item: TailTraceItem): RawFailure[] {
     }
   }
 
-  if (failures.length === 0 && outcome !== 'ok') {
+  if (failures.length === 0 && outcome !== 'ok' && outcome !== 'canceled') {
     failures.push({
       scriptName,
       outcome,
@@ -280,6 +294,7 @@ export function collectTailAlerts(events: readonly TailTraceItem[]): {
 } {
   const deduped = new Map<string, TailAlertEntry>();
   let totalFailures = 0;
+  let truncatedCount = 0;
 
   for (const item of events) {
     if (!item || typeof item !== 'object') continue;
@@ -299,6 +314,10 @@ export function collectTailAlerts(events: readonly TailTraceItem[]): {
         existing.wasmError = existing.wasmError || failure.wasmError;
         continue;
       }
+      if (deduped.size >= MAX_ALERTS_PER_BATCH) {
+        truncatedCount += 1;
+        continue;
+      }
       deduped.set(key, {
         scriptName: failure.scriptName,
         outcome: failure.outcome,
@@ -316,12 +335,10 @@ export function collectTailAlerts(events: readonly TailTraceItem[]): {
     }
   }
 
-  const allAlerts = [...deduped.values()];
-  const alerts = allAlerts.slice(0, MAX_ALERTS_PER_BATCH);
   return {
-    alerts,
+    alerts: [...deduped.values()],
     totalFailures,
-    truncatedCount: Math.max(0, allAlerts.length - alerts.length),
+    truncatedCount,
   };
 }
 
@@ -336,8 +353,11 @@ export function createTailHandler(fetchImpl: typeof fetch = (...args) => fetch(.
     if (alerts.length === 0) return;
     const webhookUrl = validateWebhookUrl(env?.ALERT_WEBHOOK_URL);
     if (!webhookUrl) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), WEBHOOK_TIMEOUT_MS);
+    let response: Response | undefined;
     try {
-      await fetchImpl(webhookUrl, {
+      response = await fetchImpl(webhookUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
@@ -347,10 +367,14 @@ export function createTailHandler(fetchImpl: typeof fetch = (...args) => fetch(.
           ...(truncatedCount > 0 ? { truncatedCount } : {}),
           alerts,
         }),
-        signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+        redirect: 'error',
+        signal: controller.signal,
       });
     } catch {
       // Never throw out of a Tail consumer on transient webhook delivery failure.
+    } finally {
+      clearTimeout(timer);
+      await response?.body?.cancel?.().catch(() => {});
     }
   };
 }

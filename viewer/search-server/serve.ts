@@ -251,8 +251,19 @@ const say = (value: unknown, status = 200, extraHeaders?: Record<string, string>
 const problem = (name: RowProblemKind, status = problemStatus[name]) =>
   say({ problem: name }, status);
 
+const OBS_HEADER_PREFIX = 'x-ddk-obs-';
+const OBS_SUBREQUESTS_HEADER = 'x-ddk-obs-subrequests';
+const OBS_DEGRADED_HEADER = 'x-ddk-obs-degraded';
+const OBS_ZERO_HITS_HEADER = 'x-ddk-obs-zero-hits';
+const OBS_WASM_ERROR_HEADER = 'x-ddk-obs-wasm-error';
+const OBS_ERROR_CODE_HEADER = 'x-ddk-obs-error-code';
+const OBS_ERROR_LOGGED_HEADER = 'x-ddk-obs-error-logged';
+
 function withCacheHeaders(response: Response, cacheStatus: 'HIT' | 'MISS' | 'BYPASS'): Response {
   const headers = new Headers(response.headers);
+  for (const key of [...headers.keys()]) {
+    if (key.toLowerCase().startsWith(OBS_HEADER_PREFIX)) headers.delete(key);
+  }
   headers.set('cache-control', 'no-store');
   headers.set('x-row-search-cache', cacheStatus);
   return new Response(response.body, {
@@ -260,6 +271,42 @@ function withCacheHeaders(response: Response, cacheStatus: 'HIT' | 'MISS' | 'BYP
     statusText: response.statusText,
     headers,
   });
+}
+
+function withObsHeaders(
+  response: Response,
+  observe: RouteTelemetryState,
+  budgetUsed: number,
+): Response {
+  const headers = new Headers(response.headers);
+  headers.set(OBS_SUBREQUESTS_HEADER, String(Math.max(budgetUsed, observe.subrequests)));
+  headers.set(OBS_DEGRADED_HEADER, observe.degraded ? '1' : '0');
+  headers.set(OBS_ZERO_HITS_HEADER, observe.zeroHits ? '1' : '0');
+  headers.set(OBS_WASM_ERROR_HEADER, observe.wasmError ? '1' : '0');
+  headers.set(OBS_ERROR_LOGGED_HEADER, observe.errorLogged ? '1' : '0');
+  if (observe.errorCode) headers.set(OBS_ERROR_CODE_HEADER, observe.errorCode);
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function applyObsHeaders(headers: Headers, observe: RouteTelemetryState, hit: boolean): void {
+  if (headers.get(OBS_ZERO_HITS_HEADER) === '1') observe.zeroHits = true;
+  if (hit) return;
+  const rawSub = headers.get(OBS_SUBREQUESTS_HEADER);
+  if (rawSub && /^\d+$/.test(rawSub)) {
+    const parsed = Number(rawSub);
+    if (Number.isSafeInteger(parsed) && parsed > observe.subrequests) {
+      observe.subrequests = parsed;
+    }
+  }
+  if (headers.get(OBS_DEGRADED_HEADER) === '1') observe.degraded = true;
+  if (headers.get(OBS_WASM_ERROR_HEADER) === '1') observe.wasmError = true;
+  if (headers.get(OBS_ERROR_LOGGED_HEADER) === '1') observe.errorLogged = true;
+  const errCode = headers.get(OBS_ERROR_CODE_HEADER);
+  if (errCode) observe.errorCode = errCode;
 }
 
 function isSafeImmutableR2Key(key: string): boolean {
@@ -1903,27 +1950,43 @@ export function searchGraphEntrypoints(
     if (isNonPublicAudience(props.body)) {
       return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
     }
+    const observe: RouteTelemetryState = {
+      degraded: false,
+      zeroHits: false,
+      subrequests: 0,
+      errorLogged: false,
+      wasmError: false,
+    };
     let preResolvedRegistry: ReturnType<typeof resolveCatalogRegistryConfig>;
     try {
       preResolvedRegistry = resolveCatalogRegistryConfig(env);
       if (isCatalogEntryNonPublic(preResolvedRegistry.catalogRegistry, props.catalogName)) {
-        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        observe.errorCode = 'disclosure_refused';
+        return withObsHeaders(
+          say({ problem: 'unsupported', code: 'disclosure_refused' }, 403),
+          observe,
+          budget.used,
+        );
       }
     } catch (error) {
+      const wasmError = isWasmError(error);
+      observe.errorCode = wasmError ? 'wasm_trap' : 'invalid_registry_config';
+      observe.wasmError = wasmError;
+      observe.errorLogged = true;
       emitStructuredError({
         event: 'row_search.error',
         worker: 'ddk-row-search',
         route: props.route,
         catalog: props.catalogName,
         status: 503,
-        errorCode: isWasmError(error) ? 'wasm_trap' : 'invalid_registry_config',
+        errorCode: observe.errorCode,
         cacheStatus: 'bypass',
         subrequests: budget.used,
         durationMs: performance.now() - startMs,
-        wasmError: isWasmError(error),
+        wasmError,
         message: error instanceof Error ? error.message : String(error),
       });
-      return problem('broken', 503);
+      return withObsHeaders(problem('broken', 503), observe, budget.used);
     }
     if (!isValidRouteBody(props.route, props.body)) return problem('question', 400);
     let expectedDigest: string;
@@ -1978,7 +2041,7 @@ export function searchGraphEntrypoints(
           ? { catalogRootPrefix: preResolvedRegistry.catalogRootPrefix }
           : {}),
       };
-      return await executeQueryRoute({
+      const res = await executeQueryRoute({
         route: props.route,
         name: props.catalogName,
         parsedBody: props.body,
@@ -1990,15 +2053,19 @@ export function searchGraphEntrypoints(
         subrequestBudget,
         budget,
         allowCache: true,
+        observe,
       });
+      return withObsHeaders(res, observe, budget.used);
     } catch (error) {
-      return handleWorkerError(error, {
+      const res = handleWorkerError(error, {
         route: props.route,
         catalog: props.catalogName,
         cacheStatus: 'bypass',
-        subrequests: budget.used,
+        subrequests: Math.max(budget.used, observe.subrequests),
         durationMs: performance.now() - startMs,
+        observe,
       });
+      return withObsHeaders(res, observe, budget.used);
     } finally {
       if (borrowed) {
         borrowed.active--;
@@ -2258,6 +2325,7 @@ export function searchGraphEntrypoints(
         const hit =
           cachedRes.status === 200 &&
           cachedRes.headers.get('cf-cache-status')?.toUpperCase() === 'HIT';
+        applyObsHeaders(cachedRes.headers, observe, hit);
         return finish(withCacheHeaders(cachedRes, hit ? 'HIT' : 'MISS'));
       }
 

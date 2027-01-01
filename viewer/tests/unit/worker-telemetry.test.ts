@@ -2,7 +2,12 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { parse, type ParseError } from 'jsonc-parser';
-import { searchGraphWorker, type Bucket } from '../../search-server/serve';
+import {
+  searchGraphEntrypoints,
+  searchGraphWorker,
+  type Bucket,
+  type CachedQueryProps,
+} from '../../search-server/serve';
 import { POST as graphPost } from '../../src/pages/api/graph';
 import { GET as searchGet } from '../../src/pages/api/search';
 import { createPlatformContainer, setTestPlatformContainer } from '../../src/server/container';
@@ -62,6 +67,11 @@ test('all 5 Worker configs enable observability, logs, traces, source maps, and 
   for (const path of configs) {
     const cfg = readJsonc(path);
     assert.equal(cfg.observability?.enabled, true, `${path} observability.enabled`);
+    assert.equal(
+      cfg.observability?.redact_query_string,
+      true,
+      `${path} observability.redact_query_string`,
+    );
     assert.equal(cfg.observability?.logs?.enabled, true, `${path} observability.logs.enabled`);
     assert.equal(cfg.observability?.traces?.enabled, true, `${path} observability.traces.enabled`);
     assert.equal(cfg.upload_source_maps, true, `${path} upload_source_maps`);
@@ -84,6 +94,7 @@ test('all 5 Worker configs enable observability, logs, traces, source maps, and 
   assert.equal(tailCfg.workers_dev, false);
   assert.equal(tailCfg.preview_urls, false);
   assert.equal(tailCfg.observability?.enabled, true);
+  assert.equal(tailCfg.observability?.redact_query_string, true);
   assert.equal(tailCfg.observability?.logs?.enabled, true);
   assert.equal(tailCfg.upload_source_maps, true);
 });
@@ -161,26 +172,31 @@ test('recordWorkerMetric enforces Analytics Engine limits, handles missing/throw
   const nonFinite = sanitizeDataPoint({ doubles: [Number.NaN, Infinity, -Infinity, 42] });
   assert.deepEqual(nonFinite.doubles, [0, 0, 0, 42]);
 
-  // Planted negative controls: secrets, cookies, query URLs, emails, paths, and IPs are stripped.
-  const leaked =
-    'Authorization: Bearer secret-jwt-123 Cookie: sid=abc999 token=topsecret api_key=sk_live_42 ' +
-    '{"client_secret":"s3cr3t"} https://api.example/v1?sig=deadbeef user@example.org ' +
-    '/Users/alice/private/key.pem 203.0.113.7\ninjected';
-  const redacted = redactTelemetryText(leaked);
-  for (const forbidden of [
-    'secret-jwt-123',
-    'sid=abc999',
-    'topsecret',
-    'sk_live_42',
-    's3cr3t',
-    'deadbeef',
-    'user@example.org',
-    '/Users/alice',
-    '203.0.113.7',
-    '\n',
-  ]) {
-    assert.equal(redacted.includes(forbidden), false, `leaked ${forbidden}: ${redacted}`);
+  // Planted negative controls: multi-cookies, auth schemes, compound secret keys, URL userinfo,
+  // relative URL queries, escaped JSON quotes, emails, personal paths, IPv4, and IPv6 are stripped.
+  const cases: Array<[string, string[]]> = [
+    ['Authorization: Token tok_abc123\nAuthorization: Digest username="u", response="r"', ['tok_abc123', 'response="r"']],
+    ['Cookie: sid=abc999; csrf=csrf777; theme=dark\nSet-Cookie: sess=s999; HttpOnly', ['abc999', 'csrf777', 'theme=dark', 's999']],
+    ['https://alice:hunter2@api.example/v1/resource', ['alice', 'hunter2']],
+    ['GET /api/search?q=private_name&token=qtok HTTP/1.1', ['private_name', 'qtok']],
+    ['ddk_serenedb_token=serene123 x_api_key=ak_456 cf_access_client_secret=cfsec789', ['serene123', 'ak_456', 'cfsec789']],
+    ['{"token":"abc\\"still_secret","password":"p\\"q"}', ['still_secret', 'p\\"q']],
+    ['https://api.example/v1?sig=deadbeef user@example.org /Users/alice/private/key.pem 203.0.113.7\ninjected', ['deadbeef', 'user@example.org', '/Users/alice', '203.0.113.7', '\n']],
+    ['peer=2001:0db8:85a3::8a2e:0370:7334 mapped=::ffff:127.0.0.1 bracket=[fe80::1]', ['2001:0db8', '8a2e:0370:7334', '127.0.0.1', 'fe80::1']],
+  ];
+  for (const [sample, forbiddenList] of cases) {
+    const out = redactTelemetryText(sample);
+    for (const forbidden of forbiddenList) {
+      assert.equal(out.includes(forbidden), false, `leaked ${forbidden} in: ${out}`);
+    }
   }
+  assert.equal(redactTelemetryText('RuntimeError: unreachable'), 'RuntimeError: unreachable');
+
+  // ReDoS regression: 20k-char adversarial inputs finish well under 20 ms.
+  const redosStart = performance.now();
+  redactTelemetryText('a@' + 'a.'.repeat(10_000) + '!');
+  redactTelemetryText('/Users/a' + '/a'.repeat(10_000));
+  assert.ok(performance.now() - redosStart < 20, 'redaction exceeded 20ms ReDoS budget');
 
   recordWorkerMetric(binding, {
     worker: 'ddk-viewer',
@@ -393,6 +409,100 @@ test('search-server records SEARCH_ANALYTICS and structured JSON errors across s
   assert.equal(trapLog.status, 503);
 });
 
+test('CachedQuery MISS propagates subrequests, degraded, zeroHits, and WASM traps without double-logging', async (t) => {
+  const errorLines: string[] = [];
+  const warnLines: string[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => {
+    errorLines.push(args.map(String).join(' '));
+  });
+  t.mock.method(console, 'warn', (...args: unknown[]) => {
+    warnLines.push(args.map(String).join(' '));
+  });
+
+  const pin = 'b'.repeat(64);
+  const manifest = {
+    schema_version: 'ddk-search-graph-v2',
+    catalog: 'urn:harbor',
+    catalogSha256: pin,
+    capabilities: ['sparse'],
+    planes: {
+      search: [
+        {
+          dataset: 'vessels',
+          datasetId: 'urn:vessels',
+          versionId: 'v1',
+          key: ['id'],
+          title: 'name',
+          text: ['name'],
+          live: false,
+        },
+      ],
+    },
+  };
+  const bucket: Bucket = {
+    async get(key) {
+      return key === 'harbor/current.json' ? { json: async () => manifest } : null;
+    },
+  };
+  const entrypoints = searchGraphEntrypoints({
+    async searchV2(_b, _m, req) {
+      if (req.query === 'trap') throw new Error('RuntimeError: unreachable');
+      return { rows: [], degraded: true, subrequests: 17 };
+    },
+  });
+  const { binding, points } = captureAnalytics();
+  const env = { ROW_SEARCH_BUCKET: bucket, SEARCH_ANALYTICS: binding };
+  const ctx = {
+    exports: {
+      CachedQuery: ({ props }: { props: CachedQueryProps }) => ({
+        fetch: (req: Request) => entrypoints.cachedQueryFetch(req, env, { props }),
+      }),
+    },
+  };
+
+  // (a) WASM trap on MISS emits exactly 1 row_search.error log and writes wasmError=1 to SEARCH_ANALYTICS.
+  const trapRes = await entrypoints.fetch(
+    new Request('https://row-search.internal/harbor/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'trap' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(trapRes.status, 503);
+  assert.equal(trapRes.headers.get('x-row-search-cache'), 'MISS');
+  assert.equal([...trapRes.headers.keys()].some((k) => k.startsWith('x-ddk-obs-')), false);
+  assert.equal(errorLines.length, 1);
+  const trapLog = JSON.parse(errorLines[0]!);
+  assert.equal(trapLog.event, 'row_search.error');
+  assert.equal(trapLog.wasmError, true);
+  assert.equal(trapLog.errorCode, 'wasm_trap');
+  assert.equal(points.length, 1);
+  assert.equal(points[0]!.blobs?.[3], 'miss');
+  assert.equal(points[0]!.blobs?.[5], 'wasm_trap');
+  assert.equal(points[0]!.doubles?.[7], 1);
+
+  // (b) Degraded 0-hit result on MISS emits 1 row_search.degraded warning and exact subrequests/flags.
+  const degRes = await entrypoints.fetch(
+    new Request('https://row-search.internal/harbor/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'empty' }),
+    }),
+    env,
+    ctx,
+  );
+  assert.equal(degRes.status, 200);
+  assert.equal(degRes.headers.get('x-row-search-cache'), 'MISS');
+  assert.equal([...degRes.headers.keys()].some((k) => k.startsWith('x-ddk-obs-')), false);
+  assert.equal(warnLines.length, 1);
+  assert.equal(JSON.parse(warnLines[0]!).event, 'row_search.degraded');
+  assert.equal(points.length, 2);
+  assert.equal(points[1]!.blobs?.[3], 'miss');
+  assert.equal(points[1]!.doubles?.[4], 17); // subrequests
+  assert.equal(points[1]!.doubles?.[5], 1); // degraded
+  assert.equal(points[1]!.doubles?.[6], 1); // zeroHits
+});
+
 test('/api/search and /api/graph record SEARCH_ANALYTICS metrics and structured 5xx error logs', async (t) => {
   const errorLines: string[] = [];
   t.mock.method(console, 'error', (...args: unknown[]) => {
@@ -529,25 +639,50 @@ test('/api/search and /api/graph record SEARCH_ANALYTICS metrics and structured 
 
 test('tail worker ignores healthy traffic, deduplicates storms, redacts secrets, and validates webhook URLs', async () => {
   const calls: Array<{ url: string; init: RequestInit }> = [];
+  let canceledBodies = 0;
   const handler = createTailHandler(async (input, init) => {
     calls.push({ url: String(input), init: init ?? {} });
-    return new Response('ok', { status: 200 });
+    return new Response(
+      new ReadableStream({
+        cancel() {
+          canceledBodies += 1;
+        },
+      }),
+      { status: 200 },
+    );
   });
 
-  // Planted negative controls for webhook URL validation.
-  assert.equal(validateWebhookUrl(undefined), undefined);
-  assert.equal(validateWebhookUrl(''), undefined);
-  assert.equal(validateWebhookUrl('http://alerts.example/hook'), undefined);
-  assert.equal(validateWebhookUrl('https://row-search.internal/hook'), undefined);
-  assert.equal(validateWebhookUrl('https://localhost/hook'), undefined);
-  assert.equal(validateWebhookUrl('https://127.0.0.1/hook'), undefined);
-  assert.equal(validateWebhookUrl('https://10.0.0.1/hook'), undefined);
-  assert.equal(validateWebhookUrl('https://169.254.169.254/latest/meta-data'), undefined);
-  assert.equal(validateWebhookUrl('https://192.168.1.5/hook'), undefined);
-  assert.equal(validateWebhookUrl('https://user:pass@alerts.example/hook'), undefined);
+  // Planted negative controls for webhook URL validation (SSRF hardening).
+  for (const rejected of [
+    undefined,
+    '',
+    'http://alerts.example/hook',
+    'https://row-search.internal/hook',
+    'https://row-search.internal./hook',
+    'https://localhost/hook',
+    'https://localhost./hook',
+    'https://foo.local/hook',
+    'https://printer.home.arpa/hook',
+    'https://127.0.0.1/hook',
+    'https://10.0.0.1/hook',
+    'https://169.254.169.254/latest/meta-data',
+    'https://192.168.1.5/hook',
+    'https://198.18.0.1/hook',
+    'https://224.0.0.1/hook',
+    'https://255.255.255.255/hook',
+    'https://[::1]/hook',
+    'https://[::ffff:127.0.0.1]/hook',
+    'https://[::ffff:169.254.169.254]/hook',
+    'https://[::127.0.0.1]/hook',
+    'https://[64:ff9b::127.0.0.1]/hook',
+    'https://[2002:7f00:1::]/hook',
+    'https://user:pass@alerts.example/hook',
+  ]) {
+    assert.equal(validateWebhookUrl(rejected), undefined, `should reject ${String(rejected)}`);
+  }
   assert.equal(validateWebhookUrl('https://alerts.example/hook'), 'https://alerts.example/hook');
 
-  // Healthy traffic issues zero outbound requests.
+  // Healthy traffic and bare client disconnects (`outcome: 'canceled'`) issue zero outbound requests.
   const healthyEvents: TailTraceItem[] = [
     {
       scriptName: 'ddk-viewer',
@@ -556,6 +691,12 @@ test('tail worker ignores healthy traffic, deduplicates storms, redacts secrets,
         { level: 'info', message: ['request completed'] },
         { level: 'warn', message: [JSON.stringify({ event: 'search.degraded', status: 200 })] },
       ],
+      exceptions: [],
+    },
+    {
+      scriptName: 'ddk-viewer',
+      outcome: 'canceled',
+      logs: [],
       exceptions: [],
     },
   ];
@@ -608,6 +749,12 @@ test('tail worker ignores healthy traffic, deduplicates storms, redacts secrets,
     },
     {
       scriptName: 'ddk-viewer',
+      outcome: 'exceededMemory',
+      eventTimestamp: 4100,
+      logs: [{ timestamp: 4101, level: 'error', message: ['worker aborted during request'] }],
+    },
+    {
+      scriptName: 'ddk-viewer',
       outcome: 'ok',
       eventTimestamp: 5000,
       logs: [
@@ -635,7 +782,9 @@ test('tail worker ignores healthy traffic, deduplicates storms, redacts secrets,
   await handler(failureEvents, { ALERT_WEBHOOK_URL: 'https://alerts.example/hook' });
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.url, 'https://alerts.example/hook');
+  assert.equal(calls[0]!.init.redirect, 'error');
   assert.ok(calls[0]!.init.signal instanceof AbortSignal);
+  assert.equal(canceledBodies, 1);
 
   const rawBody = String(calls[0]!.init.body);
   for (const forbidden of [
@@ -651,8 +800,8 @@ test('tail worker ignores healthy traffic, deduplicates storms, redacts secrets,
   }
   const body = JSON.parse(rawBody);
   assert.equal(body.source, 'ddk-error-tail');
-  assert.equal(body.totalFailures, 5);
-  assert.equal(body.alerts.length, 4);
+  assert.equal(body.totalFailures, 6);
+  assert.equal(body.alerts.length, 5);
 
   const deduped = body.alerts.find((a: any) => a.errorName === 'RuntimeError');
   assert.equal(deduped.count, 2);
@@ -661,8 +810,9 @@ test('tail worker ignores healthy traffic, deduplicates storms, redacts secrets,
   assert.equal(deduped.wasmError, true);
   assert.equal(deduped.path, '/harbor/search');
 
-  const mem = body.alerts.find((a: any) => a.outcome === 'exceededMemory');
-  assert.equal(mem.wasmError, true);
+  const memAlerts = body.alerts.filter((a: any) => a.outcome === 'exceededMemory');
+  assert.equal(memAlerts.length, 2);
+  assert.ok(memAlerts.every((a: any) => a.wasmError === true));
 
   // Alert batch cap prevents webhook flooding.
   const storm: TailTraceItem[] = Array.from({ length: 30 }, (_, i) => ({
