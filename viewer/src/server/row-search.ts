@@ -40,6 +40,7 @@ import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from './read-bin
 import { disclosedDatasetColumns, withheldDatasetColumns } from './read-disclosure';
 import { fail, isHttpErrorLike, LIMITS } from './shared';
 import { fetchIndex, type IndexFetch } from './index-fetch';
+import { expandSearchRelated } from './search-related';
 
 type Skipped = { catalogId: string; reason: string };
 type Found = {
@@ -800,6 +801,26 @@ export class RowSearch implements SearchEnginePort {
     return resolveWorkerCatalogUrl(snapshot.rowSearchUrl, this.defaultBaseUrl, snapshot.id);
   }
 
+  private hasGraphNeighborsCap(snapshot: SearchSnapshot): boolean {
+    const url = this.targetUrl(snapshot);
+    return Boolean(url && this.capabilityCache.get(url)?.capabilities.has('graph_neighbors'));
+  }
+
+  private withRelated(
+    request: SereneDbSearchRequestInput,
+    answer: Record<string, unknown>,
+    snapshots: readonly SearchSnapshot[],
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    return expandSearchRelated(request, answer, {
+      snapshots,
+      reach: this.reach,
+      hasGraphNeighborsCap: (snapshot) => this.hasGraphNeighborsCap(snapshot),
+      resolveRowSearchUrl: (snapshot) => this.targetUrl(snapshot),
+      signal,
+    });
+  }
+
   private titleIndexUrl(snapshots: readonly SearchSnapshot[]): string | undefined {
     // A service binding routes by path and does not need a public origin.
     let base = this.defaultBaseUrl ?? (this.service ? 'https://bound-worker.invalid' : undefined);
@@ -1240,9 +1261,14 @@ export class RowSearch implements SearchEnginePort {
       const result = await this.searchAll(request, { snapshots, explicitCatalogIds, signal });
       return preSkipped.length ? { ...result, skippedCatalogs: preSkipped } : result;
     }
-    return snapshot && this.targetUrl(snapshot)
-      ? this.rowsOr(request, snapshot, () => this.others.search(request, options), signal)
-      : this.others.search(request, options);
+    if (!snapshot || !this.targetUrl(snapshot)) return this.others.search(request, options);
+    const answer = await this.rowsOr(
+      request,
+      snapshot,
+      () => this.others.search(request, options),
+      signal,
+    );
+    return this.withRelated(request, answer, [snapshot], signal);
   }
 
   /**
@@ -1408,7 +1434,7 @@ export class RowSearch implements SearchEnginePort {
     if (single) {
       const only = found[0]!;
       const exactCount = only.exactMatch && (only.results?.length ?? 0) > 0 ? 1 : 0;
-      return {
+      const answer: Record<string, unknown> = {
         results: only.results ?? [],
         hasMore: Boolean(only.hasMore),
         page,
@@ -1418,6 +1444,7 @@ export class RowSearch implements SearchEnginePort {
         ...(only.pageLimitReached ? { pageLimitReached: true } : {}),
         ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
       };
+      return this.withRelated(request, answer, options.snapshots, options.signal);
     }
     const merged = mergeCrossCatalogResults(
       answers.flatMap((answer, at) => {
@@ -1434,7 +1461,7 @@ export class RowSearch implements SearchEnginePort {
         ];
       }),
     );
-    return {
+    const answer: Record<string, unknown> = {
       results: merged.results.slice(until - limit, until),
       hasMore: found.some(({ hasMore }) => hasMore) || merged.results.length > until,
       page,
@@ -1444,6 +1471,7 @@ export class RowSearch implements SearchEnginePort {
       ...(found.some(({ pageLimitReached }) => pageLimitReached) ? { pageLimitReached: true } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
     };
+    return this.withRelated(request, answer, options.snapshots, options.signal);
   }
 
   private async searchSuperIndex(
@@ -1497,7 +1525,7 @@ export class RowSearch implements SearchEnginePort {
       ),
     );
     const results = cards.filter((card) => card !== undefined);
-    return {
+    const superAnswer: Record<string, unknown> = {
       results,
       page,
       limit,
@@ -1506,6 +1534,7 @@ export class RowSearch implements SearchEnginePort {
         ? { degraded: true }
         : {}),
     };
+    return this.withRelated(request, superAnswer, options.snapshots, options.signal);
   }
 
   private async ask(

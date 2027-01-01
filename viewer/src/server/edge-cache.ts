@@ -252,6 +252,7 @@ export function isCacheablePayload(value: unknown): boolean {
     return false;
   }
   if (value.truncated === true) return false;
+  if (value.relatedStatus !== undefined) return false;
   return true;
 }
 

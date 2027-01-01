@@ -447,6 +447,8 @@ test('request eligibility and write guards fail closed on every planted negative
     { unreadTables: ['items'] },
     { truncated: true },
     { audienceScope: 'local' },
+    { relatedStatus: 'omitted' },
+    { relatedStatus: 'partial' },
   ]) {
     assert.equal(isCacheablePayload(bad), false, JSON.stringify(bad));
   }

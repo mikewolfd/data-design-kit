@@ -58,6 +58,7 @@ export function parseSearchRouting(
     catalogId?: string;
     navigationLabel?: string;
     rowSearchUrl?: string;
+    graphIndexUrl?: string;
     audience?: string;
   },
   identity: { catalogSha256: string; lockSha256: string },
@@ -146,11 +147,17 @@ export function parseSearchRouting(
       withheldColumns,
     });
   }
+  const graphIndexUrl =
+    typeof registration.graphIndexUrl === 'string' &&
+    isRowSearchUrl(registration.graphIndexUrl.trim())
+      ? registration.graphIndexUrl.trim()
+      : undefined;
   return {
     id: registration.id,
     title: registration.navigationLabel ?? value.title ?? registration.id,
     audience: 'public',
     rowSearchUrl: effectiveRowSearchUrl,
+    ...(graphIndexUrl ? { graphIndexUrl } : {}),
     catalog: { id: catalogId, datasets },
     identity,
     async fullSnapshot(signal) {
