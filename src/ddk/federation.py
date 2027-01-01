@@ -650,7 +650,7 @@ def build_federation(
 _REQUIRED_SPEC_KEYS = frozenset({"id", "title", "url", "lockSha256", "current"})
 _ALLOWED_SPEC_KEYS = _REQUIRED_SPEC_KEYS | {"searchRouting"}
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
-_MAX_SEARCH_ROUTING_BYTES = 64 * 1024
+_MAX_SEARCH_ROUTING_BYTES = 512 * 1024
 _ROUTING_REL_RE = re.compile(r"^releases/[0-9a-f]{64}/catalog/search-routing\.json$")
 
 

@@ -1731,3 +1731,205 @@ test('RoutingSnapshot with versionId: null drops local unversioned target and om
   assert.equal(out.related?.[0]?.locator.dataset, 'cfr-parts');
   assert.equal(out.related?.[0]?.locator.versionId, undefined);
 });
+
+test('filters unlabeled raw 64-hex SHA-256 keys from related[] across local, routing, and external neighbors while preserving labeled hashes and normal keys', async () => {
+  const hashLower = '35613cbba192618ccfbe0d76d8983cdb08da3fbeff472384d25c58f0341ed024';
+  const hashUpper = '  ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789  ';
+  const hashLabeled = '111122223333444455556666777788889999aaaabbbbccccddddeeeeffff0000';
+  const answer = {
+    results: [
+      {
+        title: 'Rule',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'federal-register',
+          primaryKey: { document_number: '2024-08363', publication_date: '2024-05-10' },
+        },
+      },
+    ],
+  };
+
+  // 1. Full snapshot: drops unlabeled SHA-256 (lower, upper+padded, composite, withheld-label),
+  //    keeps labeled SHA-256 with verified label, keeps unlabeled human-readable keys, and drops external SHA-256 (loaded & unloaded peers).
+  const sg = spicygovSnapshot();
+  const sgWithheldLabel = spicygovSnapshot({ withholdLabelCol: true });
+  const rs = refspecSnapshot();
+  const fullOut = (await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+    snapshots: [sg, rs],
+    reach: async () =>
+      Response.json({
+        catalog: sg.catalog.id,
+        neighbors: [
+          // Unlabeled local 64-hex lower -> DROP
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: [hashLower], external: false },
+          },
+          // Unlabeled local 64-hex upper + whitespace -> DROP
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: [hashUpper], external: false },
+          },
+          // Unlabeled composite key containing a 64-hex part -> DROP
+          {
+            edgeId: 'edge:fr-cfr',
+            direction: 'out',
+            target: {
+              dataset: 'federal-register-cfr-references',
+              key: ['2024-08363', hashLower, 0],
+              external: false,
+            },
+          },
+          // Unlabeled local with unverified label (dockets has no label col) -> DROP
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: {
+              dataset: 'dockets',
+              key: [hashLabeled],
+              label: 'Unverified Label',
+              external: false,
+            },
+          },
+          // External loaded peer with 64-hex key -> DROP
+          {
+            edgeId: 'edge:fr-cfr',
+            direction: 'out',
+            target: {
+              dataset: 'cfr-parts',
+              key: ['42', hashLower],
+              external: true,
+              externalCatalog: 'refspec',
+            },
+          },
+          // External unloaded peer with 64-hex key -> DROP
+          {
+            edgeId: 'edge:fr-cfr',
+            direction: 'out',
+            target: {
+              dataset: 'rule-targets',
+              key: [hashLower],
+              external: true,
+              externalCatalog: 'othercat',
+            },
+          },
+          // Labeled local with disclosed label col + 64-hex PK -> KEEP
+          {
+            edgeId: 'edge:fr-rin',
+            direction: 'out',
+            target: {
+              dataset: 'regulatory-agenda-items',
+              key: [hashLabeled],
+              label: 'Clean Air Rule Target',
+              external: false,
+            },
+          },
+          // Unlabeled human-readable local PKs -> KEEP (fills slots freed by dropped hashes)
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: ['PA'], external: false },
+          },
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: ['3046-AB23'], external: false },
+          },
+        ],
+      }),
+  })) as { related?: RelatedItem[] };
+  assert.deepEqual(
+    fullOut.related?.map((item) => item.title),
+    ['Clean Air Rule Target', 'dockets: PA', 'dockets: 3046-AB23'],
+  );
+
+  // When label column is withheld on full snapshot, even a SHA-256 neighbor with target.label is dropped.
+  const withheldOut = (await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+    snapshots: [sgWithheldLabel],
+    reach: async () =>
+      Response.json({
+        catalog: sgWithheldLabel.catalog.id,
+        neighbors: [
+          {
+            edgeId: 'edge:fr-rin',
+            direction: 'out',
+            target: {
+              dataset: 'regulatory-agenda-items',
+              key: [hashLabeled],
+              label: 'Withheld Title',
+              external: false,
+            },
+          },
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: ['PA'], external: false },
+          },
+        ],
+      }),
+  })) as { related?: RelatedItem[] };
+  assert.deepEqual(
+    withheldOut.related?.map((item) => item.title),
+    ['dockets: PA'],
+  );
+
+  // 2. RoutingSnapshot: drops unlabeled local & external 64-hex keys, keeps human-readable keys.
+  const localRouting: RoutingSnapshot = {
+    id: 'spicygov',
+    title: 'SpicyGov',
+    audience: 'public',
+    rowSearchUrl: 'https://rows.example/spicygov',
+    graphIndexUrl: 'https://graph.example/spicygov',
+    identity: { catalogSha256: SHA_SG, lockSha256: '2'.repeat(64) },
+    catalog: {
+      id: 'urn:spicy-regs:catalog:public',
+      datasets: [
+        {
+          id: 'urn:spicy-regs:dataset:federal-register',
+          alias: 'federal-register',
+          versionId: 'v-fr',
+          keyColumns: ['document_number', 'publication_date'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['document_number', 'publication_date', 'title'],
+          withheldColumns: [],
+        },
+        {
+          id: 'urn:spicy-regs:dataset:dockets',
+          alias: 'dockets',
+          versionId: 'v-dk',
+          keyColumns: ['docket_id'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['docket_id', 'title'],
+          withheldColumns: [],
+        },
+      ],
+    },
+    fullSnapshot: async () =>
+      assert.fail('disclosed RoutingSnapshot must not hydrate fullSnapshot'),
+  };
+  const routingOut = (await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+    snapshots: [localRouting],
+    reach: async () =>
+      Response.json({
+        catalog: localRouting.catalog.id,
+        neighbors: [
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: [hashLower], external: false },
+          },
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: ['3046-AB23'], external: false },
+          },
+        ],
+      }),
+  })) as { related?: RelatedItem[] };
+  assert.deepEqual(
+    routingOut.related?.map((item) => item.title),
+    ['dockets: 3046-AB23'],
+  );
+});

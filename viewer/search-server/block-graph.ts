@@ -6,6 +6,7 @@ type Handler = {
   clearCache(): void;
 };
 type GraphQuery = NonNullable<SearchGraphWorkerEngine['graphPaths']>;
+const blockGraphAnalytics = graphAnalytics.filter((t) => t.capability !== 'graph_hodge_cut');
 
 /** Bridge the staged block handler until the four-argument DDK engine exports these methods itself. */
 export function withBlockGraph(
@@ -19,7 +20,7 @@ export function withBlockGraph(
     (engine.capabilities && !engine.capabilities.includes('graph_paths'))
   )
     return engine;
-  if (graphAnalytics.every(({ method }) => engine[method])) return engine;
+  if (blockGraphAnalytics.every(({ method }) => engine[method])) return engine;
   let handler: Handler | undefined;
   const capabilities = engine.capabilities && new Set(engine.capabilities);
   const adapted: SearchGraphWorkerEngine = {
@@ -29,7 +30,7 @@ export function withBlockGraph(
       engine.dispose?.();
     },
   };
-  for (const { method, capability, path } of graphAnalytics) {
+  for (const { method, capability, path } of blockGraphAnalytics) {
     if (engine[method]) continue;
     const query: GraphQuery = async (bucket, manifest, body, context) => {
       const graph = manifest.schema_version === 'ddk-search-graph-v2' && manifest.planes.graph;

@@ -1074,7 +1074,7 @@ def _search_routing_artifact(
         "rowSearchUrl": url, "datasets": datasets,
     }
     raw = json_dumps(doc, compact=True).encode("utf-8")
-    _need(len(raw) < 64 * 1024, "Search routing exceeds its byte limit. Narrow the offered tables.")
+    _need(len(raw) < 512 * 1024, "Search routing exceeds its byte limit. Narrow the offered tables.")
     return FrozenCatalogArtifact("search-routing.json", JSON_CONTENT_TYPE, len(raw),
                                  sha256(raw).hexdigest(), blake3(raw).hexdigest(), raw)
 

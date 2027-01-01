@@ -1681,7 +1681,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
       LIMITS.searchRoutingBytes,
     );
     if (sourceBytes >= LIMITS.searchRoutingBytes)
-      throw new EdgeViewerError('file_budget', 'Search routing must be smaller than 64 KiB.', 413);
+      throw new EdgeViewerError('file_budget', 'Search routing must be smaller than 512 KiB.', 413);
     const root = this.root;
     const search = parseSearchRouting(
       document,

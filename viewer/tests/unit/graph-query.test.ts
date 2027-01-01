@@ -8,10 +8,14 @@ import { limits, type SearchGraphManifestV2 } from '../../search-server/rows';
 import { withBlockGraph } from '../../search-server/block-graph';
 import {
   rowSearchWorker,
+  searchGraphEntrypoints,
   searchGraphWorker,
+  type CachedQueryProps,
   type SearchGraphWorkerEngine,
 } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
+import { graphAnalytics, publicGraphResult } from '../../src/lib/graph-analytics';
+import { validateJsonSchema } from '../../src/lib/json-schema';
 import { CATALOG_INDEX_OFFERS_EXT, readCatalogIndexOffers, readOffers } from '../../src/lib/offers';
 import { POST as graphPost } from '../../src/pages/api/graph';
 import { GET as mcpGet, POST as mcpPost, handleMcpRequest } from '../../src/pages/api/mcp';
@@ -2950,4 +2954,525 @@ test('LRU retirement defers disposal until a blocked engine request finishes', a
   resume();
   assert.equal((await pending).status, 200);
   assert.deepEqual(closed, ['busy']);
+});
+
+test('POST /<catalog>/graph/hodge-cut validates raw/directed schemas, fails closed on audience_scope, gates capabilities, and allowlists results', async () => {
+  const validRawBody = {
+    mode: 'raw',
+    nodes: 3,
+    edges: [
+      { u: 0, v: 1, flow: 1.0, weight: 1.0 },
+      { u: 1, v: 2, flow: 1.0, weight: 1.0 },
+      { u: 2, v: 0, flow: 1.0, weight: 1.0 },
+    ],
+    method: 'auto',
+    top_k: 2,
+  };
+  const validDirectedBody = {
+    mode: 'directed',
+    nodes: 2,
+    edges: [{ src: 0, dst: 1, weight_q16: 65535, is_conflict: true }],
+    method: 'exact',
+    top_k: 0,
+    audience_scope: 'public',
+  };
+  const validHodgeResult = {
+    total_energy: 3.0,
+    cyclic_energy: 3.0,
+    frustration_energy: 3.0,
+    cyclic_fraction: 1.0,
+    method_used: 'exact_cholesky',
+    warnings: ['cycle tie'],
+    cuts: [
+      {
+        edge_idx: 0,
+        u: 0,
+        v: 1,
+        leverage: 0.67,
+        energy_drop: 1.0,
+        drop_fraction: 0.33,
+      },
+    ],
+  };
+
+  const calls: Record<string, unknown>[] = [];
+  const h = createV2Harness({
+    capabilities: ['graph_hodge_cut'],
+    graphHodgeCut: async (_bucket, _manifest, body) => {
+      calls.push(body);
+      return { ...validHodgeResult, internalNote: 'omit' };
+    },
+  });
+  h.manifest.capabilities.push('graph_hodge_cut');
+  h.manifest.planes.graph!.nodeTables[0]!.edgeColumns = ['name'];
+
+  const postHodge = (fetcher: typeof fetch, body: unknown) =>
+    fetcher('https://index.example/harbor/graph/hodge-cut', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+  // Capabilities advertises graph_hodge_cut only when both engine and manifest support it.
+  const capsRes = await h.fetcher('https://index.example/harbor/capabilities');
+  assert.deepEqual((await capsRes.json()).capabilities, ['graph_hodge_cut']);
+
+  // Happy path: raw and directed modes.
+  for (const body of [validRawBody, validDirectedBody]) {
+    const res = await postHodge(h.fetcher, body);
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).method_used, 'exact_cholesky');
+  }
+  assert.deepEqual(calls, [validRawBody, validDirectedBody]);
+
+  // Empty node/edge input is allowed.
+  const emptyRes = await postHodge(h.fetcher, {
+    mode: 'raw',
+    nodes: 0,
+    edges: [],
+    method: 'jl',
+    top_k: 1,
+  });
+  assert.equal(emptyRes.status, 200);
+
+  // Through GraphQueryClient, publicGraphResult strictly allowlists keys and rejects malformed responses.
+  const client = new GraphQueryClient({ fetchImpl: h.fetcher, baseUrl: 'https://index.example' });
+  const projected = await client.analytics('graph_hodge_cut', validRawBody, {
+    snapshot: harborSnapshot(),
+    audience: 'public',
+  });
+  assert.deepEqual(projected, {
+    catalog: h.manifest.catalog,
+    catalogSha256: h.manifest.catalogSha256,
+    ...validHodgeResult,
+  });
+  assert.equal(
+    publicGraphResult('graph_hodge_cut', { ...validHodgeResult, internalNote: 'drop' })
+      ?.internalNote,
+    undefined,
+  );
+  for (const badResult of [
+    { ...validHodgeResult, frustration_energy: 2.0 },
+    { ...validHodgeResult, method_used: 'svd' },
+    { ...validHodgeResult, warnings: [123] },
+    { ...validHodgeResult, warnings: ['x'.repeat(513)] },
+    {
+      ...validHodgeResult,
+      cuts: [{ edge_idx: 0, u: 1, v: 1, leverage: 0.1, energy_drop: 0.1, drop_fraction: 0.1 }],
+    },
+    {
+      ...validHodgeResult,
+      cuts: [{ edge_idx: 32768, u: 0, v: 1, leverage: 0.1, energy_drop: 0.1, drop_fraction: 0.1 }],
+    },
+  ]) {
+    assert.equal(publicGraphResult('graph_hodge_cut', badResult), undefined);
+  }
+
+  // Fresh harness to prove 403 and 400 fail closed before any R2 manifest read.
+  const guard = createV2Harness({
+    capabilities: ['graph_hodge_cut'],
+    graphHodgeCut: async () => validHodgeResult,
+  });
+  guard.manifest.capabilities.push('graph_hodge_cut');
+  assert.equal(guard.getManifestReads(), 0);
+
+  const refused = await postHodge(guard.fetcher, {
+    ...validRawBody,
+    audience_scope: 'enclave_private',
+  });
+  assert.equal(refused.status, 403);
+  assert.deepEqual(await refused.json(), { problem: 'unsupported', code: 'disclosure_refused' });
+
+  for (const badBody of [
+    { ...validRawBody, extraField: true },
+    { ...validRawBody, nodes: 4097 },
+    { ...validRawBody, nodes: 0 },
+    { ...validRawBody, top_k: -1 },
+    { ...validRawBody, method: 'cg' },
+    { ...validRawBody, edges: [{ u: 0, v: 3, flow: 1, weight: 1 }] },
+    { ...validRawBody, edges: [{ u: 0, v: 1, flow: 1, weight: -0.1 }] },
+    { ...validRawBody, edges: [{ u: 0, v: 1, flow: 1 }] },
+    { ...validRawBody, edges: [{ u: 0, v: 1, flow: 1, weight: 1, extra: 2 }] },
+    { ...validRawBody, edges: [{ src: 0, dst: 1, weight_q16: 1, is_conflict: false }] },
+    { ...validDirectedBody, edges: [{ src: 0, dst: 1, weight_q16: 65536, is_conflict: true }] },
+    { ...validDirectedBody, edges: [{ src: 0, dst: 1, weight_q16: 10, is_conflict: 'yes' }] },
+    { ...validDirectedBody, edges: [{ u: 0, v: 1, flow: 1, weight: 1 }] },
+  ]) {
+    assert.equal(
+      (await postHodge(guard.fetcher, badBody)).status,
+      400,
+      `expected 400 for ${JSON.stringify(badBody)}`,
+    );
+  }
+  assert.equal(guard.getManifestReads(), 0);
+
+  // 501 when engine.graphHodgeCut is absent even if manifest declares it.
+  const noEngine = createV2Harness({ capabilities: ['graph_hodge_cut'] });
+  noEngine.manifest.capabilities.push('graph_hodge_cut');
+  assert.equal((await postHodge(noEngine.fetcher, validRawBody)).status, 501);
+  assert.deepEqual(
+    (await (await noEngine.fetcher('https://index.example/harbor/capabilities')).json())
+      .capabilities,
+    [],
+  );
+
+  // Public v2 graph manifest auto-advertises graph_hodge_cut whenever engine exposes graphHodgeCut,
+  // even when manifest.capabilities predates graph_hodge_cut.
+  const noManifest = createV2Harness({
+    capabilities: ['graph_paths', 'graph_hodge_cut'],
+    graphPaths: async () => ({}),
+    graphHodgeCut: async () => validHodgeResult,
+  });
+  noManifest.manifest.planes.graph!.blockShards = {
+    format: 'graph_block_shards_v1',
+    shards: [],
+  } as never;
+  const liveCaps = (
+    await (await noManifest.fetcher('https://index.example/harbor/capabilities')).json()
+  ).capabilities;
+  assert.equal(liveCaps.includes('graph_hodge_cut'), true);
+  assert.equal((await postHodge(noManifest.fetcher, validRawBody)).status, 200);
+
+  // Explicit engine.capabilities omitting graph_hodge_cut, v1 manifest, missing planes.graph,
+  // and non-public manifest must NOT advertise or serve graph_hodge_cut.
+  const capOmitted = createV2Harness({
+    capabilities: ['graph_paths'],
+    graphPaths: async () => ({}),
+    graphHodgeCut: async () => validHodgeResult,
+  });
+  assert.equal(
+    (await (await capOmitted.fetcher('https://index.example/harbor/capabilities')).json())
+      .capabilities.includes('graph_hodge_cut'),
+    false,
+  );
+  assert.equal((await postHodge(capOmitted.fetcher, validRawBody)).status, 501);
+
+  const noGraphPlane = createV2Harness({
+    capabilities: ['graph_hodge_cut'],
+    graphHodgeCut: async () => validHodgeResult,
+  });
+  delete noGraphPlane.manifest.planes.graph;
+  assert.equal(
+    (await (await noGraphPlane.fetcher('https://index.example/harbor/capabilities')).json())
+      .capabilities.includes('graph_hodge_cut'),
+    false,
+  );
+  assert.equal((await postHodge(noGraphPlane.fetcher, validRawBody)).status, 501);
+
+  const v1Worker = searchGraphWorker({
+    capabilities: ['graph_hodge_cut'],
+    graphHodgeCut: async () => validHodgeResult,
+  });
+  const v1Bucket = {
+    async get(key: string) {
+      if (key === 'harbor/current.json') {
+        return {
+          json: async () => ({
+            schema_version: 'ddk-row-search-v1',
+            catalog: 'urn:harbor',
+            tables: [],
+          }),
+        };
+      }
+      return null;
+    },
+  };
+  assert.equal(
+    (
+      await (
+        await v1Worker.fetch(
+          new Request('https://index.example/harbor/capabilities'),
+          { ROW_SEARCH_BUCKET: v1Bucket },
+          {},
+        )
+      ).json()
+    ).capabilities.includes('graph_hodge_cut'),
+    false,
+  );
+  assert.equal(
+    (
+      await v1Worker.fetch(
+        new Request('https://index.example/harbor/graph/hodge-cut', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(validRawBody),
+        }),
+        { ROW_SEARCH_BUCKET: v1Bucket },
+        {},
+      )
+    ).status,
+    501,
+  );
+
+  // Request-scope and non-public-manifest negative controls fail closed with 403 disclosure_refused.
+  const scopeGuard = createV2Harness({
+    capabilities: ['graph_hodge_cut'],
+    graphHodgeCut: async () => validHodgeResult,
+  });
+  assert.equal(
+    (
+      await scopeGuard.worker.fetch(
+        new Request('https://index.example/harbor/graph/hodge-cut', {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-audience-scope': 'enclave_private',
+          },
+          body: JSON.stringify(validRawBody),
+        }),
+        { ROW_SEARCH_BUCKET: scopeGuard.bucket },
+        {},
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await scopeGuard.worker.fetch(
+        new Request('https://index.example/harbor/graph/hodge-cut?audience_scope=enclave_private', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(validRawBody),
+        }),
+        { ROW_SEARCH_BUCKET: scopeGuard.bucket },
+        {},
+      )
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await scopeGuard.worker.fetch(
+        new Request('https://index.example/harbor/graph/hodge-cut', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(validRawBody),
+        }),
+        { ROW_SEARCH_BUCKET: scopeGuard.bucket, AUDIENCE_SCOPE: 'enclave_private' },
+        {},
+      )
+    ).status,
+    403,
+  );
+  assert.equal(scopeGuard.getManifestReads(), 0);
+
+  const privateManifest = createV2Harness({
+    capabilities: ['graph_hodge_cut'],
+    graphHodgeCut: async () => validHodgeResult,
+  });
+  (privateManifest.manifest as unknown as Record<string, unknown>).audienceScope = 'enclave_private';
+  const privCaps = await privateManifest.fetcher('https://index.example/harbor/capabilities');
+  assert.equal(privCaps.status, 403);
+  assert.deepEqual(await privCaps.json(), { problem: 'unsupported', code: 'disclosure_refused' });
+  assert.equal((await postHodge(privateManifest.fetcher, validRawBody)).status, 403);
+
+  // JSON Schema items.oneOf rejects malformed edges directly (even before validAnalytics).
+  const hodgeTool = graphAnalytics.find((t) => t.capability === 'graph_hodge_cut')!;
+  assert.equal(validateJsonSchema(hodgeTool.schema, validRawBody), true);
+  assert.equal(validateJsonSchema(hodgeTool.schema, validDirectedBody), true);
+  assert.equal(
+    validateJsonSchema(hodgeTool.schema, {
+      ...validRawBody,
+      edges: [{ u: 0, v: 1, flow: 1.5 }],
+    }),
+    false,
+  );
+  assert.equal(
+    validateJsonSchema(hodgeTool.schema, {
+      ...validRawBody,
+      edges: [{ u: 0, v: 1, flow: 1.5, weight: -1 }],
+    }),
+    false,
+  );
+
+  // CachedQuery caches graph_hodge_cut across repeat requests (MISS then HIT, 1 engine call).
+  let cachedEngineCalls = 0;
+  const cacheManifest: SearchGraphManifestV2 = {
+    ...h.manifest,
+    capabilities: ['graph_paths'],
+  };
+  const cacheBucket = {
+    async get(key: string) {
+      return key === 'harbor/current.json' ? { json: async () => cacheManifest } : null;
+    },
+  };
+  const entrypoints = searchGraphEntrypoints({
+    capabilities: ['graph_hodge_cut'],
+    graphHodgeCut: async () => {
+      cachedEngineCalls += 1;
+      return validHodgeResult;
+    },
+  });
+  const cacheStore = new Map<string, Response>();
+  const cacheEnv = { ROW_SEARCH_BUCKET: cacheBucket };
+  const cacheCtx = {
+    exports: {
+      CachedQuery: ({ props }: { props: CachedQueryProps }) => ({
+        fetch: async (req: Request) => {
+          const hit = cacheStore.get(req.url);
+          if (hit) {
+            const headers = new Headers(hit.headers);
+            headers.set('cf-cache-status', 'HIT');
+            return new Response(hit.clone().body, { status: hit.status, headers });
+          }
+          const res = await entrypoints.cachedQueryFetch(req, cacheEnv, { props });
+          cacheStore.set(req.url, res.clone());
+          const headers = new Headers(res.headers);
+          headers.set('cf-cache-status', 'MISS');
+          return new Response(res.clone().body, { status: res.status, headers });
+        },
+      }),
+    },
+  };
+  const askCached = () =>
+    entrypoints.fetch(
+      new Request('https://index.example/harbor/graph/hodge-cut', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(validRawBody),
+      }),
+      cacheEnv,
+      cacheCtx,
+    );
+  const missRes = await askCached();
+  const hitRes = await askCached();
+  assert.equal(missRes.status, 200);
+  assert.equal(missRes.headers.get('x-row-search-cache'), 'MISS');
+  assert.equal(hitRes.status, 200);
+  assert.equal(hitRes.headers.get('x-row-search-cache'), 'HIT');
+  assert.equal(cachedEngineCalls, 1);
+
+  // withBlockGraph never synthesizes graph_hodge_cut onto a legacy block-graph engine.
+  const bh = blockHarness();
+  assert.equal(
+    (await (await bh.ask('harbor')).json()).capabilities.includes('graph_hodge_cut'),
+    false,
+  );
+  bh.dispose();
+});
+
+test('/api/graph and /api/mcp unwrap exact-number { $number } floats for raw graph_hodge_cut requests and keep invalid objects 400', async () => {
+  const received: Record<string, unknown>[] = [];
+  const hodgeResult = {
+    total_energy: 2.25,
+    cyclic_energy: 0.25,
+    frustration_energy: 0.25,
+    cyclic_fraction: 0.11,
+    method_used: 'exact_cholesky',
+    warnings: [],
+    cuts: [
+      { edge_idx: 0, u: 0, v: 1, leverage: 0.5, energy_drop: 0.25, drop_fraction: 1.0 },
+    ],
+  };
+  const h = createV2Harness({
+    capabilities: ['graph_hodge_cut'],
+    graphHodgeCut: async (_bucket, _manifest, body) => {
+      received.push(body);
+      return hodgeResult;
+    },
+  });
+  h.manifest.planes.graph!.nodeTables[0]!.edgeColumns = ['name'];
+
+  const fractionalBody = {
+    mode: 'raw',
+    nodes: 2,
+    edges: [{ u: 0, v: 1, flow: 1.5, weight: 0.25 }],
+    method: 'auto',
+    top_k: 1,
+  };
+
+  // 1. /api/graph POST goes through http.ts::body() -> { $number: "1.5" } / { $number: "0.25" }.
+  const graphRes = await askGraph('hodge-cut', fractionalBody, h.fetcher);
+  assert.equal(graphRes.status, 200);
+  assert.equal((await graphRes.json()).total_energy, 2.25);
+  assert.deepEqual(received.at(-1), fractionalBody);
+
+  // Invalid extra property alongside $number stays 400.
+  const badGraphRes = await askGraph(
+    'hodge-cut',
+    {
+      ...fractionalBody,
+      edges: [{ u: 0, v: 1, flow: { $number: '1.5', extra: 1 }, weight: 0.25 }],
+    },
+    h.fetcher,
+  );
+  assert.equal(badGraphRes.status, 400);
+
+  // 2. /api/mcp POST also goes through http.ts::body() -> { $number: "1.5" } / { $number: "0.25" }.
+  setTestPlatformContainer(
+    createPlatformContainer({
+      provider: 'cloudflare',
+      env: { DDK_ROW_SEARCH_URL: 'https://index.example' },
+      catalogService: {
+        list: async () => assert.fail('unexpected list'),
+        snapshot: async () => harborSnapshot(),
+      } as never,
+      fetchImpl: h.fetcher,
+    }),
+  );
+  try {
+    const mcpOk = await mcpPost({
+      request: new Request('https://viewer.example/api/mcp', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: {
+            name: 'catalog_graph_hodge_cut',
+            arguments: { catalogId: 'harbor', ...fractionalBody },
+          },
+        }),
+      }),
+      locals: {},
+    } as never);
+    assert.equal(mcpOk.status, 200);
+    const mcpPayload = (await mcpOk.json()) as {
+      result?: { isError?: boolean; structuredContent?: { total_energy?: number } };
+    };
+    assert.equal(mcpPayload.result?.isError, undefined);
+    assert.equal(mcpPayload.result?.structuredContent?.total_energy, 2.25);
+    assert.deepEqual(received.at(-1), fractionalBody);
+
+    // Directed mode never unwraps weight_q16, and extra keys on $number fail closed.
+    for (const badArgs of [
+      {
+        ...fractionalBody,
+        edges: [{ u: 0, v: 1, flow: { $number: '1.5', extra: 1 }, weight: 0.25 }],
+      },
+      {
+        mode: 'directed',
+        nodes: 2,
+        edges: [{ src: 0, dst: 1, weight_q16: 1.5, is_conflict: true }],
+        method: 'exact',
+        top_k: 1,
+      },
+    ]) {
+      const mcpBad = await mcpPost({
+        request: new Request('https://viewer.example/api/mcp', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: {
+              name: 'catalog_graph_hodge_cut',
+              arguments: { catalogId: 'harbor', ...badArgs },
+            },
+          }),
+        }),
+        locals: {},
+      } as never);
+      const badPayload = (await mcpBad.json()) as {
+        error?: { code?: number };
+        result?: { isError?: boolean };
+      };
+      assert.equal(Boolean(badPayload.error || badPayload.result?.isError), true);
+    }
+  } finally {
+    setTestPlatformContainer(undefined);
+  }
+  assert.equal(received.length, 2);
 });

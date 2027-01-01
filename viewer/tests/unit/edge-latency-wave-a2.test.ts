@@ -244,7 +244,7 @@ function fixture(routing?: Record<string, unknown>, reportPin?: string) {
     },
     async getBytes(key, opts) {
       reads.push(key);
-      if (key === routingKey) assert.equal(opts?.maxBytes, 65536);
+      if (key === routingKey) assert.equal(opts?.maxBytes, 524288);
       const bytes = files.get(key);
       assert.ok(bytes, key);
       return bytes;
@@ -561,13 +561,13 @@ test('the routing file must be small, pinned, unambiguous and match the catalog'
     status: 409,
   });
   assert.deepEqual(unpinned.reads, ['current', 'manifest']);
-  for (const size of [65535, 65536, 65537]) {
+  for (const size of [270 * 1024, 524287, 524288, 524289]) {
     const f = fixture({});
     const data = new TextDecoder().decode(f.files.get(routingKey));
     f.files.set(routingKey, new TextEncoder().encode(data.padEnd(size)));
     f.publish();
     const result = f.service().searchSnapshot('harbor');
-    if (size < 65536) assert.equal((await result).catalog.id, catalogId);
+    if (size < 524288) assert.equal((await result).catalog.id, catalogId);
     else await assert.rejects(result, { code: 'file_budget', status: 413 });
   }
 });

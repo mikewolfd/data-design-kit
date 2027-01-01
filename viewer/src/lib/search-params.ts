@@ -333,7 +333,7 @@ export function isWithinJsonByteCap(payload: unknown, maxBytes = SEARCH_QUERY_BY
   }
 }
 
-const exactNumberToJs = (value: unknown): unknown => {
+export const exactNumberToJs = (value: unknown): unknown => {
   if (
     isPlainRecord(value) &&
     hasOwn(value, '$number') &&

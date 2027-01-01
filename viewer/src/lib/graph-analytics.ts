@@ -1,5 +1,6 @@
 import { fsgxPolicySchema, isFsgxPolicy, observedSchema } from './graph-policy';
 import { validateJsonSchema, type JsonSchemaObject } from './json-schema';
+import { exactNumberToJs } from './search-params';
 
 const node = { type: 'integer', minimum: 0, maximum: 0xffffffff } as const;
 const nodes = (maxItems: number) => ({
@@ -21,6 +22,86 @@ const traversal = {
 const splitOptions = { topK: limit, minSharedNeighbors: node };
 function schema(required: string[], properties: NonNullable<JsonSchemaObject['properties']>) {
   return { type: 'object' as const, additionalProperties: false, required, properties };
+}
+
+const HODGE_MAX_NODES = 4096;
+const HODGE_MAX_EDGES = 32768;
+const HODGE_MAX_WARNINGS = 64;
+const HODGE_MAX_WARNING_CHARS = 512;
+const HODGE_METHODS = new Set(['empty', 'exact_cholesky', 'jl_pcg', 'hybrid']);
+const HODGE_RAW_EDGE_KEYS = ['u', 'v', 'flow', 'weight'] as const;
+const HODGE_DIRECTED_EDGE_KEYS = ['src', 'dst', 'weight_q16', 'is_conflict'] as const;
+
+const isUintBelow = (value: unknown, limit: number): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value < limit;
+
+function hasExactKeys(value: unknown, expected: readonly string[]): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  return (
+    keys.length === expected.length &&
+    expected.every((key) => Object.prototype.hasOwnProperty.call(value, key))
+  );
+}
+
+function isValidHodgeEdge(edge: unknown, mode: 'raw' | 'directed', nodes: number): boolean {
+  if (mode === 'raw') {
+    return (
+      hasExactKeys(edge, HODGE_RAW_EDGE_KEYS) &&
+      isUintBelow(edge.u, nodes) &&
+      isUintBelow(edge.v, nodes) &&
+      typeof edge.flow === 'number' &&
+      Number.isFinite(edge.flow) &&
+      typeof edge.weight === 'number' &&
+      Number.isFinite(edge.weight) &&
+      edge.weight >= 0
+    );
+  }
+  return (
+    hasExactKeys(edge, HODGE_DIRECTED_EDGE_KEYS) &&
+    isUintBelow(edge.src, nodes) &&
+    isUintBelow(edge.dst, nodes) &&
+    isUintBelow(edge.weight_q16, 65536) &&
+    typeof edge.is_conflict === 'boolean'
+  );
+}
+
+const hodgeRawEdgeSchema = schema([...HODGE_RAW_EDGE_KEYS], {
+  u: { type: 'integer', minimum: 0, maximum: HODGE_MAX_NODES - 1 },
+  v: { type: 'integer', minimum: 0, maximum: HODGE_MAX_NODES - 1 },
+  flow: { type: 'number' },
+  weight: { type: 'number', minimum: 0 },
+});
+const hodgeDirectedEdgeSchema = schema([...HODGE_DIRECTED_EDGE_KEYS], {
+  src: { type: 'integer', minimum: 0, maximum: HODGE_MAX_NODES - 1 },
+  dst: { type: 'integer', minimum: 0, maximum: HODGE_MAX_NODES - 1 },
+  weight_q16: { type: 'integer', minimum: 0, maximum: 65535 },
+  is_conflict: { type: 'boolean' },
+});
+
+/** Unwrap exact-number `{ $number: "..." }` floats produced by `http.ts::body()` for raw Hodge edges only. */
+export function normalizeAnalyticsFloatFields(
+  tool: GraphAnalytics,
+  body: Record<string, unknown>,
+): Record<string, unknown> {
+  if (tool.capability !== 'graph_hodge_cut' || body.mode !== 'raw' || !Array.isArray(body.edges)) {
+    return body;
+  }
+  return {
+    ...body,
+    edges: body.edges.map((edge) => {
+      if (!edge || typeof edge !== 'object' || Array.isArray(edge)) return edge;
+      const rec = edge as Record<string, unknown>;
+      const hasFlow = Object.prototype.hasOwnProperty.call(rec, 'flow');
+      const hasWeight = Object.prototype.hasOwnProperty.call(rec, 'weight');
+      if (!hasFlow && !hasWeight) return edge;
+      return {
+        ...rec,
+        ...(hasFlow ? { flow: exactNumberToJs(rec.flow) } : {}),
+        ...(hasWeight ? { weight: exactNumberToJs(rec.weight) } : {}),
+      };
+    }),
+  };
 }
 
 /** Numeric node and predicate IDs belong to one pinned graph. No free-form query text. */
@@ -120,6 +201,25 @@ export const graphAnalytics = [
       returnWitnesses: { type: 'boolean' },
     }),
   },
+  {
+    capability: 'graph_hodge_cut',
+    method: 'graphHodgeCut',
+    path: 'hodge-cut',
+    description:
+      'Pinpoint cyclic conflict edges via discrete Hodge decomposition over caller-supplied public edges (32 KiB HTTP request body limit). Supply raw edges ({u, v, flow, weight}) when mode is "raw" or directed edges ({src, dst, weight_q16, is_conflict}) when mode is "directed".',
+    schema: schema(['mode', 'nodes', 'edges', 'method', 'top_k'], {
+      mode: { enum: ['raw', 'directed'] },
+      nodes: { type: 'integer', minimum: 0, maximum: HODGE_MAX_NODES },
+      edges: {
+        type: 'array',
+        maxItems: HODGE_MAX_EDGES,
+        items: { oneOf: [hodgeRawEdgeSchema, hodgeDirectedEdgeSchema] },
+      },
+      method: { enum: ['auto', 'exact', 'jl'] },
+      top_k: { type: 'integer', minimum: 0, maximum: 0xffffffff },
+      audience_scope: { enum: ['public'] },
+    }),
+  },
 ] as const;
 export type GraphAnalytics = (typeof graphAnalytics)[number];
 export type GraphCapability = GraphAnalytics['capability'];
@@ -199,6 +299,19 @@ export function validAnalytics(tool: GraphAnalytics, body: Record<string, unknow
         : body.topK === undefined && body.minSharedNeighbors === undefined;
     case 'graph_four_cycle':
       return true;
+    case 'graph_hodge_cut': {
+      const mode = body.mode;
+      const nodeCount = body.nodes;
+      const edges = body.edges;
+      if (
+        (mode !== 'raw' && mode !== 'directed') ||
+        !isUintBelow(nodeCount, HODGE_MAX_NODES + 1) ||
+        !Array.isArray(edges) ||
+        edges.length > HODGE_MAX_EDGES
+      )
+        return false;
+      return edges.every((edge) => isValidHodgeEdge(edge, mode, nodeCount));
+    }
   }
 }
 
@@ -207,6 +320,60 @@ export function publicGraphResult(
   capability: GraphCapability,
   result: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
+  if (capability === 'graph_hodge_cut') {
+    if (
+      ![
+        result.total_energy,
+        result.cyclic_energy,
+        result.frustration_energy,
+        result.cyclic_fraction,
+      ].every((v) => typeof v === 'number' && Number.isFinite(v)) ||
+      result.frustration_energy !== result.cyclic_energy ||
+      typeof result.method_used !== 'string' ||
+      !HODGE_METHODS.has(result.method_used) ||
+      !Array.isArray(result.warnings) ||
+      result.warnings.length > HODGE_MAX_WARNINGS ||
+      !result.warnings.every(
+        (warning) => typeof warning === 'string' && warning.length <= HODGE_MAX_WARNING_CHARS,
+      ) ||
+      !Array.isArray(result.cuts) ||
+      result.cuts.length > HODGE_MAX_EDGES
+    )
+      return;
+    const cuts: Record<string, number>[] = [];
+    for (const raw of result.cuts) {
+      if (
+        !raw ||
+        typeof raw !== 'object' ||
+        Array.isArray(raw) ||
+        !isUintBelow(raw.edge_idx, HODGE_MAX_EDGES) ||
+        !isUintBelow(raw.u, HODGE_MAX_NODES) ||
+        !isUintBelow(raw.v, HODGE_MAX_NODES) ||
+        raw.u >= raw.v ||
+        ![raw.leverage, raw.energy_drop, raw.drop_fraction].every(
+          (v) => typeof v === 'number' && Number.isFinite(v),
+        )
+      )
+        return;
+      cuts.push({
+        edge_idx: raw.edge_idx,
+        u: raw.u,
+        v: raw.v,
+        leverage: raw.leverage,
+        energy_drop: raw.energy_drop,
+        drop_fraction: raw.drop_fraction,
+      });
+    }
+    return {
+      total_energy: result.total_energy,
+      cyclic_energy: result.cyclic_energy,
+      frustration_energy: result.frustration_energy,
+      cyclic_fraction: result.cyclic_fraction,
+      method_used: result.method_used,
+      warnings: [...result.warnings],
+      cuts,
+    };
+  }
   const output: Record<string, unknown> = {};
   const ids = (v: unknown, min: number, max: number) =>
     Array.isArray(v) &&

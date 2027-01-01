@@ -242,6 +242,15 @@ test('federated member.routing populates release.routing in DDK_FEDERATION_URL m
   assert.equal(snap.rowSearchUrl, 'https://row-search.internal/spicygov');
   assert.deepEqual(fetchedKeys, [catPrefix + 'search-routing.json']);
 
+  // Accept search-routing.json above old 256 KiB cap (e.g. 270 KiB mirroring spicygov).
+  makeFed({
+    url: `${catBase}releases/${releaseHex}/catalog/search-routing.json`,
+    sha256: routingSha,
+    size: 270 * 1024,
+  });
+  const accepted270k = await selectFederation(store, `${fedBase}current.json`);
+  assert.equal(accepted270k.members.get('spicygov')?.routing?.size, 270 * 1024);
+
   // Invalid searchRouting pins fail closed during selectFederation().
   for (const bad of [
     {
@@ -257,7 +266,7 @@ test('federated member.routing populates release.routing in DDK_FEDERATION_URL m
     {
       url: `${catBase}releases/${releaseHex}/catalog/search-routing.json`,
       sha256: routingSha,
-      size: 65536,
+      size: 524288,
     },
   ]) {
     makeFed(bad);

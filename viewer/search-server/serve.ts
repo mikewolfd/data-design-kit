@@ -191,6 +191,7 @@ export interface SearchGraphWorkerEngine {
   graphFourCycle?: SearchGraphWorkerEngine['graphPaths'];
   graphScoutSplits?: SearchGraphWorkerEngine['graphPaths'];
   graphScoutLinks?: SearchGraphWorkerEngine['graphPaths'];
+  graphHodgeCut?: SearchGraphWorkerEngine['graphPaths'];
   dispose?: () => void;
 }
 
@@ -1333,7 +1334,8 @@ function capabilitiesPayload(
     // Legacy block shards cannot read the extended edge slices required by this query.
     const extended = hasGraphExtMeta(manifest.planes.graph);
     for (const { capability } of graphAnalytics)
-      if (!extended || capability !== 'graph_sparql') declared.push(capability);
+      if (capability !== 'graph_hodge_cut' && (!extended || capability !== 'graph_sparql'))
+        declared.push(capability);
   }
 
   const manifestAllowsPassages =
@@ -1354,6 +1356,18 @@ function capabilitiesPayload(
     !capabilities.includes('passages')
   ) {
     capabilities.push('passages');
+  }
+  // graph_hodge_cut evaluates caller-supplied public edges with zero R2 graph reads,
+  // so advertise it on public v2 graph manifests whenever the engine exposes graphHodgeCut.
+  if (
+    !(hasExplicitCaps && engineCaps.size === 0) &&
+    manifestIsPublic &&
+    manifest.planes.graph &&
+    engine.graphHodgeCut &&
+    (!hasExplicitCaps || engineCaps.has('graph_hodge_cut')) &&
+    !capabilities.includes('graph_hodge_cut')
+  ) {
+    capabilities.push('graph_hodge_cut');
   }
 
   const vectorSpaces: Record<string, { vectorSpaceId: string; dim: number; metric: string }> = {};

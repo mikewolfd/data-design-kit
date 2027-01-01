@@ -45,7 +45,11 @@ import { answerPages, tablesOf } from '../../server/answer-page';
 import { buildCatalogProductIndex, isWithheldDataset } from '../../lib/dataset-products';
 import { buildCatalogSeriesIndex } from '../../lib/dataset-series';
 import { createNoEvalJsonSchemaValidator, validateJsonSchema } from '../../lib/json-schema';
-import { graphAnalytics, validAnalytics } from '../../lib/graph-analytics';
+import {
+  graphAnalytics,
+  normalizeAnalyticsFloatFields,
+  validAnalytics,
+} from '../../lib/graph-analytics';
 import { isNonPublicAudience } from '../../lib/search-params';
 import {
   graphClocks,
@@ -2282,11 +2286,15 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         const tool = MCP_GRAPH_TOOLS.find(({ name }) => name === toolName);
         const analytics = graphAnalytics.find((t) => 'catalog_' + t.capability === toolName);
         if (isNonPublicAudience(args)) fail('disclosure_refused', 'Graph access refused.', 403);
-        const { catalogId: _catalog, ...graphArgs } = args;
+        const { catalogId: _catalog, ...rawGraphArgs } = args;
+        const graphArgs = analytics
+          ? normalizeAnalyticsFloatFields(analytics, rawGraphArgs)
+          : rawGraphArgs;
+        const schemaArgs = analytics ? { catalogId: args.catalogId, ...graphArgs } : args;
         if (
           !tool ||
           typeof args.catalogId !== 'string' ||
-          !validateJsonSchema(tool.inputSchema, args) ||
+          !validateJsonSchema(tool.inputSchema, schemaArgs) ||
           (toolName === 'catalog_graph_neighbors' &&
             !validEdgeTypeLimit(args, LIMITS.graphMaxNeighbors)) ||
           !(analytics ? validAnalytics(analytics, graphArgs) : validGraphClocks(args)) ||

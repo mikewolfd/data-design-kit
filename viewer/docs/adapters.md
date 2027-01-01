@@ -139,7 +139,7 @@ A site can answer full-text or hybrid row searches, exact-key resolutions, and b
 
 **Edge search metadata.** Existing releases need no rebuild. For search, facets and passages, the Cloudflare viewer checks the lock and catalog, including the report pin. It downloads, verifies and counts the report against the cache limit only when a caller requests a full snapshot.
 
-Publishers can opt into a smaller public search summary. Include `search-routing.json` in the pinned release manifest's `catalog_artifacts` with its `remote_key` and `sha256`, alongside pins for the lock and catalog. The UTF-8 file must be smaller than 8,192 bytes. The [routing reader](../src/server/search-routing.ts) accepts these fields only.
+Publishers can opt into a smaller public search summary. Include `search-routing.json` in the pinned release manifest's `catalog_artifacts` with its `remote_key` and `sha256`, alongside pins for the lock and catalog. The UTF-8 file must be smaller than 512 KiB. The [routing reader](../src/server/search-routing.ts) accepts these fields only.
 
 - Set `schema_version` to `ddk-search-routing-v1` and `audience` to `public`. Supply the canonical `catalogId`, the pinned catalog's `catalogSha256`, an HTTPS `rowSearchUrl` and a nonempty `datasets` array. The display `title` is optional.
 - For each dataset supply its `id`, `alias`, selected `versionId`, ordered `keyColumns`, `disclosure` (`disclosed`, `partial` or `withheld`), `disclosedColumns` and `withheldColumns`. List only whole public columns as disclosed. Withheld datasets disclose none. Include `binaryKeyColumns` for keys stored as bytes.

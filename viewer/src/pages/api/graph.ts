@@ -1,4 +1,8 @@
-import { graphAnalytics, validAnalytics } from '../../lib/graph-analytics';
+import {
+  graphAnalytics,
+  normalizeAnalyticsFloatFields,
+  validAnalytics,
+} from '../../lib/graph-analytics';
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import type { GraphDirection, GraphNodeRefInput } from '../../domain/types';
@@ -220,7 +224,8 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (action !== 'neighbors' && action !== 'paths') {
       telemetryMode = 'analytics';
       const tool = graphAnalytics.find((t) => t.path === action || t.capability === action);
-      const { catalogId: _catalog, action: _action, ...args } = payload;
+      const { catalogId: _catalog, action: _action, ...rawArgs } = payload;
+      const args = tool ? normalizeAnalyticsFloatFields(tool, rawArgs) : rawArgs;
       if (!tool || !validAnalytics(tool, args))
         fail('invalid_search_request', 'Check the graph action and its arguments.', 400);
       if (!container.graphQuery.analytics)

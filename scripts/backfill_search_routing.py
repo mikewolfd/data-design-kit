@@ -42,7 +42,7 @@ from ddk.publication import (
 USER_AGENT = "DDK-SearchRouting-Backfill/1.0"
 MAX_META_BYTES = 2 << 20
 MAX_CATALOG_BYTES = 64 << 20
-MAX_SEARCH_ROUTING_BYTES = 64 * 1024
+MAX_SEARCH_ROUTING_BYTES = 512 * 1024
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _CATALOG_REL_RE = re.compile(r"^[0-9a-f]{64}/catalog/catalog\.ddk\.json$")
 _DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")

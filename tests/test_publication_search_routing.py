@@ -222,11 +222,22 @@ def test_federation_emits_verified_search_routing_pin_and_rejects_bad_pins(feder
     fed_spec = parse_json(files_spec[parse_json(files_spec["current.json"])["federation"]["url"].removeprefix(profile["id"])])
     assert fed_spec["catalogs"]["works"]["searchRouting"]["sha256"] == routing_pin["sha256"]
 
-    # Reject oversized (>= 64 KiB) or cross-release routing pins.
+    # Accept search-routing.json above old 256 KiB cap (e.g. 270 KiB mirroring spicygov), reject >= 512 KiB or cross-release pins.
+    above_old_cap = {
+        **manifest_fixed,
+        "catalog_artifacts": [
+            {**e, "size": 270 * 1024} if e["name"] == "search-routing.json" else e
+            for e in manifest_fixed["catalog_artifacts"]
+        ],
+    }
+    files_270k = build_federation(profile, peers, release_manifests={"works": above_old_cap})
+    fed_270k = parse_json(files_270k[parse_json(files_270k["current.json"])["federation"]["url"].removeprefix(profile["id"])])
+    assert fed_270k["catalogs"]["works"]["searchRouting"]["size"] == 270 * 1024
+
     bad_size = {
         **manifest_fixed,
         "catalog_artifacts": [
-            {**e, "size": 65536} if e["name"] == "search-routing.json" else e
+            {**e, "size": 524288} if e["name"] == "search-routing.json" else e
             for e in manifest_fixed["catalog_artifacts"]
         ],
     }

@@ -38,6 +38,7 @@ export const RELATED_LIMITS = Object.freeze({
 
 const CATALOG_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
+const OPAQUE_SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
 const STRUCTURED_CODE_PATTERNS: readonly RegExp[] = [
   // Rule, docket, RIN, FR document, bill ID, or numeric law code (e.g. CMS-2442-F, 2024-08363, 0938-AU68, 117-hr-3684).
   /^(?=.*\d)[a-z0-9]{1,12}(?:-[a-z0-9]{1,12})+$/i,
@@ -121,6 +122,10 @@ const isKeyArray = (value: unknown): value is (string | number)[] =>
   value.length > 0 &&
   value.length <= RELATED_LIMITS.maxKeyParts &&
   value.every(isKeyPart);
+
+function hasOpaqueSha256Key(key: readonly (string | number)[]): boolean {
+  return key.some((part) => typeof part === 'string' && OPAQUE_SHA256_HEX_RE.test(part.trim()));
+}
 
 const isPublicSnapshot = (snapshot: SearchSnapshot): boolean => snapshot.audience === 'public';
 
@@ -440,6 +445,7 @@ function projectNeighbor(
   const relation = relationLabel(effectiveSnapshot, edgeId);
 
   if (target.external === true) {
+    if (hasOpaqueSha256Key(targetKey)) return undefined;
     const externalCatalog =
       typeof target.externalCatalog === 'string' ? target.externalCatalog.trim() : '';
     if (!CATALOG_SLUG_RE.test(externalCatalog)) return undefined;
@@ -509,6 +515,7 @@ function projectNeighbor(
 
   // Zero-R2-read RoutingSnapshot fast path: only allow fully disclosed local target datasets and omit unverified labels.
   if (isPublicRoutingSnapshot(effectiveSnapshot)) {
+    if (hasOpaqueSha256Key(targetKey)) return undefined;
     const localRoute = isFullyDisclosedRoutingDataset(effectiveSnapshot, targetDsName);
     if (
       !localRoute ||
@@ -552,6 +559,7 @@ function projectNeighbor(
   const labelCol = labelCols.get(localDs.alias);
   const rawLabel = typeof target.label === 'string' ? target.label.trim() : '';
   const verifiedLabel = rawLabel && labelCol && disclosed?.has(labelCol) ? rawLabel : undefined;
+  if (!verifiedLabel && hasOpaqueSha256Key(targetKey)) return undefined;
   let versionId: string | undefined;
   try {
     versionId = resolveCatalogDatasetBinding(effectiveSnapshot, {
