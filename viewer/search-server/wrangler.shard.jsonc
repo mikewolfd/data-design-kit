@@ -29,8 +29,7 @@
     "logs": { "enabled": true, "head_sampling_rate": 1 },
     "traces": { "enabled": true, "head_sampling_rate": 0.1 },
   },
-  // Optional: after deploying viewer/tail-worker/ (`ddk-error-tail`), uncomment to forward errors:
-  // "tail_consumers": [{ "service": "ddk-error-tail" }],
+  "tail_consumers": [{ "service": "ddk-error-tail" }],
   // Share the same private R2 bucket as ddk-row-search; this Worker is never directly internet-routed.
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
   "vars": {

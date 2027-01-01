@@ -15,8 +15,7 @@
   // Private internal accelerator. Only `ddk-row-search` reaches it via a Service Binding.
   "workers_dev": false,
   "preview_urls": false,
-  // Optional: after deploying viewer/tail-worker/ (`ddk-error-tail`), uncomment to forward errors:
-  // "tail_consumers": [{ "service": "ddk-error-tail" }],
+  "tail_consumers": [{ "service": "ddk-error-tail" }],
   // Read-only bucket access for optional snapshot warming or metadata checks.
   "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
   "vars": {

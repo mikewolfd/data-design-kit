@@ -45,9 +45,8 @@
   ],
   "analytics_engine_datasets": [
     { "binding": "SEARCH_ANALYTICS", "dataset": "ddk_search_metrics" }
-  ]
-  // Optional: after deploying viewer/tail-worker/ (`ddk-error-tail`), uncomment to forward errors:
-  // ,"tail_consumers": [{ "service": "ddk-error-tail" }]
+  ],
+  "tail_consumers": [{ "service": "ddk-error-tail" }]
   //
   // Find tables by meaning when no table has the words (docs/adapters.md says what it costs):
   // "ai": { "binding": "AI" }

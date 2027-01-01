@@ -75,11 +75,19 @@ test('all 5 Worker configs enable observability, logs, traces, source maps, and 
     assert.equal(cfg.observability?.logs?.enabled, true, `${path} observability.logs.enabled`);
     assert.equal(cfg.observability?.traces?.enabled, true, `${path} observability.traces.enabled`);
     assert.equal(cfg.upload_source_maps, true, `${path} upload_source_maps`);
-    assert.equal(
-      cfg.tail_consumers,
-      undefined,
-      `${path} must leave tail_consumers commented until ddk-error-tail is deployed`,
-    );
+    if (path === '../../query-server/wrangler.jsonc') {
+      assert.equal(
+        cfg.tail_consumers,
+        undefined,
+        `${path} leaves tail_consumers commented until ddk-query-server image is rebuilt`,
+      );
+    } else {
+      assert.deepEqual(
+        cfg.tail_consumers,
+        [{ service: 'ddk-error-tail' }],
+        `${path} forwards errors to deployed ddk-error-tail`,
+      );
+    }
   }
 
   for (const path of ['../../wrangler.jsonc', '../../search-server/wrangler.jsonc']) {
