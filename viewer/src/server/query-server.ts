@@ -3,6 +3,7 @@ import type { Answer, Problem, Question } from '../../query-server/shared';
 import { exactEqual, isObject } from '../domain/exact';
 import type { CatalogSnapshot, ExactBinding, ExactValue, QueryResult } from '../domain/types';
 import { filledSql, questionsOf, valueOf, writtenValue } from '../lib/screens/ask';
+import { resolveEdgeCacheOrigin } from './edge-cache';
 import { openTables } from './open-tables';
 import type { CatalogServicePort, CloudflareServiceFetcherLike } from './ports';
 import {
@@ -144,7 +145,8 @@ async function askOrRecall(
   const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
   if (!cache || changing.test(question.sql)) return ask(server, question, signal);
   const said = new TextEncoder().encode(JSON.stringify([question, bindings]));
-  const key = `https://ddk-cache.internal/answer/${await sha256HexWeb(said)}`;
+  const origin = await resolveEdgeCacheOrigin();
+  const key = `${origin}/answer/${await sha256HexWeb(said)}`;
   const known = await cache.match(key).catch(() => undefined);
   if (known) {
     const kept = (await known.json().catch(() => undefined)) as Answer | undefined;

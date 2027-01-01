@@ -420,14 +420,20 @@ test('federation-v1 edge cache rejects corrupt digest and content-range response
   const fedUrl = `https://data.example/ddk-catalogs/federation/releases/${expectedSha}/federation.json`;
   const currentUrl = 'https://data.example/ddk-catalogs/federation/current.json';
   const currentDoc = JSON.stringify({
+    schema_version: 'ddk-federation-pointer-v1',
     id: 'https://data.example/ddk-catalogs/federation/',
     release_id: expectedSha,
     federation: { url: fedUrl, sha256: expectedSha, size: 16 },
   });
+  let fedFetches = 0;
   const badFetch: typeof fetch = async (input) => {
     const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     if (u === currentUrl) return new Response(currentDoc, { status: 200 });
-    return new Response(JSON.stringify({ corrupt: true }), { status: 200 });
+    if (u === fedUrl) {
+      fedFetches += 1;
+      return new Response(JSON.stringify({ corrupt: true }), { status: 200 });
+    }
+    assert.fail(`unexpected fetch: ${u}`);
   };
   const service = new CloudflareEdgeCatalogService(
     { async head() { return {}; }, async getBytes() { return new Uint8Array(); } },
@@ -441,9 +447,66 @@ test('federation-v1 edge cache rejects corrupt digest and content-range response
     currentUrl,
   );
   await assert.rejects(() => service.forRequest());
+  assert.equal(fedFetches, 1, 'selectFederation must actually fetch fedUrl before rejecting digest');
   assert.equal(
     caches.putUrls.some((u) => u.includes('/_ddk-cache/federation-v1/')),
     false,
     'corrupt federation.json must never be cached as immutable',
+  );
+  assert.equal(
+    [...caches.entries.keys()].some((u) => u.includes('/_ddk-cache/federation-v1/')),
+    false,
+  );
+});
+
+test('federation-v1 edge cache rejects 200 response with content-range without caching', async (t) => {
+  const caches = installFakeCaches(t);
+  const validBytes = encode({ schema_version: 'ddk-federation-v1', partial: false });
+  const expectedSha = sha(validBytes);
+  const fedUrl = `https://data.example/ddk-catalogs/federation/releases/${expectedSha}/federation.json`;
+  const currentUrl = 'https://data.example/ddk-catalogs/federation/current.json';
+  const currentDoc = JSON.stringify({
+    schema_version: 'ddk-federation-pointer-v1',
+    id: 'https://data.example/ddk-catalogs/federation/',
+    release_id: expectedSha,
+    federation: { url: fedUrl, sha256: expectedSha, size: validBytes.byteLength },
+  });
+  let fedFetches = 0;
+  const rangedFetch: typeof fetch = async (input) => {
+    const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (u === currentUrl) return new Response(currentDoc, { status: 200 });
+    if (u === fedUrl) {
+      fedFetches += 1;
+      return new Response(validBytes as unknown as BodyInit, {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'content-range': `bytes 0-${validBytes.byteLength - 1}/${validBytes.byteLength}`,
+        },
+      });
+    }
+    assert.fail(`unexpected fetch: ${u}`);
+  };
+  const service = new CloudflareEdgeCatalogService(
+    { async head() { return {}; }, async getBytes() { return new Uint8Array(); } },
+    [],
+    'public',
+    false,
+    rangedFetch,
+    0,
+    undefined,
+    undefined,
+    currentUrl,
+  );
+  await assert.rejects(() => service.forRequest());
+  assert.equal(fedFetches, 1, 'content-range negative control must reach cachedFetch');
+  assert.equal(
+    caches.putUrls.some((u) => u.includes('/_ddk-cache/federation-v1/')),
+    false,
+    '200 response carrying content-range must never be cached under federation-v1',
+  );
+  assert.equal(
+    [...caches.entries.keys()].some((u) => u.includes('/_ddk-cache/federation-v1/')),
+    false,
   );
 });

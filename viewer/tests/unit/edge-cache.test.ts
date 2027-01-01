@@ -391,12 +391,58 @@ test('request eligibility and write guards fail closed on every planted negative
   assert.equal(pinsFromSnapshots([makeSnapshot('alpha')], 1), undefined);
   assert.equal(pinsFromSnapshots([]), undefined);
 
-  // Write guards reject degraded, skippedCatalogs, unread, unreadTables, truncated, and non-public payloads.
+  // Write guards allow deterministic manifest `*:long_rows` notices only when nothing else failed.
   assert.equal(isCacheablePayload({ results: [] }), true);
+  assert.equal(
+    isCacheablePayload({
+      results: [{ title: 'CMS-2442-F' }],
+      degraded: false,
+      skippedCatalogs: [
+        { catalogId: 'spicygov', reason: 'federal-register:long_rows' },
+        { catalogId: 'spicygov', reason: 'gao-reports:long_rows' },
+        { catalogId: 'spicygov', reason: 'rule-targets:long_rows' },
+      ],
+    }),
+    true,
+  );
+  // Write guards reject degraded, non-deterministic skippedCatalogs, unread, unreadTables, truncated, and non-public payloads.
   for (const bad of [
     null,
     { degraded: true },
+    {
+      degraded: true,
+      skippedCatalogs: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
+    },
     { skippedCatalogs: [{ catalogId: 'a', reason: 'timeout' }] },
+    { skippedCatalogs: [{ catalogId: 'spicygov', reason: 'search_unavailable' }] },
+    {
+      skippedCatalogs: [
+        { catalogId: 'spicygov', reason: 'federal-register:long_rows' },
+        { catalogId: 'spicygov', reason: 'timeout' },
+      ],
+    },
+    {
+      skippedCatalogs: [
+        { catalogId: 'spicygov', reason: 'federal-register:long_rows' },
+        { catalogId: 'spicyregs', reason: 'dockets:older_index' },
+      ],
+    },
+    { skippedCatalogs: [{ catalogId: 'spicygov', reason: ':long_rows' }] },
+    { skippedCatalogs: [{ catalogId: 'spicygov', reason: 'a:b:long_rows' }] },
+    { skippedCatalogs: [{ catalogId: '', reason: 'federal-register:long_rows' }] },
+    { skippedCatalogs: ['federal-register:long_rows'] },
+    {
+      unread: true,
+      skippedCatalogs: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
+    },
+    {
+      unreadTables: ['federal-register'],
+      skippedCatalogs: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
+    },
+    {
+      truncated: true,
+      skippedCatalogs: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
+    },
     { unread: true },
     { unreadTables: ['items'] },
     { truncated: true },
@@ -606,4 +652,64 @@ test('POST /api/graph caches neighbors/paths with synthetic GET keys and enforce
   });
   assert.equal(p2.headers.get('X-DDK-Cache'), 'HIT');
   assert.equal(counters.graphCalls, 2);
+});
+
+test('GET /api/search caches deterministic *:long_rows notices (MISS -> HIT) while bypassing mixed errors', async (t) => {
+  withPublicEnv(t);
+  const fake = installFakeCache(t);
+  const counters = setupContainer({
+    snapshots: { spicygov: makeSnapshot('spicygov', SHA_A) },
+    searchResult: () => ({
+      results: [{ title: 'CMS-2442-F' }],
+      hasMore: false,
+      degraded: false,
+      skippedCatalogs: [
+        { catalogId: 'spicygov', reason: 'federal-register:long_rows' },
+        { catalogId: 'spicygov', reason: 'gao-reports:long_rows' },
+        { catalogId: 'spicygov', reason: 'rule-targets:long_rows' },
+      ],
+    }),
+  });
+  const url = new URL('https://ddk.spicygov.ai/api/search?catalogId=spicygov&q=CMS-2442-F&limit=5');
+  const first = (await searchGet({
+    url,
+    request: new Request(url),
+    locals: {},
+  } as never)) as Response;
+  assert.equal(first.status, 200);
+  assert.equal(first.headers.get('X-DDK-Cache'), 'MISS');
+  assert.equal(counters.searchCalls, 1);
+
+  const second = (await searchGet({
+    url,
+    request: new Request(url),
+    locals: {},
+  } as never)) as Response;
+  assert.equal(second.status, 200);
+  assert.equal(second.headers.get('X-DDK-Cache'), 'HIT');
+  assert.equal(counters.searchCalls, 1);
+  assert.equal(fake.putKeys.length, 1);
+
+  // Mixed deterministic long_rows + transient error must still bypass without caching.
+  const putsBefore = fake.putKeys.length;
+  setupContainer({
+    snapshots: { spicygov: makeSnapshot('spicygov', SHA_B) },
+    searchResult: () => ({
+      results: [],
+      hasMore: false,
+      degraded: false,
+      skippedCatalogs: [
+        { catalogId: 'spicygov', reason: 'federal-register:long_rows' },
+        { catalogId: 'spicygov', reason: 'search_unavailable' },
+      ],
+    }),
+  });
+  const mixed = (await searchGet({
+    url,
+    request: new Request(url),
+    locals: {},
+  } as never)) as Response;
+  assert.equal(mixed.status, 200);
+  assert.equal(mixed.headers.get('X-DDK-Cache'), 'BYPASS');
+  assert.equal(fake.putKeys.length, putsBefore);
 });

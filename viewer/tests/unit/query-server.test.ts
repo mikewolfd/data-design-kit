@@ -93,6 +93,12 @@ test('a question that is turned away goes back to the line, and a known answer i
       ? Object.defineProperty(globalThis, 'caches', had)
       : Reflect.deleteProperty(globalThis, 'caches'),
   );
+  const prevSiteUrl = process.env.DDK_SITE_URL;
+  process.env.DDK_SITE_URL = 'https://ddk.spicygov.ai';
+  t.after(() => {
+    if (prevSiteUrl === undefined) delete process.env.DDK_SITE_URL;
+    else process.env.DDK_SITE_URL = prevSiteUrl;
+  });
   const kept = new Map<string, Response>();
   Object.defineProperty(globalThis, 'caches', {
     configurable: true,
@@ -119,6 +125,11 @@ test('a question that is turned away goes back to the line, and a known answer i
   await askSql(service, server as never, { ...request, sql: 'SELECT random()' });
   await askSql(service, server as never, { ...request, sql: 'SELECT random()' });
   assert.equal(asked, 6, 'other SQL is asked, and SQL that changes is asked each time');
+  assert.ok(kept.size > 0);
+  for (const key of kept.keys()) {
+    assert.match(key, /^https:\/\/ddk\.spicygov\.ai\/answer\/[a-f0-9]{64}$/);
+    assert.equal(key.includes('.internal'), false);
+  }
   const ages = [...kept.values()].map((value) => value.headers.get('cache-control'));
   assert.deepEqual(new Set(ages), new Set(['public, max-age=3600']));
   /* The publisher can change a live file at any time, and its address and version stay the same. */
