@@ -106,6 +106,8 @@ export type Env = {
   VPACK_CONTAINER?: VpackContainerBinding;
   /** Optional kill-switch for `VPACK_CONTAINER` fast-path routing (defaults to `'false'`). */
   VPACK_CONTAINER_ENABLED?: string;
+  /** Optional per-request timeout for `VPACK_CONTAINER` in milliseconds (clamped to `[50, 5000]`; defaults to `200`). */
+  VPACK_CONTAINER_TIMEOUT_MS?: string;
   /** Optional shard ID -> Service Binding name mapping object expected by shard fanout transports. */
   SHARD_BINDINGS?: Record<string, string>;
   /** Optional JSON string form of `SHARD_BINDINGS` (parsed into a null-prototype object). */

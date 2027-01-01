@@ -53,6 +53,8 @@
     "MAX_FANOUT_SUBREQUESTS": "250",
     "ENABLE_AI_RERANK": "false",
     "VPACK_CONTAINER_ENABLED": "true",
+    // Warm ENAM container hits complete in 130-250 ms; 900 ms avoids aborting into 2-4 s R2 fallbacks while staying strictly bounded.
+    "VPACK_CONTAINER_TIMEOUT_MS": "900",
     "VERIFY_ETAGS": "true",
     "VERIFY_META_SHA256": "true",
   },

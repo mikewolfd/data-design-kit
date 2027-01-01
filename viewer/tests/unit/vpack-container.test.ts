@@ -5,8 +5,11 @@ import test from 'node:test';
 import Ajv from 'ajv';
 import { parse, type ParseError } from 'jsonc-parser';
 import {
+  resolveVpackContainerTimeoutMs,
   tryVpackContainerAcceleration,
   VPACK_CONTAINER_DEFAULT_TIMEOUT_MS,
+  VPACK_CONTAINER_MAX_TIMEOUT_MS,
+  VPACK_CONTAINER_MIN_TIMEOUT_MS,
   type VpackContainerBinding,
 } from '../../search-server/container-accelerator';
 import {
@@ -150,9 +153,10 @@ test('vpack-container wrangler.jsonc validates cleanly against Wrangler config-s
   });
   assert.deepEqual(cfg.migrations, [{ tag: 'v1', new_sqlite_classes: ['VpackContainer'] }]);
 
-  // search-server binds VPACK_CONTAINER and enables VPACK_CONTAINER_ENABLED="true" (fail-closed 200ms R2 fallback).
+  // search-server binds VPACK_CONTAINER, enables VPACK_CONTAINER_ENABLED="true", and sets VPACK_CONTAINER_TIMEOUT_MS="900".
   const rowSearchCfg = readJsonc('../../search-server/wrangler.jsonc');
   assert.equal((rowSearchCfg.vars as Record<string, unknown>).VPACK_CONTAINER_ENABLED, 'true');
+  assert.equal((rowSearchCfg.vars as Record<string, unknown>).VPACK_CONTAINER_TIMEOUT_MS, '900');
 });
 
 test('vpack-container gateway enforces fail-closed audience/pin gates, strips sensitive headers, and routes /v1/ddk/* & /healthz', async () => {
@@ -1434,4 +1438,170 @@ test('superIndex container unlock: all-titles accelerates collapseGroups/groupCo
   assert.equal(leakRes.status, 403);
   assert.deepEqual(await leakRes.json(), { problem: 'unsupported', code: 'disclosure_refused' });
   assert.equal(r2Calls, r2BeforeLeak);
+});
+
+test('VPACK_CONTAINER_TIMEOUT_MS resolves, clamps to [50, 5000], fails closed to 200, and respects explicit options.timeoutMs', async () => {
+  assert.equal(VPACK_CONTAINER_DEFAULT_TIMEOUT_MS, 200);
+  assert.equal(VPACK_CONTAINER_MIN_TIMEOUT_MS, 50);
+  assert.equal(VPACK_CONTAINER_MAX_TIMEOUT_MS, 5000);
+
+  // Valid values in range pass through verbatim.
+  assert.equal(resolveVpackContainerTimeoutMs('900', undefined), 900);
+  assert.equal(resolveVpackContainerTimeoutMs('50', undefined), 50);
+  assert.equal(resolveVpackContainerTimeoutMs('5000', undefined), 5000);
+
+  // Out-of-range positive integers clamp to [50, 5000].
+  assert.equal(resolveVpackContainerTimeoutMs('10', undefined), 50);
+  assert.equal(resolveVpackContainerTimeoutMs('1', undefined), 50);
+  assert.equal(resolveVpackContainerTimeoutMs('99999', undefined), 5000);
+
+  // Planted negative controls: malformed, non-positive, fractional, whitespace-padded, unsafe, or missing fall back to 200.
+  for (const bad of [
+    undefined,
+    '',
+    '   ',
+    'abc',
+    '-5',
+    '0',
+    '200.5',
+    ' 900 ',
+    '900ms',
+    '99999999999999999999',
+  ]) {
+    assert.equal(resolveVpackContainerTimeoutMs(bad, undefined), 200, `expected 200 for ${JSON.stringify(bad)}`);
+  }
+
+  // Explicit DI options.timeoutMs takes precedence (upper-clamped at 5000 to avoid 32-bit setTimeout overflow; <50 ms allowed for fast DI tests).
+  assert.equal(resolveVpackContainerTimeoutMs('900', 25), 25);
+  assert.equal(resolveVpackContainerTimeoutMs('10', 350.9), 350);
+  assert.equal(resolveVpackContainerTimeoutMs('900', 2_147_483_648), 5000);
+  assert.equal(resolveVpackContainerTimeoutMs('900', -10), 900);
+  assert.equal(resolveVpackContainerTimeoutMs('900', 0.5), 900);
+  assert.equal(resolveVpackContainerTimeoutMs('900', 0), 900);
+  assert.equal(resolveVpackContainerTimeoutMs('900', Number.NaN), 900);
+  assert.equal(resolveVpackContainerTimeoutMs('abc', Number.POSITIVE_INFINITY), 200);
+
+  // Behavioral check: a 120 ms container response times out under clamped-low "10" (50 ms) and explicit 25 ms,
+  // yet succeeds cleanly under VPACK_CONTAINER_TIMEOUT_MS="900".
+  const slowWarmContainer: VpackContainerBinding = {
+    fetch(_req, init) {
+      return new Promise<Response>((resolve, reject) => {
+        const t = setTimeout(() => {
+          resolve(
+            Response.json(
+              {
+                schema_version: 'ddk-search-graph-v2',
+                catalog: 'urn:harbor',
+                catalogSha256: shaA,
+                tables: [harborSearchTable],
+                rows: [{ dataset: 'vessels', key: ['1'], title: 'Warm Container Hit' }],
+                more: false,
+                unread: false,
+                degraded: false,
+              },
+              { headers: { 'x-ddk-catalog-sha256': shaA } },
+            ),
+          );
+        }, 120);
+        init?.signal?.addEventListener(
+          'abort',
+          () => {
+            clearTimeout(t);
+            reject(new DOMException('aborted', 'AbortError'));
+          },
+          { once: true },
+        );
+      });
+    },
+  };
+
+  const clampedLow = await tryVpackContainerAcceleration({
+    env: {
+      VPACK_CONTAINER: slowWarmContainer,
+      VPACK_CONTAINER_ENABLED: 'true',
+      VPACK_CONTAINER_TIMEOUT_MS: '10',
+    },
+    route: 'search_v2',
+    catalogName: 'harbor',
+    manifest: catalogManifest(),
+    body: { query: 'vessel', dataset: 'vessels' },
+    shaPin: shaA,
+  });
+  assert.equal(clampedLow.kind, 'fallback');
+  if (clampedLow.kind === 'fallback') assert.equal(clampedLow.reason, 'timeout');
+
+  const explicitOverride = await tryVpackContainerAcceleration({
+    env: {
+      VPACK_CONTAINER: slowWarmContainer,
+      VPACK_CONTAINER_ENABLED: 'true',
+      VPACK_CONTAINER_TIMEOUT_MS: '900',
+    },
+    route: 'search_v2',
+    catalogName: 'harbor',
+    manifest: catalogManifest(),
+    body: { query: 'vessel', dataset: 'vessels' },
+    shaPin: shaA,
+    options: { timeoutMs: 25 },
+  });
+  assert.equal(explicitOverride.kind, 'fallback');
+  if (explicitOverride.kind === 'fallback') assert.equal(explicitOverride.reason, 'timeout');
+
+  const warmHit = await tryVpackContainerAcceleration({
+    env: {
+      VPACK_CONTAINER: slowWarmContainer,
+      VPACK_CONTAINER_ENABLED: 'true',
+      VPACK_CONTAINER_TIMEOUT_MS: '900',
+    },
+    route: 'search_v2',
+    catalogName: 'harbor',
+    manifest: catalogManifest(),
+    body: { query: 'vessel', dataset: 'vessels' },
+    shaPin: shaA,
+  });
+  assert.equal(warmHit.kind, 'hit');
+
+  // End-to-end serve.ts wiring: env.VPACK_CONTAINER_TIMEOUT_MS flows through maybeAccelerate.
+  const entrypoints = searchGraphEntrypoints({
+    capabilities: ['sparse'],
+    searchV2: async () => ({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:harbor',
+      rows: [{ dataset: 'vessels', key: ['1'], title: 'R2 Fallback' }],
+      degraded: false,
+      unread: false,
+    }),
+  });
+  const bucket = makeBucket({ 'harbor/current.json': catalogManifest() });
+  const lowEnvRes = await entrypoints.fetch(
+    new Request('https://row-search.internal/harbor/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'vessel', dataset: 'vessels' }),
+    }),
+    {
+      ROW_SEARCH_BUCKET: bucket,
+      VPACK_CONTAINER: slowWarmContainer,
+      VPACK_CONTAINER_ENABLED: 'true',
+      VPACK_CONTAINER_TIMEOUT_MS: '10',
+    },
+    {},
+  );
+  assert.equal(lowEnvRes.status, 200);
+  assert.equal(lowEnvRes.headers.get('x-row-search-accelerator'), 'r2-fallback');
+  assert.equal(lowEnvRes.headers.get('x-row-search-accelerator-fallback'), 'timeout');
+
+  const highEnvRes = await entrypoints.fetch(
+    new Request('https://row-search.internal/harbor/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'vessel', dataset: 'vessels' }),
+    }),
+    {
+      ROW_SEARCH_BUCKET: bucket,
+      VPACK_CONTAINER: slowWarmContainer,
+      VPACK_CONTAINER_ENABLED: 'true',
+      VPACK_CONTAINER_TIMEOUT_MS: '900',
+    },
+    {},
+  );
+  assert.equal(highEnvRes.status, 200);
+  assert.equal(highEnvRes.headers.get('x-row-search-accelerator'), 'vpack-container');
 });

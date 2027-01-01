@@ -10,12 +10,14 @@ import type {
 } from '../../search-server/rows';
 import {
   extractH6CardFields,
+  isLowSignalCardExcerpt,
+  isValidSnippetSpan,
   limits,
   lookup,
   safeCardUrl,
   sanitizeCardDate,
+  sanitizeCardExcerpt,
   sanitizeCardText,
-  SEARCH_CARD_LIMITS,
 } from '../../search-server/rows';
 import { isObject } from '../domain/exact';
 import { isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
@@ -635,24 +637,14 @@ function isWholeDisclosedDataset(
 
 function sanitizeCardSnippet(value: unknown): { text: string; spans: [number, number][] } | undefined {
   if (!isObject(value) || value.redacted === true || typeof value.text !== 'string') return undefined;
-  const text = sanitizeCardText(value.text, limits.snippet);
+  const text = sanitizeCardText(value.text, limits.snippet + 4);
   if (text === undefined || !Array.isArray(value.spans)) return undefined;
-  // Re-check against raw length so span offsets stay accurate; reject strings needing whitespace rewriting.
-  if (text !== value.text.trim() || value.text.startsWith(' ') || value.text.endsWith(' ')) return undefined;
-  const spans = value.spans.flatMap((span): [number, number][] => {
-    if (
-      Array.isArray(span) &&
-      span.length === 2 &&
-      Number.isSafeInteger(span[0]) &&
-      Number.isSafeInteger(span[1]) &&
-      span[0] >= 0 &&
-      span[1] > span[0] &&
-      span[1] <= text.length
-    ) {
-      return [[span[0], span[1]]];
-    }
-    return [];
-  });
+  // Re-check against raw string so span offsets stay accurate; reject strings needing whitespace rewriting.
+  if (text !== value.text) return undefined;
+  const spans = value.spans.filter((span): span is [number, number] =>
+    isValidSnippetSpan(span, text.length),
+  );
+  if (isLowSignalCardExcerpt(text, { allowLetterless: spans.length > 0 })) return undefined;
   return { text, spans };
 }
 
@@ -819,7 +811,7 @@ async function disclosedTitle(
   let snippetOut: { text: string; spans: [number, number][] } | undefined;
   if (allowH6 && (hit.excerpt === undefined || hit.excerpt === null)) {
     if (typeof rawSnippet === 'string') {
-      const fallbackExcerpt = sanitizeCardText(rawSnippet, SEARCH_CARD_LIMITS.excerpt);
+      const fallbackExcerpt = sanitizeCardExcerpt(rawSnippet);
       if (fallbackExcerpt !== undefined) h6.excerpt = fallbackExcerpt;
     } else if (rawSnippet !== undefined && rawSnippet !== null) {
       snippetOut = sanitizeCardSnippet(rawSnippet);
@@ -1824,13 +1816,14 @@ export class RowSearch implements SearchEnginePort {
           ? (safeCardUrl(row.link) ?? safeCardUrl(row.source_url))
           : undefined;
       const h6 = allowH6 ? extractH6CardFields(row as unknown as Record<string, unknown>) : {};
+      const snippetOut = sanitizeCardSnippet(row.snippet);
       return [
         {
           title: row.title,
           ...(publicationDate ? { publication_date: publicationDate } : {}),
           ...(sourceUrl ? { source_url: sourceUrl } : {}),
           ...h6,
-          ...(row.snippet ? { snippet: row.snippet } : {}),
+          ...(snippetOut ? { snippet: snippetOut } : {}),
           ...publicRanking(row),
           ...(row.recencyPolicy === 'none' || searchTable?.recencyPolicy === 'none'
             ? { recencyPolicy: 'none' }

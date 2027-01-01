@@ -135,11 +135,48 @@ export function isDateKind(value: unknown): value is DateKind {
   return typeof value === 'string' && DATE_KIND_SET.has(value);
 }
 
+const CARD_EXCERPT_ALNUM_RE = /[\p{L}\p{N}]/gu;
+const CARD_EXCERPT_HAS_LETTER_RE = /\p{L}/u;
+const CARD_EXCERPT_EDGE_PUNCT_RE =
+  /^[(\[{'"`«»“”‘’.,;:!?\s-]+|[)\]}'"`«»“”‘’.,;:!?\s-]+$/gu;
+const CARD_EXCERPT_PLACEHOLDER_RE = /^(?:none|null|n\/a|tbd|unknown|placeholder)$/i;
+
+/** Returns true when sanitized excerpt/snippet text is too short, placeholder-only, or (unless allowed) letterless. */
+export function isLowSignalCardExcerpt(
+  cleaned: string,
+  options?: { allowLetterless?: boolean },
+): boolean {
+  if ((cleaned.match(CARD_EXCERPT_ALNUM_RE) ?? []).length < 4) return true;
+  if (!options?.allowLetterless && !CARD_EXCERPT_HAS_LETTER_RE.test(cleaned)) return true;
+  const core = cleaned.replace(CARD_EXCERPT_EDGE_PUNCT_RE, '');
+  return CARD_EXCERPT_PLACEHOLDER_RE.test(core);
+}
+
+/** Validates a single UTF-16 `[start, end)` highlight span against `textLength`. */
+export function isValidSnippetSpan(span: unknown, textLength: number): span is [number, number] {
+  return (
+    Array.isArray(span) &&
+    span.length === 2 &&
+    Number.isSafeInteger(span[0]) &&
+    Number.isSafeInteger(span[1]) &&
+    span[0] >= 0 &&
+    span[1] > span[0] &&
+    span[1] <= textLength
+  );
+}
+
 /** Validates an optional single-line card field, failing closed on non-string, control-char, or oversized values. */
 export function sanitizeCardText(value: unknown, maxChars: number): string | undefined {
   if (typeof value !== 'string' || CARD_CONTROL_CHAR_RE.test(value)) return undefined;
   const cleaned = value.replace(/[\t\n\r]+/g, ' ').replace(/ {2,}/g, ' ').trim();
   if (!cleaned || Array.from(cleaned).length > maxChars) return undefined;
+  return cleaned;
+}
+
+/** Validates an optional card excerpt, rejecting control chars, short punctuation fragments, letterless codes, and placeholders. */
+export function sanitizeCardExcerpt(value: unknown): string | undefined {
+  const cleaned = sanitizeCardText(value, SEARCH_CARD_LIMITS.excerpt);
+  if (cleaned === undefined || isLowSignalCardExcerpt(cleaned)) return undefined;
   return cleaned;
 }
 
@@ -185,7 +222,7 @@ export type SanitizedCardFields = {
 /** Extracts only valid, bounded optional H6 card fields; invalid values are omitted (fail closed). */
 export function extractH6CardFields(row: Record<string, unknown>): SanitizedCardFields {
   const out: SanitizedCardFields = {};
-  const excerpt = sanitizeCardText(row.excerpt, SEARCH_CARD_LIMITS.excerpt);
+  const excerpt = sanitizeCardExcerpt(row.excerpt);
   if (excerpt !== undefined) out.excerpt = excerpt;
   const stage = sanitizeCardText(row.stage, SEARCH_CARD_LIMITS.stage);
   if (stage !== undefined) out.stage = stage;
@@ -201,6 +238,7 @@ export function extractH6CardFields(row: Record<string, unknown>): SanitizedCard
 
 const H6_CHECKED_KEYS = [
   'excerpt',
+  'snippet',
   'stage',
   'agency',
   'updatedAt',
@@ -212,7 +250,20 @@ const H6_CHECKED_KEYS = [
   'source_url',
 ] as const;
 
-/** Sanitizes optional H6 card/date/link fields on a wire row while preserving valid H5/H6 rows intact. */
+function isValidWireSnippet(raw: unknown): boolean {
+  if (raw === null) return true;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const obj = raw as Record<string, unknown>;
+  if (obj.redacted === true) return true;
+  if (typeof obj.text !== 'string' || !Array.isArray(obj.spans)) return false;
+  const maxChars = limits.snippet + 4; // `around()` may wrap text with `'… '` and `' …'`.
+  const text = sanitizeCardText(obj.text, maxChars);
+  if (text === undefined || text !== obj.text) return false;
+  if (!obj.spans.every((span) => isValidSnippetSpan(span, text.length))) return false;
+  return !isLowSignalCardExcerpt(text, { allowLetterless: obj.spans.length > 0 });
+}
+
+/** Sanitizes optional H6 card/date/link/snippet fields on a wire row while preserving valid H5/H6 rows intact. */
 export function sanitizeWireRowCardFields<T extends Record<string, unknown>>(row: T): T {
   let changed = false;
   let next: Record<string, unknown> | undefined;
@@ -226,8 +277,15 @@ export function sanitizeWireRowCardFields<T extends Record<string, unknown>>(row
     if (!(key in row) || row[key] === undefined) continue;
     const raw = row[key];
     if (key === 'excerpt') {
-      const val = sanitizeCardText(raw, SEARCH_CARD_LIMITS.excerpt);
+      const val = sanitizeCardExcerpt(raw);
       if (val !== raw) set(key, val);
+    } else if (key === 'snippet') {
+      if (typeof raw === 'string') {
+        const val = sanitizeCardExcerpt(raw);
+        if (val !== raw) set(key, val);
+      } else if (!isValidWireSnippet(raw)) {
+        set(key, undefined);
+      }
     } else if (key === 'stage') {
       const val = sanitizeCardText(raw, SEARCH_CARD_LIMITS.stage);
       if (val !== raw) set(key, val);

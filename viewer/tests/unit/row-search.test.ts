@@ -7,7 +7,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import ts from 'typescript';
-import { limits, lookup, type RowTable } from '../../search-server/rows';
+import {
+  extractH6CardFields,
+  limits,
+  lookup,
+  sanitizeCardExcerpt,
+  sanitizeSearchAnswerCards,
+  sanitizeWireRowCardFields,
+  type RowTable,
+} from '../../search-server/rows';
 import {
   resolveSubrequestBudgets,
   rowSearchWorker,
@@ -635,6 +643,7 @@ test('a deploy keeps what the search server needs', () => {
     MAX_FANOUT_SUBREQUESTS: '250',
     ENABLE_AI_RERANK: 'false',
     VPACK_CONTAINER_ENABLED: 'true',
+    VPACK_CONTAINER_TIMEOUT_MS: '900',
     VERIFY_ETAGS: 'true',
     VERIFY_META_SHA256: 'true',
   });
@@ -2305,4 +2314,236 @@ test('H6 explicit scalar-column provenance & synthetic dataset_overview cards (p
   );
   assert.equal((cleanOut.results as unknown[]).length, 1);
   assert.equal('degraded' in cleanOut, false);
+});
+
+test('fs-bha3: sanitizeCardExcerpt and snippet guards strip low-signal, letterless, control-char, and invalid-span payloads across all paths', async () => {
+  const garbageValues: unknown[] = [
+    '?',
+    '.',
+    '-',
+    'N/A',
+    'n/a',
+    '202510',
+    '202410',
+    '2026',
+    '2025-10',
+    '2025.10',
+    '(202510)',
+    '-202510',
+    '#202510',
+    '2025_10',
+    '2025, 2026',
+    'none',
+    'None',
+    'None.',
+    '(none)',
+    '((null))',
+    'null',
+    'TBD',
+    'unknown',
+    'Unknown.',
+    'placeholder',
+    'bad\x00excerpt',
+    '   ',
+    'x'.repeat(221),
+    42,
+  ];
+  for (const bad of garbageValues) {
+    assert.equal(sanitizeCardExcerpt(bad), undefined, `expected reject for ${JSON.stringify(bad)}`);
+    assert.equal(
+      'excerpt' in extractH6CardFields({ excerpt: bad, stage: 'Final Rule' }),
+      false,
+      `extractH6CardFields must drop ${JSON.stringify(bad)}`,
+    );
+    const sanitized = sanitizeWireRowCardFields({ title: 'Keep', excerpt: bad });
+    assert.equal('excerpt' in sanitized, false, `sanitizeWireRowCardFields must drop ${JSON.stringify(bad)}`);
+    const sanitizedStrSnippet = sanitizeWireRowCardFields({ title: 'Keep', snippet: bad });
+    assert.equal(
+      'snippet' in sanitizedStrSnippet,
+      false,
+      `sanitizeWireRowCardFields must drop string snippet ${JSON.stringify(bad)}`,
+    );
+  }
+
+  for (const good of [
+    'Final rule amending 42 CFR 422.',
+    'FY 2026 SNF payment update.',
+    'Rule 2025-10 updates coverage.',
+    '42 CFR',
+    '5 USC',
+    'Resolución 2025',
+    '法律條文',
+  ]) {
+    assert.equal(sanitizeCardExcerpt(good), good);
+    assert.equal(extractH6CardFields({ excerpt: good }).excerpt, good);
+    assert.equal(sanitizeWireRowCardFields({ title: 'Keep', excerpt: good }).excerpt, good);
+    assert.equal(sanitizeWireRowCardFields({ title: 'Keep', snippet: good }).snippet, good);
+  }
+
+  // Wire-row object snippet checks via sanitizeWireRowCardFields / sanitizeSearchAnswerCards.
+  const badWireSnippets: unknown[] = [
+    { text: '?', spans: [] },
+    { text: '202510', spans: [] },
+    { text: '202510', spans: [[99, 120]] },
+    { text: 'None.', spans: [[0, 4]] },
+    { text: 'bad\x00snippet', spans: [] },
+    { text: 'x'.repeat(limits.snippet + 5), spans: [] },
+    { text: 'Valid sentence here.', spans: [[0, 999]] },
+    { text: 'Valid sentence here.', spans: [[-1, 5]] },
+    { text: 'Valid sentence here.', spans: 'bad' },
+    { text: '  Valid sentence here.', spans: [[2, 7]] },
+    [],
+  ];
+  for (const bad of badWireSnippets) {
+    const out = sanitizeWireRowCardFields({ title: 'Keep', snippet: bad });
+    assert.equal('snippet' in out, false, `must drop bad wire snippet ${JSON.stringify(bad)}`);
+  }
+  const keptHighlighted = {
+    title: 'Keep',
+    snippet: { text: '202510', spans: [[0, 6]] as [number, number][] },
+  };
+  const keptValid = {
+    title: 'Keep',
+    snippet: { text: 'Final rule amending 42 CFR 422.', spans: [[0, 5]] as [number, number][] },
+  };
+  const keptRedacted = { title: 'Keep', snippet: { redacted: true } };
+  const keptNull = { title: 'Keep', snippet: null };
+  assert.equal(sanitizeWireRowCardFields(keptHighlighted), keptHighlighted);
+  assert.equal(sanitizeWireRowCardFields(keptValid), keptValid);
+  assert.equal(sanitizeWireRowCardFields(keptRedacted), keptRedacted);
+  assert.equal(sanitizeWireRowCardFields(keptNull), keptNull);
+  const answer = sanitizeSearchAnswerCards({
+    rows: [keptValid, { title: 'Drop', snippet: { text: '202510', spans: [] } }],
+  });
+  assert.deepEqual(answer.rows[0]?.snippet, keptValid.snippet);
+  assert.equal('snippet' in answer.rows[1]!, false);
+
+  // End-to-end RowSearch super-index (string + object snippet) AND single-catalog RowSearch.search() snippet checks.
+  const wholeCols = ['id', 'name', 'note'];
+  const wholeSnap = {
+    ...snapshot('sea', ['rules'], true),
+    definitions: {
+      rules: { properties: wholeCols.map((name) => ({ name, logicalType: 'string' })) },
+    },
+    catalog: {
+      ...snapshot('sea', ['rules'], true).catalog,
+      extensions: {
+        [ASSEMBLY]: { disclosedDefinitionPaths: { rules: wholeCols.map((field) => [{ field }]) } },
+      },
+      identities: [{ dataset: 'rules', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+    },
+  } as unknown as CatalogSnapshot;
+  const engine = new RowSearch(
+    none,
+    undefined,
+    async (url) => {
+      if (String(url).endsWith('/all-titles/search')) {
+        return Response.json({
+          catalog: 'all-titles',
+          tables: [],
+          rows: [
+            { catalog: 'sea', dataset: 'rules', datasetId: 'urn:rules', title: 'Punct', pk: { id: 1 }, snippet: '?' },
+            { catalog: 'sea', dataset: 'rules', datasetId: 'urn:rules', title: 'Dot', pk: { id: 2 }, snippet: '.' },
+            { catalog: 'sea', dataset: 'rules', datasetId: 'urn:rules', title: 'Edition', pk: { id: 3 }, snippet: '202510' },
+            {
+              catalog: 'sea',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Placeholder',
+              pk: { id: 4 },
+              snippet: 'None.',
+            },
+            {
+              catalog: 'sea',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'ObjPunct',
+              pk: { id: 5 },
+              snippet: { text: '?', spans: [] },
+            },
+            {
+              catalog: 'sea',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'ObjEdition',
+              pk: { id: 6 },
+              snippet: { text: '202510', spans: [] },
+            },
+            {
+              catalog: 'sea',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'ObjBadSpanEdition',
+              pk: { id: 7 },
+              snippet: { text: '202510', spans: [[99, 120]] },
+            },
+            {
+              catalog: 'sea',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Valid',
+              pk: { id: 8 },
+              snippet: 'Final rule amending 42 CFR 422.',
+            },
+            {
+              catalog: 'sea',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'ObjHighlightedNumeric',
+              pk: { id: 9 },
+              snippet: { text: '202510', spans: [[0, 6]] },
+            },
+          ],
+          more: false,
+          unread: false,
+        });
+      }
+      if (String(url).endsWith('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:sea',
+          capabilities: ['sparse'],
+        });
+      }
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        tables: [describe('rules', { text: ['name'] })],
+        rows: [
+          { dataset: 'rules', key: [1], title: 'SinglePunct', snippet: { text: '?', spans: [] } },
+          { dataset: 'rules', key: [2], title: 'SingleEdition', snippet: { text: '202510', spans: [] } },
+          { dataset: 'rules', key: [3], title: 'SinglePlaceholder', snippet: { text: 'None.', spans: [[0, 4]] } },
+          { dataset: 'rules', key: [4], title: 'SingleCtrl', snippet: { text: 'bad\x00text', spans: [] } },
+          { dataset: 'rules', key: [5], title: 'SingleValid', snippet: { text: 'Final rule amending 42 CFR 422.', spans: [[0, 5]] } },
+          { dataset: 'rules', key: [6], title: 'SingleNumericMatch', snippet: { text: '202510', spans: [[0, 6]] } },
+        ],
+        more: false,
+        unread: false,
+      });
+    },
+    undefined,
+    undefined,
+    'https://titles.example/all-titles',
+  );
+  const out = await engine.searchAll(
+    { query: 'rule', useSuperIndex: true, catalogIds: 'all' },
+    { snapshots: [wholeSnap] },
+  );
+  const hits = out.results as Array<Record<string, unknown>>;
+  assert.equal(hits.length, 9);
+  for (let i = 0; i < 7; i++) {
+    assert.equal('excerpt' in hits[i]!, false, `hit ${i} (${String(hits[i]?.title)}) must omit garbage excerpt`);
+    assert.equal('snippet' in hits[i]!, false, `hit ${i} (${String(hits[i]?.title)}) must omit garbage snippet`);
+  }
+  assert.equal(hits[7]?.excerpt, 'Final rule amending 42 CFR 422.');
+  assert.deepEqual(hits[8]?.snippet, { text: '202510', spans: [[0, 6]] });
+
+  const singleOut = await engine.search({ query: 'rule' }, { snapshot: wholeSnap });
+  const singleHits = singleOut.results as Array<Record<string, unknown>>;
+  assert.equal(singleHits.length, 6);
+  for (let i = 0; i < 4; i++) {
+    assert.equal('snippet' in singleHits[i]!, false, `single hit ${i} (${String(singleHits[i]?.title)}) must omit garbage snippet`);
+  }
+  assert.deepEqual(singleHits[4]?.snippet, { text: 'Final rule amending 42 CFR 422.', spans: [[0, 5]] });
+  assert.deepEqual(singleHits[5]?.snippet, { text: '202510', spans: [[0, 6]] });
 });

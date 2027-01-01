@@ -1,5 +1,5 @@
 /**
- * Optional fail-closed `200 ms` Service Binding accelerator for `ddk-vpack-container`.
+ * Optional fail-closed Service Binding accelerator for `ddk-vpack-container` (default `200 ms`, configurable via `VPACK_CONTAINER_TIMEOUT_MS`).
  *
  * Dependency tier: Worker / Web-standard runtime only (zero Node or third-party imports).
  */
@@ -8,6 +8,8 @@ import { redactTelemetryText } from '../src/server/worker-telemetry';
 import { sanitizeSearchAnswerCards, type AnyRowManifest } from './rows';
 
 export const VPACK_CONTAINER_DEFAULT_TIMEOUT_MS = 200;
+export const VPACK_CONTAINER_MIN_TIMEOUT_MS = 50;
+export const VPACK_CONTAINER_MAX_TIMEOUT_MS = 5000;
 export const VPACK_CONTAINER_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 export const VPACK_CONTAINER_ORIGIN = 'https://vpack-container.internal';
 export const VPACK_CONTAINER_ROUTE_PREFIX = '/v1/ddk';
@@ -56,9 +58,34 @@ export type VpackContainerBinding = {
 export type VpackAcceleratorEnv = {
   VPACK_CONTAINER?: VpackContainerBinding;
   VPACK_CONTAINER_ENABLED?: string;
+  VPACK_CONTAINER_TIMEOUT_MS?: string;
   AUDIENCE_SCOPE?: string;
   ENABLE_AI_RERANK?: string;
 };
+
+/** Resolves the container timeout: explicit DI `options.timeoutMs` wins (upper-capped at `5000`), else clamped env integer in `[50, 5000]`, else `200`. */
+export function resolveVpackContainerTimeoutMs(
+  envTimeoutRaw: string | undefined,
+  explicitTimeoutMs: number | undefined,
+): number {
+  if (
+    typeof explicitTimeoutMs === 'number' &&
+    Number.isFinite(explicitTimeoutMs) &&
+    explicitTimeoutMs >= 1
+  ) {
+    return Math.min(VPACK_CONTAINER_MAX_TIMEOUT_MS, Math.floor(explicitTimeoutMs));
+  }
+  if (typeof envTimeoutRaw === 'string' && /^\d+$/.test(envTimeoutRaw)) {
+    const parsed = Number(envTimeoutRaw);
+    if (Number.isSafeInteger(parsed) && parsed >= 1) {
+      return Math.min(
+        VPACK_CONTAINER_MAX_TIMEOUT_MS,
+        Math.max(VPACK_CONTAINER_MIN_TIMEOUT_MS, parsed),
+      );
+    }
+  }
+  return VPACK_CONTAINER_DEFAULT_TIMEOUT_MS;
+}
 
 export type VpackFallbackReason =
   | 'timeout'
@@ -460,8 +487,9 @@ export function emitAcceleratorFallback(params: {
 }
 
 /**
- * Optionally executes a public query against `env.VPACK_CONTAINER` with a strict `200 ms` timeout
- * and zero retries. Never throws; callers fall back directly to the R2 Worker path on `fallback`.
+ * Optionally executes a public query against `env.VPACK_CONTAINER` with a strict bounded timeout
+ * (`VPACK_CONTAINER_TIMEOUT_MS` clamped to `[50, 5000]`, default `200 ms`) and zero retries.
+ * Never throws; callers fall back directly to the R2 Worker path on `fallback`.
  */
 export async function tryVpackContainerAcceleration(params: {
   env: VpackAcceleratorEnv;
@@ -502,9 +530,10 @@ export async function tryVpackContainerAcceleration(params: {
   const pins = resolveExpectedPins(manifest, shaPin);
   if (!pins) return { kind: 'skip' };
 
-  const rawTimeout = options?.timeoutMs ?? VPACK_CONTAINER_DEFAULT_TIMEOUT_MS;
-  const timeoutMs =
-    Number.isFinite(rawTimeout) && rawTimeout >= 1 ? Math.floor(rawTimeout) : VPACK_CONTAINER_DEFAULT_TIMEOUT_MS;
+  const timeoutMs = resolveVpackContainerTimeoutMs(
+    env.VPACK_CONTAINER_TIMEOUT_MS,
+    options?.timeoutMs,
+  );
   const maxBytes = options?.maxResponseBytes ?? VPACK_CONTAINER_MAX_RESPONSE_BYTES;
 
   const startMs = performance.now();
