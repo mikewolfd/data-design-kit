@@ -666,7 +666,7 @@ test('only digest-verified origin bytes enter the cache, and a fresh service ski
   });
   assert.equal(cache.size, 0);
   assert.equal(digest.mock.callCount(), 1);
-  assert.deepEqual(seen, ['https://ddk-cache.internal/' + f.lockSha256]);
+  assert.deepEqual(seen, ['https://ddk.example/_ddk-cache/pinned-v1/' + f.lockSha256]);
   f.files.set(lockKey, original);
   await f.service(false).searchSnapshot('harbor');
   assert.equal(cache.size, 2);

@@ -724,7 +724,7 @@ function projectSearchRouting(
     datasets,
   };
   const raw = new TextEncoder().encode(JSON.stringify(doc));
-  if (raw.byteLength >= LIMITS.searchRoutingBytes) return undefined;
+  if (raw.byteLength >= LIMITS.projectedSearchRoutingBytes) return undefined;
   try {
     return {
       raw,
@@ -1042,8 +1042,11 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     if (typeof expectedSha256 !== 'string' || !SHA256_HEX_RE.test(expectedSha256))
       throw new EdgeViewerError('digest_mismatch', 'The artifact needs a valid SHA-256 pin.', 409);
     const cacheStorage = (globalThis as any).caches?.default;
-    const cacheUrl = `https://ddk-cache.internal/${expectedSha256}`;
-    if (cacheStorage) {
+    const cacheOrigin = cacheStorage ? await resolveRoutingCacheOrigin() : undefined;
+    const cacheUrl = cacheOrigin
+      ? `${cacheOrigin}/_ddk-cache/pinned-v1/${expectedSha256}`
+      : undefined;
+    if (cacheStorage && cacheUrl) {
       try {
         const hit = await cacheStorage.match(cacheUrl);
         // This private content-addressed namespace has one writer, below. Only
@@ -1070,7 +1073,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         409,
       );
     }
-    if (cacheStorage) {
+    if (cacheStorage && cacheUrl) {
       try {
         await cacheStorage.put(
           cacheUrl,
@@ -1517,7 +1520,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
     const cacheStorage = getDefaultEdgeCache();
     const canCache =
       Boolean(cacheStorage) &&
-      (!this.searchConfigured || (Boolean(reg.rowSearchUrl) && !reg.searchSourceMap)) &&
+      (!this.searchConfigured || Boolean(reg.rowSearchUrl)) &&
       this.defaultAudience === 'public' &&
       reg.audience !== 'local' &&
       Boolean(release.catalog?.sha256) &&
@@ -1555,8 +1558,8 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
         if (hit.status !== 200 || hit.headers.has('content-range')) {
           await hit.body?.cancel().catch(() => {});
         } else {
-          const bytes = await readBoundedBody(hit.body, LIMITS.searchRoutingBytes, signal);
-          if (bytes.byteLength < LIMITS.searchRoutingBytes) {
+          const bytes = await readBoundedBody(hit.body, LIMITS.projectedSearchRoutingBytes, signal);
+          if (bytes.byteLength < LIMITS.projectedSearchRoutingBytes) {
             const doc = parseMetadata(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
             const search = parseSearchRouting(doc, reg, identity, loadFull, {
               allowInternalRowSearchUrl: true,

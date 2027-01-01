@@ -205,8 +205,8 @@ test('zero-backfill search-routing-v1 caches projected public metadata and hits 
   assert.equal('fullSnapshot' in snap2, true);
   assert.equal(snap2.catalog.id, 'urn:harbor');
   assert.deepEqual(f.reads, ['current']);
-  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.lockSha256), false);
-  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.catalogSha256), false);
+  assert.equal(caches.matchUrls.includes('https://ddk.example/_ddk-cache/pinned-v1/' + f.lockSha256), false);
+  assert.equal(caches.matchUrls.includes('https://ddk.example/_ddk-cache/pinned-v1/' + f.catalogSha256), false);
   assert.deepEqual([...(disclosedDatasetColumns(snap2, 'urn:vessels', true) ?? [])].sort(), [
     'id',
     'name',
@@ -218,8 +218,8 @@ test('zero-backfill search-routing-v1 caches projected public metadata and hits 
   const changedReg = f.makeService({ url: 'https://other.internal/harbor' });
   const snap3 = await changedReg.searchSnapshot('harbor');
   assert.equal('fullSnapshot' in snap3, false);
-  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.lockSha256), true);
-  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.catalogSha256), true);
+  assert.equal(caches.matchUrls.includes('https://ddk.example/_ddk-cache/pinned-v1/' + f.lockSha256), true);
+  assert.equal(caches.matchUrls.includes('https://ddk.example/_ddk-cache/pinned-v1/' + f.catalogSha256), true);
 
   // DDK_SITE_URL overrides cache key zone origin (never .internal).
   const prevSite = process.env.DDK_SITE_URL;
@@ -306,8 +306,8 @@ test('fail-closed guards skip caching for local audience, undefined disclosure, 
           .searchSnapshot('harbor'),
     },
     {
-      label: '>=64 KiB routing document',
-      run: () => makeFixture({ padTitleLength: 66_000 }).makeService().searchSnapshot('harbor'),
+      label: '>=512 KiB projected routing document',
+      run: () => makeFixture({ padTitleLength: 525_000 }).makeService().searchSnapshot('harbor'),
     },
     {
       label: 'searchConfigured without rowSearchUrl bypasses projection cache',
@@ -376,8 +376,8 @@ test('corrupt cached search-routing-v1 entry falls through cleanly and cancels r
   const fallbackLocal = await f.makeService().searchSnapshot('harbor');
   assert.equal('fullSnapshot' in fallbackLocal, false);
   assert.deepEqual(f.reads, ['current']);
-  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.lockSha256), true);
-  assert.equal(caches.matchUrls.includes('https://ddk-cache.internal/' + f.catalogSha256), true);
+  assert.equal(caches.matchUrls.includes('https://ddk.example/_ddk-cache/pinned-v1/' + f.lockSha256), true);
+  assert.equal(caches.matchUrls.includes('https://ddk.example/_ddk-cache/pinned-v1/' + f.catalogSha256), true);
 
   // Rejected 206/content-range cached response cancels its body cleanly before falling through.
   let cancelled = false;
