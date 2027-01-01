@@ -633,7 +633,7 @@ test('a deploy keeps what the search server needs', () => {
     MANIFEST_TTL_MS: '30000',
     MAX_SUBREQUESTS: '120',
     MAX_FANOUT_SUBREQUESTS: '250',
-    ENABLE_AI_RERANK: 'true',
+    ENABLE_AI_RERANK: 'false',
     VERIFY_ETAGS: 'true',
     VERIFY_META_SHA256: 'true',
   });

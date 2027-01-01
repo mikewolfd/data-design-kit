@@ -140,10 +140,11 @@ async function askOrRecall(
   question: Question,
   bindings: Bindings,
   seconds: number,
+  allowCache: boolean,
   signal?: AbortSignal,
 ): Promise<Answer> {
   const cache = (globalThis as { caches?: { default?: Cache } }).caches?.default;
-  if (!cache || changing.test(question.sql)) return ask(server, question, signal);
+  if (!allowCache || !cache || changing.test(question.sql)) return ask(server, question, signal);
   const said = new TextEncoder().encode(JSON.stringify([question, bindings]));
   const origin = await resolveEdgeCacheOrigin();
   const key = `${origin}/answer/${await sha256HexWeb(said)}`;
@@ -189,6 +190,7 @@ async function answered(
     { tables, sql, limit },
     bindings,
     live ? liveSeconds : keptSeconds,
+    snapshot.audience === 'public',
     signal,
   );
   return resultBudget({

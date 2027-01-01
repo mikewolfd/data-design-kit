@@ -712,4 +712,10 @@ test('GET /api/search caches deterministic *:long_rows notices (MISS -> HIT) whi
   assert.equal(mixed.status, 200);
   assert.equal(mixed.headers.get('X-DDK-Cache'), 'BYPASS');
   assert.equal(fake.putKeys.length, putsBefore);
+
+  // Non-array malformed skippedCatalogs or unreadTables must fail closed.
+  assert.equal(isCacheablePayload({ results: [], skippedCatalogs: 'spicygov:long_rows' }), false);
+  assert.equal(isCacheablePayload({ results: [], skippedCatalogs: { catalogId: 'spicygov' } }), false);
+  assert.equal(isCacheablePayload({ results: [], unreadTables: 'federal-register' }), false);
+  assert.equal(isCacheablePayload({ results: [], unreadTables: true }), false);
 });

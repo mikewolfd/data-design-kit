@@ -213,13 +213,19 @@ export function isCacheablePayload(value: unknown): boolean {
   if (isNonPublicAudience(value)) return false;
   if (value.degraded === true) return false;
   if (
-    Array.isArray(value.skippedCatalogs) &&
-    value.skippedCatalogs.some((entry) => !isDeterministicLongRowsNotice(entry))
+    value.skippedCatalogs !== undefined &&
+    (!Array.isArray(value.skippedCatalogs) ||
+      value.skippedCatalogs.some((entry) => !isDeterministicLongRowsNotice(entry)))
   ) {
     return false;
   }
   if (value.unread === true) return false;
-  if (Array.isArray(value.unreadTables) && value.unreadTables.length > 0) return false;
+  if (
+    value.unreadTables !== undefined &&
+    (!Array.isArray(value.unreadTables) || value.unreadTables.length > 0)
+  ) {
+    return false;
+  }
   if (value.truncated === true) return false;
   return true;
 }
