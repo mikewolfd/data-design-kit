@@ -809,21 +809,25 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
             const cacheKey = `${cachedOrigin}/_ddk-cache/federation-v1/${immMatch[1]}`;
             try {
               const hit = await cacheStorage.match(cacheKey);
-              if (hit && hit.status === 200) return hit;
+              if (hit && hit.status === 200 && !hit.headers.has('content-range')) return hit;
               if (hit) await hit.body?.cancel().catch(() => {});
             } catch {
               // Fall through to origin fetch.
             }
             const res = await baseFetch(input, init);
-            if (res.status === 200) {
+            if (res.status === 200 && !res.headers.has('content-range') && res.body) {
               const clone = res.clone();
               const write = Promise.resolve()
                 .then(async () => {
-                  const bytes = await clone.arrayBuffer();
-                  if (bytes.byteLength > 0 && bytes.byteLength <= LIMITS.fileBytes) {
+                  const bytes = await readBoundedBody(clone.body, LIMITS.fileBytes);
+                  if (
+                    bytes.byteLength > 0 &&
+                    bytes.byteLength <= LIMITS.fileBytes &&
+                    (await sha256HexWeb(bytes)) === immMatch[1]
+                  ) {
                     await cacheStorage.put(
                       cacheKey,
-                      new Response(bytes, {
+                      new Response(bytes as unknown as BodyInit, {
                         headers: {
                           'content-type': 'application/json; charset=utf-8',
                           'cache-control': 'public, max-age=31536000, immutable',

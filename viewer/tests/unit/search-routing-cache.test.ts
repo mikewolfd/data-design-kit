@@ -280,7 +280,7 @@ test('whole=true projection excludes partially disclosed nested columns and refu
   );
 });
 
-test('fail-closed guards skip caching for local audience, undefined disclosure, ambiguous versions, >=64 KiB, searchConfigured, and static lock mode', async (t) => {
+test('fail-closed guards skip caching for local audience, undefined disclosure, ambiguous versions, >=512 KiB, searchConfigured, and static lock mode', async (t) => {
   const cases: Array<{ label: string; run: () => Promise<object> }> = [
     {
       label: 'local audience',
@@ -412,4 +412,38 @@ test('corrupt cached search-routing-v1 entry falls through cleanly and cancels r
   assert.equal('fullSnapshot' in fallbackRange, false);
   assert.equal(cancelled, true);
   assert.deepEqual(f.reads, ['current']);
+});
+
+test('federation-v1 edge cache rejects corrupt digest and content-range responses without poisoning caches.default', async (t) => {
+  const caches = installFakeCaches(t);
+  const expectedSha = 'a'.repeat(64);
+  const fedUrl = `https://data.example/ddk-catalogs/federation/releases/${expectedSha}/federation.json`;
+  const currentUrl = 'https://data.example/ddk-catalogs/federation/current.json';
+  const currentDoc = JSON.stringify({
+    id: 'https://data.example/ddk-catalogs/federation/',
+    release_id: expectedSha,
+    federation: { url: fedUrl, sha256: expectedSha, size: 16 },
+  });
+  const badFetch: typeof fetch = async (input) => {
+    const u = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    if (u === currentUrl) return new Response(currentDoc, { status: 200 });
+    return new Response(JSON.stringify({ corrupt: true }), { status: 200 });
+  };
+  const service = new CloudflareEdgeCatalogService(
+    { async head() { return {}; }, async getBytes() { return new Uint8Array(); } },
+    [],
+    'public',
+    false,
+    badFetch,
+    0,
+    undefined,
+    undefined,
+    currentUrl,
+  );
+  await assert.rejects(() => service.forRequest());
+  assert.equal(
+    caches.putUrls.some((u) => u.includes('/_ddk-cache/federation-v1/')),
+    false,
+    'corrupt federation.json must never be cached as immutable',
+  );
 });

@@ -139,7 +139,7 @@ test('row search binds the private shard and encoder services and leaves its all
   });
   assert.equal(config('').vars.MAX_SUBREQUESTS, '120');
   assert.equal(config('').vars.MAX_FANOUT_SUBREQUESTS, '250');
-  assert.equal(config('').vars.ENABLE_AI_RERANK, 'true');
+  assert.equal(config('').vars.ENABLE_AI_RERANK, 'false');
   for (const folder of ['', 'query-encoder/', 'query-server/']) {
     const settings = parse(
       readFileSync(new URL('../../' + folder + 'wrangler.jsonc', import.meta.url), 'utf8'),
