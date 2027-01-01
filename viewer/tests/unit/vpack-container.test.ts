@@ -1021,3 +1021,417 @@ test('fs-43ba: H6 card fields pass through vpack-container and Worker JS cleanly
   assert.equal(refused.status, 403);
   assert.deepEqual(await refused.json(), { problem: 'unsupported', code: 'disclosure_refused' });
 });
+
+test('superIndex container unlock: all-titles accelerates collapseGroups/groupCollapseStage/searchMode/matching with H6 card fields while non-superIndex and unsupported flags bypass', async () => {
+  const fullH6Card = {
+    dataset: 'federal-register',
+    pk: { document_number: '2025-14600' },
+    title: 'SNF Payment Rule',
+    excerpt: 'FY 2026 SNF payment update.',
+    stage: 'Final Rule',
+    agency: 'CMS',
+    date: '2025-08-01',
+    updatedAt: '2026-01-10',
+    asOfDate: '2025-07-01',
+    dateKind: 'published',
+    link: 'https://www.federalregister.gov/d/2025-14600',
+    source_url: 'https://www.federalregister.gov/d/2025-14600',
+    groupSize: 3,
+    collapsedCount: 2,
+    related: [
+      {
+        title: '42 CFR 483',
+        relation: 'cites',
+        direction: 'out',
+        locator: { catalogId: 'spicygov', dataset: 'cfr', primaryKey: { part: '483' } },
+      },
+    ],
+  };
+  const unsafeH6Card = {
+    dataset: 'federal-register',
+    pk: { document_number: '2025-14602' },
+    title: 'Unsafe H6',
+    excerpt: 'x'.repeat(221),
+    stage: 42,
+    agency: 'bad\x00agency',
+    date: '2025-02-30',
+    updatedAt: 'not-a-date',
+    asOfDate: '2025-13-01',
+    dateKind: 'unknown',
+    link: 'javascript:alert(1)',
+    source_url: 'data:text/html,boom',
+    groupSize: 1,
+    collapsedCount: 0,
+  };
+  const bucket = makeBucket({
+    'harbor/current.json': catalogManifest(),
+    'all-titles/current.json': allTitlesManifest(),
+  });
+  const forwardedBodies: Array<{ path: string; body: Record<string, unknown> }> = [];
+  let r2Calls = 0;
+  let containerMode: 'ok' | 'related_enclave' = 'ok';
+  const container: VpackContainerBinding = {
+    async fetch(req) {
+      const request = req instanceof Request ? req : new Request(req);
+      const url = new URL(request.url);
+      const body = (await request.json()) as Record<string, unknown>;
+      forwardedBodies.push({ path: url.pathname, body });
+      if (containerMode === 'related_enclave') {
+        return Response.json(
+          {
+            schema_version: 'ddk-search-graph-v2',
+            catalog: 'all-titles',
+            releaseDigest: shaB,
+            rows: [
+              {
+                ...fullH6Card,
+                related: [{ title: 'Hidden', audienceScope: 'enclave_private' }],
+              },
+            ],
+          },
+          { headers: { 'x-ddk-catalog-sha256': shaB } },
+        );
+      }
+      return Response.json(
+        {
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'all-titles',
+          releaseDigest: shaB,
+          rows: [fullH6Card, unsafeH6Card],
+          more: false,
+          unread: false,
+          degraded: false,
+          subrequests: 0,
+        },
+        { headers: { 'x-ddk-catalog-sha256': shaB } },
+      );
+    },
+  };
+  const entrypoints = searchGraphEntrypoints({
+    capabilities: ['sparse', 'hybrid'],
+    searchV2: async () => {
+      r2Calls += 1;
+      return {
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:harbor',
+        rows: [{ title: 'R2 Fallback' }],
+        degraded: false,
+        unread: false,
+      };
+    },
+  });
+  const env: Env = {
+    ROW_SEARCH_BUCKET: bucket,
+    VPACK_CONTAINER: container,
+    VPACK_CONTAINER_ENABLED: 'true',
+  };
+
+  // Positive HTTP route cases on /all-titles/search: forward exact payload and preserve H6 fields.
+  const positiveBodies: Record<string, unknown>[] = [
+    { query: 'medicaid', mode: 'hybrid', collapseGroups: true },
+    {
+      query: 'medicaid',
+      mode: 'hybrid',
+      collapseGroups: true,
+      groupCollapseStage: 'edition_collapse',
+    },
+    {
+      query: 'medicaid',
+      mode: 'hybrid',
+      collapseGroups: false,
+      groupCollapseStage: 'window_rollup',
+    },
+    { query: '42 CFR 438.6', mode: 'sparse', searchMode: 'literal' },
+    { query: '117-hr-3684', mode: 'sparse', searchMode: 'identifier' },
+    { query: 'medicaid chip', mode: 'hybrid', matching: 'any' },
+  ];
+  for (const payload of positiveBodies) {
+    const res = await entrypoints.fetch(
+      new Request('https://row-search.internal/all-titles/search', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+      env,
+      {},
+    );
+    assert.equal(res.status, 200, JSON.stringify(payload));
+    assert.equal(
+      res.headers.get('x-row-search-accelerator'),
+      'vpack-container',
+      JSON.stringify(payload),
+    );
+    const json = (await res.json()) as { rows: Array<Record<string, unknown>> };
+    assert.deepEqual(json.rows[0], fullH6Card, 'all H6 optional card fields pass through verbatim');
+    assert.equal('excerpt' in json.rows[1]!, false);
+    assert.equal('stage' in json.rows[1]!, false);
+    assert.equal('agency' in json.rows[1]!, false);
+    assert.equal('date' in json.rows[1]!, false);
+    assert.equal('updatedAt' in json.rows[1]!, false);
+    assert.equal('asOfDate' in json.rows[1]!, false);
+    assert.equal('dateKind' in json.rows[1]!, false);
+    assert.equal('link' in json.rows[1]!, false);
+    assert.equal('source_url' in json.rows[1]!, false);
+    assert.equal(json.rows[1]?.groupSize, 1);
+    assert.equal(json.rows[1]?.collapsedCount, 0);
+  }
+  assert.equal(r2Calls, 0);
+  assert.deepEqual(
+    forwardedBodies,
+    positiveBodies.map((payload) => ({
+      path: '/v1/ddk/all-titles/search',
+      body: { matching: 'all', ...payload },
+    })),
+  );
+
+  // Direct accelerator positive checks for super-index-accepted searchModes and explicit useSuperIndex: true.
+  const allTitlesV2Manifest = {
+    schema_version: 'ddk-search-graph-v2' as const,
+    catalog: 'all-titles',
+    releaseDigest: shaB,
+    capabilities: ['hybrid'],
+    planes: { superIndex: { audienceScope: 'public' } },
+  };
+  for (const body of [
+    { query: 'medicaid', mode: 'sparse', searchMode: 'exact' },
+    { query: 'medicaid', mode: 'hybrid', searchMode: 'unified' },
+    { query: 'medicaid', mode: 'hybrid', searchMode: 'default' },
+    { query: 'medicaid', mode: 'hybrid', searchMode: 'natural' },
+    {
+      query: 'medicaid',
+      mode: 'hybrid',
+      useSuperIndex: true,
+      collapseGroups: true,
+      groupCollapseStage: 'edition_collapse',
+      searchMode: 'literal',
+      matching: 'any',
+    },
+  ]) {
+    const accel = await tryVpackContainerAcceleration({
+      env: { VPACK_CONTAINER: container, VPACK_CONTAINER_ENABLED: 'true' },
+      route: 'search_v2',
+      catalogName: 'all-titles',
+      manifest: allTitlesV2Manifest,
+      body,
+    });
+    assert.equal(accel.kind, 'hit', JSON.stringify(body));
+  }
+
+  // Negative controls: non-superIndex (/harbor/search) STILL bypasses collapseGroups/groupCollapseStage/searchMode/matching.
+  const containerCountAfterPositives = forwardedBodies.length;
+  for (const body of [
+    { query: 'vessel', mode: 'sparse', dataset: 'vessels', collapseGroups: true },
+    {
+      query: 'vessel',
+      mode: 'sparse',
+      dataset: 'vessels',
+      groupCollapseStage: 'edition_collapse',
+    },
+    {
+      query: 'vessel',
+      mode: 'sparse',
+      dataset: 'vessels',
+      groupCollapseStage: 'window_rollup',
+    },
+    { query: 'vessel', mode: 'sparse', dataset: 'vessels', searchMode: 'literal' },
+    { query: 'vessel', mode: 'sparse', dataset: 'vessels', searchMode: 'identifier' },
+    { query: 'vessel', mode: 'sparse', dataset: 'vessels', matching: 'any' },
+  ]) {
+    const res = await entrypoints.fetch(
+      new Request('https://row-search.internal/harbor/search', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+      env,
+      {},
+    );
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(res.headers.get('x-row-search-accelerator'), null, JSON.stringify(body));
+  }
+  assert.equal(r2Calls, 6);
+  // Direct check for searchMode: 'exact' on non-superIndex harbor catalog.
+  const harborExact = await tryVpackContainerAcceleration({
+    env: { VPACK_CONTAINER: container, VPACK_CONTAINER_ENABLED: 'true' },
+    route: 'search_v2',
+    catalogName: 'harbor',
+    manifest: catalogManifest(),
+    body: { query: 'vessel', mode: 'sparse', dataset: 'vessels', searchMode: 'exact' },
+  });
+  assert.equal(harborExact.kind, 'skip');
+
+  // Negative controls: superIndex (/all-titles/search) STILL skips unsupported flags, empty filters `{}`,
+  // unpinned vectors, invalid superIndex tuning params, page*limit > 100, and AI rerank.
+  const superSkipBodies: Record<string, unknown>[] = [
+    { query: 'medicaid', mode: 'hybrid', externalIds: ['ext-1'] },
+    { query: 'medicaid', mode: 'hybrid', source_id: 'federal-register' },
+    { query: 'medicaid', mode: 'hybrid', filters: {} },
+    { query: 'medicaid', mode: 'hybrid', filters: { agency: ['CMS'] } },
+    { query: 'medicaid', mode: 'hybrid', cursor: 'next-1' },
+    { query: 'medicaid', mode: 'hybrid', dateRange: { from: '2025-01-01' } },
+    { query: 'medicaid', mode: 'hybrid', search_fields: { include_title: true } },
+    { query: 'medicaid', mode: 'hybrid', queryVector: [0.1, 0.2] },
+    { query: 'medicaid', mode: 'hybrid', queryVector: null },
+    {
+      query: 'medicaid',
+      mode: 'hybrid',
+      queryVector: [0.1, 0.2],
+      queryVectorSpace: { vectorSpaceId: 'wrong-space', pcaBasisSha256: shaC },
+    },
+    { query: 'medicaid', mode: 'hybrid', queryVectorSpace: 'wrong-space' },
+    { query: 'medicaid', mode: 'hybrid', queryVectorSpace: null },
+    { query: 'medicaid', mode: 'hybrid', catalogFilter: '   ' },
+    { query: 'medicaid', mode: 'hybrid', catalogFilter: null },
+    { query: 'medicaid', mode: 'hybrid', dataset: '   ' },
+    { query: 'medicaid', mode: 'hybrid', dataset: null },
+    { query: 'medicaid', mode: 'hybrid', useSuperIndex: true, dataset: '   ' },
+    { query: 'medicaid', mode: 'hybrid', nprobe: null },
+    { query: 'medicaid', mode: 'hybrid', nprobe: 0 },
+    { query: 'medicaid', mode: 'hybrid', nprobe: 65 },
+    { query: 'medicaid', mode: 'hybrid', recencyWeight: null },
+    { query: 'medicaid', mode: 'hybrid', recencyWeight: -0.1 },
+    { query: 'medicaid', mode: 'hybrid', recencyPolicy: 'invalid' },
+    { query: 'medicaid', mode: 'hybrid', nowDate: 20260101 },
+    { query: 'medicaid', mode: 'dense' },
+    { query: 'medicaid', mode: 'lexical' },
+    { query: 'medicaid', mode: 'hybrid', page: 6, limit: 20 },
+    { query: 'medicaid', mode: 'hybrid', useSuperIndex: null },
+    { query: 'medicaid', mode: 'hybrid', collapseGroups: null },
+    { query: 'medicaid', mode: 'hybrid', collapseGroups: 'true' },
+    { query: 'medicaid', mode: 'hybrid', groupCollapseStage: null },
+    { query: 'medicaid', mode: 'hybrid', groupCollapseStage: 'invalid_stage' },
+    { query: 'medicaid', mode: 'hybrid', searchMode: null },
+    { query: 'medicaid', mode: 'hybrid', searchMode: 'fuzzy' },
+    { query: 'medicaid', mode: 'hybrid', matching: null },
+    { query: 'medicaid', mode: 'hybrid', matching: 'some' },
+  ];
+  for (const body of superSkipBodies) {
+    const accel = await tryVpackContainerAcceleration({
+      env: { VPACK_CONTAINER: container, VPACK_CONTAINER_ENABLED: 'true' },
+      route: 'search_v2',
+      catalogName: 'all-titles',
+      manifest: allTitlesV2Manifest,
+      body,
+    });
+    assert.equal(accel.kind, 'skip', `expected skip for ${JSON.stringify(body)}`);
+  }
+  // recencyPolicy: 'hyperbolic' over manifest recencyPolicy: 'none' skips cleanly.
+  const recencyConflictSkip = await tryVpackContainerAcceleration({
+    env: { VPACK_CONTAINER: container, VPACK_CONTAINER_ENABLED: 'true' },
+    route: 'search_v2',
+    catalogName: 'all-titles',
+    manifest: {
+      ...allTitlesV2Manifest,
+      planes: { superIndex: { audienceScope: 'public', recencyPolicy: 'none' } },
+    },
+    body: { query: 'medicaid', mode: 'hybrid', recencyPolicy: 'hyperbolic' },
+  });
+  assert.equal(recencyConflictSkip.kind, 'skip');
+  // Manifest/route alignment negative controls:
+  // - /all-titles/search with dataset and no useSuperIndex skips
+  // - /all-titles/search with useSuperIndex: false skips
+  // - /harbor/search with useSuperIndex: true skips
+  for (const [path, body] of [
+    ['/all-titles/search', { query: 'medicaid', dataset: 'federal-register' }],
+    ['/all-titles/search', { query: 'medicaid', mode: 'hybrid', useSuperIndex: false }],
+    ['/harbor/search', { query: 'vessel', mode: 'sparse', dataset: 'vessels', useSuperIndex: true }],
+  ] as const) {
+    const res = await entrypoints.fetch(
+      new Request(`https://row-search.internal${path}`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+      env,
+      {},
+    );
+    assert.equal(res.status, 200, `${path} ${JSON.stringify(body)}`);
+    assert.equal(
+      res.headers.get('x-row-search-accelerator'),
+      null,
+      `${path} ${JSON.stringify(body)}`,
+    );
+  }
+  assert.equal(r2Calls, 9);
+  const rerankSkip = await tryVpackContainerAcceleration({
+    env: {
+      VPACK_CONTAINER: container,
+      VPACK_CONTAINER_ENABLED: 'true',
+      ENABLE_AI_RERANK: 'true',
+    },
+    route: 'search_v2',
+    catalogName: 'all-titles',
+    manifest: allTitlesV2Manifest,
+    body: { query: 'medicaid', mode: 'hybrid', collapseGroups: true },
+  });
+  assert.equal(rerankSkip.kind, 'skip');
+  // HTTP check for filters: {} on /all-titles/search must skip container and hit R2 fallback.
+  const emptyFiltersRes = await entrypoints.fetch(
+    new Request('https://row-search.internal/all-titles/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'medicaid', mode: 'hybrid', filters: {} }),
+    }),
+    env,
+    {},
+  );
+  assert.equal(emptyFiltersRes.status, 200);
+  assert.equal(emptyFiltersRes.headers.get('x-row-search-accelerator'), null);
+  assert.equal(r2Calls, 10);
+  assert.equal(forwardedBodies.length, containerCountAfterPositives);
+
+  // Security negative controls: enclave_private on superIndex (env, body, header, manifest) refuses with 403 disclosure_refused and 0 container calls.
+  const enclaveEnvRes = await entrypoints.fetch(
+    new Request('https://row-search.internal/all-titles/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'medicaid', mode: 'hybrid', collapseGroups: true }),
+    }),
+    { ...env, AUDIENCE_SCOPE: 'enclave_private' },
+    {},
+  );
+  assert.equal(enclaveEnvRes.status, 403);
+  assert.deepEqual(await enclaveEnvRes.json(), { problem: 'unsupported', code: 'disclosure_refused' });
+  for (const req of [
+    new Request('https://row-search.internal/all-titles/search', {
+      method: 'POST',
+      body: JSON.stringify({
+        query: 'medicaid',
+        mode: 'hybrid',
+        collapseGroups: true,
+        audienceScope: 'enclave_private',
+      }),
+    }),
+    new Request('https://row-search.internal/all-titles/search', {
+      method: 'POST',
+      headers: { 'x-audience-scope': 'enclave_private' },
+      body: JSON.stringify({ query: 'medicaid', mode: 'hybrid', collapseGroups: true }),
+    }),
+  ]) {
+    const res = await entrypoints.fetch(req, env, {});
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { problem: 'unsupported', code: 'disclosure_refused' });
+  }
+  const enclaveManifestResult = await tryVpackContainerAcceleration({
+    env: { VPACK_CONTAINER: container, VPACK_CONTAINER_ENABLED: 'true' },
+    route: 'search_v2',
+    catalogName: 'all-titles',
+    manifest: {
+      ...allTitlesV2Manifest,
+      planes: { superIndex: { audienceScope: 'enclave_private' } },
+    },
+    body: { query: 'medicaid', mode: 'hybrid', collapseGroups: true },
+  });
+  assert.equal(enclaveManifestResult.kind, 'disclosure_refused');
+  assert.equal(forwardedBodies.length, containerCountAfterPositives);
+
+  // Nested enclave_private inside related[] from container refuses with 403 and does not fall back to R2.
+  containerMode = 'related_enclave';
+  const r2BeforeLeak = r2Calls;
+  const leakRes = await entrypoints.fetch(
+    new Request('https://row-search.internal/all-titles/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'medicaid', mode: 'hybrid', collapseGroups: true }),
+    }),
+    env,
+    {},
+  );
+  assert.equal(leakRes.status, 403);
+  assert.deepEqual(await leakRes.json(), { problem: 'unsupported', code: 'disclosure_refused' });
+  assert.equal(r2Calls, r2BeforeLeak);
+});

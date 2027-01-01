@@ -31,6 +31,19 @@ const RESERVED_CATALOG_NAMES = new Set([
 ]);
 const MANIFEST_AUDIENCE_MAX_DEPTH = 32;
 
+const SUPER_INDEX_SEARCH_MODES = new Set([
+  'unified',
+  'interpreted',
+  'default',
+  'natural',
+  'literal',
+  'identifier',
+  'exact',
+]);
+const GROUP_COLLAPSE_STAGES = new Set(['edition_collapse', 'window_rollup']);
+const MAX_SUPER_INDEX_TOP_K = 100;
+const MAX_SUPER_INDEX_NPROBE = 64;
+
 // Only search_v2 (and all-titles) are wire-compatible today; graph_neighbors/graph_paths stay on R2 until ddk_adapter.rs translates v2 graph payloads.
 const ACCELERATED_ROUTES = new Set<string>(['search_v2']);
 
@@ -102,8 +115,13 @@ function targetPathForRoute(catalogName: string, _route: VpackContainerRoute): s
   return `${VPACK_CONTAINER_ROUTE_PREFIX}/${catalogName}/search`;
 }
 
-function isSuperIndexRequest(catalogName: string, body: Record<string, unknown>): boolean {
-  return body.useSuperIndex === true || (catalogName === 'all-titles' && body.useSuperIndex !== false);
+function isSuperIndexRequest(manifest: AnyRowManifest, body: Record<string, unknown>): boolean {
+  const hasSuperPlane =
+    manifest.schema_version === 'ddk-search-graph-v2' && isPlainRecord(manifest.planes.superIndex);
+  if (!hasSuperPlane) return false;
+  if (body.useSuperIndex === true) return true;
+  if (body.useSuperIndex === false) return false;
+  return !(typeof body.dataset === 'string' && body.dataset.length > 0);
 }
 
 function isValidCatalogSlug(catalogName: string): boolean {
@@ -112,28 +130,107 @@ function isValidCatalogSlug(catalogName: string): boolean {
 
 function supportsSearchV2Body(
   env: VpackAcceleratorEnv,
-  catalogName: string,
   manifest: AnyRowManifest,
   body: Record<string, unknown>,
 ): boolean {
   if (env.ENABLE_AI_RERANK === 'true') return false;
   if (body.cursor != null) return false;
-  if (isPlainRecord(body.filters) && Object.keys(body.filters).length > 0) return false;
   if (body.dateRange !== undefined && body.dateRange !== null) return false;
   if (body.search_fields !== undefined && body.search_fields !== null) return false;
-  if (body.collapseGroups === true || body.groupCollapseStage !== undefined) return false;
-  if (body.searchMode === 'identifier' || body.searchMode === 'literal') return false;
-  if (body.matching === 'any') return false;
-  const superIndex = isSuperIndexRequest(catalogName, body);
-  if (!superIndex) {
-    if (body.mode === 'hybrid') return false;
+  if (body.externalIds !== undefined && body.externalIds !== null) return false;
+  if (body.source_id !== undefined && body.source_id !== null) return false;
+  // Rust ddk_adapter.rs does not verify queryVectorSpace / PCA basis pins yet; keep vector queries on Worker JS.
+  if (body.queryVector !== undefined || body.queryVectorSpace !== undefined) return false;
+  if (body.useSuperIndex !== undefined && typeof body.useSuperIndex !== 'boolean') return false;
+  if (body.collapseGroups !== undefined && typeof body.collapseGroups !== 'boolean') return false;
+  if (
+    body.groupCollapseStage !== undefined &&
+    (typeof body.groupCollapseStage !== 'string' ||
+      !GROUP_COLLAPSE_STAGES.has(body.groupCollapseStage))
+  )
+    return false;
+  if (
+    body.searchMode !== undefined &&
+    (typeof body.searchMode !== 'string' || !SUPER_INDEX_SEARCH_MODES.has(body.searchMode))
+  )
+    return false;
+  if (body.matching !== undefined && body.matching !== 'all' && body.matching !== 'any')
+    return false;
+  const superIndex = isSuperIndexRequest(manifest, body);
+  if (superIndex) {
+    // ddk_adapter.rs rejects any non-null `filters` (even `{}`) on super-index requests with HTTP 400.
+    if (body.filters !== undefined && body.filters !== null) return false;
+    if (body.mode !== undefined && body.mode !== 'sparse' && body.mode !== 'hybrid') return false;
+    const page = body.page === undefined ? 1 : body.page;
+    const limit = body.limit === undefined ? 20 : body.limit;
+    if (
+      typeof page !== 'number' ||
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      typeof limit !== 'number' ||
+      !Number.isSafeInteger(limit) ||
+      limit < 1 ||
+      page * limit > MAX_SUPER_INDEX_TOP_K
+    )
+      return false;
+    if (
+      body.catalogFilter !== undefined &&
+      (typeof body.catalogFilter !== 'string' || body.catalogFilter.trim().length === 0)
+    )
+      return false;
+    if (
+      body.dataset !== undefined &&
+      (typeof body.dataset !== 'string' || body.dataset.trim().length === 0)
+    )
+      return false;
+    if (
+      body.nprobe !== undefined &&
+      (typeof body.nprobe !== 'number' ||
+        !Number.isSafeInteger(body.nprobe) ||
+        body.nprobe < 1 ||
+        body.nprobe > MAX_SUPER_INDEX_NPROBE)
+    )
+      return false;
+    if (
+      body.recencyWeight !== undefined &&
+      (typeof body.recencyWeight !== 'number' ||
+        !Number.isFinite(body.recencyWeight) ||
+        body.recencyWeight < 0)
+    )
+      return false;
+    if (
+      body.recencyPolicy !== undefined &&
+      body.recencyPolicy !== 'none' &&
+      body.recencyPolicy !== 'hyperbolic'
+    )
+      return false;
+    const manifestRecencyPolicy =
+      manifest.schema_version === 'ddk-search-graph-v2'
+        ? ((manifest as Record<string, unknown>).recencyPolicy ??
+          (isPlainRecord(manifest.planes.superIndex)
+            ? manifest.planes.superIndex.recencyPolicy
+            : undefined))
+        : undefined;
+    if (manifestRecencyPolicy === 'none' && body.recencyPolicy === 'hyperbolic') return false;
+    if (body.nowDate !== undefined && typeof body.nowDate !== 'string') return false;
+  } else {
     const searchCount =
       manifest.schema_version === 'ddk-search-graph-v2'
         ? (manifest.planes.search?.length ?? 0)
         : 0;
+    if (body.useSuperIndex === true || searchCount === 0) return false;
+    if (isPlainRecord(body.filters) && Object.keys(body.filters).length > 0) return false;
+    if (body.collapseGroups === true || body.groupCollapseStage !== undefined) return false;
+    if (
+      body.searchMode === 'identifier' ||
+      body.searchMode === 'literal' ||
+      body.searchMode === 'exact'
+    )
+      return false;
+    if (body.matching === 'any') return false;
+    if (body.mode === 'hybrid') return false;
     const hasDataset = typeof body.dataset === 'string' && body.dataset.length > 0;
     if (!hasDataset && searchCount > 1) return false;
-    if (body.queryVector !== undefined) return false;
   }
   return true;
 }
@@ -397,8 +494,8 @@ export async function tryVpackContainerAcceleration(params: {
   if (manifest.schema_version !== 'ddk-search-graph-v2') return { kind: 'skip' };
 
   const typedRoute = route as VpackContainerRoute;
-  const superIndex = isSuperIndexRequest(catalogName, body);
-  if (!supportsSearchV2Body(env, catalogName, manifest, body)) {
+  const superIndex = isSuperIndexRequest(manifest, body);
+  if (!supportsSearchV2Body(env, manifest, body)) {
     return { kind: 'skip' };
   }
 
