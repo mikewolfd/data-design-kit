@@ -10,16 +10,101 @@ import {
   isGraphEdgeIds,
 } from '../../lib/graph-policy';
 import { isNonPublicAudience, isNonPublicRequestScope } from '../../lib/search-params';
-import { resolveRequestContainer } from '../../server/container';
+import { resolveRequestContainer, resolveSearchAnalyticsBinding } from '../../server/container';
 import {
   getDefaultEdgeCache,
   isEdgeCacheRequestEligible,
   resolveEdgeCacheOrigin,
   respondWithEdgeCache,
+  type EdgeCacheObservation,
 } from '../../server/edge-cache';
 import { body, withApi } from '../../server/http';
 import type { GraphNeighborsRequestInput, GraphPathsRequestInput } from '../../server/ports';
-import { fail, LIMITS } from '../../server/shared';
+import { fail, isHttpErrorLike, LIMITS } from '../../server/shared';
+import {
+  emitStructuredDegraded,
+  emitStructuredError,
+  isWasmError,
+  recordWorkerMetric,
+  type AnalyticsEngineDatasetLike,
+} from '../../server/worker-telemetry';
+
+function recordGraphObservation(
+  analytics: AnalyticsEngineDatasetLike | undefined,
+  catalog: string,
+  mode: string,
+  obs: EdgeCacheObservation,
+): void {
+  recordWorkerMetric(analytics, {
+    worker: 'ddk-viewer',
+    route: '/api/graph',
+    catalog,
+    status: 200,
+    cacheStatus: obs.cacheStatus,
+    mode,
+    degraded: obs.degraded,
+    zeroHits: obs.zeroHits,
+    snapMs: obs.snapMs,
+    upstreamMs: obs.upstreamMs,
+    totalMs: obs.totalMs,
+  });
+  if (obs.degraded) {
+    emitStructuredDegraded({
+      event: 'graph.degraded',
+      worker: 'ddk-viewer',
+      route: '/api/graph',
+      catalog,
+      status: 200,
+      errorCode: 'degraded',
+      degraded: true,
+      cacheStatus: obs.cacheStatus,
+      durationMs: obs.totalMs,
+      zeroHits: obs.zeroHits,
+    });
+  }
+}
+
+function recordGraphFailure(
+  analytics: AnalyticsEngineDatasetLike | undefined,
+  catalog: string,
+  mode: string,
+  totalStart: number,
+  error: unknown,
+): void {
+  const status = isHttpErrorLike(error) ? error.status : error instanceof SyntaxError ? 400 : 409;
+  const errorCode = isHttpErrorLike(error)
+    ? error.code
+    : error instanceof SyntaxError
+      ? 'invalid_json'
+      : 'read_failed';
+  const wasmError = isWasmError(error);
+  const durationMs = performance.now() - totalStart;
+  recordWorkerMetric(analytics, {
+    worker: 'ddk-viewer',
+    route: '/api/graph',
+    catalog,
+    status,
+    cacheStatus: 'bypass',
+    mode,
+    errorCode,
+    wasmError,
+    totalMs: durationMs,
+  });
+  if (status >= 500 || wasmError || (!isHttpErrorLike(error) && !(error instanceof SyntaxError))) {
+    emitStructuredError({
+      event: 'graph.error',
+      worker: 'ddk-viewer',
+      route: '/api/graph',
+      catalog,
+      status,
+      errorCode,
+      cacheStatus: 'bypass',
+      durationMs,
+      wasmError,
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
 
 const GRAPH_DIRECTIONS = new Set<GraphDirection>(['out', 'in', 'both']);
 
@@ -89,6 +174,10 @@ function parseCommonGraphArgs(payload: Record<string, unknown>) {
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
     const totalStart = performance.now();
+    const analytics = await resolveSearchAnalyticsBinding(locals);
+    let telemetryCatalog = 'unknown';
+    let telemetryMode = 'unknown';
+    try {
     if (isNonPublicRequestScope(request)) {
       fail(
         'disclosure_refused',
@@ -114,6 +203,7 @@ export const POST: APIRoute = ({ request, locals }) =>
       fail('search_not_supported', 'Graph query is not configured.', 501);
     }
     const catalogId = typeof payload.catalogId === 'string' ? payload.catalogId.trim() : '';
+    telemetryCatalog = catalogId || 'unknown';
     if (!catalogId) {
       fail('invalid_search_request', 'Graph request requires catalogId.', 400);
     }
@@ -128,6 +218,7 @@ export const POST: APIRoute = ({ request, locals }) =>
     const origin = eligible ? await resolveEdgeCacheOrigin(request, locals) : undefined;
     const action: unknown = payload.action;
     if (action !== 'neighbors' && action !== 'paths') {
+      telemetryMode = 'analytics';
       const tool = graphAnalytics.find((t) => t.path === action || t.capability === action);
       const { catalogId: _catalog, action: _action, ...args } = payload;
       if (!tool || !validAnalytics(tool, args))
@@ -140,7 +231,7 @@ export const POST: APIRoute = ({ request, locals }) =>
       const expected = request.headers.get('x-ddk-catalog-sha256');
       if (expected !== null && expected !== snapshot.identity.catalogSha256)
         fail('catalog_mismatch', 'Reopen this catalog before querying the graph.', 409);
-      return respondWithEdgeCache({
+      return await respondWithEdgeCache({
         origin,
         endpoint: '/api/graph',
         params: { action: tool.capability, catalogId, args },
@@ -156,8 +247,10 @@ export const POST: APIRoute = ({ request, locals }) =>
             audience: snapshot.audience,
             signal: request.signal,
           }),
+        onObserve: (obs) => recordGraphObservation(analytics, telemetryCatalog, telemetryMode, obs),
       });
     }
+    telemetryMode = action;
     if (
       Object.keys(payload).some(
         (key) => key !== 'catalogId' && key !== 'action' && !graphRequestFields[action].has(key),
@@ -201,7 +294,7 @@ export const POST: APIRoute = ({ request, locals }) =>
       const expected = request.headers.get('x-ddk-catalog-sha256');
       if (expected !== null && expected !== snapshot.identity.catalogSha256)
         fail('catalog_mismatch', 'Reopen this catalog before inspecting neighbors.', 409);
-      return respondWithEdgeCache({
+      return await respondWithEdgeCache({
         origin,
         endpoint: '/api/graph',
         params: { action: 'neighbors', req },
@@ -217,6 +310,7 @@ export const POST: APIRoute = ({ request, locals }) =>
             audience: snapshot.audience,
             signal: request.signal,
           }),
+        onObserve: (obs) => recordGraphObservation(analytics, telemetryCatalog, telemetryMode, obs),
       });
     }
 
@@ -264,7 +358,7 @@ export const POST: APIRoute = ({ request, locals }) =>
     const expected = request.headers.get('x-ddk-catalog-sha256');
     if (expected !== null && expected !== snapshot.identity.catalogSha256)
       fail('catalog_mismatch', 'Reopen this catalog before following paths.', 409);
-    return respondWithEdgeCache({
+    return await respondWithEdgeCache({
       origin,
       endpoint: '/api/graph',
       params: { action: 'paths', req },
@@ -280,5 +374,10 @@ export const POST: APIRoute = ({ request, locals }) =>
           audience: snapshot.audience,
           signal: request.signal,
         }),
+      onObserve: (obs) => recordGraphObservation(analytics, telemetryCatalog, telemetryMode, obs),
     });
+    } catch (error) {
+      recordGraphFailure(analytics, telemetryCatalog, telemetryMode, totalStart, error);
+      throw error;
+    }
   });

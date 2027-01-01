@@ -13,19 +13,104 @@ import {
   SEARCH_QUERY_BYTES_CAP,
   validateQueryVectorPair,
 } from '../../lib/search-params';
-import { resolveRequestContainer } from '../../server/container';
+import { resolveRequestContainer, resolveSearchAnalyticsBinding } from '../../server/container';
 import {
   getDefaultEdgeCache,
   isEdgeCacheRequestEligible,
   resolveEdgeCacheOrigin,
   respondWithEdgeCache,
   timingHeaders,
+  type EdgeCacheObservation,
 } from '../../server/edge-cache';
 import { body, json, withApi } from '../../server/http';
 import type { SereneDbSearchRequestInput } from '../../server/ports';
 import { RowSearch } from '../../server/row-search';
 import { prepareSearchSnapshot, readFallbackSource } from '../../server/search-routing';
-import { fail } from '../../server/shared';
+import { fail, isHttpErrorLike } from '../../server/shared';
+import {
+  emitStructuredDegraded,
+  emitStructuredError,
+  isWasmError,
+  recordWorkerMetric,
+  type AnalyticsEngineDatasetLike,
+} from '../../server/worker-telemetry';
+
+function recordSearchObservation(
+  analytics: AnalyticsEngineDatasetLike | undefined,
+  catalog: string,
+  mode: string,
+  obs: EdgeCacheObservation,
+): void {
+  recordWorkerMetric(analytics, {
+    worker: 'ddk-viewer',
+    route: '/api/search',
+    catalog,
+    status: 200,
+    cacheStatus: obs.cacheStatus,
+    mode,
+    degraded: obs.degraded,
+    zeroHits: obs.zeroHits,
+    snapMs: obs.snapMs,
+    upstreamMs: obs.upstreamMs,
+    totalMs: obs.totalMs,
+  });
+  if (obs.degraded) {
+    emitStructuredDegraded({
+      event: 'search.degraded',
+      worker: 'ddk-viewer',
+      route: '/api/search',
+      catalog,
+      status: 200,
+      errorCode: 'degraded',
+      degraded: true,
+      cacheStatus: obs.cacheStatus,
+      durationMs: obs.totalMs,
+      zeroHits: obs.zeroHits,
+    });
+  }
+}
+
+function recordSearchFailure(
+  analytics: AnalyticsEngineDatasetLike | undefined,
+  catalog: string,
+  mode: string,
+  totalStart: number,
+  error: unknown,
+): void {
+  const status = isHttpErrorLike(error) ? error.status : error instanceof SyntaxError ? 400 : 409;
+  const errorCode = isHttpErrorLike(error)
+    ? error.code
+    : error instanceof SyntaxError
+      ? 'invalid_json'
+      : 'read_failed';
+  const wasmError = isWasmError(error);
+  const durationMs = performance.now() - totalStart;
+  recordWorkerMetric(analytics, {
+    worker: 'ddk-viewer',
+    route: '/api/search',
+    catalog,
+    status,
+    cacheStatus: 'bypass',
+    mode,
+    errorCode,
+    wasmError,
+    totalMs: durationMs,
+  });
+  if (status >= 500 || wasmError || (!isHttpErrorLike(error) && !(error instanceof SyntaxError))) {
+    emitStructuredError({
+      event: 'search.error',
+      worker: 'ddk-viewer',
+      route: '/api/search',
+      catalog,
+      status,
+      errorCode,
+      cacheStatus: 'bypass',
+      durationMs,
+      wasmError,
+      message: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
 
 function readSearchMode(params: URLSearchParams): Pick<SereneDbSearchRequestInput, 'searchMode'> {
   const values = params.getAll('searchMode');
@@ -86,6 +171,11 @@ function mergePreSkipped(
 
 export const GET: APIRoute = ({ url, request, locals }) =>
   withApi(async () => {
+    const totalStart = performance.now();
+    const analytics = await resolveSearchAnalyticsBinding(locals);
+    let telemetryCatalog = 'unknown';
+    let telemetryMode = 'sparse';
+    try {
     if (isNonPublicRequestScope(request, url)) {
       fail(
         'disclosure_refused',
@@ -94,12 +184,21 @@ export const GET: APIRoute = ({ url, request, locals }) =>
       );
     }
     const searchModeScope = { ...readSearchMode(url.searchParams), ...readIndexOptions(url.searchParams) };
+    telemetryMode = searchModeScope.mode === 'hybrid' ? 'hybrid' : 'sparse';
     const catalogId = url.searchParams.get('catalogId')?.trim() || undefined;
     const rawCatalogIds = url.searchParams.get('catalogIds')?.trim() || undefined;
+    telemetryCatalog =
+      catalogId ??
+      (rawCatalogIds === 'all'
+        ? 'all'
+        : rawCatalogIds
+          ? 'cross'
+          : searchModeScope.useSuperIndex === true
+            ? 'all'
+            : 'unknown');
     if (catalogId && rawCatalogIds) {
       fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
     }
-    const totalStart = performance.now();
     const target = {
       ...searchModeScope,
       dataset: url.searchParams.get('dataset'),
@@ -171,7 +270,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           : {}),
       };
       const origin = await resolveEdgeCacheOrigin(request, locals);
-      return respondWithEdgeCache({
+      return await respondWithEdgeCache({
         origin,
         endpoint: '/api/search',
         params: { method: 'GET', scope: 'cross', req },
@@ -189,6 +288,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
             signal: request.signal,
           }),
         transform: (res) => mergePreSkipped(res, preSkipped),
+        onObserve: (obs) => recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs),
       });
     }
 
@@ -200,6 +300,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     if (isCatalogsMeta) {
+      telemetryMode = 'meta';
       if (engine.scopedCatalogMeta) {
         const upstreamStart = performance.now();
         const result = await engine.scopedCatalogMeta(snapshot, {
@@ -209,6 +310,14 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           signal: request.signal,
         });
         const upstreamMs = performance.now() - upstreamStart;
+        const totalMs = performance.now() - totalStart;
+        recordSearchObservation(analytics, telemetryCatalog, telemetryMode, {
+          cacheStatus: 'bypass',
+          snapMs,
+          upstreamMs,
+          totalMs,
+          degraded: false,
+        });
         return json(
           result,
           200,
@@ -216,13 +325,14 @@ export const GET: APIRoute = ({ url, request, locals }) =>
             cache: 'bypass',
             snapMs,
             upstreamMs,
-            totalMs: performance.now() - totalStart,
+            totalMs,
           }),
         );
       }
       fail('search_error', 'Scoped search catalog metadata is unavailable.', 501);
     }
     if (recordId) {
+      telemetryMode = 'record';
       const upstreamStart = performance.now();
       const result = await engine.record(recordId, {
         snapshot,
@@ -230,6 +340,14 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         signal: request.signal,
       });
       const upstreamMs = performance.now() - upstreamStart;
+      const totalMs = performance.now() - totalStart;
+      recordSearchObservation(analytics, telemetryCatalog, telemetryMode, {
+        cacheStatus: 'bypass',
+        snapMs,
+        upstreamMs,
+        totalMs,
+        degraded: false,
+      });
       return json(
         result,
         200,
@@ -237,7 +355,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           cache: 'bypass',
           snapMs,
           upstreamMs,
-          totalMs: performance.now() - totalStart,
+          totalMs,
         }),
       );
     }
@@ -261,7 +379,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
         : {}),
     };
     const origin = await resolveEdgeCacheOrigin(request, locals);
-    return respondWithEdgeCache({
+    return await respondWithEdgeCache({
       origin,
       endpoint: '/api/search',
       params: { method: 'GET', scope: 'single', req },
@@ -277,11 +395,21 @@ export const GET: APIRoute = ({ url, request, locals }) =>
           req.dataset,
           () => engine.search(req, { snapshot, audience: snapshot.audience, signal: request.signal }),
         ),
+      onObserve: (obs) => recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs),
     });
+    } catch (error) {
+      recordSearchFailure(analytics, telemetryCatalog, telemetryMode, totalStart, error);
+      throw error;
+    }
   });
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
+    const totalStart = performance.now();
+    const analytics = await resolveSearchAnalyticsBinding(locals);
+    let telemetryCatalog = 'unknown';
+    let telemetryMode = 'sparse';
+    try {
     if (isNonPublicRequestScope(request)) {
       fail(
         'disclosure_refused',
@@ -315,6 +443,15 @@ export const POST: APIRoute = ({ request, locals }) =>
     }
     const hasCatalogId = payload.catalogId !== undefined;
     const hasCatalogIds = payload.catalogIds !== undefined;
+    telemetryMode = payload.mode === 'hybrid' ? 'hybrid' : 'sparse';
+    telemetryCatalog =
+      typeof payload.catalogId === 'string' && payload.catalogId.trim()
+        ? payload.catalogId.trim()
+        : payload.catalogIds === 'all' || payload.useSuperIndex === true
+          ? 'all'
+          : hasCatalogIds
+            ? 'cross'
+            : 'unknown';
     if (hasCatalogId && hasCatalogIds) {
       fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
     }
@@ -336,7 +473,6 @@ export const POST: APIRoute = ({ request, locals }) =>
         400,
       );
     }
-    const totalStart = performance.now();
     const isRecordLookup = typeof payload.recordId === 'string' && Boolean(payload.recordId.trim());
     const edgeCache = getDefaultEdgeCache();
     const eligible =
@@ -376,7 +512,7 @@ export const POST: APIRoute = ({ request, locals }) =>
         fail('search_error', 'Cross-catalog search is unavailable.', 501);
       }
       const origin = await resolveEdgeCacheOrigin(request, locals);
-      return respondWithEdgeCache({
+      return await respondWithEdgeCache({
         origin,
         endpoint: '/api/search',
         params: { method: 'POST', scope: 'cross', payload },
@@ -394,6 +530,7 @@ export const POST: APIRoute = ({ request, locals }) =>
             signal: request.signal,
           }),
         transform: (res) => mergePreSkipped(res, preSkipped),
+        onObserve: (obs) => recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs),
       });
     }
 
@@ -406,6 +543,7 @@ export const POST: APIRoute = ({ request, locals }) =>
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
     if (isRecordLookup) {
+      telemetryMode = 'record';
       const upstreamStart = performance.now();
       const result = await engine.record(payload.recordId!.trim(), {
         snapshot,
@@ -413,6 +551,14 @@ export const POST: APIRoute = ({ request, locals }) =>
         signal: request.signal,
       });
       const upstreamMs = performance.now() - upstreamStart;
+      const totalMs = performance.now() - totalStart;
+      recordSearchObservation(analytics, telemetryCatalog, telemetryMode, {
+        cacheStatus: 'bypass',
+        snapMs,
+        upstreamMs,
+        totalMs,
+        degraded: false,
+      });
       return json(
         result,
         200,
@@ -420,12 +566,12 @@ export const POST: APIRoute = ({ request, locals }) =>
           cache: 'bypass',
           snapMs,
           upstreamMs,
-          totalMs: performance.now() - totalStart,
+          totalMs,
         }),
       );
     }
     const origin = await resolveEdgeCacheOrigin(request, locals);
-    return respondWithEdgeCache({
+    return await respondWithEdgeCache({
       origin,
       endpoint: '/api/search',
       params: { method: 'POST', scope: 'single', payload },
@@ -441,5 +587,10 @@ export const POST: APIRoute = ({ request, locals }) =>
           payload.dataset,
           () => engine.search(payload, { snapshot, audience: snapshot.audience, signal: request.signal }),
         ),
+      onObserve: (obs) => recordSearchObservation(analytics, telemetryCatalog, telemetryMode, obs),
     });
+    } catch (error) {
+      recordSearchFailure(analytics, telemetryCatalog, telemetryMode, totalStart, error);
+      throw error;
+    }
   });

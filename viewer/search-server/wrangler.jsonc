@@ -35,6 +35,11 @@
     { "binding": "SHARD_WORKERS", "service": "ddk-row-search-shard" },
     { "binding": "QUERY_ENCODER", "service": "ddk-query-encoder" }
   ],
+  "analytics_engine_datasets": [
+    { "binding": "SEARCH_ANALYTICS", "dataset": "ddk_search_metrics" }
+  ],
+  // Optional: after deploying viewer/tail-worker/ (`ddk-error-tail`), uncomment to forward errors:
+  // "tail_consumers": [{ "service": "ddk-error-tail" }],
   // Search by meaning (`mode: "hybrid"`) needs this. Only a request that asks for that mode uses it,
   // and then the words typed go to Cloudflare's model.
   "ai": { "binding": "AI" },

@@ -39,6 +39,14 @@ import {
   validSearchOptions,
   validateQueryVectorPair,
 } from '../src/lib/search-params';
+import {
+  emitStructuredDegraded,
+  emitStructuredError,
+  isWasmError,
+  recordWorkerMetric,
+  type AnalyticsEngineDatasetLike,
+  type TelemetryCacheStatus,
+} from '../src/server/worker-telemetry';
 
 export type Bucket = {
   head?(key: string): Promise<unknown>;
@@ -94,6 +102,8 @@ export type Env = {
   SHARD_BINDINGS_JSON?: string;
   /** Optional Workers AI binding for hybrid query embedding inside the injected adapter. */
   AI?: unknown;
+  /** Optional Workers Analytics Engine dataset binding (`ddk_search_metrics`). */
+  SEARCH_ANALYTICS?: AnalyticsEngineDatasetLike;
 };
 
 export type SubrequestBudget = {
@@ -811,6 +821,46 @@ function checkReportedCounter(
   return { kind: 'ok', value: raw };
 }
 
+type RouteTelemetryState = {
+  degraded: boolean;
+  zeroHits: boolean;
+  subrequests: number;
+  errorLogged: boolean;
+  wasmError: boolean;
+  errorCode?: string;
+};
+
+function routeTelemetryMode(route: MatchedRoute['route'], parsedBody: unknown): string {
+  if (route === 'search_v2') {
+    return isRecord(parsedBody) && parsedBody.mode === 'hybrid' ? 'hybrid' : 'sparse';
+  }
+  if (route === 'search_v1') return 'sparse';
+  if (route === 'graph_neighbors') return 'neighbors';
+  if (route === 'graph_paths') return 'paths';
+  if (
+    route === 'capabilities' ||
+    route === 'passages' ||
+    route === 'facets' ||
+    route === 'resolve'
+  ) {
+    return route;
+  }
+  return 'analytics';
+}
+
+function observeDirectResult(result: unknown, observe?: RouteTelemetryState): void {
+  if (!observe || !isRecord(result)) return;
+  observe.degraded =
+    result.degraded === true ||
+    result.unread === true ||
+    (Array.isArray(result.unreadTables) && result.unreadTables.length > 0);
+  observe.zeroHits = Array.isArray(result.results)
+    ? result.results.length === 0
+    : Array.isArray(result.rows)
+      ? result.rows.length === 0
+      : false;
+}
+
 function sayWithinBudget(
   result: unknown,
   route: MatchedRoute['route'],
@@ -818,6 +868,7 @@ function sayWithinBudget(
   budget: SubrequestBudget,
   bucketCount: number,
   allowCache = false,
+  observe?: RouteTelemetryState,
 ): Response {
   const limit = subrequestLimitForRoute(route, body, budget);
   let maxUsed = bucketCount;
@@ -830,12 +881,29 @@ function sayWithinBudget(
       ),
     ];
     for (const check of reported) {
-      if (check.kind === 'broken') return problem('broken', 503);
-      if (check.kind === 'interrupted') return problem('interrupted', 504);
+      if (check.kind === 'broken') {
+        if (observe) {
+          observe.subrequests = maxUsed;
+          observe.errorCode = 'broken_counter';
+        }
+        return problem('broken', 503);
+      }
+      if (check.kind === 'interrupted') {
+        if (observe) {
+          observe.subrequests = maxUsed;
+          observe.errorCode = 'subrequest_budget';
+        }
+        return problem('interrupted', 504);
+      }
       if (check.value > maxUsed) maxUsed = check.value;
     }
   }
-  if (maxUsed > limit) return problem('interrupted', 504);
+  if (observe) observe.subrequests = maxUsed;
+  if (maxUsed > limit) {
+    if (observe) observe.errorCode = 'subrequest_budget';
+    return problem('interrupted', 504);
+  }
+  observeDirectResult(result, observe);
   return say(
     result,
     200,
@@ -1301,7 +1369,17 @@ function isValidCachedQueryProps(props: unknown, env: Env): props is CachedQuery
   return true;
 }
 
-function handleWorkerError(error: unknown): Response {
+function handleWorkerError(
+  error: unknown,
+  meta?: {
+    route: string;
+    catalog: string;
+    cacheStatus: TelemetryCacheStatus;
+    subrequests: number;
+    durationMs: number;
+    observe?: RouteTelemetryState;
+  },
+): Response {
   if (
     error &&
     typeof error === 'object' &&
@@ -1309,12 +1387,74 @@ function handleWorkerError(error: unknown): Response {
     ((error as { code?: unknown }).code === 'disclosure_refused' ||
       (error as { code?: unknown }).code === 'enclave_private')
   ) {
+    if (meta?.observe) meta.observe.errorCode = 'disclosure_refused';
     return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
   }
   const mapped = problemFromError(error);
-  if (mapped) return problem(mapped);
-  if (isSubrequestBudgetError(error)) return problem('interrupted', 504);
-  console.error('search graph worker failed', error instanceof Error ? error.message : error);
+  if (mapped) {
+    const status = problemStatus[mapped];
+    const wasmError = isWasmError(error);
+    if (meta?.observe) {
+      meta.observe.errorCode = mapped;
+      meta.observe.wasmError = wasmError;
+    }
+    if (status >= 500 || wasmError) {
+      if (meta?.observe) meta.observe.errorLogged = true;
+      emitStructuredError({
+        event: 'row_search.error',
+        worker: 'ddk-row-search',
+        route: meta?.route ?? 'unknown',
+        catalog: meta?.catalog ?? 'unknown',
+        status,
+        errorCode: wasmError ? 'wasm_trap' : mapped,
+        cacheStatus: meta?.cacheStatus ?? 'none',
+        subrequests: meta?.subrequests ?? 0,
+        durationMs: meta?.durationMs ?? 0,
+        wasmError,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+    return problem(mapped);
+  }
+  if (isSubrequestBudgetError(error)) {
+    if (meta?.observe) {
+      meta.observe.errorCode = 'subrequest_budget';
+      meta.observe.errorLogged = true;
+    }
+    emitStructuredError({
+      event: 'row_search.error',
+      worker: 'ddk-row-search',
+      route: meta?.route ?? 'unknown',
+      catalog: meta?.catalog ?? 'unknown',
+      status: 504,
+      errorCode: 'subrequest_budget',
+      cacheStatus: meta?.cacheStatus ?? 'none',
+      subrequests: meta?.subrequests ?? 0,
+      durationMs: meta?.durationMs ?? 0,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return problem('interrupted', 504);
+  }
+  const wasmError = isWasmError(error);
+  const errorCode = wasmError ? 'wasm_trap' : 'worker_error';
+  if (meta?.observe) {
+    meta.observe.errorCode = errorCode;
+    meta.observe.wasmError = wasmError;
+    meta.observe.errorLogged = true;
+  }
+  emitStructuredError({
+    event: 'row_search.error',
+    worker: 'ddk-row-search',
+    route: meta?.route ?? 'unknown',
+    catalog: meta?.catalog ?? 'unknown',
+    status: 503,
+    errorCode,
+    cacheStatus: meta?.cacheStatus ?? 'none',
+    subrequests: meta?.subrequests ?? 0,
+    durationMs: meta?.durationMs ?? 0,
+    wasmError,
+    message: error instanceof Error ? error.message : String(error),
+  });
   return problem('broken', 503);
 }
 
@@ -1549,6 +1689,7 @@ export function searchGraphEntrypoints(
     subrequestBudget: SubrequestBudget;
     budget: RequestBudget;
     allowCache: boolean;
+    observe?: RouteTelemetryState;
   }): Promise<Response> {
     const {
       route,
@@ -1562,6 +1703,7 @@ export function searchGraphEntrypoints(
       subrequestBudget,
       budget,
       allowCache,
+      observe,
     } = params;
     const analytics = graphAnalytics.find(({ capability }) => capability === route);
 
@@ -1570,7 +1712,15 @@ export function searchGraphEntrypoints(
       if (!engine.search) return problem('unsupported', 501);
       const answer = await runSparse(engine, bucket, name, manifest, question, executionCtx);
       return answer
-        ? sayWithinBudget(answer, route, parsedBody, subrequestBudget, budget.used, allowCache)
+        ? sayWithinBudget(
+            answer,
+            route,
+            parsedBody,
+            subrequestBudget,
+            budget.used,
+            allowCache,
+            observe,
+          )
         : problem('missing', 404);
     }
 
@@ -1594,6 +1744,7 @@ export function searchGraphEntrypoints(
           subrequestBudget,
           budget.used,
           allowCache,
+          observe,
         );
       }
       const sparseOnly =
@@ -1631,6 +1782,7 @@ export function searchGraphEntrypoints(
         subrequestBudget,
         budget.used,
         allowCache,
+        observe,
       );
     }
 
@@ -1649,6 +1801,7 @@ export function searchGraphEntrypoints(
         subrequestBudget,
         budget.used,
         allowCache,
+        observe,
       );
     }
 
@@ -1663,6 +1816,7 @@ export function searchGraphEntrypoints(
         subrequestBudget,
         budget.used,
         allowCache,
+        observe,
       );
     }
 
@@ -1680,6 +1834,7 @@ export function searchGraphEntrypoints(
         subrequestBudget,
         budget.used,
         allowCache,
+        observe,
       );
     }
 
@@ -1697,7 +1852,7 @@ export function searchGraphEntrypoints(
       const result = await query.call(engine, bucket, manifest, body, workerCtx);
       if (isNonPublicAudience(result))
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache);
+      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache, observe);
     }
 
     if (route === 'graph_neighbors' || route === 'graph_paths') {
@@ -1712,7 +1867,7 @@ export function searchGraphEntrypoints(
         body.fsgxPolicy = defaultGraphPolicy;
       }
       const result = await query.call(engine, bucket, manifest, body, workerCtx);
-      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache);
+      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache, observe);
     }
 
     return problem('missing', 404);
@@ -1721,6 +1876,7 @@ export function searchGraphEntrypoints(
   const cachedR2MetaFetch = createCachedR2MetaHandler();
 
   const cachedQueryFetch = withRequestBudget(async (request, env, context, budget) => {
+    const startMs = performance.now();
     let url: URL;
     try {
       url = new URL(request.url);
@@ -1754,7 +1910,19 @@ export function searchGraphEntrypoints(
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       }
     } catch (error) {
-      console.error('search graph worker failed', error instanceof Error ? error.message : error);
+      emitStructuredError({
+        event: 'row_search.error',
+        worker: 'ddk-row-search',
+        route: props.route,
+        catalog: props.catalogName,
+        status: 503,
+        errorCode: isWasmError(error) ? 'wasm_trap' : 'invalid_registry_config',
+        cacheStatus: 'bypass',
+        subrequests: budget.used,
+        durationMs: performance.now() - startMs,
+        wasmError: isWasmError(error),
+        message: error instanceof Error ? error.message : String(error),
+      });
       return problem('broken', 503);
     }
     if (!isValidRouteBody(props.route, props.body)) return problem('question', 400);
@@ -1824,7 +1992,13 @@ export function searchGraphEntrypoints(
         allowCache: true,
       });
     } catch (error) {
-      return handleWorkerError(error);
+      return handleWorkerError(error, {
+        route: props.route,
+        catalog: props.catalogName,
+        cacheStatus: 'bypass',
+        subrequests: budget.used,
+        durationMs: performance.now() - startMs,
+      });
     } finally {
       if (borrowed) {
         borrowed.active--;
@@ -1834,13 +2008,79 @@ export function searchGraphEntrypoints(
   });
 
   const gatewayFetch = withRequestBudget(async (request, env, context, budget) => {
+    const startMs = performance.now();
     const url = new URL(request.url);
     const matched = matchRoute(url.pathname);
     if (!matched) return problem('missing', 404);
     const { catalog: name, route } = matched;
+    const observe: RouteTelemetryState = {
+      degraded: false,
+      zeroHits: false,
+      subrequests: 0,
+      errorLogged: false,
+      wasmError: false,
+    };
+    let telemetryMode = routeTelemetryMode(route, undefined);
+
+    const finish = (response: Response): Response => {
+      const durationMs = performance.now() - startMs;
+      const rawCache = response.headers.get('x-row-search-cache')?.toLowerCase();
+      const cacheStatus: TelemetryCacheStatus =
+        rawCache === 'hit' || rawCache === 'miss' || rawCache === 'bypass' ? rawCache : 'none';
+      const subrequests = Math.max(budget.used, observe.subrequests);
+      const status = response.status;
+      const errorCode =
+        observe.errorCode ?? (status >= 500 ? 'worker_error' : status >= 400 ? `http_${status}` : 'none');
+      recordWorkerMetric(env.SEARCH_ANALYTICS, {
+        worker: 'ddk-row-search',
+        route,
+        catalog: name,
+        status,
+        cacheStatus,
+        mode: telemetryMode,
+        errorCode,
+        degraded: observe.degraded,
+        zeroHits: observe.zeroHits,
+        wasmError: observe.wasmError,
+        totalMs: durationMs,
+        subrequests,
+      });
+      if ((status >= 500 || observe.wasmError) && !observe.errorLogged) {
+        emitStructuredError({
+          event: 'row_search.error',
+          worker: 'ddk-row-search',
+          route,
+          catalog: name,
+          status,
+          errorCode,
+          degraded: observe.degraded,
+          cacheStatus,
+          subrequests,
+          durationMs,
+          zeroHits: observe.zeroHits,
+          wasmError: observe.wasmError,
+        });
+      } else if (status === 200 && observe.degraded) {
+        emitStructuredDegraded({
+          event: 'row_search.degraded',
+          worker: 'ddk-row-search',
+          route,
+          catalog: name,
+          status,
+          errorCode: 'degraded',
+          degraded: true,
+          cacheStatus,
+          subrequests,
+          durationMs,
+          zeroHits: observe.zeroHits,
+          wasmError: observe.wasmError,
+        });
+      }
+      return response;
+    };
 
     const expectedMethod = route === 'capabilities' ? 'GET' : 'POST';
-    if (request.method !== expectedMethod) return problem('question', 405);
+    if (request.method !== expectedMethod) return finish(problem('question', 405));
 
     // Fail closed with 403 disclosure_refused strictly before body 413, shaPin 400, schema 400, or any R2 read.
     if (
@@ -1849,18 +2089,36 @@ export function searchGraphEntrypoints(
         env.AUDIENCE_SCOPE.trim() !== 'public') ||
       isNonPublicRequestScope(request, url)
     ) {
-      return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      observe.errorCode = 'disclosure_refused';
+      return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
     }
 
     let preResolvedRegistry: ReturnType<typeof resolveCatalogRegistryConfig> | undefined;
     try {
       preResolvedRegistry = resolveCatalogRegistryConfig(env);
       if (isCatalogEntryNonPublic(preResolvedRegistry.catalogRegistry, name)) {
-        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        observe.errorCode = 'disclosure_refused';
+        return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
       }
     } catch (error) {
-      console.error('search graph worker failed', error instanceof Error ? error.message : error);
-      return problem('broken', 503);
+      const wasmError = isWasmError(error);
+      observe.errorCode = wasmError ? 'wasm_trap' : 'invalid_registry_config';
+      observe.wasmError = wasmError;
+      observe.errorLogged = true;
+      emitStructuredError({
+        event: 'row_search.error',
+        worker: 'ddk-row-search',
+        route,
+        catalog: name,
+        status: 503,
+        errorCode: observe.errorCode,
+        cacheStatus: 'bypass',
+        subrequests: budget.used,
+        durationMs: performance.now() - startMs,
+        wasmError,
+        message: error instanceof Error ? error.message : String(error),
+      });
+      return finish(problem('broken', 503));
     }
 
     let parsedBody: unknown;
@@ -1869,28 +2127,30 @@ export function searchGraphEntrypoints(
       try {
         body = await readBoundedText(request, limits.questionBytes);
       } catch {
-        return problem('question', 400);
+        return finish(problem('question', 400));
       }
-      if (body === undefined) return problem('question', 413);
+      if (body === undefined) return finish(problem('question', 413));
       try {
         parsedBody = JSON.parse(body);
       } catch {
-        return problem('question', 400);
+        return finish(problem('question', 400));
       }
+      telemetryMode = routeTelemetryMode(route, parsedBody);
     }
 
     // Fail closed with 403 disclosure_refused before shaPin 400, schema 400, or any R2 read.
     if (expectedMethod === 'POST' && isNonPublicAudience(parsedBody)) {
-      return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      observe.errorCode = 'disclosure_refused';
+      return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
     }
 
     const shaPin = request.headers.get('x-ddk-catalog-sha256')?.trim();
     if (shaPin !== undefined && shaPin !== '' && !sha256HexRe.test(shaPin)) {
-      return problem('question', 400);
+      return finish(problem('question', 400));
     }
 
     // Validate request shape before reading R2 current.json.
-    if (!isValidRouteBody(route, parsedBody)) return problem('question', 400);
+    if (!isValidRouteBody(route, parsedBody)) return finish(problem('question', 400));
 
     let borrowed: EngineEntry | undefined;
     try {
@@ -1908,16 +2168,17 @@ export function searchGraphEntrypoints(
       const subrequestBudget = resolveSubrequestBudgets(workerEnv);
       const ttlMs = manifestTtlMs(workerEnv);
       const manifest = await manifestOf(bucket, name, ttlMs, context, shaPin);
-      if (!manifest) return problem('missing', 404);
+      if (!manifest) return finish(problem('missing', 404));
 
       if (shaPin) {
         const actualSha =
           manifest.schema_version === 'ddk-search-graph-v2' ? manifest.catalogSha256 : undefined;
-        if (!actualSha || actualSha !== shaPin) return problem('missing', 409);
+        if (!actualSha || actualSha !== shaPin) return finish(problem('missing', 409));
       }
 
       if (isManifestNonPublic(manifest)) {
-        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        observe.errorCode = 'disclosure_refused';
+        return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
       }
       const workerCtx: SearchGraphWorkerContext = {
         env: workerEnv,
@@ -1938,16 +2199,20 @@ export function searchGraphEntrypoints(
         // column mapping for the exact catalog release whose digest was checked above.
         if (url.searchParams.get('tables') === 'titles') {
           if (!shaPin || manifest.schema_version !== 'ddk-search-graph-v2')
-            return problem('question', 400);
+            return finish(problem('question', 400));
           const search = (manifest.planes.search ?? []).map(titleMapping);
-          return withCacheHeaders(
-            say({ catalog: manifest.catalog, catalogSha256: shaPin, tables: { search } }),
-            'BYPASS',
+          return finish(
+            withCacheHeaders(
+              say({ catalog: manifest.catalog, catalogSha256: shaPin, tables: { search } }),
+              'BYPASS',
+            ),
           );
         }
-        return withCacheHeaders(
-          say(capabilitiesPayload(manifest, engine, url.searchParams.get('tables') === '1')),
-          'BYPASS',
+        return finish(
+          withCacheHeaders(
+            say(capabilitiesPayload(manifest, engine, url.searchParams.get('tables') === '1')),
+            'BYPASS',
+          ),
         );
       }
 
@@ -1957,7 +2222,8 @@ export function searchGraphEntrypoints(
         manifest.schema_version === 'ddk-search-graph-v2' &&
         isNonPublicAudience(manifest.passages)
       ) {
-        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        observe.errorCode = 'disclosure_refused';
+        return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
       }
 
       const cachedQueryFactory = getCachedQueryFactory(context);
@@ -1992,7 +2258,7 @@ export function searchGraphEntrypoints(
         const hit =
           cachedRes.status === 200 &&
           cachedRes.headers.get('cf-cache-status')?.toUpperCase() === 'HIT';
-        return withCacheHeaders(cachedRes, hit ? 'HIT' : 'MISS');
+        return finish(withCacheHeaders(cachedRes, hit ? 'HIT' : 'MISS'));
       }
 
       const directRes = await executeQueryRoute({
@@ -2007,10 +2273,20 @@ export function searchGraphEntrypoints(
         subrequestBudget,
         budget,
         allowCache: false,
+        observe,
       });
-      return withCacheHeaders(directRes, 'BYPASS');
+      return finish(withCacheHeaders(directRes, 'BYPASS'));
     } catch (error) {
-      return handleWorkerError(error);
+      return finish(
+        handleWorkerError(error, {
+          route,
+          catalog: name,
+          cacheStatus: 'bypass',
+          subrequests: Math.max(budget.used, observe.subrequests),
+          durationMs: performance.now() - startMs,
+          observe,
+        }),
+      );
     } finally {
       if (borrowed) {
         borrowed.active--;

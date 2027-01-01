@@ -23,6 +23,7 @@ import { RowSearch } from './row-search';
 import { getCloudflareWorkerEnv, loadNodeCatalogService } from './runtime-target';
 import { SereneDbSearchClient } from './serenedb-search';
 import { LIMITS } from './shared';
+import type { AnalyticsEngineDatasetLike } from './worker-telemetry';
 
 export interface CreatePlatformContainerOptions {
   /** Edge/storage provider; **defaults to `'cloudflare'`** across DDK. */
@@ -293,6 +294,27 @@ export function setTestPlatformContainer(container: ViewerPlatformContainer | un
 export function readLegacyLocalsEnv(locals?: unknown): CloudflareWorkerEnv | undefined {
   try {
     return (locals as any)?.runtime?.env as CloudflareWorkerEnv | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Resolves the optional `SEARCH_ANALYTICS` Analytics Engine binding without throwing. */
+export async function resolveSearchAnalyticsBinding(
+  locals?: unknown,
+): Promise<AnalyticsEngineDatasetLike | undefined> {
+  let workerEnv: unknown = readLegacyLocalsEnv(locals);
+  if (workerEnv === undefined) {
+    try {
+      workerEnv = await getCloudflareWorkerEnv();
+    } catch {
+      return undefined;
+    }
+  }
+  if (!workerEnv || typeof workerEnv !== 'object') return undefined;
+  try {
+    const candidate = (workerEnv as CloudflareWorkerEnv).SEARCH_ANALYTICS;
+    return candidate && typeof candidate.writeDataPoint === 'function' ? candidate : undefined;
   } catch {
     return undefined;
   }

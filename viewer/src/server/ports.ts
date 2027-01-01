@@ -11,6 +11,7 @@ import type { Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
 import type { QueryVectorSpaceRef, SearchFieldScopeInput } from '../lib/search-params';
 import type { FederationOntologyLoader } from './selected-federation';
+import type { AnalyticsEngineDatasetLike } from './worker-telemetry';
 
 /** Minimal Cloudflare Workers R2Bucket structural interface (zero @cloudflare/workers-types runtime dependency). */
 export interface CloudflareR2ObjectBodyLike {
@@ -71,6 +72,8 @@ export interface CloudflareWorkerEnv {
   DDK_ROW_SEARCH_URL?: string;
   /** Public cross-catalog title index Worker URL, including the manifest prefix. */
   DDK_SUPER_INDEX_URL?: string;
+  /** Optional Workers Analytics Engine dataset binding (`ddk_search_metrics`). */
+  SEARCH_ANALYTICS?: AnalyticsEngineDatasetLike;
   /** Finds tables by meaning when no table has the words. Without it or DDK_MEANING_URL, this site only looks for words. */
   AI?: CloudflareAiLike;
   DDK_MEANING_URL?: string;

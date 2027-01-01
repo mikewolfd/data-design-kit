@@ -70,6 +70,31 @@ export interface EdgeCacheTiming {
   totalMs: number;
 }
 
+export interface EdgeCacheObservation {
+  cacheStatus: CacheStatus;
+  snapMs: number;
+  upstreamMs: number;
+  totalMs: number;
+  degraded: boolean;
+  zeroHits?: boolean;
+}
+
+function observeResultFlags(value: Record<string, unknown>): {
+  degraded: boolean;
+  zeroHits: boolean;
+} {
+  const degraded =
+    value.degraded === true ||
+    value.unread === true ||
+    (Array.isArray(value.unreadTables) && value.unreadTables.length > 0);
+  const zeroHits = Array.isArray(value.results)
+    ? value.results.length === 0
+    : Array.isArray(value.rows)
+      ? value.rows.length === 0
+      : false;
+  return { degraded, zeroHits };
+}
+
 /** Formats safe `Server-Timing` and `X-DDK-Cache` headers (never emitting keys, URLs, object names, or headers). */
 export function timingHeaders(timing: EdgeCacheTiming): Record<string, string> {
   const snap = Math.max(0, Math.round(timing.snapMs));
@@ -296,7 +321,16 @@ export async function respondWithEdgeCache(options: {
   totalStart: number;
   run: () => Promise<Record<string, unknown>>;
   transform?: (result: Record<string, unknown>) => Record<string, unknown>;
+  onObserve?: (observation: EdgeCacheObservation) => void;
 }): Promise<Response> {
+  const safeObserve = (observation: EdgeCacheObservation) => {
+    if (!options.onObserve) return;
+    try {
+      options.onObserve(observation);
+    } catch {
+      // Telemetry must never break a response.
+    }
+  };
   const pins = options.eligible
     ? pinsFromSnapshots(options.snapshots, options.preSkippedCount ?? 0)
     : undefined;
@@ -311,6 +345,14 @@ export async function respondWithEdgeCache(options: {
   if (cacheKey) {
     const hit = await matchEdgeCache(cacheKey, options.edgeCache);
     if (hit !== undefined) {
+      const totalMs = performance.now() - options.totalStart;
+      safeObserve({
+        cacheStatus: 'hit',
+        snapMs: options.snapMs,
+        upstreamMs: 0,
+        totalMs,
+        degraded: false,
+      });
       return jsonText(
         hit,
         200,
@@ -318,7 +360,7 @@ export async function respondWithEdgeCache(options: {
           cache: 'hit',
           snapMs: options.snapMs,
           upstreamMs: 0,
-          totalMs: performance.now() - options.totalStart,
+          totalMs,
         }),
       );
     }
@@ -327,11 +369,20 @@ export async function respondWithEdgeCache(options: {
   const rawResult = await options.run();
   const upstreamMs = performance.now() - upstreamStart;
   const finalResult = options.transform ? options.transform(rawResult) : rawResult;
+  const flags = observeResultFlags(finalResult);
   if (cacheKey && isCacheablePayload(finalResult)) {
     const bodyText = JSON.stringify(finalResult);
     await storeEdgeCache(cacheKey, bodyText, {
       cache: options.edgeCache,
       waitUntil: extractWaitUntil(options.locals),
+    });
+    const totalMs = performance.now() - options.totalStart;
+    safeObserve({
+      cacheStatus: 'miss',
+      snapMs: options.snapMs,
+      upstreamMs,
+      totalMs,
+      ...flags,
     });
     return jsonText(
       bodyText,
@@ -340,10 +391,18 @@ export async function respondWithEdgeCache(options: {
         cache: 'miss',
         snapMs: options.snapMs,
         upstreamMs,
-        totalMs: performance.now() - options.totalStart,
+        totalMs,
       }),
     );
   }
+  const totalMs = performance.now() - options.totalStart;
+  safeObserve({
+    cacheStatus: 'bypass',
+    snapMs: options.snapMs,
+    upstreamMs,
+    totalMs,
+    ...flags,
+  });
   return json(
     finalResult,
     200,
@@ -351,7 +410,7 @@ export async function respondWithEdgeCache(options: {
       cache: 'bypass',
       snapMs: options.snapMs,
       upstreamMs,
-      totalMs: performance.now() - options.totalStart,
+      totalMs,
     }),
   );
 }
