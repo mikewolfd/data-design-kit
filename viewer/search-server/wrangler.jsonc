@@ -45,7 +45,7 @@
     // File reads for one table, and the total after which a search over every table starts no further one.
     "MAX_SUBREQUESTS": "120",
     "MAX_FANOUT_SUBREQUESTS": "250",
-    "ENABLE_AI_RERANK": "true",
+    "ENABLE_AI_RERANK": "false",
     "VERIFY_ETAGS": "true",
     "VERIFY_META_SHA256": "true",
   },
