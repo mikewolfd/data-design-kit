@@ -1,0 +1,53 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ddk-vpack-container",
+  "main": "worker.ts",
+  "keep_vars": true,
+  "compatibility_date": "2026-11-17",
+  "placement": { "region": "aws:us-east-1" },
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.1 }
+  },
+  "upload_source_maps": true,
+  // Private internal accelerator. Only `ddk-row-search` reaches it via a Service Binding.
+  "workers_dev": false,
+  "preview_urls": false,
+  // Optional: after deploying viewer/tail-worker/ (`ddk-error-tail`), uncomment to forward errors:
+  // "tail_consumers": [{ "service": "ddk-error-tail" }],
+  // Read-only bucket access for optional snapshot warming or metadata checks.
+  "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
+  "vars": {
+    "AUDIENCE_SCOPE": "public",
+    "VPACK_CONTAINER_POOL_SIZE": "1",
+    "VPACK_CONTAINER_SLEEP_AFTER": "15m"
+  },
+  "containers": [
+    {
+      "name": "ddk-vpack-container-app",
+      "class_name": "VpackContainer",
+      // Replace with the pushed linux/amd64 vpack-server image URI (built from
+      // crates/vpack-server/Dockerfile.vpack-server in fast-silicon) before deploying.
+      "image": "registry.cloudflare.com/ddk-vpack-server:placeholder",
+      // Bounded ENAM cost guardrail: 1..2 instances max.
+      // Custom 4 vCPU / 4096 MiB / 25000 MB matches Wave 3C Container Snapshot budget (~$12-$38/mo).
+      // Non-Enterprise accounts can switch to predefined "standard-1" or "standard-4" (see README.md).
+      "instance_type": { "vcpu": 4, "memory_mib": 4096, "disk_mb": 25000 },
+      "max_instances": 2,
+      "scheduling_policy": "default",
+      "constraints": { "regions": ["ENAM"] },
+      "rollout_step_percentage": [100],
+      "rollout_active_grace_period": 15,
+      "observability": {
+        "enabled": true,
+        "logs": { "enabled": true }
+      }
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "VPACK_CONTAINER", "class_name": "VpackContainer" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VpackContainer"] }]
+}

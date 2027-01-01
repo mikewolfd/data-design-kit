@@ -40,6 +40,11 @@ import {
   validateQueryVectorPair,
 } from '../src/lib/search-params';
 import {
+  emitAcceleratorFallback,
+  tryVpackContainerAcceleration,
+  type VpackContainerBinding,
+} from './container-accelerator';
+import {
   emitStructuredDegraded,
   emitStructuredError,
   isWasmError,
@@ -96,6 +101,10 @@ export type Env = {
   /** Optional private multiplexed shard Worker Service Binding (`ddk-row-search-shard`). */
   SHARD_WORKERS?: ShardWorkerBinding;
   QUERY_ENCODER?: ShardWorkerBinding;
+  /** Optional private ENAM `vpack-server` Container Worker Service Binding (`ddk-vpack-container`). */
+  VPACK_CONTAINER?: VpackContainerBinding;
+  /** Optional kill-switch for `VPACK_CONTAINER` fast-path routing (defaults to `'false'`). */
+  VPACK_CONTAINER_ENABLED?: string;
   /** Optional shard ID -> Service Binding name mapping object expected by shard fanout transports. */
   SHARD_BINDINGS?: Record<string, string>;
   /** Optional JSON string form of `SHARD_BINDINGS` (parsed into a null-prototype object). */
@@ -916,6 +925,7 @@ function sayWithinBudget(
   bucketCount: number,
   allowCache = false,
   observe?: RouteTelemetryState,
+  extraHeaders?: Record<string, string>,
 ): Response {
   const limit = subrequestLimitForRoute(route, body, budget);
   let maxUsed = bucketCount;
@@ -955,8 +965,8 @@ function sayWithinBudget(
     result,
     200,
     allowCache && isQueryResultCacheable(result)
-      ? { 'cache-control': QUERY_CACHE_CONTROL }
-      : undefined,
+      ? { 'cache-control': QUERY_CACHE_CONTROL, ...extraHeaders }
+      : extraHeaders,
   );
 }
 
@@ -1737,6 +1747,7 @@ export function searchGraphEntrypoints(
     budget: RequestBudget;
     allowCache: boolean;
     observe?: RouteTelemetryState;
+    shaPin?: string;
   }): Promise<Response> {
     const {
       route,
@@ -1751,8 +1762,57 @@ export function searchGraphEntrypoints(
       budget,
       allowCache,
       observe,
+      shaPin,
     } = params;
     const analytics = graphAnalytics.find(({ capability }) => capability === route);
+
+    async function maybeAccelerate(
+      requestBody: Record<string, unknown>,
+    ): Promise<{ response?: Response; fallbackHeaders?: Record<string, string> }> {
+      const accel = await tryVpackContainerAcceleration({
+        env: workerCtx.env,
+        route,
+        catalogName: name,
+        manifest,
+        body: requestBody,
+        shaPin,
+      });
+      if (accel.kind === 'disclosure_refused') {
+        if (observe) observe.errorCode = 'disclosure_refused';
+        return { response: say({ problem: 'unsupported', code: 'disclosure_refused' }, 403) };
+      }
+      if (accel.kind === 'hit') {
+        return {
+          response: sayWithinBudget(
+            accel.data,
+            route,
+            requestBody,
+            subrequestBudget,
+            budget.used,
+            allowCache,
+            observe,
+            { 'x-row-search-accelerator': 'vpack-container' },
+          ),
+        };
+      }
+      if (accel.kind === 'fallback') {
+        emitAcceleratorFallback({
+          route,
+          catalog: name,
+          reason: accel.reason,
+          status: accel.status,
+          durationMs: accel.durationMs,
+          message: accel.message,
+        });
+        return {
+          fallbackHeaders: {
+            'x-row-search-accelerator': 'r2-fallback',
+            'x-row-search-accelerator-fallback': accel.reason,
+          },
+        };
+      }
+      return {};
+    }
 
     if (route === 'search_v1') {
       const question = questionOf(parsedBody)!;
@@ -1778,20 +1838,19 @@ export function searchGraphEntrypoints(
       ) {
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       }
+      const searchV2Body = { ...parsedBody, matching: parsedBody.matching ?? 'all' };
+      const accel = await maybeAccelerate(searchV2Body);
+      if (accel.response) return accel.response;
       if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
         return sayWithinBudget(
-          await engine.searchV2(
-            bucket,
-            manifest,
-            { ...parsedBody, matching: parsedBody.matching ?? 'all' },
-            workerCtx,
-          ),
+          await engine.searchV2(bucket, manifest, searchV2Body, workerCtx),
           route,
           parsedBody,
           subrequestBudget,
           budget.used,
           allowCache,
           observe,
+          accel.fallbackHeaders,
         );
       }
       const sparseOnly =
@@ -1830,6 +1889,7 @@ export function searchGraphEntrypoints(
         budget.used,
         allowCache,
         observe,
+        accel.fallbackHeaders,
       );
     }
 
@@ -1904,8 +1964,6 @@ export function searchGraphEntrypoints(
 
     if (route === 'graph_neighbors' || route === 'graph_paths') {
       const body = withGraphClockDefaults(parsedBody);
-      const query = route === 'graph_neighbors' ? engine.graphNeighbors : engine.graphPaths;
-      if (!query) return problem('unsupported', 501);
       if (manifest.schema_version !== 'ddk-search-graph-v2' || !manifest.planes.graph) {
         return problem('missing', 404);
       }
@@ -1913,8 +1971,21 @@ export function searchGraphEntrypoints(
       if (body.fsgxPolicy === undefined && hasGraphExtMeta(manifest.planes.graph)) {
         body.fsgxPolicy = defaultGraphPolicy;
       }
+      const accel = await maybeAccelerate(body);
+      if (accel.response) return accel.response;
+      const query = route === 'graph_neighbors' ? engine.graphNeighbors : engine.graphPaths;
+      if (!query) return problem('unsupported', 501);
       const result = await query.call(engine, bucket, manifest, body, workerCtx);
-      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache, observe);
+      return sayWithinBudget(
+        result,
+        route,
+        body,
+        subrequestBudget,
+        budget.used,
+        allowCache,
+        observe,
+        accel.fallbackHeaders,
+      );
     }
 
     return problem('missing', 404);
@@ -2054,6 +2125,7 @@ export function searchGraphEntrypoints(
         budget,
         allowCache: true,
         observe,
+        shaPin: props.shaPin,
       });
       return withObsHeaders(res, observe, budget.used);
     } catch (error) {
@@ -2346,6 +2418,7 @@ export function searchGraphEntrypoints(
         budget,
         allowCache: false,
         observe,
+        shaPin,
       });
       return finish(withCacheHeaders(directRes, 'BYPASS'));
     } catch (error) {

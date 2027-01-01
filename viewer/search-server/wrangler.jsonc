@@ -35,6 +35,8 @@
   "services": [
     { "binding": "SHARD_WORKERS", "service": "ddk-row-search-shard" },
     { "binding": "QUERY_ENCODER", "service": "ddk-query-encoder" }
+    // Optional: after deploying viewer/vpack-container/ (`ddk-vpack-container`), uncomment and set VPACK_CONTAINER_ENABLED="true":
+    // { "binding": "VPACK_CONTAINER", "service": "ddk-vpack-container" }
   ],
   "analytics_engine_datasets": [
     { "binding": "SEARCH_ANALYTICS", "dataset": "ddk_search_metrics" }
@@ -52,6 +54,7 @@
     "MAX_SUBREQUESTS": "120",
     "MAX_FANOUT_SUBREQUESTS": "250",
     "ENABLE_AI_RERANK": "false",
+    "VPACK_CONTAINER_ENABLED": "false",
     "VERIFY_ETAGS": "true",
     "VERIFY_META_SHA256": "true",
   },
