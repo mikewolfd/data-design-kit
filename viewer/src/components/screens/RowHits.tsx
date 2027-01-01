@@ -41,7 +41,7 @@ export type Hit = {
   url?: string;
   source_url?: string;
   snippet?: { text?: string; spans?: Span[]; highlights?: Span[]; redacted?: boolean };
-  locator?: { catalogId: string; dataset: string; primaryKey?: Row };
+  locator?: { catalogId: string; dataset: string; kind?: 'dataset_overview'; primaryKey?: Row };
 };
 type Found = {
   results?: Hit[];

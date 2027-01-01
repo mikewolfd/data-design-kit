@@ -533,6 +533,7 @@ export type SearchLocator = {
   catalogTitle?: string;
   dataset: string;
   datasetId?: string;
+  kind?: 'dataset_overview';
   primaryKey?: ExactObject;
   versionId: string | null;
 };

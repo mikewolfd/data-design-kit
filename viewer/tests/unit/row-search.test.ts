@@ -1977,3 +1977,332 @@ test('fs-43ba recheck: local withheld snapshot strips unmapped dates/links/H6, e
     { code: 'disclosure_refused', status: 403 },
   );
 });
+
+test('H6 explicit scalar-column provenance & synthetic dataset_overview cards (positive + planted negative controls)', async () => {
+  const pin = 'a'.repeat(64);
+  const lockPin = 'b'.repeat(64);
+  const mkCompositeCatalog = (id: string, opts: { withheldKey?: boolean } = {}) => {
+    // Public catalog with composite `agencies` + opaque `opaque_json` + scalar `id, name, abstract, doc_type, agency_code, html_url, pub_date`.
+    // Mirrors `_definition_view`-pruned public catalogs where composite columns never count as `whole`.
+    const paths = [
+      ...(opts.withheldKey ? [] : [[{ field: 'id' }]]),
+      [{ field: 'name' }],
+      [{ field: 'abstract' }],
+      [{ field: 'doc_type' }],
+      [{ field: 'agency_code' }],
+      [{ field: 'html_url' }],
+      [{ field: 'pub_date' }],
+      [{ field: 'agencies' }],
+      [{ field: 'agencies' }, { each: true }],
+      [{ field: 'agencies' }, { each: true }, { field: 'slug' }],
+      [{ field: 'opaque_json' }],
+    ];
+    return {
+      id,
+      title: id.toUpperCase(),
+      audience: 'public' as const,
+      identity: { catalogSha256: pin, lockSha256: lockPin },
+      definitions: {
+        rules: {
+          properties: [
+            { name: 'id', logicalType: 'string' },
+            { name: 'name', logicalType: 'string' },
+            { name: 'abstract', logicalType: 'string' },
+            { name: 'doc_type', logicalType: 'string' },
+            { name: 'agency_code', logicalType: 'string' },
+            { name: 'html_url', logicalType: 'string' },
+            { name: 'pub_date', logicalType: 'string' },
+            {
+              name: 'agencies',
+              logicalType: 'array',
+              items: {
+                name: 'item',
+                logicalType: 'object',
+                properties: [{ name: 'slug', logicalType: 'string' }],
+              },
+            },
+            { name: 'opaque_json', logicalType: 'object' },
+          ],
+        },
+      },
+      catalog: {
+        id: `urn:${id}`,
+        extensions: { [ASSEMBLY]: { disclosedDefinitionPaths: { rules: paths } } },
+        datasets: [{ alias: 'rules', id: 'urn:rules' }],
+        identities: [{ dataset: 'rules', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+        releases: [],
+        versions: [{ id: 'v1', dataset: 'rules', retention: 'present' }],
+        representations: [{ id: 'rules-file', version: 'v1', availability: 'available' }],
+      },
+      rowSearchUrl: `https://rows.example/${id}`,
+    } as unknown as CatalogSnapshot;
+  };
+
+  const fullComposite = mkCompositeCatalog('comp-cat');
+  const fullWithheldKey = mkCompositeCatalog('key-hide', { withheldKey: true });
+  const wholeFlat = {
+    ...snapshot('flat-cat', ['rules'], true),
+    identity: { catalogSha256: pin, lockSha256: lockPin },
+    catalog: {
+      ...snapshot('flat-cat', ['rules'], true).catalog,
+      identities: [{ dataset: 'rules', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+    },
+  } as unknown as CatalogSnapshot;
+
+  const routingComposite = {
+    id: 'comp-cat',
+    title: 'COMP-CAT',
+    audience: 'public' as const,
+    rowSearchUrl: 'https://rows.example/comp-cat',
+    catalog: {
+      id: 'urn:comp-cat',
+      datasets: [
+        {
+          id: 'urn:rules',
+          alias: 'rules',
+          versionId: 'v1',
+          keyColumns: ['id'],
+          disclosure: 'partial' as const,
+          disclosedColumns: ['id', 'name', 'abstract', 'doc_type', 'agency_code', 'html_url', 'pub_date'],
+          withheldColumns: ['agencies', 'opaque_json'],
+        },
+      ],
+    },
+    identity: { catalogSha256: pin, lockSha256: lockPin },
+    fullSnapshot: async () => fullComposite,
+  };
+
+  const routingWholeFlat = {
+    id: 'flat-cat',
+    title: 'FLAT-CAT',
+    audience: 'public' as const,
+    rowSearchUrl: 'https://rows.example/flat-cat',
+    catalog: {
+      id: 'urn:flat-cat',
+      datasets: [
+        {
+          id: 'urn:rules',
+          alias: 'rules',
+          versionId: 'v1',
+          keyColumns: ['id'],
+          disclosure: 'disclosed' as const,
+          disclosedColumns: ['id', 'name', 'note'],
+          withheldColumns: [],
+        },
+      ],
+    },
+    identity: { catalogSha256: pin, lockSha256: lockPin },
+    fullSnapshot: async () => wholeFlat,
+  };
+
+  const service = {
+    fetch: async (url: string) => {
+      if (String(url).endsWith('/all-titles/search')) {
+        return Response.json({
+          catalog: 'all-titles',
+          tables: [],
+          rows: [
+            // Positive 1: composite-column table with pinned declaredRowTable + explicit verified scalar `columns` emits H6.
+            {
+              catalog: 'comp-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'COPPA Final Rule',
+              pk: { id: '2025-05904' },
+              date: '2025-04-22',
+              link: 'https://www.federalregister.gov/d/2025-05904',
+              stage: 'Final Rule',
+              agency: 'FTC',
+              excerpt: 'Amends COPPA rule.',
+              dateKind: 'published',
+              columns: ['id', 'name', 'abstract', 'doc_type', 'agency_code', 'html_url', 'pub_date'],
+            },
+            // Negative 1: same table WITHOUT `columns` survives via declaredRowTable but MUST strip all H6 fields.
+            {
+              catalog: 'comp-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'No Columns Provenance Rule',
+              pk: { id: '2025-05905' },
+              date: '2025-04-23',
+              stage: 'Final Rule',
+              agency: 'FTC',
+              excerpt: 'Must be stripped without columns provenance.',
+              dateKind: 'published',
+            },
+            // Negative 2: `columns` naming composite `agencies` MUST fail closed (dropped!).
+            {
+              catalog: 'comp-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Composite Leak Rule',
+              pk: { id: '2025-05906' },
+              stage: 'Final Rule',
+              columns: ['id', 'name', 'agencies'],
+            },
+            // Negative 3: `columns` naming opaque `opaque_json` MUST fail closed (dropped!).
+            {
+              catalog: 'comp-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Opaque Leak Rule',
+              pk: { id: '2025-05907' },
+              stage: 'Final Rule',
+              columns: ['id', 'name', 'opaque_json'],
+            },
+            // Negative 4: `columns` naming withheld `secret` MUST fail closed (dropped!).
+            {
+              catalog: 'comp-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Secret Column Rule',
+              pk: { id: '2025-05908' },
+              stage: 'Final Rule',
+              columns: ['id', 'name', 'secret'],
+            },
+            // Negative 5: `dataset_overview` on composite (non-whole) table MUST fail closed (dropped!).
+            {
+              catalog: 'comp-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Partial Overview',
+              pk: { dataset_overview: true, dataset: 'rules' },
+              stage: 'Dataset',
+              excerpt: 'Must be dropped on non-whole table.',
+            },
+            // Positive 2: `dataset_overview` on wholly disclosed flat table admitted cleanly.
+            {
+              catalog: 'flat-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Flat Rules Dataset (flat-cat/rules)',
+              pk: { dataset_overview: true, dataset: 'rules' },
+              stage: 'Dataset',
+              excerpt: 'Public dataset rules (100 records).',
+            },
+            // Negative 6: forged overview with extra pk key MUST be dropped.
+            {
+              catalog: 'flat-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Forged Extra Key Overview',
+              pk: { dataset_overview: true, dataset: 'rules', extra: 'bad' },
+              stage: 'Dataset',
+            },
+            // Negative 7: forged overview with mismatched dataset MUST be dropped.
+            {
+              catalog: 'flat-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Forged Mismatched Dataset Overview',
+              pk: { dataset_overview: true, dataset: 'other' },
+              stage: 'Dataset',
+            },
+            // Negative 8: overview on dataset with withheld declared primary key MUST be dropped (P1-1).
+            {
+              catalog: 'key-hide',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Withheld Key Overview',
+              pk: { dataset_overview: true, dataset: 'rules' },
+              stage: 'Dataset',
+            },
+          ],
+          more: false,
+          unread: false,
+        });
+      }
+      if (String(url).includes('/comp-cat/capabilities?tables=titles')) {
+        return Response.json({
+          catalog: 'urn:comp-cat',
+          catalogSha256: pin,
+          tables: {
+            search: [
+              describe('rules', {
+                live: false,
+                text: ['abstract', 'doc_type', 'agency_code'],
+                date: 'pub_date',
+                link: 'html_url',
+              }),
+            ],
+          },
+        });
+      }
+      return Response.json({ problem: 'missing' }, { status: 404 });
+    },
+  };
+
+  const engine = new RowSearch(
+    none,
+    service,
+    undefined,
+    undefined,
+    undefined,
+    'https://titles.example/all-titles',
+  );
+
+  const out = await engine.searchAll(
+    { query: 'coppa', useSuperIndex: true, catalogIds: 'all' },
+    { snapshots: [routingComposite, routingWholeFlat, fullWithheldKey] },
+  );
+  const hits = out.results as Array<Record<string, unknown>>;
+  // Surviving rows: Positive 1 (full H6), Negative 1 (no columns -> H6 stripped), Positive 2 (flat overview).
+  // All 7 other planted negative controls MUST be dropped fail-closed!
+  assert.equal(hits.length, 3);
+
+  assert.equal(hits[0]?.title, 'COPPA Final Rule');
+  assert.equal(hits[0]?.stage, 'Final Rule');
+  assert.equal(hits[0]?.agency, 'FTC');
+  assert.equal(hits[0]?.excerpt, 'Amends COPPA rule.');
+  assert.equal(hits[0]?.dateKind, 'published');
+  assert.equal(hits[0]?.publication_date, '2025-04-22');
+  assert.equal(hits[0]?.source_url, 'https://www.federalregister.gov/d/2025-05904');
+
+  assert.equal(hits[1]?.title, 'No Columns Provenance Rule');
+  assert.equal(hits[1]?.publication_date, '2025-04-23');
+  for (const field of ['stage', 'agency', 'excerpt', 'updatedAt', 'asOfDate', 'dateKind']) {
+    assert.equal(field in hits[1]!, false, `missing columns must strip ${field}`);
+  }
+
+  assert.equal(hits[2]?.title, 'Flat Rules Dataset (flat-cat/rules)');
+  assert.equal(hits[2]?.stage, 'Dataset');
+  assert.equal(hits[2]?.excerpt, 'Public dataset rules (100 records).');
+  const loc = hits[2]?.locator as Record<string, unknown>;
+  assert.equal(loc.kind, 'dataset_overview');
+  assert.equal('primaryKey' in loc, false);
+
+  // Clean response with only valid cards must NOT flip degraded=true.
+  const cleanEngine = new RowSearch(
+    none,
+    {
+      fetch: async () =>
+        Response.json({
+          catalog: 'all-titles',
+          tables: [],
+          rows: [
+            {
+              catalog: 'flat-cat',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Flat Rules Dataset (flat-cat/rules)',
+              pk: { dataset_overview: true, dataset: 'rules' },
+              stage: 'Dataset',
+              excerpt: 'Public dataset rules (100 records).',
+            },
+          ],
+          more: false,
+          unread: false,
+        }),
+    },
+    undefined,
+    undefined,
+    undefined,
+    'https://titles.example/all-titles',
+  );
+  const cleanOut = await cleanEngine.searchAll(
+    { query: 'rules', useSuperIndex: true, catalogIds: 'all' },
+    { snapshots: [routingWholeFlat] },
+  );
+  assert.equal((cleanOut.results as unknown[]).length, 1);
+  assert.equal('degraded' in cleanOut, false);
+});

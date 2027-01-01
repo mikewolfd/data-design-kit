@@ -677,7 +677,17 @@ async function disclosedTitle(
     return;
   const columns = disclosedDatasetColumns(snapshot, dataset.id, true);
   const keys = datasetKeyColumns(snapshot, dataset);
-  if (!columns?.size || !keys.length || !keys.every((k) => columns.has(k))) return;
+  const isDatasetOverview =
+    isObject(hit.pk) &&
+    hit.pk.dataset_overview === true &&
+    hit.pk.dataset === dataset.alias &&
+    Object.keys(hit.pk).length === 2;
+  if (
+    !columns?.size ||
+    (!isDatasetOverview && !keys.length) ||
+    !keys.every((k) => columns.has(k))
+  )
+    return;
   if (
     hit.columns !== undefined &&
     (!texts(hit.columns) || !hit.columns.every((c) => columns.has(c)))
@@ -721,18 +731,18 @@ async function disclosedTitle(
   let metadata: CatalogMetadata | undefined = 'fullSnapshot' in snapshot ? undefined : snapshot;
   if (!table && !whole) {
     metadata = await hydrate(snapshot);
-    if (
-      !metadata ||
-      !metadata.catalog.datasets.some((d) => d.id === dataset.id && d.alias === dataset.alias) ||
-      !isCurrent(metadata, { datasetId: dataset.id, versionId })
-    )
+    const metaDataset = metadata?.catalog.datasets.find(
+      (d) => d.id === dataset.id && d.alias === dataset.alias,
+    );
+    if (!metadata || !metaDataset || !isCurrent(metadata, { datasetId: dataset.id, versionId }))
       return;
     const fullColumns = disclosedDatasetColumns(metadata, dataset.id, true);
-    if (!fullColumns || !keys.every((k) => fullColumns.has(k))) return;
+    if (!fullColumns?.size || !keys.every((k) => fullColumns.has(k))) return;
     for (const column of columns) if (!fullColumns.has(column)) columns.delete(column);
     if (texts(hit.columns) && !hit.columns.every((c) => columns.has(c))) return;
-    whole = isWholeDisclosedDataset(metadata, dataset, columns);
+    whole = isWholeDisclosedDataset(metadata, metaDataset, columns);
   }
+  if (isDatasetOverview && !whole) return;
   const offers = metadata && titleOffers(metadata);
   const matchingOffers = offers?.filter((t) => t.dataset === dataset.alias);
   const declared = table ?? (matchingOffers?.length === 1 ? matchingOffers[0] : undefined);
@@ -774,13 +784,18 @@ async function disclosedTitle(
   // The packed positional key may be sorted by name and stringified. Preserve typed values from pk.
   const pk = hit.pk;
   if (
+    !isDatasetOverview &&
     pk !== undefined &&
     (!isObject(pk) ||
       Object.keys(pk).length !== keys.length ||
       !keys.every((k) => Object.hasOwn(pk, k)))
   )
     return;
-  const key = isObject(pk) ? keys.map((k) => pk[k]) : hit.key;
+  const key = isDatasetOverview
+    ? [dataset.alias]
+    : isObject(pk)
+      ? keys.map((k) => pk[k])
+      : hit.key;
   const rawSnippet = hit.snippet;
   const row = {
     ...hit,
@@ -789,13 +804,20 @@ async function disclosedTitle(
     link,
     snippet: typeof rawSnippet === 'string' ? undefined : rawSnippet,
   };
-  if (!isRow(row) || row.key.length !== keys.length) return;
+  if (!isRow(row) || (!isDatasetOverview && row.key.length !== keys.length)) return;
   const publicationDate = sanitizeCardDate(hit.date) ?? sanitizeCardDate(hit.publication_date);
   const sourceUrl = safeCardUrl(hit.link) ?? safeCardUrl(hit.source_url);
-  // Fail closed on non-whole/partial tables: unmapped H6 fields are emitted only for wholly disclosed datasets.
-  const h6 = whole ? extractH6CardFields(hit) : {};
+  // Fail closed on non-whole/partial tables unless a verified declaredRowTable is paired with
+  // explicit scalar/scalar-list `hit.columns` (all already verified in whole-column `columns`).
+  const hasVerifiedColumns =
+    Array.isArray(hit.columns) &&
+    hit.columns.length > 0 &&
+    texts(hit.columns) &&
+    hit.columns.every((c) => columns.has(c));
+  const allowH6 = whole || (Boolean(declaredRowTable) && hasVerifiedColumns);
+  const h6 = allowH6 ? extractH6CardFields(hit) : {};
   let snippetOut: { text: string; spans: [number, number][] } | undefined;
-  if (whole && (hit.excerpt === undefined || hit.excerpt === null)) {
+  if (allowH6 && (hit.excerpt === undefined || hit.excerpt === null)) {
     if (typeof rawSnippet === 'string') {
       const fallbackExcerpt = sanitizeCardText(rawSnippet, SEARCH_CARD_LIMITS.excerpt);
       if (fallbackExcerpt !== undefined) h6.excerpt = fallbackExcerpt;
@@ -820,7 +842,9 @@ async function disclosedTitle(
       dataset: dataset.alias,
       datasetId: dataset.id,
       versionId,
-      primaryKey: Object.fromEntries(keys.map((k, i) => [k, row.key[i]!])),
+      ...(isDatasetOverview
+        ? { kind: 'dataset_overview' as const }
+        : { primaryKey: Object.fromEntries(keys.map((k, i) => [k, row.key[i]!])) }),
     },
   };
 }
