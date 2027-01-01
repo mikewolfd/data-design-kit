@@ -1625,14 +1625,14 @@ test('fs-43ba: H6 card fields pass through disclosed public rows, keep dates dis
       },
       identities: [{ dataset: 'rules', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
     },
-  } as CatalogSnapshot;
+  } as unknown as CatalogSnapshot;
   const partialSnap = {
     ...snapshot('partial-cat', ['rules'], true, 'secret'),
     catalog: {
       ...snapshot('partial-cat', ['rules'], true, 'secret').catalog,
       identities: [{ dataset: 'rules', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
     },
-  } as CatalogSnapshot;
+  } as unknown as CatalogSnapshot;
   const partialTable = describe('rules', {
     text: ['name'],
     date: undefined,
@@ -1832,4 +1832,148 @@ test('fs-43ba: H6 card fields pass through disclosed public rows, keep dates dis
   assert.equal(singleHits[1]?.updatedAt, '2026-02-15');
   assert.equal(singleHits[1]?.dateKind, 'published');
   assert.equal(singleHits[1]?.source_url, 'https://www.govinfo.gov/example');
+});
+
+test('fs-43ba recheck: local withheld snapshot strips unmapped dates/links/H6, empty date/link never shadow fallbacks, non-ISO dates fail closed, and checked() refuses enclave payloads', async () => {
+  const localWithheld = {
+    ...snapshot('local-w', ['rules'], true, 'secret'),
+    audience: 'local' as const,
+  } as CatalogSnapshot;
+  const pubWhole = {
+    ...snapshot('pub-w', ['rules'], true),
+    catalog: {
+      ...snapshot('pub-w', ['rules'], true).catalog,
+      identities: [{ dataset: 'rules', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+    },
+  } as unknown as CatalogSnapshot;
+
+  // P1-1 negative control: local snapshot with withheldColumns must strip unmapped publication_date, source_url, and H6 fields.
+  const localEngine = new RowSearch(
+    none,
+    undefined,
+    async (url) => {
+      if (String(url).endsWith('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:local-w',
+          capabilities: ['sparse'],
+        });
+      }
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:local-w',
+        tables: [describe('rules', { text: ['name'], date: undefined, link: undefined })],
+        rows: [
+          {
+            dataset: 'rules',
+            key: [1],
+            title: 'Local Withheld Rule',
+            date: '2025-08-01',
+            link: 'https://www.federalregister.gov/d/2025-1',
+            stage: 'Final Rule',
+            agency: 'Secret Agency',
+            excerpt: 'Should not leak.',
+            updatedAt: '2026-01-01',
+            asOfDate: '2025-07-01',
+            dateKind: 'published',
+          },
+        ],
+        more: false,
+        unread: false,
+      });
+    },
+  );
+  const localOut = await localEngine.search({ query: 'rule' }, { snapshot: localWithheld });
+  const localHit = (localOut.results as Array<Record<string, unknown>>)[0]!;
+  assert.equal(localHit.title, 'Local Withheld Rule');
+  for (const field of [
+    'publication_date',
+    'source_url',
+    'stage',
+    'agency',
+    'excerpt',
+    'updatedAt',
+    'asOfDate',
+    'dateKind',
+  ]) {
+    assert.equal(field in localHit, false, `withheld local snapshot must strip ${field}`);
+  }
+
+  // P2-2 & P2-3: empty date/link never shadow valid publication_date/source_url; invalid non-ISO dates fail closed.
+  const superEngine = new RowSearch(
+    none,
+    undefined,
+    async (url) => {
+      if (String(url).endsWith('/all-titles/search')) {
+        return Response.json({
+          catalog: 'all-titles',
+          tables: [],
+          rows: [
+            {
+              catalog: 'pub-w',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Fallback Date And Link',
+              pk: { id: 1 },
+              date: '',
+              publication_date: '2025-09-15',
+              link: '',
+              source_url: 'https://www.govinfo.gov/content/pkg/FR-2025-09-15',
+              updatedAt: 'not-a-date',
+              asOfDate: '2025-02-31',
+              dateKind: 'published',
+            },
+            {
+              catalog: 'pub-w',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Quarter Date Kept',
+              pk: { id: 2 },
+              asOfDate: '2025-Q1',
+              dateKind: 'currency',
+              date: 'January 15, 2025',
+            },
+          ],
+          more: false,
+          unread: false,
+        });
+      }
+      if (String(url).endsWith('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:pub-w',
+          capabilities: ['sparse'],
+        });
+      }
+      // P2-1: checked() refuses enclave_private row payloads with 403 disclosure_refused.
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:pub-w',
+        tables: [describe('rules', { text: ['name'] })],
+        rows: [{ dataset: 'rules', key: [9], title: 'Secret', audienceScope: 'enclave_private' }],
+        more: false,
+        unread: false,
+      });
+    },
+    undefined,
+    undefined,
+    'https://titles.example/all-titles',
+  );
+  const superOut = await superEngine.searchAll(
+    { query: 'rule', useSuperIndex: true, catalogIds: 'all' },
+    { snapshots: [pubWhole] },
+  );
+  const hits = superOut.results as Array<Record<string, unknown>>;
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0]?.publication_date, '2025-09-15');
+  assert.equal(hits[0]?.source_url, 'https://www.govinfo.gov/content/pkg/FR-2025-09-15');
+  assert.equal('updatedAt' in hits[0]!, false);
+  assert.equal('asOfDate' in hits[0]!, false);
+  assert.equal(hits[1]?.asOfDate, '2025-Q1');
+  assert.equal('publication_date' in hits[1]!, false);
+
+  await assert.rejects(
+    superEngine.search({ query: 'rule' }, { snapshot: pubWhole }),
+    { code: 'disclosure_refused', status: 403 },
+  );
 });

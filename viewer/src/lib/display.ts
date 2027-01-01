@@ -48,9 +48,15 @@ export function objectOf(value: unknown): Record<string, unknown> {
     ? (value as Record<string, unknown>)
     : {};
 }
+const SAFE_LINK_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const SAFE_LINK_MAX_LENGTH = 2048;
+
 export function safeLink(value: string): string | undefined {
+  if (typeof value !== 'string' || SAFE_LINK_CONTROL_CHAR_RE.test(value)) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > SAFE_LINK_MAX_LENGTH) return undefined;
   try {
-    const url = new URL(value);
+    const url = new URL(trimmed);
     return ['https:', 'http:'].includes(url.protocol) ? url.href : undefined;
   } catch {
     return undefined;

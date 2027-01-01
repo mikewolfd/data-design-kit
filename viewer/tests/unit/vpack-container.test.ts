@@ -997,4 +997,27 @@ test('fs-43ba: H6 card fields pass through vpack-container and Worker JS cleanly
     assert.equal('date' in body.rows[1]!, false, `${label}: updatedAt must not create date`);
     assert.equal(body.rows[1]?.updatedAt, '2026-01-10', `${label}: updatedAt preserved`);
   }
+
+  // P2-1: Worker JS searchV2 refuses enclave_private answers with 403 disclosure_refused (matching container-accelerator).
+  const enclaveWorker = searchGraphEntrypoints({
+    capabilities: ['hybrid'],
+    searchV2: async () => ({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'all-titles',
+      releaseDigest: shaB,
+      rows: [{ dataset: 'federal-register', pk: { id: 'secret' }, title: 'Private', audienceScope: 'enclave_private' }],
+      more: false,
+      unread: false,
+    }),
+  });
+  const refused = await enclaveWorker.fetch(
+    new Request('https://row-search.internal/all-titles/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'SNF payment', mode: 'hybrid' }),
+    }),
+    { ROW_SEARCH_BUCKET: bucket },
+    {},
+  );
+  assert.equal(refused.status, 403);
+  assert.deepEqual(await refused.json(), { problem: 'unsupported', code: 'disclosure_refused' });
 });

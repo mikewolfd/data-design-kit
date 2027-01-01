@@ -531,7 +531,13 @@ test('CachedQuery runs strictly after 403/409 gates, bypasses queryVector/cursor
       {},
       { ROW_SEARCH_BUCKET: cleanBucket },
     );
-    assert.equal(res.status, 200);
+    if (label === 'private-result') {
+      // P2-1: serve.ts now refuses non-public searchV2 answers fail-closed with 403 disclosure_refused.
+      assert.equal(res.status, 403);
+      assert.deepEqual(await res.json(), { problem: 'unsupported', code: 'disclosure_refused' });
+    } else {
+      assert.equal(res.status, 200);
+    }
     assert.equal(res.headers.get('x-row-search-cache'), 'MISS');
     assert.equal(queryCache.size, sizeBefore, `must not cache ${label}`);
   }

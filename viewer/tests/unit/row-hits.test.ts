@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { RowHits, type Inside } from '../../src/components/screens/RowHits';
+import {
+  computeShelfRelated,
+  RowHits,
+  type Inside,
+  type RelatedChip,
+} from '../../src/components/screens/RowHits';
+import { safeLink } from '../../src/lib/display';
 
 const shelf = { id: 'a', title: 'Alpha' };
 const said = (found: Inside[string]) =>
@@ -194,4 +200,145 @@ test('fs-43ba: renders stage badge, agency, honest date labels, escaped 2-line e
   assert.match(html, /Correction notice/);
   assert.match(html, /Related records from Alpha/);
   assert.match(html, /OIRA Meeting EO 12866/);
+});
+
+test('fs-43ba recheck: unresolved external/synthetic chips link to dataset screen, prose dates stay intact, safeLink hardens controls/length, and shelfRelated follows expand/filter state', () => {
+  // P1-2: Unresolved external chip with synthetic key_0/key_1 falls back to dataset screen; resolved peer & internal chips link to /follow.
+  const html = said({
+    results: [
+      {
+        title: 'Medicaid Rule',
+        publication_date: 'January 15, 2025',
+        dateKind: 'published',
+        locator: {
+          catalogId: 'a',
+          dataset: 'cases',
+          primaryKey: { document_number: '2025-14600' },
+        },
+      },
+    ],
+    related: [
+      {
+        title: '42 CFR Part 483',
+        relation: 'Affected CFR',
+        locator: {
+          catalogId: 'refspec',
+          dataset: 'cfr-parts',
+          external: true,
+          primaryKey: { key_0: '42', key_1: '483' },
+        },
+        viaAnchor: {
+          catalogId: 'a',
+          dataset: 'cases',
+          primaryKey: { document_number: '2025-14600' },
+        },
+      },
+      {
+        title: 'External Without DatasetId',
+        relation: 'Unresolved external',
+        locator: {
+          catalogId: 'refspec',
+          dataset: 'cfr-parts',
+          external: true,
+          primaryKey: { title: '42', part: '483' },
+        },
+        viaAnchor: {
+          catalogId: 'a',
+          dataset: 'cases',
+          primaryKey: { document_number: '2025-14600' },
+        },
+      },
+      {
+        title: 'Resolved Peer CFR 438',
+        relation: 'Resolved peer',
+        locator: {
+          catalogId: 'refspec',
+          dataset: 'cfr-parts',
+          datasetId: 'urn:refspec:dataset:cfr-parts',
+          external: true,
+          primaryKey: { title: '42', part: '438' },
+        },
+        viaAnchor: {
+          catalogId: 'a',
+          dataset: 'cases',
+          primaryKey: { document_number: '2025-14600' },
+        },
+      },
+      {
+        title: 'Internal Docket',
+        relation: 'Docket',
+        locator: {
+          catalogId: 'a',
+          dataset: 'dockets',
+          primaryKey: { docket_id: 'CMS-2025-0001' },
+        },
+        viaAnchor: {
+          catalogId: 'a',
+          dataset: 'cases',
+          primaryKey: { document_number: '2025-14600' },
+        },
+      },
+    ],
+  });
+  // Synthetic key_0/key_1 and external-without-datasetId MUST link to dataset screen, never /follow.
+  assert.doesNotMatch(html, /key_0/);
+  assert.doesNotMatch(html, /href="\/follow[^"]*483/);
+  assert.match(html, /href="\/dataset\?catalog=refspec&amp;dataset=cfr-parts"[^>]*><span>42 CFR Part 483<\/span>/);
+  assert.match(
+    html,
+    /href="\/dataset\?catalog=refspec&amp;dataset=cfr-parts"[^>]*><span>External Without DatasetId<\/span>/,
+  );
+  // Resolved external peer & internal chips still link to /follow.
+  assert.match(html, /href="\/follow\?[^"]*438[^"]*"[^>]*><span>Resolved Peer CFR 438<\/span>/);
+  assert.match(html, /href="\/follow\?[^"]*CMS-2025-0001[^"]*"[^>]*><span>Internal Docket<\/span>/);
+
+  // P2-3: Non-ISO prose date is never sliced to "January 15".
+  assert.match(html, /Published January 15, 2025/);
+  assert.equal(safeLink('https://example.org/ok'), 'https://example.org/ok');
+  assert.equal(safeLink('https://example.org/\x00bad'), undefined);
+  assert.equal(safeLink(`https://example.org/${'a'.repeat(2048)}`), undefined);
+  assert.equal(safeLink(42 as unknown as string), undefined);
+
+  // P2-4: computeShelfRelated removes row #5 chip when expanded and tracks filtered.related without stale chips.
+  const rows = Array.from({ length: 6 }, (_, i) => ({
+    title: `Row ${i}`,
+    locator: { catalogId: 'a', dataset: 'cases', primaryKey: { id: String(i) } },
+  }));
+  const row5Chip: RelatedChip = {
+    title: 'Row 5 Related',
+    relation: 'Notice',
+    locator: { catalogId: 'a', dataset: 'notices', primaryKey: { id: 'n5' } },
+    viaAnchor: { catalogId: 'a', dataset: 'cases', primaryKey: { id: '5' } },
+  };
+  const filteredChip: RelatedChip = {
+    title: 'Filtered Related',
+    relation: 'Review',
+    locator: { catalogId: 'a', dataset: 'oira', primaryKey: { id: 'r1' } },
+    viaAnchor: { catalogId: 'a', dataset: 'cases', primaryKey: { id: '99' } },
+  };
+  const group = { key: 'a/cases', catalogId: 'a', dataset: 'cases', hits: rows };
+  assert.deepEqual(
+    computeShelfRelated({ groups: [group], baseRelated: [row5Chip], expanded: {}, filteredState: {} }).map(
+      (c) => c.title,
+    ),
+    ['Row 5 Related'],
+  );
+  assert.deepEqual(
+    computeShelfRelated({
+      groups: [group],
+      baseRelated: [row5Chip],
+      expanded: { 'a/cases': true },
+      filteredState: {},
+    }),
+    [],
+  );
+  assert.deepEqual(
+    computeShelfRelated({
+      groups: [group],
+      baseRelated: [row5Chip],
+      expanded: {},
+      filteredState: { 'a/cases': { hits: [rows[0]!], related: [filteredChip] } },
+    }).map((c) => c.title),
+    ['Filtered Related'],
+  );
 });

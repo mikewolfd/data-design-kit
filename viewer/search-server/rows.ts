@@ -127,6 +127,9 @@ export const SEARCH_CARD_LIMITS = Object.freeze({
 const DATE_KIND_SET: ReadonlySet<string> = new Set(['published', 'currency', 'updated']);
 const CARD_CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 const CARD_ANY_CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
+const CARD_ISO_DATE_RE =
+  /^\d{4}(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01])(?:[T ](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)?)?)?)?$/;
+const CARD_QUARTER_RE = /^\d{4}-Q[1-4]$/i;
 
 export function isDateKind(value: unknown): value is DateKind {
   return typeof value === 'string' && DATE_KIND_SET.has(value);
@@ -140,12 +143,21 @@ export function sanitizeCardText(value: unknown, maxChars: number): string | und
   return cleaned;
 }
 
-/** Validates an optional date/currency string without coercing updatedAt/asOfDate into publication_date. */
+/** Validates an optional ISO-8601, year, or quarter date/currency string without coercing updatedAt/asOfDate into publication_date. */
 export function sanitizeCardDate(value: unknown): string | undefined {
   if (typeof value !== 'string' || CARD_ANY_CONTROL_CHAR_RE.test(value)) return undefined;
   const trimmed = value.trim();
   if (!trimmed || Array.from(trimmed).length > SEARCH_CARD_LIMITS.date) return undefined;
-  return trimmed;
+  if (CARD_ISO_DATE_RE.test(trimmed)) {
+    if (trimmed.length >= 10) {
+      const day = trimmed.slice(0, 10);
+      const ms = Date.parse(`${day}T00:00:00Z`);
+      if (!Number.isFinite(ms) || !new Date(ms).toISOString().startsWith(day)) return undefined;
+    }
+    return trimmed;
+  }
+  if (CARD_QUARTER_RE.test(trimmed)) return trimmed;
+  return undefined;
 }
 
 /** Validates an optional external link, allowing only http: and https: URLs. */

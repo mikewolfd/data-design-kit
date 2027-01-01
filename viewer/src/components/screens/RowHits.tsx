@@ -20,6 +20,7 @@ export type RelatedChip = {
     catalogId: string;
     catalogTitle?: string;
     dataset: string;
+    datasetId?: string;
     primaryKey?: Row;
     external?: boolean;
   };
@@ -126,10 +127,14 @@ function stageBadge(raw?: string): { label: string; tone: string } | undefined {
   return STAGE_BADGES.get(trimmed.toLowerCase()) ?? { label: trimmed.toUpperCase(), tone: 'neutral' };
 }
 
+const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
+const SYNTHETIC_KEY_RE = /^key_\d+$/;
+
 function datePart(raw?: string): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
-  return trimmed ? trimmed.slice(0, 10) : undefined;
+  if (!trimmed) return undefined;
+  return ISO_DATE_PREFIX_RE.test(trimmed) ? trimmed.slice(0, 10) : trimmed;
 }
 
 /** Honest date label preserving publication_date, asOfDate, and updatedAt strictly distinct. */
@@ -187,9 +192,16 @@ function matchesAnchor(hit: Hit, anchor?: RelatedAnchorRef): boolean {
 
 function chipHref(item: RelatedChip): string | undefined {
   const place = { catalog: item.locator.catalogId, dataset: item.locator.dataset };
-  const where =
-    item.locator.primaryKey && whereOf(item.locator.primaryKey, Object.keys(item.locator.primaryKey));
-  return where ? trailHref([{ place, where }]) : screenHref('dataset', place);
+  const pk = item.locator.primaryKey;
+  const pkKeys = pk ? Object.keys(pk) : [];
+  // Unresolved cross-catalog external stubs and synthetic key_N placeholders fall back to dataset screen.
+  const isUnresolvedExternal = Boolean(item.locator.external && !item.locator.datasetId);
+  const hasSyntheticKey = pkKeys.some((key) => SYNTHETIC_KEY_RE.test(key));
+  if (!isUnresolvedExternal && !hasSyntheticKey && pk && pkKeys.length > 0) {
+    const where = whereOf(pk, pkKeys);
+    if (where) return trailHref([{ place, where }]);
+  }
+  return screenHref('dataset', place);
 }
 
 function RelatedChips({ items }: { items: readonly RelatedChip[] }) {
@@ -300,6 +312,60 @@ type Props = {
   onLook: (id: string) => void;
 };
 
+export type FilteredGroupState = {
+  hits: Hit[];
+  related: RelatedChip[];
+};
+
+/**
+ * Computes shelf-level unattached related chips aligned with expanded groups and active facet filters,
+ * preventing duplicate inline+shelf chips when a group expands and preventing stale chips when filtered.
+ */
+export function computeShelfRelated(params: {
+  groups: ReadonlyArray<{ key: string; catalogId: string; dataset: string; hits: readonly Hit[] }>;
+  baseRelated: readonly RelatedChip[];
+  expanded: Readonly<Record<string, boolean>>;
+  filteredState: Readonly<Record<string, FilteredGroupState | undefined>>;
+}): RelatedChip[] {
+  const { groups, baseRelated, expanded, filteredState } = params;
+  const visibleHits: Hit[] = [];
+  const filteredGroupKeys = new Set<string>();
+  const collected: RelatedChip[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (item: RelatedChip) => {
+    const dedup = JSON.stringify([
+      item.locator.catalogId,
+      item.locator.dataset,
+      item.locator.primaryKey ?? null,
+      item.title,
+      item.relation,
+    ]);
+    if (seen.has(dedup)) return;
+    seen.add(dedup);
+    collected.push(item);
+  };
+
+  for (const group of groups) {
+    const filtered = filteredState[group.key];
+    const activeHits = filtered ? filtered.hits : group.hits;
+    visibleHits.push(...(expanded[group.key] ? activeHits : activeHits.slice(0, few)));
+    if (filtered) {
+      filteredGroupKeys.add(group.key);
+      for (const item of filtered.related) pushUnique(item);
+    }
+  }
+  for (const item of baseRelated) {
+    const anchor = item.viaAnchor;
+    const anchorGroup = anchor
+      ? groups.find((g) => g.catalogId === anchor.catalogId && g.dataset === anchor.dataset)
+      : undefined;
+    if (anchorGroup && filteredGroupKeys.has(anchorGroup.key)) continue;
+    if (!anchorGroup && filteredGroupKeys.size > 0 && filteredGroupKeys.size === groups.length) continue;
+    pushUnique(item);
+  }
+  return collected.filter((item) => !visibleHits.some((hit) => matchesAnchor(hit, item.viaAnchor)));
+}
+
 function List({
   catalogId,
   dataset,
@@ -309,6 +375,9 @@ function List({
   title,
   href,
   more,
+  all,
+  onShowAll,
+  onFilteredChange,
 }: {
   catalogId: string;
   dataset: string;
@@ -318,8 +387,10 @@ function List({
   title: string;
   href: string;
   more: boolean;
+  all: boolean;
+  onShowAll: () => void;
+  onFilteredChange: (next: FilteredGroupState | undefined) => void;
 }) {
-  const [all, setAll] = useState(false);
   const [filters, setFilters] = useState<Record<string, string[]>>({});
   const [filtered, setFiltered] = useState<{
     hits: Hit[];
@@ -341,6 +412,7 @@ function List({
       filterAbort.current?.abort();
       if (Object.keys(next).length === 0) {
         setFiltered(undefined);
+        onFilteredChange(undefined);
         setFiltering(false);
         return;
       }
@@ -360,13 +432,15 @@ function List({
           setFilterError('Filtered rows didn’t arrive. Showing the previous results.');
           return;
         }
-        setFiltered({
+        const nextFiltered = {
           hits: answer.results,
           related: Array.isArray(answer.related) ? answer.related : [],
           hasMore: Boolean(answer.hasMore),
           degraded: Boolean(answer.degraded),
           skippedCatalogs: Array.isArray(answer.skippedCatalogs) ? answer.skippedCatalogs : [],
-        });
+        };
+        setFiltered(nextFiltered);
+        onFilteredChange({ hits: nextFiltered.hits, related: nextFiltered.related });
       } catch {
         if (!abort.signal.aborted) {
           setFilterError('We couldn’t filter these rows just now. Showing the previous results.');
@@ -375,7 +449,7 @@ function List({
         if (!abort.signal.aborted) setFiltering(false);
       }
     },
-    [catalogId, dataset, query],
+    [catalogId, dataset, query, onFilteredChange],
   );
 
   const shownHits = filtered ? filtered.hits : hits;
@@ -470,7 +544,7 @@ function List({
         })}
       </ul>
       {shownHits.length > few && !all && (
-        <button type="button" className="link strong" onClick={() => setAll(true)}>
+        <button type="button" className="link strong" onClick={onShowAll}>
           Show all {shownHits.length}
         </button>
       )}
@@ -480,6 +554,14 @@ function List({
 
 /** Rows that mention the words, kept apart from datasets that are about them. */
 export function RowHits({ shelves, inside, query, titles, unread, onLook }: Props) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [filteredState, setFilteredState] = useState<Record<string, FilteredGroupState | undefined>>(
+    {},
+  );
+  useEffect(() => {
+    setExpanded({});
+    setFilteredState({});
+  }, [query]);
   const failed = shelves.filter((shelf) => inside[shelf.id] === 'failed');
   const looking = shelves.filter((shelf) => inside[shelf.id] === 'looking');
   const read = shelves.filter((shelf) => typeof inside[shelf.id] === 'object');
@@ -518,14 +600,15 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
     return grouped;
   });
   const shelfRelated = read.flatMap((shelf) => {
-    const { results = [], related = [] } = inside[shelf.id] as Found;
-    if (!Array.isArray(related) || !related.length) return [];
-    const visiblePerDataset = [...Map.groupBy(results, (hit) => hit.locator?.dataset ?? '')].flatMap(
-      ([, hits]) => hits.slice(0, few),
-    );
-    const unattached = related.filter(
-      (item) => !visiblePerDataset.some((hit) => matchesAnchor(hit, item.viaAnchor)),
-    );
+    const { related = [] } = inside[shelf.id] as Found;
+    const baseRelated = Array.isArray(related) ? related : [];
+    const shelfGroups = groups.filter((group) => group.catalogId === shelf.id);
+    const unattached = computeShelfRelated({
+      groups: shelfGroups,
+      baseRelated,
+      expanded,
+      filteredState,
+    });
     return unattached.length ? [{ id: shelf.id, title: shelf.title, items: unattached }] : [];
   });
   const and = (names: string[]) =>
@@ -543,6 +626,14 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
           title={group.title}
           href={group.href}
           more={group.more}
+          all={Boolean(expanded[group.key])}
+          onShowAll={() => setExpanded((now) => ({ ...now, [group.key]: true }))}
+          onFilteredChange={(next) =>
+            setFilteredState((now) => {
+              if (now[group.key] === next) return now;
+              return { ...now, [group.key]: next };
+            })
+          }
         />
       ))}
       {shelfRelated.map((entry) => (

@@ -1843,8 +1843,13 @@ export function searchGraphEntrypoints(
       const accel = await maybeAccelerate(searchV2Body);
       if (accel.response) return accel.response;
       if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
+        const v2Result = await engine.searchV2(bucket, manifest, searchV2Body, workerCtx);
+        if (isNonPublicAudience(v2Result, MANIFEST_AUDIENCE_MAX_DEPTH)) {
+          if (observe) observe.errorCode = 'disclosure_refused';
+          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        }
         return sayWithinBudget(
-          sanitizeSearchAnswerCards(await engine.searchV2(bucket, manifest, searchV2Body, workerCtx)),
+          sanitizeSearchAnswerCards(v2Result),
           route,
           parsedBody,
           subrequestBudget,

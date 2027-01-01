@@ -570,6 +570,9 @@ function checked(value: unknown, snapshot: SearchSnapshot): RowAnswer {
     )
   )
     broken();
+  if (isNonPublicAudience(value)) {
+    fail('disclosure_refused', 'This search index is private.', 403);
+  }
   return value as unknown as RowAnswer;
 }
 
@@ -733,9 +736,19 @@ async function disclosedTitle(
   const offers = metadata && titleOffers(metadata);
   const matchingOffers = offers?.filter((t) => t.dataset === dataset.alias);
   const declared = table ?? (matchingOffers?.length === 1 ? matchingOffers[0] : undefined);
-  // Never let updatedAt or asOfDate overwrite true publication_date.
-  const date = hit.date ?? hit.publication_date ?? undefined;
-  const link = hit.link ?? hit.source_url ?? undefined;
+  // Never let updatedAt/asOfDate overwrite publication_date, or empty date/link shadow fallbacks.
+  const date =
+    typeof hit.date === 'string' && hit.date.trim()
+      ? hit.date
+      : typeof hit.publication_date === 'string' && hit.publication_date.trim()
+        ? hit.publication_date
+        : (hit.date ?? hit.publication_date ?? undefined);
+  const link =
+    typeof hit.link === 'string' && hit.link.trim()
+      ? hit.link
+      : typeof hit.source_url === 'string' && hit.source_url.trim()
+        ? hit.source_url
+        : (hit.link ?? hit.source_url ?? undefined);
   const declaredRowTable =
     declared && 'title' in declared && typeof declared.title === 'string' ? declared : undefined;
   if (declaredRowTable) {
@@ -777,8 +790,8 @@ async function disclosedTitle(
     snippet: typeof rawSnippet === 'string' ? undefined : rawSnippet,
   };
   if (!isRow(row) || row.key.length !== keys.length) return;
-  const publicationDate = sanitizeCardDate(row.date);
-  const sourceUrl = safeCardUrl(row.link);
+  const publicationDate = sanitizeCardDate(hit.date) ?? sanitizeCardDate(hit.publication_date);
+  const sourceUrl = safeCardUrl(hit.link) ?? safeCardUrl(hit.source_url);
   // Fail closed on non-whole/partial tables: unmapped H6 fields are emitted only for wholly disclosed datasets.
   const h6 = whole ? extractH6CardFields(hit) : {};
   let snippetOut: { text: string; spans: [number, number][] } | undefined;
@@ -1774,10 +1787,18 @@ export class RowSearch implements SearchEnginePort {
         searchTable ? searchTable.metadataFields : (from.table as ExactKeyTableMeta).payloadFields,
         from.disclosed,
       );
-      const publicationDate = sanitizeCardDate(row.date ?? row.publication_date);
-      const sourceUrl = safeCardUrl(row.link ?? row.source_url);
       const allowH6 =
-        from.disclosed === undefined || isWholeDisclosedDataset(snapshot, from.dataset, from.disclosed);
+        from.disclosed === undefined
+          ? withheldDatasetColumns(snapshot, from.dataset.id).size === 0
+          : isWholeDisclosedDataset(snapshot, from.dataset, from.disclosed);
+      const publicationDate =
+        allowH6 || Boolean(searchTable?.date)
+          ? (sanitizeCardDate(row.date) ?? sanitizeCardDate(row.publication_date))
+          : undefined;
+      const sourceUrl =
+        allowH6 || Boolean(searchTable?.link)
+          ? (safeCardUrl(row.link) ?? safeCardUrl(row.source_url))
+          : undefined;
       const h6 = allowH6 ? extractH6CardFields(row as unknown as Record<string, unknown>) : {};
       return [
         {
