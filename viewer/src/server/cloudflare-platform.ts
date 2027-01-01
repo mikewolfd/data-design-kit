@@ -1546,6 +1546,7 @@ export class CloudflareEdgeCatalogService implements CatalogServicePort {
           navigationLabel: reg.navigationLabel ?? null,
           audience: reg.audience ?? this.defaultAudience,
           rowSearchUrl: reg.rowSearchUrl ?? null,
+          graphIndexUrl: reg.graphIndexUrl ?? null,
           releaseId: this.selection?.members.get(id)?.releaseId ?? null,
         }),
       ),

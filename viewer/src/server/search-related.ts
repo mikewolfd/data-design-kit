@@ -7,10 +7,15 @@ import { isObject } from '../domain/exact';
 import { defaultGraphPolicy } from '../lib/graph-policy';
 import { isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
 import { isNonPublicAudience } from '../lib/search-params';
-import { canonicalRecordIdentity } from '../lib/unified-merge';
 import { fetchIndex, type IndexFetch } from './index-fetch';
 import { datasetKeyColumns, linkIsHidden } from './index-match';
-import type { CatalogMetadata, SearchSnapshot, SereneDbSearchRequestInput } from './ports';
+import type {
+  CatalogMetadata,
+  RoutingDataset,
+  RoutingSnapshot,
+  SearchSnapshot,
+  SereneDbSearchRequestInput,
+} from './ports';
 import { findDatasetByAliasOrId, resolveCatalogDatasetBinding } from './read-binding';
 import { disclosedDatasetColumns } from './read-disclosure';
 
@@ -67,9 +72,8 @@ export type RelatedItem = {
 };
 
 /**
- * Status attached only when an eligible expansion did not complete cleanly.
- * Note: callers/edge-cache layers should avoid caching `'omitted'` or `'partial'`
- * answers as if no neighbors existed (`edge-cache.ts` follow-up).
+ * Status attached only when an eligible expansion experienced a transient failure,
+ * timeout, or unread truncation. `edge-cache.ts` bypasses caching when set.
  */
 export type RelatedStatus = 'omitted' | 'partial';
 
@@ -85,16 +89,22 @@ export type ExpandSearchRelatedOptions = {
 };
 
 type AnchorPlan = {
-  snapshot: CatalogMetadata;
+  snapshot: SearchSnapshot;
   graphBaseUrl: string;
   datasetAlias: string;
   keyValues: (string | number)[];
   viaAnchor: RelatedAnchorRef;
   useDefaultPolicy: boolean;
+  needsFullSnapshot: boolean;
+};
+
+type ProjectedNeighbor = {
+  item: RelatedItem;
+  rawKey: (string | number)[];
 };
 
 type AnchorOutcome = {
-  items: RelatedItem[];
+  projected: ProjectedNeighbor[];
   incomplete: boolean;
 };
 
@@ -108,11 +118,92 @@ const isKeyArray = (value: unknown): value is (string | number)[] =>
   value.length <= RELATED_LIMITS.maxKeyParts &&
   value.every(isKeyPart);
 
+const isPublicSnapshot = (snapshot: SearchSnapshot): boolean => snapshot.audience === 'public';
+
 const isPublicFullSnapshot = (snapshot: SearchSnapshot): snapshot is CatalogMetadata =>
   snapshot.audience === 'public' && !('fullSnapshot' in snapshot);
 
+const isPublicRoutingSnapshot = (snapshot: SearchSnapshot): snapshot is RoutingSnapshot =>
+  snapshot.audience === 'public' && 'fullSnapshot' in snapshot;
+
 const truncateChars = (text: string, maxChars: number): string =>
   Array.from(text).slice(0, maxChars).join('').trimEnd();
+
+const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+const normalizeDatasetAlias = (value: string): string =>
+  value.trim().toLowerCase().replace(/[-_]+/g, '_');
+
+function stableKeyValue(value: unknown): unknown {
+  if (typeof value === 'string') return value.trim().toLowerCase();
+  if (typeof value === 'number') return Number.isFinite(value) ? value : { $nonFinite: String(value) };
+  if (typeof value === 'boolean' || value === null) return value;
+  if (typeof value === 'bigint') return { $bigint: value.toString() };
+  if (Array.isArray(value)) return value.map(stableKeyValue);
+  if (isObject(value)) {
+    const entries = Object.keys(value)
+      .map((rawKey) => ({ rawKey, normKey: rawKey.trim().toLowerCase() }))
+      .sort((a, b) => compareText(a.normKey, b.normKey) || compareText(a.rawKey, b.rawKey));
+    return Object.fromEntries(entries.map(({ rawKey, normKey }) => [normKey, stableKeyValue(value[rawKey])]));
+  }
+  return String(value);
+}
+
+function canonicalPrimaryKey(pk: unknown): string | undefined {
+  if (!isObject(pk)) return undefined;
+  const rawKeys = Object.keys(pk);
+  if (rawKeys.length === 0) return undefined;
+  const entries = rawKeys
+    .map((rawKey) => ({
+      rawKey,
+      normKey: rawKey.trim().toLowerCase(),
+      val: stableKeyValue(pk[rawKey]),
+    }))
+    .sort((a, b) => compareText(a.normKey, b.normKey) || compareText(a.rawKey, b.rawKey))
+    .map(({ normKey, val }) => [normKey, val]);
+  return JSON.stringify(entries);
+}
+
+/** Matches `unified-merge.ts` dual-key identity so hits with and without `datasetId` deduplicate cleanly. */
+function recordIdentityKeys(
+  item: unknown,
+  fallbackCatalogId?: string,
+): { urnKey?: string; localKey?: string } {
+  if (!isObject(item) || !isObject(item.locator)) return {};
+  const pk = canonicalPrimaryKey(item.locator.primaryKey);
+  if (!pk) return {};
+  const datasetId =
+    typeof item.locator.datasetId === 'string' ? item.locator.datasetId.trim().toLowerCase() : '';
+  const urnKey = datasetId ? JSON.stringify(['urn', datasetId, pk]) : undefined;
+  const rawCatalogId =
+    typeof item.locator.catalogId === 'string' && item.locator.catalogId.trim()
+      ? item.locator.catalogId.trim()
+      : fallbackCatalogId?.trim();
+  const rawDataset =
+    typeof item.locator.dataset === 'string' ? normalizeDatasetAlias(item.locator.dataset) : '';
+  const localKey =
+    rawCatalogId && rawDataset
+      ? JSON.stringify(['local', rawCatalogId.toLowerCase(), rawDataset, pk])
+      : undefined;
+  return { ...(urnKey ? { urnKey } : {}), ...(localKey ? { localKey } : {}) };
+}
+
+function isFullyDisclosedRoutingDataset(
+  snapshot: RoutingSnapshot,
+  ref: string,
+): RoutingDataset | undefined {
+  const route = snapshot.catalog.datasets.find((d) => d.id === ref || d.alias === ref);
+  if (
+    !route ||
+    route.disclosure !== 'disclosed' ||
+    route.withheldColumns.length > 0 ||
+    !route.keyColumns.length ||
+    !route.keyColumns.every((col) => route.disclosedColumns.includes(col))
+  ) {
+    return undefined;
+  }
+  return route;
+}
 
 /** True only for concise structured codes, citations, or statutory identifiers (never vague prose). */
 export function isStructuredCodeQuery(raw: unknown): boolean {
@@ -138,7 +229,7 @@ export function shouldExpandRelated(
   snapshots: readonly SearchSnapshot[],
 ): boolean {
   if (isNonPublicAudience(request)) return false;
-  if (!snapshots.some(isPublicFullSnapshot)) return false;
+  if (!snapshots.some(isPublicSnapshot)) return false;
   const page = Number(request.page ?? 1);
   if (!Number.isInteger(page) || page !== 1) return false;
   if (typeof request.after === 'string' && request.after.trim().length > 0) return false;
@@ -154,10 +245,18 @@ export function shouldExpandRelated(
 }
 
 function graphTargetForSnapshot(
-  snapshot: CatalogMetadata,
+  snapshot: SearchSnapshot,
   hasGraphNeighborsCap?: (snapshot: SearchSnapshot) => boolean,
   resolveRowSearchUrl?: (snapshot: SearchSnapshot) => string | undefined,
 ): { url: string; useDefaultPolicy: boolean } | undefined {
+  if (isPublicRoutingSnapshot(snapshot)) {
+    // Only trust an explicit `graphIndexUrl` on RoutingSnapshot; never guess from `rowSearchUrl`.
+    const explicitUrl =
+      typeof snapshot.graphIndexUrl === 'string' ? snapshot.graphIndexUrl.trim() : '';
+    if (!explicitUrl || !isRowSearchUrl(explicitUrl)) return undefined;
+    return { url: explicitUrl.replace(/\/+$/, ''), useDefaultPolicy: false };
+  }
+  if (!isPublicFullSnapshot(snapshot)) return undefined;
   const offer = readCatalogIndexOffers(snapshot.catalog, snapshot.id).graphIndex;
   const explicitUrl =
     typeof snapshot.graphIndexUrl === 'string' ? snapshot.graphIndexUrl.trim() : '';
@@ -210,8 +309,7 @@ function planAnchors(
     const pk = hit.locator.primaryKey;
     if (!catalogId || !datasetRef || !isObject(pk)) continue;
     const snapshot = byId.get(catalogId);
-    // Fail closed on RoutingSnapshot (lacks `relationships` for `linkIsHidden`) and non-public catalogs.
-    if (!snapshot || !isPublicFullSnapshot(snapshot)) continue;
+    if (!snapshot || !isPublicSnapshot(snapshot)) continue;
     const graphTarget = graphTargetForSnapshot(snapshot, hasGraphNeighborsCap, resolveRowSearchUrl);
     if (!graphTarget) continue;
     const dataset = findDatasetByAliasOrId(snapshot, datasetRef);
@@ -235,6 +333,9 @@ function planAnchors(
     const anchorKey = JSON.stringify([snapshot.id, dataset.alias, keyValues]);
     if (seenAnchors.has(anchorKey)) continue;
     seenAnchors.add(anchorKey);
+    // Partial RoutingSnapshot anchors hydrate full metadata so `linkIsHidden` is always enforced.
+    const needsFullSnapshot =
+      isPublicRoutingSnapshot(snapshot) && !isFullyDisclosedRoutingDataset(snapshot, dataset.id);
     plans.push({
       snapshot,
       graphBaseUrl: graphTarget.url,
@@ -242,6 +343,7 @@ function planAnchors(
       keyValues,
       viaAnchor: { catalogId: snapshot.id, dataset: dataset.alias, primaryKey },
       useDefaultPolicy: graphTarget.useDefaultPolicy,
+      needsFullSnapshot,
     });
   }
   return plans;
@@ -258,10 +360,12 @@ function labelColumnsForGraph(snapshot: CatalogMetadata, url: string): Map<strin
   return declared;
 }
 
-function relationLabel(snapshot: CatalogMetadata, edgeId: string): string {
-  const rel = snapshot.catalog.relationships?.find((entry) => entry.id === edgeId);
-  const meaning = rel?.meaning?.split(';')[0]?.trim().replace(/\.$/, '');
-  if (meaning && meaning.length <= RELATED_LIMITS.maxRelationChars) return meaning;
+function relationLabel(snapshot: SearchSnapshot, edgeId: string): string {
+  if (isPublicFullSnapshot(snapshot)) {
+    const rel = snapshot.catalog.relationships?.find((entry) => entry.id === edgeId);
+    const meaning = rel?.meaning?.split(';')[0]?.trim().replace(/\.$/, '');
+    if (meaning && meaning.length <= RELATED_LIMITS.maxRelationChars) return meaning;
+  }
   return truncateChars(edgeId, RELATED_LIMITS.maxRelationChars);
 }
 
@@ -274,24 +378,25 @@ function formatNeighborTitle(
   return truncateChars(`${dataset}: ${key.join(' / ')}`, RELATED_LIMITS.maxLabelChars);
 }
 
-function relatedDedupKey(item: RelatedItem, rawKey: readonly (string | number)[]): string {
-  const canonical = canonicalRecordIdentity(item, item.locator.catalogId);
-  if (canonical && item.locator.datasetId) return canonical;
-  if (!item.locator.external && canonical) return canonical;
+function positionalExternalDedupKey(
+  item: RelatedItem,
+  rawKey: readonly (string | number)[],
+): string {
   return JSON.stringify([
     'ext',
     item.locator.catalogId.trim().toLowerCase(),
-    item.locator.dataset.trim().toLowerCase().replace(/[-_]+/g, '_'),
+    normalizeDatasetAlias(item.locator.dataset),
     rawKey.map((part) => (typeof part === 'string' ? part.trim().toLowerCase() : part)),
   ]);
 }
 
 function projectNeighbor(
   plan: AnchorPlan,
+  effectiveSnapshot: SearchSnapshot,
   hop: unknown,
   labelCols: ReadonlyMap<string, string>,
   byId: ReadonlyMap<string, SearchSnapshot>,
-): { item: RelatedItem; rawKey: (string | number)[] } | undefined {
+): ProjectedNeighbor | undefined {
   if (!isObject(hop) || isNonPublicAudience(hop)) return undefined;
   if (
     typeof hop.edgeId !== 'string' ||
@@ -305,63 +410,65 @@ function projectNeighbor(
     return undefined;
   }
   const edgeId = hop.edgeId.trim();
-  if (linkIsHidden(plan.snapshot, edgeId)) return undefined;
+  if (isPublicFullSnapshot(effectiveSnapshot) && linkIsHidden(effectiveSnapshot, edgeId)) {
+    return undefined;
+  }
   const target = hop.target;
   const targetKey = target.key as (string | number)[];
-  const relation = relationLabel(plan.snapshot, edgeId);
+  const targetDsName = target.dataset.trim();
+  const relation = relationLabel(effectiveSnapshot, edgeId);
 
   if (target.external === true) {
     const externalCatalog =
       typeof target.externalCatalog === 'string' ? target.externalCatalog.trim() : '';
     if (!CATALOG_SLUG_RE.test(externalCatalog)) return undefined;
     const extSnap = byId.get(externalCatalog);
-    if (extSnap && extSnap.audience !== 'public') return undefined;
-    const targetDsName = target.dataset.trim();
-    if (extSnap && isPublicFullSnapshot(extSnap)) {
+    // When an external peer snapshot is loaded (CatalogMetadata or RoutingSnapshot),
+    // enforce audience, dataset existence, key disclosure, and key arity fail-closed.
+    if (extSnap !== undefined) {
+      if (!isPublicSnapshot(extSnap)) return undefined;
       const extDs = findDatasetByAliasOrId(extSnap, targetDsName);
-      if (extDs) {
-        const extDisclosed = disclosedDatasetColumns(extSnap, extDs.id, true);
-        const extKeyCols = datasetKeyColumns(extSnap, extDs);
-        if (
-          extDisclosed &&
-          (!extDisclosed.size || extKeyCols.some((col) => !extDisclosed.has(col)))
-        ) {
-          return undefined;
-        }
-        if (extKeyCols.length === targetKey.length) {
-          let versionId: string | undefined;
-          try {
-            versionId = resolveCatalogDatasetBinding(extSnap, { datasetRef: extDs.id }).versionId;
-          } catch {
-            versionId = undefined;
-          }
-          const primaryKey = Object.fromEntries(
-            extKeyCols.map((col, idx) => [col, targetKey[idx]!]),
-          );
-          return {
-            rawKey: targetKey,
-            item: {
-              title: formatNeighborTitle(extDs.alias, targetKey),
-              locator: {
-                catalogId: extSnap.id,
-                catalogTitle: extSnap.title,
-                dataset: extDs.alias,
-                datasetId: extDs.id,
-                ...(versionId ? { versionId } : {}),
-                primaryKey,
-                external: true,
-              },
-              relation,
-              direction: hop.direction,
-              viaAnchor: plan.viaAnchor,
-            },
-          };
+      if (!extDs) return undefined;
+      const extDisclosed = disclosedDatasetColumns(extSnap, extDs.id, true);
+      const extKeyCols = datasetKeyColumns(extSnap, extDs);
+      if (
+        !extKeyCols.length ||
+        extKeyCols.length !== targetKey.length ||
+        (extDisclosed && (!extDisclosed.size || extKeyCols.some((col) => !extDisclosed.has(col))))
+      ) {
+        return undefined;
+      }
+      let versionId: string | undefined;
+      if (isPublicRoutingSnapshot(extSnap)) {
+        versionId = extSnap.catalog.datasets.find((d) => d.id === extDs.id)?.versionId;
+      } else {
+        try {
+          versionId = resolveCatalogDatasetBinding(extSnap, { datasetRef: extDs.id }).versionId;
+        } catch {
+          versionId = undefined;
         }
       }
+      const primaryKey = Object.fromEntries(extKeyCols.map((col, idx) => [col, targetKey[idx]!]));
+      return {
+        rawKey: targetKey,
+        item: {
+          title: formatNeighborTitle(extDs.alias, targetKey),
+          locator: {
+            catalogId: extSnap.id,
+            catalogTitle: extSnap.title,
+            dataset: extDs.alias,
+            datasetId: extDs.id,
+            ...(versionId ? { versionId } : {}),
+            primaryKey,
+            external: true,
+          },
+          relation,
+          direction: hop.direction,
+          viaAnchor: plan.viaAnchor,
+        },
+      };
     }
-    const positionalKey = Object.fromEntries(
-      targetKey.map((part, idx) => [`key_${idx}`, part]),
-    );
+    const positionalKey = Object.fromEntries(targetKey.map((part, idx) => [`key_${idx}`, part]));
     return {
       rawKey: targetKey,
       item: {
@@ -379,10 +486,35 @@ function projectNeighbor(
     };
   }
 
-  const localDs = findDatasetByAliasOrId(plan.snapshot, target.dataset.trim());
+  // Zero-R2-read RoutingSnapshot fast path: only allow fully disclosed local target datasets and omit unverified labels.
+  if (isPublicRoutingSnapshot(effectiveSnapshot)) {
+    const localRoute = isFullyDisclosedRoutingDataset(effectiveSnapshot, targetDsName);
+    if (!localRoute || localRoute.keyColumns.length !== targetKey.length) return undefined;
+    return {
+      rawKey: targetKey,
+      item: {
+        title: formatNeighborTitle(localRoute.alias, targetKey),
+        locator: {
+          catalogId: effectiveSnapshot.id,
+          catalogTitle: effectiveSnapshot.title,
+          dataset: localRoute.alias,
+          datasetId: localRoute.id,
+          versionId: localRoute.versionId,
+          primaryKey: Object.fromEntries(
+            localRoute.keyColumns.map((col, idx) => [col, targetKey[idx]!]),
+          ),
+        },
+        relation,
+        direction: hop.direction,
+        viaAnchor: plan.viaAnchor,
+      },
+    };
+  }
+
+  const localDs = findDatasetByAliasOrId(effectiveSnapshot, targetDsName);
   if (!localDs) return undefined;
-  const disclosed = disclosedDatasetColumns(plan.snapshot, localDs.id, true);
-  const keyCols = datasetKeyColumns(plan.snapshot, localDs);
+  const disclosed = disclosedDatasetColumns(effectiveSnapshot, localDs.id, true);
+  const keyCols = datasetKeyColumns(effectiveSnapshot, localDs);
   if (
     !keyCols.length ||
     keyCols.length !== targetKey.length ||
@@ -392,11 +524,12 @@ function projectNeighbor(
   }
   const labelCol = labelCols.get(localDs.alias);
   const rawLabel = typeof target.label === 'string' ? target.label.trim() : '';
-  const verifiedLabel =
-    rawLabel && labelCol && disclosed?.has(labelCol) ? rawLabel : undefined;
+  const verifiedLabel = rawLabel && labelCol && disclosed?.has(labelCol) ? rawLabel : undefined;
   let versionId: string | undefined;
   try {
-    versionId = resolveCatalogDatasetBinding(plan.snapshot, { datasetRef: localDs.id }).versionId;
+    versionId = resolveCatalogDatasetBinding(effectiveSnapshot, {
+      datasetRef: localDs.id,
+    }).versionId;
   } catch {
     versionId = undefined;
   }
@@ -405,8 +538,8 @@ function projectNeighbor(
     item: {
       title: formatNeighborTitle(localDs.alias, targetKey, verifiedLabel),
       locator: {
-        catalogId: plan.snapshot.id,
-        catalogTitle: plan.snapshot.title,
+        catalogId: effectiveSnapshot.id,
+        catalogTitle: effectiveSnapshot.title,
         dataset: localDs.alias,
         datasetId: localDs.id,
         ...(versionId ? { versionId } : {}),
@@ -419,6 +552,33 @@ function projectNeighbor(
   };
 }
 
+async function raceWithDeadline<T>(
+  work: Promise<T>,
+  signal: AbortSignal,
+  remainingMs: number,
+): Promise<T> {
+  if (remainingMs <= 0 || signal.aborted) {
+    throw signal.reason ?? new DOMException('Related graph expansion timed out.', 'TimeoutError');
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new DOMException('Related graph expansion timed out.', 'TimeoutError')),
+      remainingMs,
+    );
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, timeoutPromise]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    if (onAbort) signal.removeEventListener('abort', onAbort);
+    void work.catch(() => {});
+  }
+}
+
 async function fetchAnchorNeighbors(
   plan: AnchorPlan,
   options: {
@@ -428,10 +588,47 @@ async function fetchAnchorNeighbors(
     byId: ReadonlyMap<string, SearchSnapshot>;
   },
 ): Promise<AnchorOutcome> {
+  let effectiveSnapshot: SearchSnapshot = plan.snapshot;
+  let keyValues = plan.keyValues;
+  if (plan.needsFullSnapshot) {
+    if (!isPublicRoutingSnapshot(plan.snapshot)) return { projected: [], incomplete: true };
+    let full: CatalogMetadata;
+    try {
+      full = await raceWithDeadline(
+        plan.snapshot.fullSnapshot(options.signal),
+        options.signal,
+        options.deadlineAt - Date.now(),
+      );
+    } catch {
+      return { projected: [], incomplete: true };
+    }
+    if (
+      !isPublicFullSnapshot(full) ||
+      full.id !== plan.snapshot.id ||
+      full.catalog.id !== plan.snapshot.catalog.id
+    ) {
+      return { projected: [], incomplete: true };
+    }
+    const fullDs = findDatasetByAliasOrId(full, plan.datasetAlias);
+    if (!fullDs) return { projected: [], incomplete: true };
+    const fullDisclosed = disclosedDatasetColumns(full, fullDs.id, true);
+    const fullKeys = datasetKeyColumns(full, fullDs);
+    if (
+      !fullKeys.length ||
+      fullKeys.length !== plan.keyValues.length ||
+      !fullKeys.every((col) => Object.hasOwn(plan.viaAnchor.primaryKey, col)) ||
+      (fullDisclosed && (!fullDisclosed.size || fullKeys.some((col) => !fullDisclosed.has(col))))
+    ) {
+      return { projected: [], incomplete: true };
+    }
+    keyValues = fullKeys.map((col) => plan.viaAnchor.primaryKey[col]!);
+    effectiveSnapshot = full;
+  }
+
   const remainingMs = options.deadlineAt - Date.now();
-  if (remainingMs <= 0) return { items: [], incomplete: true };
+  if (remainingMs <= 0) return { projected: [], incomplete: true };
   const headers: Record<string, string> = { 'content-type': 'application/json' };
-  const pin = plan.snapshot.identity?.catalogSha256;
+  const pin = effectiveSnapshot.identity?.catalogSha256;
   if (typeof pin === 'string' && SHA256_HEX_RE.test(pin)) {
     headers['x-ddk-catalog-sha256'] = pin;
   }
@@ -444,7 +641,7 @@ async function fetchAnchorNeighbors(
         method: 'POST',
         headers,
         body: JSON.stringify({
-          node: { dataset: plan.datasetAlias, key: plan.keyValues },
+          node: { dataset: plan.datasetAlias, key: keyValues },
           direction: 'both',
           limit: RELATED_LIMITS.neighborLimit,
           ...(plan.useDefaultPolicy ? { fsgxPolicy: defaultGraphPolicy } : {}),
@@ -455,30 +652,36 @@ async function fetchAnchorNeighbors(
       Math.max(1, remainingMs),
     );
   } catch {
-    return { items: [], incomplete: true };
+    return { projected: [], incomplete: true };
   }
-  if (!reply.response.ok || !reply.text) return { items: [], incomplete: true };
+  // Deterministic absence (`404` missing graph plane or `501` unsupported) is cacheable with no error flag.
+  if (reply.response.status === 404 || reply.response.status === 501) {
+    return { projected: [], incomplete: false };
+  }
+  if (!reply.response.ok || !reply.text) return { projected: [], incomplete: true };
   let parsed: unknown;
   try {
     parsed = JSON.parse(reply.text);
   } catch {
-    return { items: [], incomplete: true };
+    return { projected: [], incomplete: true };
   }
   if (
     !isObject(parsed) ||
-    parsed.catalog !== plan.snapshot.catalog.id ||
+    parsed.catalog !== effectiveSnapshot.catalog.id ||
     !Array.isArray(parsed.neighbors) ||
     isNonPublicAudience({ ...parsed, neighbors: undefined })
   ) {
-    return { items: [], incomplete: true };
+    return { projected: [], incomplete: true };
   }
-  const labelCols = labelColumnsForGraph(plan.snapshot, plan.graphBaseUrl);
-  const items: RelatedItem[] = [];
+  const labelCols = isPublicFullSnapshot(effectiveSnapshot)
+    ? labelColumnsForGraph(effectiveSnapshot, plan.graphBaseUrl)
+    : new Map<string, string>();
+  const projected: ProjectedNeighbor[] = [];
   for (const hop of parsed.neighbors) {
-    const projected = projectNeighbor(plan, hop, labelCols, options.byId);
-    if (projected) items.push(projected.item);
+    const entry = projectNeighbor(plan, effectiveSnapshot, hop, labelCols, options.byId);
+    if (entry) projected.push(entry);
   }
-  return { items, incomplete: parsed.unread === true };
+  return { projected, incomplete: parsed.unread === true };
 }
 
 /**
@@ -529,12 +732,13 @@ export async function expandSearchRelated(
 
   const seen = new Set<string>();
   for (const hit of answer.results as unknown[]) {
-    const id = canonicalRecordIdentity(hit);
-    if (id) seen.add(id);
+    const ids = recordIdentityKeys(hit);
+    if (ids.urnKey) seen.add(ids.urnKey);
+    if (ids.localKey) seen.add(ids.localKey);
   }
 
   let anyIncomplete = false;
-  const collected: Array<{ item: RelatedItem; rawKey: (string | number)[]; order: number }> = [];
+  const collected: Array<{ item: RelatedItem; order: number }> = [];
   let order = 0;
   for (const outcome of outcomes) {
     if (outcome.status === 'rejected') {
@@ -542,14 +746,20 @@ export async function expandSearchRelated(
       continue;
     }
     if (outcome.value.incomplete) anyIncomplete = true;
-    for (const item of outcome.value.items) {
-      const rawKey = Object.values(item.locator.primaryKey);
-      const dedupKey = relatedDedupKey(item, rawKey);
-      const urnOrLocal = canonicalRecordIdentity(item, item.locator.catalogId);
-      if (seen.has(dedupKey) || (urnOrLocal && seen.has(urnOrLocal))) continue;
-      seen.add(dedupKey);
-      if (urnOrLocal) seen.add(urnOrLocal);
-      collected.push({ item, rawKey, order: order++ });
+    for (const { item, rawKey } of outcome.value.projected) {
+      const ids = recordIdentityKeys(item, item.locator.catalogId);
+      const extKey = item.locator.datasetId ? undefined : positionalExternalDedupKey(item, rawKey);
+      if (
+        (ids.urnKey && seen.has(ids.urnKey)) ||
+        (ids.localKey && seen.has(ids.localKey)) ||
+        (extKey && seen.has(extKey))
+      ) {
+        continue;
+      }
+      if (ids.urnKey) seen.add(ids.urnKey);
+      if (ids.localKey) seen.add(ids.localKey);
+      if (extKey) seen.add(extKey);
+      collected.push({ item, order: order++ });
     }
   }
 

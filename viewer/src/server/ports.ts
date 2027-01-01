@@ -182,6 +182,7 @@ export type RoutingSnapshot = {
   title: string;
   audience: 'public';
   rowSearchUrl: string;
+  graphIndexUrl?: string;
   identity: { catalogSha256: string; lockSha256: string };
   catalog: { id: string; datasets: RoutingDataset[] };
   fullSnapshot(signal?: AbortSignal): Promise<CatalogSnapshot>;

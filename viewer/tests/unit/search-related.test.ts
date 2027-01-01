@@ -11,6 +11,7 @@ import type {
   SereneDbSearchRequestInput,
 } from '../../src/server/ports';
 import { RowSearch } from '../../src/server/row-search';
+import { parseSearchRouting } from '../../src/server/search-routing';
 import {
   expandSearchRelated,
   isStructuredCodeQuery,
@@ -578,8 +579,7 @@ test('slow/hanging graph lookup aborts cleanly within budget, leaves listeners c
   assert.equal(out.degraded, false);
   assert.equal('related' in out, false);
   assert.equal(out.relatedStatus, 'omitted');
-  // Documents the follow-up seam: `edge-cache.ts` does not yet inspect `relatedStatus`.
-  assert.equal(isCacheablePayload(out), true);
+  assert.equal(isCacheablePayload(out), false);
 });
 
 test('partial anchor failure keeps verified neighbors and sets relatedStatus=partial', async () => {
@@ -673,20 +673,32 @@ test('fail-closed security controls block non-public snapshots, RoutingSnapshot,
     ],
   };
 
-  // 1. Non-public snapshot & RoutingSnapshot make 0 calls and never hydrate fullSnapshot().
+  // 1. Non-public snapshot & RoutingSnapshot without graphIndexUrl make 0 calls and never hydrate fullSnapshot().
   let calls = 0;
   const localSnap = spicygovSnapshot({ audience: 'local' });
-  const routingSnap: RoutingSnapshot = {
+  const routingSnapNoGraph: RoutingSnapshot = {
     id: 'spicygov',
     title: 'SpicyGov',
     audience: 'public',
     rowSearchUrl: 'https://rows.example/spicygov',
     identity: { catalogSha256: SHA_SG, lockSha256: '2'.repeat(64) },
-    catalog: { id: 'urn:spicy-regs:catalog:public', datasets: [] },
-    fullSnapshot: async () => assert.fail('must never hydrate RoutingSnapshot during hot search'),
+    catalog: {
+      id: 'urn:spicy-regs:catalog:public',
+      datasets: [
+        {
+          id: 'urn:spicy-regs:dataset:federal-register',
+          alias: 'federal-register',
+          versionId: 'v-fr',
+          keyColumns: ['document_number', 'publication_date'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['document_number', 'publication_date', 'title'],
+          withheldColumns: [],
+        },
+      ],
+    },
+    fullSnapshot: async () => assert.fail('must never hydrate RoutingSnapshot without graphIndexUrl'),
   };
   assert.equal(shouldExpandRelated({ query: 'CMS-2442-F' }, baseAnswer, [localSnap]), false);
-  assert.equal(shouldExpandRelated({ query: 'CMS-2442-F' }, baseAnswer, [routingSnap]), false);
   assert.equal(
     shouldExpandRelated(
       { query: 'CMS-2442-F', audienceScope: 'enclave_private' },
@@ -703,7 +715,8 @@ test('fail-closed security controls block non-public snapshots, RoutingSnapshot,
     },
   });
   await expandSearchRelated({ query: 'CMS-2442-F' }, baseAnswer, {
-    snapshots: [routingSnap],
+    snapshots: [routingSnapNoGraph],
+    hasGraphNeighborsCap: () => true,
     reach: async () => {
       calls++;
       return Response.json({});
@@ -1023,4 +1036,464 @@ test('multi-catalog non-super-index searchAll expands once after merge instead o
   assert.equal(out.related?.length, 1);
   assert.equal(out.related?.[0]?.locator.catalogId, 'refspec');
   assert.deepEqual(out.related?.[0]?.locator.primaryKey, { title: '42', part: '438' });
+});
+
+test('parseSearchRouting propagates trusted graphIndexUrl and drops invalid URLs', () => {
+  const doc = {
+    schema_version: 'ddk-search-routing-v1',
+    audience: 'public',
+    catalogSha256: SHA_SG,
+    catalogId: 'urn:spicy-regs:catalog:public',
+    rowSearchUrl: 'https://rows.example/spicygov',
+    datasets: [
+      {
+        id: 'urn:spicy-regs:dataset:federal-register',
+        alias: 'federal-register',
+        versionId: 'v-fr',
+        keyColumns: ['document_number', 'publication_date'],
+        disclosure: 'disclosed',
+        disclosedColumns: ['document_number', 'publication_date', 'title'],
+        withheldColumns: [],
+      },
+    ],
+  };
+  const identity = { catalogSha256: SHA_SG, lockSha256: '2'.repeat(64) };
+  const load = async () => spicygovSnapshot();
+  const valid = parseSearchRouting(
+    doc,
+    { id: 'spicygov', rowSearchUrl: 'https://rows.example/spicygov', graphIndexUrl: 'https://graph.example/spicygov' },
+    identity,
+    load,
+  );
+  assert.equal(valid.graphIndexUrl, 'https://graph.example/spicygov');
+  const invalid = parseSearchRouting(
+    doc,
+    { id: 'spicygov', rowSearchUrl: 'https://rows.example/spicygov', graphIndexUrl: 'http://evil.example/spicygov' },
+    identity,
+    load,
+  );
+  assert.equal(invalid.graphIndexUrl, undefined);
+});
+
+test('RoutingSnapshot disclosed fast path skips fullSnapshot, drops partial targets/labels, and hydrates external RoutingSnapshot', async () => {
+  const sgRouting: RoutingSnapshot = {
+    id: 'spicygov',
+    title: 'SpicyGov',
+    audience: 'public',
+    rowSearchUrl: 'https://rows.example/spicygov',
+    graphIndexUrl: 'https://graph.example/spicygov',
+    identity: { catalogSha256: SHA_SG, lockSha256: '2'.repeat(64) },
+    catalog: {
+      id: 'urn:spicy-regs:catalog:public',
+      datasets: [
+        {
+          id: 'urn:spicy-regs:dataset:federal-register',
+          alias: 'federal-register',
+          versionId: 'v-fr',
+          keyColumns: ['document_number', 'publication_date'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['document_number', 'publication_date', 'title'],
+          withheldColumns: [],
+        },
+        {
+          id: 'urn:spicy-regs:dataset:dockets',
+          alias: 'dockets',
+          versionId: 'v-dk',
+          keyColumns: ['docket_id'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['docket_id', 'title'],
+          withheldColumns: [],
+        },
+        {
+          id: 'urn:spicy-regs:dataset:regulatory-agenda-items',
+          alias: 'regulatory-agenda-items',
+          versionId: 'v-rin',
+          keyColumns: ['rin'],
+          disclosure: 'partial',
+          disclosedColumns: ['rin'],
+          withheldColumns: ['secret_note'],
+        },
+      ],
+    },
+    fullSnapshot: async () => assert.fail('disclosed RoutingSnapshot must not hydrate fullSnapshot'),
+  };
+  const rsRouting: RoutingSnapshot = {
+    id: 'refspec',
+    title: 'RefSpec',
+    audience: 'public',
+    rowSearchUrl: 'https://rows.example/refspec',
+    identity: { catalogSha256: SHA_RS, lockSha256: '4'.repeat(64) },
+    catalog: {
+      id: 'urn:refspec:catalog:public',
+      datasets: [
+        {
+          id: 'urn:refspec:dataset:cfr-parts',
+          alias: 'cfr-parts',
+          versionId: 'v-cfr-rs',
+          keyColumns: ['title', 'part'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['title', 'part'],
+          withheldColumns: [],
+        },
+      ],
+    },
+    fullSnapshot: async () => assert.fail('external peer RoutingSnapshot must not hydrate'),
+  };
+  const answer = {
+    results: [
+      {
+        title: 'Medicaid Rule',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'federal-register',
+          primaryKey: { document_number: '2024-08363', publication_date: '2024-05-10' },
+        },
+      },
+    ],
+  };
+  const out = (await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+    snapshots: [sgRouting, rsRouting],
+    reach: async () =>
+      Response.json({
+        catalog: sgRouting.catalog.id,
+        neighbors: [
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: {
+              dataset: 'dockets',
+              key: ['CMS-2023-0070'],
+              label: 'UNVERIFIED_LABEL',
+              external: false,
+            },
+          },
+          // Partial local target MUST be dropped on zero-R2 fast path.
+          {
+            edgeId: 'edge:fr-rin',
+            direction: 'out',
+            target: { dataset: 'regulatory-agenda-items', key: ['0938-AU68'], external: false },
+          },
+          // External RoutingSnapshot peer gets typed primaryKey and versionId!
+          {
+            edgeId: 'edge:fr-cfr',
+            direction: 'out',
+            target: {
+              dataset: 'cfr-parts',
+              key: ['42', '438'],
+              external: true,
+              externalCatalog: 'refspec',
+            },
+          },
+        ],
+        unread: false,
+      }),
+  })) as { related?: RelatedItem[] };
+  assert.equal(out.related?.length, 2);
+  assert.deepEqual(out.related?.[0]?.locator, {
+    catalogId: 'refspec',
+    catalogTitle: 'RefSpec',
+    dataset: 'cfr-parts',
+    datasetId: 'urn:refspec:dataset:cfr-parts',
+    versionId: 'v-cfr-rs',
+    primaryKey: { title: '42', part: '438' },
+    external: true,
+  });
+  assert.equal(out.related?.[1]?.title, 'dockets: CMS-2023-0070');
+  assert.equal(out.related?.[1]?.relation, 'edge:fr-docket');
+  assert.equal(JSON.stringify(out).includes('UNVERIFIED_LABEL'), false);
+});
+
+test('RoutingSnapshot partial anchor hydrates fullSnapshot for linkIsHidden and fails closed on timeout', async () => {
+  let hydrations = 0;
+  const sgPartialRouting = (fullSnapshot: RoutingSnapshot['fullSnapshot']): RoutingSnapshot => ({
+    id: 'spicygov',
+    title: 'SpicyGov',
+    audience: 'public',
+    rowSearchUrl: 'https://rows.example/spicygov',
+    graphIndexUrl: 'https://graph.example/spicygov',
+    identity: { catalogSha256: SHA_SG, lockSha256: '2'.repeat(64) },
+    catalog: {
+      id: 'urn:spicy-regs:catalog:public',
+      datasets: [
+        {
+          id: 'urn:spicy-regs:dataset:federal-register',
+          alias: 'federal-register',
+          versionId: 'v-fr',
+          keyColumns: ['document_number', 'publication_date'],
+          disclosure: 'partial',
+          disclosedColumns: ['document_number', 'publication_date', 'title'],
+          withheldColumns: ['rin'],
+        },
+      ],
+    },
+    fullSnapshot,
+  });
+  const answer = {
+    results: [
+      {
+        title: 'Medicaid Rule',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'federal-register',
+          primaryKey: { document_number: '2024-08363', publication_date: '2024-05-10' },
+        },
+      },
+    ],
+  };
+
+  // Hydrated full snapshot withholds `rin`, so `linkIsHidden` blocks `edge:fr-rin` while keeping `edge:fr-docket`.
+  const ok = (await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+    snapshots: [
+      sgPartialRouting(async () => {
+        hydrations++;
+        return spicygovSnapshot({ withholdJoinCol: true });
+      }),
+    ],
+    reach: async () =>
+      Response.json({
+        catalog: 'urn:spicy-regs:catalog:public',
+        neighbors: [
+          {
+            edgeId: 'edge:fr-rin',
+            direction: 'out',
+            target: { dataset: 'regulatory-agenda-items', key: ['0938-AU68'], external: false },
+          },
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: ['CMS-2023-0070'], external: false },
+          },
+        ],
+      }),
+  })) as { related?: RelatedItem[]; relatedStatus?: string };
+  assert.equal(hydrations, 1);
+  assert.equal(ok.relatedStatus, undefined);
+  assert.equal(ok.related?.length, 1);
+  assert.equal(ok.related?.[0]?.locator.dataset, 'dockets');
+
+  // Timeout during partial fullSnapshot hydration fails closed without calling /graph/neighbors.
+  let graphCalls = 0;
+  const timedOut = await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+    snapshots: [sgPartialRouting(() => new Promise<CatalogSnapshot>(() => {}))],
+    timeoutMs: 50,
+    reach: async () => {
+      graphCalls++;
+      return Response.json({});
+    },
+  });
+  assert.equal(graphCalls, 0);
+  assert.equal('related' in timedOut, false);
+  assert.equal(timedOut.relatedStatus, 'omitted');
+  assert.equal(isCacheablePayload(timedOut), false);
+});
+
+test('external peer snapshot enforces disclosure and key arity fail-closed without positional fallback', async () => {
+  const sg = spicygovSnapshot();
+  const rsWithheld: RoutingSnapshot = {
+    id: 'refspec',
+    title: 'RefSpec',
+    audience: 'public',
+    rowSearchUrl: 'https://rows.example/refspec',
+    identity: { catalogSha256: SHA_RS, lockSha256: '4'.repeat(64) },
+    catalog: {
+      id: 'urn:refspec:catalog:public',
+      datasets: [
+        {
+          id: 'urn:refspec:dataset:cfr-parts',
+          alias: 'cfr-parts',
+          versionId: 'v-cfr-rs',
+          keyColumns: ['title', 'part'],
+          disclosure: 'withheld',
+          disclosedColumns: [],
+          withheldColumns: ['title', 'part'],
+        },
+        {
+          id: 'urn:refspec:dataset:cfr-sections',
+          alias: 'cfr-sections',
+          versionId: 'v-sec-rs',
+          keyColumns: ['title', 'part', 'section'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['title', 'part', 'section'],
+          withheldColumns: [],
+        },
+      ],
+    },
+    fullSnapshot: async () => assert.fail('unexpected hydration'),
+  };
+  const answer = {
+    results: [
+      {
+        title: 'Rule',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'federal-register',
+          primaryKey: { document_number: '2024-08363', publication_date: '2024-05-10' },
+        },
+      },
+    ],
+  };
+  const out = await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+    snapshots: [sg, rsWithheld],
+    reach: async () =>
+      Response.json({
+        catalog: sg.catalog.id,
+        neighbors: [
+          // Withheld dataset in loaded peer RoutingSnapshot: MUST drop (no positional fallback).
+          {
+            edgeId: 'edge:fr-cfr',
+            direction: 'out',
+            target: {
+              dataset: 'cfr-parts',
+              key: ['42', '438'],
+              external: true,
+              externalCatalog: 'refspec',
+            },
+          },
+          // Key arity mismatch (2 vs 3): MUST drop (no positional fallback).
+          {
+            edgeId: 'edge:fr-cfr',
+            direction: 'out',
+            target: {
+              dataset: 'cfr-sections',
+              key: ['42', '438'],
+              external: true,
+              externalCatalog: 'refspec',
+            },
+          },
+          // Unknown dataset in loaded peer: MUST drop (no positional fallback).
+          {
+            edgeId: 'edge:fr-cfr',
+            direction: 'out',
+            target: {
+              dataset: 'nonexistent',
+              key: ['42'],
+              external: true,
+              externalCatalog: 'refspec',
+            },
+          },
+        ],
+      }),
+  });
+  assert.equal('related' in out, false);
+  assert.equal('relatedStatus' in out, false);
+});
+
+test('dual-key deduplication suppresses duplicates whether datasetId is present or omitted and tracks positional rawKey', async () => {
+  const sg = spicygovSnapshot();
+  const answer = {
+    results: [
+      // Primary hit intentionally omits `datasetId`.
+      {
+        title: 'Docket CMS-2023-0070',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'dockets',
+          primaryKey: { docket_id: 'CMS-2023-0070' },
+        },
+      },
+      // Second anchor so two anchors emit the same unknown external positional neighbor.
+      {
+        title: 'Rule 2024-08363',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'federal-register',
+          datasetId: 'urn:spicy-regs:dataset:federal-register',
+          primaryKey: { document_number: '2024-08363', publication_date: '2024-05-10' },
+        },
+      },
+    ],
+  };
+  const out = (await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+    snapshots: [sg],
+    reach: async (_url, init) => {
+      const body = JSON.parse(String(init?.body)) as { node: { dataset: string } };
+      if (body.node.dataset === 'dockets') {
+        return Response.json({
+          catalog: sg.catalog.id,
+          neighbors: [
+            // Same FR row as anchor #2, plus positional external entity.
+            {
+              edgeId: 'edge:fr-docket',
+              direction: 'in',
+              target: {
+                dataset: 'federal-register',
+                key: ['2024-08363', '2024-05-10'],
+                external: false,
+              },
+            },
+            {
+              edgeId: 'edge:fr-cfr',
+              direction: 'out',
+              target: {
+                dataset: 'entity-identifiers',
+                key: ['CMS'],
+                external: true,
+                externalCatalog: 'spicyentities',
+              },
+            },
+          ],
+        });
+      }
+      return Response.json({
+        catalog: sg.catalog.id,
+        neighbors: [
+          // Same docket as anchor #1 (now WITH datasetId) -> MUST dedup via localKey!
+          {
+            edgeId: 'edge:fr-docket',
+            direction: 'out',
+            target: { dataset: 'dockets', key: ['CMS-2023-0070'], external: false },
+          },
+          // Duplicate unknown external positional neighbor -> MUST appear only once!
+          {
+            edgeId: 'edge:fr-cfr',
+            direction: 'out',
+            target: {
+              dataset: 'entity-identifiers',
+              key: ['CMS'],
+              external: true,
+              externalCatalog: 'spicyentities',
+            },
+          },
+        ],
+      });
+    },
+  })) as { related?: RelatedItem[] };
+  assert.equal(out.related?.length, 1);
+  assert.equal(out.related?.[0]?.locator.catalogId, 'spicyentities');
+  assert.deepEqual(out.related?.[0]?.locator.primaryKey, { key_0: 'CMS' });
+});
+
+test('deterministic 404/501 stay cacheable without relatedStatus while 503/409 mark omitted and bypass edge cache', async () => {
+  const sg = spicygovSnapshot();
+  const answer = {
+    results: [
+      {
+        title: 'Rule',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'federal-register',
+          primaryKey: { document_number: '2024-08363', publication_date: '2024-05-10' },
+        },
+      },
+    ],
+    degraded: false,
+  };
+  for (const status of [404, 501]) {
+    const out = await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+      snapshots: [sg],
+      reach: async () => Response.json({ problem: status === 404 ? 'missing' : 'unsupported' }, { status }),
+    });
+    assert.equal('related' in out, false);
+    assert.equal('relatedStatus' in out, false);
+    assert.equal(isCacheablePayload(out), true, `expected status ${status} to remain cacheable`);
+  }
+  for (const status of [409, 503]) {
+    const out = await expandSearchRelated({ query: 'CMS-2442-F', page: 1 }, answer, {
+      snapshots: [sg],
+      reach: async () => Response.json({ problem: 'broken' }, { status }),
+    });
+    assert.equal(out.degraded, false);
+    assert.equal(out.relatedStatus, 'omitted');
+    assert.equal(isCacheablePayload(out), false, `expected status ${status} to bypass edge cache`);
+  }
 });
