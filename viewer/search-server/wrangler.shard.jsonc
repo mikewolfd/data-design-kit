@@ -19,10 +19,15 @@
   "compatibility_date": "2026-11-17",
   "compatibility_flags": ["nodejs_compat"],
   "placement": { "region": "aws:us-east-1" },
-  "limits": { "cpu_ms": 5000, "subrequests": 260 },
+  "limits": { "cpu_ms": 5000, "subrequests": 2000 },
   "upload_source_maps": true,
   "workers_dev": false,
   "preview_urls": false,
+  "cache": { "enabled": true, "cross_version_cache": true },
+  "exports": {
+    "default": { "type": "worker", "cache": { "enabled": false } },
+    "CachedR2Meta": { "type": "worker", "cache": { "enabled": true } },
+  },
   "observability": {
     "enabled": true,
     "redact_query_string": true,

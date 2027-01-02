@@ -1,10 +1,11 @@
 import {
   graphAnalytics,
+  HODGE_CUT_REQUEST_BYTES,
   normalizeAnalyticsFloatFields,
   validAnalytics,
 } from '../../lib/graph-analytics';
 import type { APIRoute } from 'astro';
-import { isObject } from '../../domain/exact';
+import { isObject, parseRequest } from '../../domain/exact';
 import type { GraphDirection, GraphNodeRefInput } from '../../domain/types';
 import {
   graphRequestFields,
@@ -22,9 +23,9 @@ import {
   respondWithEdgeCache,
   type EdgeCacheObservation,
 } from '../../server/edge-cache';
-import { body, withApi } from '../../server/http';
+import { withApi } from '../../server/http';
 import type { GraphNeighborsRequestInput, GraphPathsRequestInput } from '../../server/ports';
-import { fail, isHttpErrorLike, LIMITS } from '../../server/shared';
+import { fail, isHttpErrorLike, LIMITS, ViewerError } from '../../server/shared';
 import {
   emitStructuredDegraded,
   emitStructuredError,
@@ -175,6 +176,59 @@ function parseCommonGraphArgs(payload: Record<string, unknown>) {
   };
 }
 
+async function readGraphRequestBody(
+  request: Request,
+): Promise<{ payload: unknown; byteLength: number }> {
+  if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json'))
+    fail('content_type', 'Send application/json.');
+  const length = request.headers.get('content-length');
+  if (length && (!/^\d+$/.test(length) || Number(length) > HODGE_CUT_REQUEST_BYTES))
+    fail('request_budget', 'The request exceeds the supported byte budget.', 413);
+  if (!request.body) fail('invalid_request', 'A JSON request body is required.');
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      void reader.cancel();
+      reject(new ViewerError('deadline', 'The request body exceeded its deadline.', 408));
+    }, LIMITS.deadlineMs);
+  });
+  try {
+    for (;;) {
+      const { value, done } = await Promise.race([reader.read(), timeout]);
+      if (done) break;
+      size += value.byteLength;
+      if (size > HODGE_CUT_REQUEST_BYTES) {
+        await reader.cancel();
+        fail('request_budget', 'The request exceeds the supported byte budget.', 413);
+      }
+      chunks.push(value);
+    }
+    const joined = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      joined.set(chunk, offset);
+      offset += chunk.length;
+    }
+    try {
+      return {
+        payload: parseRequest(new TextDecoder('utf-8', { fatal: true }).decode(joined)),
+        byteLength: size,
+      };
+    } catch {
+      fail(
+        'invalid_json',
+        'The JSON is malformed, ambiguous or exceeds the supported value budget.',
+      );
+    }
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+  }
+}
+
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
     const totalStart = performance.now();
@@ -192,7 +246,7 @@ export const POST: APIRoute = ({ request, locals }) =>
     const containerStart = performance.now();
     const container = await resolveRequestContainer(locals);
     const containerMs = performance.now() - containerStart;
-    const payload: unknown = await body(request);
+    const { payload, byteLength } = await readGraphRequestBody(request);
     if (!isObject(payload)) {
       fail('invalid_search_request', 'Graph request body must be a JSON object.', 400);
     }
@@ -202,6 +256,11 @@ export const POST: APIRoute = ({ request, locals }) =>
         'Access to this index resource was refused by disclosure policy.',
         403,
       );
+    }
+    const isHodgeCutAction =
+      payload.action === 'hodge-cut' || payload.action === 'graph_hodge_cut';
+    if (!isHodgeCutAction && byteLength > LIMITS.requestBytes) {
+      fail('request_budget', 'The request exceeds the supported byte budget.', 413);
     }
     if (!container.graphQuery) {
       fail('search_not_supported', 'Graph query is not configured.', 501);

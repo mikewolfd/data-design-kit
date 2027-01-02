@@ -805,7 +805,7 @@ test('review fixes: syntheticR2Object exposes cancellable body, prefers x-r2-siz
   assert.deepEqual(seenKeyOrders, [['dataset', 'matching', 'query']]);
 });
 
-test('block-graph forwards subrequestBudget.maxSubrequests and shard worker defaults to 120 up to 250', async () => {
+test('block-graph forwards subrequestBudget.maxSubrequests and shard worker defaults to 120 up to 2000', async () => {
   let seenBlockMax: unknown;
   const adapted = withBlockGraph(
     {
@@ -853,7 +853,7 @@ test('block-graph forwards subrequestBudget.maxSubrequests and shard worker defa
   );
   assert.equal(seenBlockMax, '120');
 
-  // shard-serve defaults to 120, permits 250, refuses 251 with 503.
+  // shard-serve defaults to 120, permits 2000, refuses 2001 with 503.
   let seenShardMax: unknown;
   const shardWorker = createMultiplexedShardWorker(async (_req, env) => {
     seenShardMax = env.MAX_SUBREQUESTS;
@@ -879,12 +879,12 @@ test('block-graph forwards subrequestBudget.maxSubrequests and shard worker defa
   assert.equal((await shardWorker.fetch(shardReq(), baseShardEnv, {})).status, 200);
   assert.equal(seenShardMax, '120');
   assert.equal(
-    (await shardWorker.fetch(shardReq(), { ...baseShardEnv, MAX_SUBREQUESTS: '250' }, {})).status,
+    (await shardWorker.fetch(shardReq(), { ...baseShardEnv, MAX_SUBREQUESTS: '2000' }, {})).status,
     200,
   );
-  assert.equal(seenShardMax, '250');
+  assert.equal(seenShardMax, '2000');
   assert.equal(
-    (await shardWorker.fetch(shardReq(), { ...baseShardEnv, MAX_SUBREQUESTS: '251' }, {})).status,
+    (await shardWorker.fetch(shardReq(), { ...baseShardEnv, MAX_SUBREQUESTS: '2001' }, {})).status,
     503,
   );
 });

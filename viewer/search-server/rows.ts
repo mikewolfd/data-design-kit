@@ -1,4 +1,5 @@
 /** Which rows answer a search, best first. The index is made by `src/ddk/row_search.py`, which splits words the same way. */
+import { HODGE_CUT_REQUEST_BYTES } from '../src/lib/graph-analytics';
 
 export type RowVectorSpace = {
   vectorSpaceId: string;
@@ -22,6 +23,7 @@ export type RowTable = {
   link?: string;
   facets?: string[];
   metadataFields?: string[];
+  suggestFilters?: Record<string, string[]>;
   group_by?: string;
   vectorSpace?: RowVectorSpace;
   passages?: Record<string, unknown> | string;
@@ -358,7 +360,7 @@ export type RowAnswer = {
 export type RowProblemKind = 'question' | 'missing' | 'unsupported' | 'broken' | 'interrupted';
 export type RowProblem = { problem: RowProblemKind };
 
-export const MAX_ALLOWED_SUBREQUESTS = 250;
+export const MAX_ALLOWED_SUBREQUESTS = 2000;
 
 export const limits = {
   query: 300,
@@ -367,6 +369,8 @@ export const limits = {
   candidates: 50,
   snippet: 240,
   questionBytes: 32_768,
+  /** Route-scoped JSON body cap for caller-supplied `hodge-cut` edge graphs. */
+  hodgeCutBytes: HODGE_CUT_REQUEST_BYTES,
   answerBytes: 512 * 1024,
   manifestTtlMs: 30_000,
   /** Subrequest budget for single-table operations (Workers Paid default). */
