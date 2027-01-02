@@ -5,7 +5,7 @@
  */
 import { isObject } from '../domain/exact';
 import { defaultGraphPolicy } from '../lib/graph-policy';
-import { isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
+import { CATALOG_INDEX_OFFERS_EXT, isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
 import { isNonPublicAudience } from '../lib/search-params';
 import { fetchIndex, type IndexFetch } from './index-fetch';
 import { datasetKeyColumns, linkIsHidden } from './index-match';
@@ -416,6 +416,90 @@ function positionalExternalDedupKey(
   ]);
 }
 
+const VISIBILITY_RANK_FIELD = 'visibility_rank';
+
+function isVisibilityRankZero(value: unknown): boolean {
+  return value === 0 || value === '0';
+}
+
+function hasVisibilityRankDeclaration(table: unknown): boolean {
+  if (!isObject(table)) return false;
+  if (
+    isObject(table.suggestFilters) &&
+    Object.hasOwn(table.suggestFilters, VISIBILITY_RANK_FIELD)
+  ) {
+    return true;
+  }
+  for (const key of ['metadataFields', 'facets', 'payloadFields'] as const) {
+    const cols = table[key];
+    if (Array.isArray(cols) && cols.includes(VISIBILITY_RANK_FIELD)) return true;
+  }
+  return false;
+}
+
+function snapshotDatasetRequiresVisibilityRankZero(
+  snapshot: SearchSnapshot,
+  datasetAlias: string,
+): boolean {
+  if (isPublicRoutingSnapshot(snapshot)) {
+    const route = snapshot.catalog.datasets.find(
+      (d) => d.alias === datasetAlias || d.id === datasetAlias,
+    );
+    return Boolean(
+      route?.disclosedColumns?.includes(VISIBILITY_RANK_FIELD) ||
+      route?.withheldColumns?.includes(VISIBILITY_RANK_FIELD),
+    );
+  }
+  const offers = readCatalogIndexOffers(snapshot.catalog, snapshot.id);
+  if (
+    hasVisibilityRankDeclaration(
+      offers.rowSearch?.tables?.find((t) => t.dataset === datasetAlias),
+    ) ||
+    hasVisibilityRankDeclaration(
+      offers.exactKeyIndex?.tables?.find((t) => t.dataset === datasetAlias),
+    )
+  ) {
+    return true;
+  }
+  const ext = isObject(snapshot.catalog.extensions)
+    ? snapshot.catalog.extensions[CATALOG_INDEX_OFFERS_EXT]
+    : undefined;
+  if (isObject(ext)) {
+    for (const plane of ['rowSearch', 'exactKeyIndex'] as const) {
+      const entry = ext[plane];
+      if (
+        isObject(entry) &&
+        Array.isArray(entry.tables) &&
+        entry.tables.some(
+          (t) => isObject(t) && t.dataset === datasetAlias && hasVisibilityRankDeclaration(t),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  const props = snapshot.definitions?.[datasetAlias]?.properties;
+  return Boolean(props?.some((prop) => prop.name === VISIBILITY_RANK_FIELD));
+}
+
+function hopPassesVisibilityRankZero(
+  hop: Record<string, unknown>,
+  target: Record<string, unknown>,
+  guarded: boolean,
+): boolean {
+  const candidates: unknown[] = [];
+  if (Object.hasOwn(hop, VISIBILITY_RANK_FIELD)) candidates.push(hop[VISIBILITY_RANK_FIELD]);
+  if (isObject(hop.metadata) && Object.hasOwn(hop.metadata, VISIBILITY_RANK_FIELD)) {
+    candidates.push(hop.metadata[VISIBILITY_RANK_FIELD]);
+  }
+  if (Object.hasOwn(target, VISIBILITY_RANK_FIELD)) candidates.push(target[VISIBILITY_RANK_FIELD]);
+  if (isObject(target.metadata) && Object.hasOwn(target.metadata, VISIBILITY_RANK_FIELD)) {
+    candidates.push(target.metadata[VISIBILITY_RANK_FIELD]);
+  }
+  if (candidates.length === 0) return !guarded;
+  return candidates.every(isVisibilityRankZero);
+}
+
 function projectNeighbor(
   plan: AnchorPlan,
   effectiveSnapshot: SearchSnapshot,
@@ -456,6 +540,15 @@ function projectNeighbor(
       if (!isPublicSnapshot(extSnap)) return undefined;
       const extDs = findDatasetByAliasOrId(extSnap, targetDsName);
       if (!extDs) return undefined;
+      if (
+        !hopPassesVisibilityRankZero(
+          hop,
+          target,
+          snapshotDatasetRequiresVisibilityRankZero(extSnap, extDs.alias),
+        )
+      ) {
+        return undefined;
+      }
       const extDisclosed = disclosedDatasetColumns(extSnap, extDs.id, true);
       const extKeyCols = datasetKeyColumns(extSnap, extDs);
       if (
@@ -495,6 +588,7 @@ function projectNeighbor(
         },
       };
     }
+    if (!hopPassesVisibilityRankZero(hop, target, false)) return undefined;
     const positionalKey = Object.fromEntries(targetKey.map((part, idx) => [`key_${idx}`, part]));
     return {
       rawKey: targetKey,
@@ -524,6 +618,15 @@ function projectNeighbor(
     ) {
       return undefined;
     }
+    if (
+      !hopPassesVisibilityRankZero(
+        hop,
+        target,
+        snapshotDatasetRequiresVisibilityRankZero(effectiveSnapshot, localRoute.alias),
+      )
+    ) {
+      return undefined;
+    }
     return {
       rawKey: targetKey,
       item: {
@@ -547,6 +650,15 @@ function projectNeighbor(
 
   const localDs = findDatasetByAliasOrId(effectiveSnapshot, targetDsName);
   if (!localDs) return undefined;
+  if (
+    !hopPassesVisibilityRankZero(
+      hop,
+      target,
+      snapshotDatasetRequiresVisibilityRankZero(effectiveSnapshot, localDs.alias),
+    )
+  ) {
+    return undefined;
+  }
   const disclosed = disclosedDatasetColumns(effectiveSnapshot, localDs.id, true);
   const keyCols = datasetKeyColumns(effectiveSnapshot, localDs);
   if (

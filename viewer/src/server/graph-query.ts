@@ -411,7 +411,11 @@ export class ExactResolveClient implements ExactResolvePort {
 
     const allowedTables = new Map<
       string,
-      { table: ValidTable; disclosed: ReadonlySet<string> | undefined }
+      {
+        table: ValidTable;
+        rawTable: Record<string, unknown>;
+        disclosed: ReadonlySet<string> | undefined;
+      }
     >();
     const skippedTables: Array<{ dataset: string; reason: string }> = [];
     const safeTables: Record<string, unknown>[] = [];
@@ -516,7 +520,11 @@ export class ExactResolveClient implements ExactResolvePort {
             }
           : {}),
       };
-      allowedTables.set(rawTable.dataset, { table: tableRecord, disclosed: tableDisclosed });
+      allowedTables.set(rawTable.dataset, {
+        table: tableRecord,
+        rawTable,
+        disclosed: tableDisclosed,
+      });
       safeTables.push(tableRecord);
     }
 
@@ -525,7 +533,7 @@ export class ExactResolveClient implements ExactResolvePort {
       if (!isObject(rawMatch) || typeof rawMatch.dataset !== 'string') broken();
       const entry = allowedTables.get(rawMatch.dataset);
       if (!entry) continue;
-      const { table, disclosed: tableDisclosed } = entry;
+      const { table, rawTable, disclosed: tableDisclosed } = entry;
 
       const pk = rawMatch.primaryKey;
       if (pk !== null && pk !== undefined) {
@@ -537,6 +545,14 @@ export class ExactResolveClient implements ExactResolvePort {
       }
 
       const rawPayload = isObject(rawMatch.payload) ? rawMatch.payload : undefined;
+      const guardedVisibility = exactTableRequiresVisibilityRankZero(
+        snapshot,
+        rawMatch.dataset,
+        rawTable,
+      );
+      if (!exactMatchPassesVisibilityRankZero(rawMatch, rawPayload, guardedVisibility)) {
+        continue;
+      }
       const safePayload = rawPayload
         ? Object.fromEntries(
             Object.entries(rawPayload).filter(
@@ -596,6 +612,65 @@ export class ExactResolveClient implements ExactResolvePort {
       ...(skippedTables.length ? { skippedTables } : {}),
     };
   }
+}
+
+const VISIBILITY_RANK_FIELD = 'visibility_rank';
+
+function isVisibilityRankZero(value: unknown): boolean {
+  return value === 0 || value === '0';
+}
+
+function hasExactVisibilityGuard(table: unknown): boolean {
+  if (!isObject(table)) return false;
+  if (
+    isObject(table.suggestFilters) &&
+    Object.hasOwn(table.suggestFilters, VISIBILITY_RANK_FIELD)
+  ) {
+    return true;
+  }
+  for (const key of ['payloadFields', 'metadataFields', 'facets'] as const) {
+    const cols = table[key];
+    if (Array.isArray(cols) && cols.includes(VISIBILITY_RANK_FIELD)) return true;
+  }
+  return false;
+}
+
+function exactTableRequiresVisibilityRankZero(
+  snapshot: CatalogSnapshot,
+  datasetAlias: string,
+  rawTable: Record<string, unknown>,
+): boolean {
+  if (hasExactVisibilityGuard(rawTable)) return true;
+  const offers = readCatalogIndexOffers(snapshot.catalog, snapshot.id);
+  if (
+    hasExactVisibilityGuard(
+      offers.exactKeyIndex?.tables?.find((t) => t.dataset === datasetAlias),
+    ) ||
+    hasExactVisibilityGuard(offers.rowSearch?.tables?.find((t) => t.dataset === datasetAlias))
+  ) {
+    return true;
+  }
+  const props = snapshot.definitions?.[datasetAlias]?.properties;
+  return Boolean(props?.some((prop) => prop.name === VISIBILITY_RANK_FIELD));
+}
+
+function exactMatchPassesVisibilityRankZero(
+  rawMatch: Record<string, unknown>,
+  rawPayload: Record<string, unknown> | undefined,
+  guarded: boolean,
+): boolean {
+  const candidates: unknown[] = [];
+  if (Object.hasOwn(rawMatch, VISIBILITY_RANK_FIELD)) {
+    candidates.push(rawMatch[VISIBILITY_RANK_FIELD]);
+  }
+  if (rawPayload && Object.hasOwn(rawPayload, VISIBILITY_RANK_FIELD)) {
+    candidates.push(rawPayload[VISIBILITY_RANK_FIELD]);
+  }
+  if (isObject(rawMatch.metadata) && Object.hasOwn(rawMatch.metadata, VISIBILITY_RANK_FIELD)) {
+    candidates.push(rawMatch.metadata[VISIBILITY_RANK_FIELD]);
+  }
+  if (candidates.length === 0) return !guarded;
+  return candidates.every(isVisibilityRankZero);
 }
 
 /** Public hub labels or byte codes only. Never spread a worker node or its private fields. */

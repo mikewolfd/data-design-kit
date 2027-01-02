@@ -216,31 +216,37 @@ export async function buildEdgeCacheKey(options: {
   return `${origin}${CACHE_PATH_PREFIX}/${route}/${digest}`;
 }
 
-const DETERMINISTIC_LONG_ROWS_RE = /^[^\s:\x00-\x1f\x7f]+:long_rows$/;
-
 /**
- * Allows static `*:long_rows` notices emitted deterministically from the pinned index manifest
- * (`src/ddk/row_search.py` `long` row counter); every other skip reason fails closed.
+ * Allows informational `tableNotices` entries (e.g. deterministic `<dataset>:long_rows` tail truncation
+ * emitted from the pinned index manifest); malformed entries fail closed.
  */
-function isDeterministicLongRowsNotice(entry: unknown): boolean {
+function isTableNotice(entry: unknown): boolean {
   return (
     isObject(entry) &&
     typeof entry.catalogId === 'string' &&
     entry.catalogId.trim().length > 0 &&
+    !/[\x00-\x1f\x7f]/.test(entry.catalogId) &&
     typeof entry.reason === 'string' &&
-    DETERMINISTIC_LONG_ROWS_RE.test(entry.reason)
+    entry.reason.trim().length > 0 &&
+    !/[\x00-\x1f\x7f]/.test(entry.reason)
   );
 }
 
-/** Fail-closed write guard preventing degraded, partial, unread, truncated, or non-public answers from caching. */
+/** Fail-closed write guard preventing degraded, partial, unread, truncated, skipped, or non-public answers from caching. */
 export function isCacheablePayload(value: unknown): boolean {
   if (!isObject(value)) return false;
   if (isNonPublicAudience(value)) return false;
   if (value.degraded === true) return false;
   if (
     value.skippedCatalogs !== undefined &&
-    (!Array.isArray(value.skippedCatalogs) ||
-      value.skippedCatalogs.some((entry) => !isDeterministicLongRowsNotice(entry)))
+    (!Array.isArray(value.skippedCatalogs) || value.skippedCatalogs.length > 0)
+  ) {
+    return false;
+  }
+  if (
+    value.tableNotices !== undefined &&
+    (!Array.isArray(value.tableNotices) ||
+      value.tableNotices.some((entry) => !isTableNotice(entry)))
   ) {
     return false;
   }

@@ -3141,8 +3141,9 @@ test('POST /<catalog>/graph/hodge-cut validates raw/directed schemas, fails clos
     graphHodgeCut: async () => validHodgeResult,
   });
   assert.equal(
-    (await (await capOmitted.fetcher('https://index.example/harbor/capabilities')).json())
-      .capabilities.includes('graph_hodge_cut'),
+    (
+      await (await capOmitted.fetcher('https://index.example/harbor/capabilities')).json()
+    ).capabilities.includes('graph_hodge_cut'),
     false,
   );
   assert.equal((await postHodge(capOmitted.fetcher, validRawBody)).status, 501);
@@ -3153,8 +3154,9 @@ test('POST /<catalog>/graph/hodge-cut validates raw/directed schemas, fails clos
   });
   delete noGraphPlane.manifest.planes.graph;
   assert.equal(
-    (await (await noGraphPlane.fetcher('https://index.example/harbor/capabilities')).json())
-      .capabilities.includes('graph_hodge_cut'),
+    (
+      await (await noGraphPlane.fetcher('https://index.example/harbor/capabilities')).json()
+    ).capabilities.includes('graph_hodge_cut'),
     false,
   );
   assert.equal((await postHodge(noGraphPlane.fetcher, validRawBody)).status, 501);
@@ -3260,7 +3262,8 @@ test('POST /<catalog>/graph/hodge-cut validates raw/directed schemas, fails clos
     capabilities: ['graph_hodge_cut'],
     graphHodgeCut: async () => validHodgeResult,
   });
-  (privateManifest.manifest as unknown as Record<string, unknown>).audienceScope = 'enclave_private';
+  (privateManifest.manifest as unknown as Record<string, unknown>).audienceScope =
+    'enclave_private';
   const privCaps = await privateManifest.fetcher('https://index.example/harbor/capabilities');
   assert.equal(privCaps.status, 403);
   assert.deepEqual(await privCaps.json(), { problem: 'unsupported', code: 'disclosure_refused' });
@@ -3360,9 +3363,7 @@ test('/api/graph and /api/mcp unwrap exact-number { $number } floats for raw gra
     cyclic_fraction: 0.11,
     method_used: 'exact_cholesky',
     warnings: [],
-    cuts: [
-      { edge_idx: 0, u: 0, v: 1, leverage: 0.5, energy_drop: 0.25, drop_fraction: 1.0 },
-    ],
+    cuts: [{ edge_idx: 0, u: 0, v: 1, leverage: 0.5, energy_drop: 0.25, drop_fraction: 1.0 }],
   };
   const h = createV2Harness({
     capabilities: ['graph_hodge_cut'],
@@ -3475,4 +3476,98 @@ test('/api/graph and /api/mcp unwrap exact-number { $number } floats for raw gra
     setTestPlatformContainer(undefined);
   }
   assert.equal(received.length, 2);
+});
+
+test('ddk-yp0g P0-3: ExactResolveClient.resolve enforces visibility_rank == 0 fail-closed', async () => {
+  const snap = harborSnapshot();
+  snap.definitions = {
+    entities: {
+      properties: ['entity_id', 'canonical_name', 'visibility_rank'].map((name) => ({
+        name,
+        logicalType: name === 'visibility_rank' ? 'integer' : 'string',
+      })),
+    },
+  } as unknown as typeof snap.definitions;
+  snap.catalog.datasets.push({
+    ...snap.catalog.datasets[0]!,
+    id: 'urn:entities',
+    alias: 'entities',
+  });
+  snap.catalog.versions.push({
+    ...snap.catalog.versions[0]!,
+    id: 'v1',
+    dataset: 'entities',
+  });
+  const ext = (snap.catalog.extensions ??= {}) as Record<string, unknown>;
+  const assembly = ((ext['urn:ddk:catalog:assembly'] as Record<string, unknown> | undefined) ??
+    {}) as Record<string, unknown>;
+  const paths = ((assembly.disclosedDefinitionPaths as Record<string, unknown> | undefined) ??
+    {}) as Record<string, unknown>;
+  ext['urn:ddk:catalog:assembly'] = {
+    ...assembly,
+    disclosedDefinitionPaths: {
+      ...paths,
+      entities: ['entity_id', 'canonical_name', 'visibility_rank'].map((field) => [{ field }]),
+    },
+  };
+  const client = new ExactResolveClient({
+    fetchImpl: async (url) => {
+      if (String(url).includes('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: snap.catalog.id,
+          capabilities: ['exact_resolve'],
+        });
+      }
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: snap.catalog.id,
+        tables: [
+          {
+            dataset: 'entities',
+            datasetId: 'urn:entities',
+            versionId: 'v1',
+            key: ['entity_id'],
+            lookupIndexes: [
+              {
+                name: 'by_entity_id',
+                fields: ['entity_id'],
+                keyEncoding: 'raw',
+                cardinality: 'one-to-one',
+              },
+            ],
+            payloadFields: ['entity_id', 'canonical_name', 'visibility_rank'],
+            suggestFilters: { visibility_rank: ['0'] },
+          },
+        ],
+        matches: [
+          {
+            dataset: 'entities',
+            primaryKey: ['e0'],
+            payload: { entity_id: 'e0', canonical_name: 'Public Co', visibility_rank: 0 },
+          },
+          {
+            dataset: 'entities',
+            primaryKey: ['e1'],
+            payload: { entity_id: 'e1', canonical_name: 'Hidden Co', visibility_rank: 1 },
+          },
+          {
+            dataset: 'entities',
+            primaryKey: ['e2'],
+            payload: { entity_id: 'e2', canonical_name: 'Unstamped Co' },
+          },
+        ],
+        more: false,
+        unread: false,
+      });
+    },
+  });
+  const out = await client.resolve(
+    { catalogId: snap.id, dataset: 'entities', indexName: 'by_entity_id', key: 'e0', limit: 10 },
+    { snapshot: snap },
+  );
+  assert.deepEqual(
+    (out.matches as Array<{ primaryKey: string[] }>).map((m) => m.primaryKey),
+    [['e0']],
+  );
 });

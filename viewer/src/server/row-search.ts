@@ -20,7 +20,7 @@ import {
   sanitizeCardText,
 } from '../../search-server/rows';
 import { isObject } from '../domain/exact';
-import { isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
+import { CATALOG_INDEX_OFFERS_EXT, isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
 import {
   isNonPublicAudience,
   isValidPassagesBody,
@@ -66,6 +66,7 @@ type Found = {
   /** The list ends where the ordinary search stops ranking, not where the matching rows end. */
   pageLimitReached?: boolean;
   skippedCatalogs?: Skipped[];
+  tableNotices?: Skipped[];
 };
 type Options = NonNullable<Parameters<SearchEnginePort['search']>[1]>;
 
@@ -505,6 +506,157 @@ const optional = (value: unknown) => value === undefined || typeof value === 'st
 const isLookupIndex = (value: unknown): value is { fields: string[] } =>
   isObject(value) && texts(value.fields);
 
+const VISIBILITY_RANK_FIELD = 'visibility_rank';
+
+function isVisibilityRankZero(value: unknown): boolean {
+  return value === 0 || value === '0';
+}
+
+function isStringArrayMap(value: unknown): value is Record<string, string[]> {
+  return (
+    isObject(value) && !Array.isArray(value) && Object.values(value).every((items) => texts(items))
+  );
+}
+
+function hasVisibilityRankGuard(table: unknown): boolean {
+  if (!isObject(table)) return false;
+  if (
+    isObject(table.suggestFilters) &&
+    Object.hasOwn(table.suggestFilters, VISIBILITY_RANK_FIELD)
+  ) {
+    return true;
+  }
+  if (Array.isArray(table.metadataFields) && table.metadataFields.includes(VISIBILITY_RANK_FIELD)) {
+    return true;
+  }
+  if (Array.isArray(table.facets) && table.facets.includes(VISIBILITY_RANK_FIELD)) {
+    return true;
+  }
+  if (Array.isArray(table.payloadFields) && table.payloadFields.includes(VISIBILITY_RANK_FIELD)) {
+    return true;
+  }
+  return false;
+}
+
+function rawCatalogRowSearchTables(snapshot: SearchSnapshot): Record<string, unknown>[] {
+  if ('fullSnapshot' in snapshot) return [];
+  const ext = isObject(snapshot.catalog.extensions)
+    ? snapshot.catalog.extensions[CATALOG_INDEX_OFFERS_EXT]
+    : undefined;
+  const rs = isObject(ext) && isObject(ext.rowSearch) ? ext.rowSearch : undefined;
+  const tables = rs && Array.isArray(rs.tables) ? rs.tables : [];
+  return tables.filter((entry): entry is Record<string, unknown> => isObject(entry));
+}
+
+function rawCatalogExactKeyTables(snapshot: SearchSnapshot): Record<string, unknown>[] {
+  if ('fullSnapshot' in snapshot) return [];
+  const ext = isObject(snapshot.catalog.extensions)
+    ? snapshot.catalog.extensions[CATALOG_INDEX_OFFERS_EXT]
+    : undefined;
+  const ek = isObject(ext) && isObject(ext.exactKeyIndex) ? ext.exactKeyIndex : undefined;
+  const tables = ek && Array.isArray(ek.tables) ? ek.tables : [];
+  return tables.filter((entry): entry is Record<string, unknown> => isObject(entry));
+}
+
+function declaredTableOffer(snapshot: SearchSnapshot, datasetAlias: string): unknown {
+  if ('fullSnapshot' in snapshot) return undefined;
+  const offers = readCatalogIndexOffers(snapshot.catalog, snapshot.id);
+  const searchMatch = offers.rowSearch?.tables?.find((t) => t.dataset === datasetAlias);
+  if (searchMatch) return searchMatch;
+  return offers.exactKeyIndex?.tables?.find((t) => t.dataset === datasetAlias);
+}
+
+function datasetRequiresVisibilityRankZero(
+  snapshot: SearchSnapshot,
+  datasetAlias: string,
+  table?: unknown,
+  declared?: unknown,
+): boolean {
+  if (hasVisibilityRankGuard(table) || hasVisibilityRankGuard(declared)) return true;
+  if ('fullSnapshot' in snapshot) {
+    const route = snapshot.catalog.datasets.find(
+      (d) => d.alias === datasetAlias || d.id === datasetAlias,
+    );
+    if (
+      route?.disclosedColumns?.includes(VISIBILITY_RANK_FIELD) ||
+      route?.withheldColumns?.includes(VISIBILITY_RANK_FIELD)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (hasVisibilityRankGuard(declaredTableOffer(snapshot, datasetAlias))) return true;
+  if (
+    hasVisibilityRankGuard(
+      rawCatalogRowSearchTables(snapshot).find((entry) => entry.dataset === datasetAlias),
+    ) ||
+    hasVisibilityRankGuard(
+      rawCatalogExactKeyTables(snapshot).find((entry) => entry.dataset === datasetAlias),
+    )
+  ) {
+    return true;
+  }
+  const props = snapshot.definitions?.[datasetAlias]?.properties;
+  if (props?.some((prop) => prop.name === VISIBILITY_RANK_FIELD)) return true;
+  return false;
+}
+
+function rowPassesVisibilityRankZero(row: Record<string, unknown>, guarded: boolean): boolean {
+  const candidates: unknown[] = [];
+  if (Object.hasOwn(row, VISIBILITY_RANK_FIELD)) candidates.push(row[VISIBILITY_RANK_FIELD]);
+  if (isObject(row.metadata) && Object.hasOwn(row.metadata, VISIBILITY_RANK_FIELD)) {
+    candidates.push(row.metadata[VISIBILITY_RANK_FIELD]);
+  }
+  if (isObject(row.facets) && Object.hasOwn(row.facets, VISIBILITY_RANK_FIELD)) {
+    candidates.push(row.facets[VISIBILITY_RANK_FIELD]);
+  }
+  if (candidates.length === 0) return !guarded;
+  return candidates.every(isVisibilityRankZero);
+}
+
+function assertAllowedVisibilityFilter(
+  filters: Record<string, string[]> | undefined,
+  _guarded?: boolean,
+): void {
+  if (!filters || !Object.hasOwn(filters, VISIBILITY_RANK_FIELD)) return;
+  const vals = filters[VISIBILITY_RANK_FIELD];
+  // Always fail closed on non-0 visibility_rank queries, even when caller/route guard metadata is absent.
+  if (!Array.isArray(vals) || vals.length !== 1 || vals[0] !== '0') {
+    fail('disclosure_refused', 'Only public visibility_rank 0 rows may be queried.', 403);
+  }
+}
+
+function isExcludedFromSuperIndex(entry: unknown): boolean {
+  if (!isObject(entry) || entry.excludeFromSuperIndex === undefined) return false;
+  if (typeof entry.excludeFromSuperIndex !== 'boolean') return true;
+  return entry.excludeFromSuperIndex;
+}
+
+function isDatasetExcludedFromSuperIndex(
+  snapshot: SearchSnapshot,
+  datasetAlias: string,
+  table?: unknown,
+  declared?: unknown,
+): boolean {
+  if (isExcludedFromSuperIndex(table) || isExcludedFromSuperIndex(declared)) return true;
+  if ('fullSnapshot' in snapshot) {
+    const route = snapshot.catalog.datasets.find(
+      (d) => d.alias === datasetAlias || d.id === datasetAlias,
+    );
+    return isExcludedFromSuperIndex(route);
+  }
+  const offerMatch = readCatalogIndexOffers(snapshot.catalog, snapshot.id).rowSearch?.tables?.find(
+    (entry) => entry.dataset === datasetAlias,
+  );
+  if (isExcludedFromSuperIndex(offerMatch)) return true;
+  const metaOfferMatch = snapshot.rowSearchTables?.find((entry) => entry.dataset === datasetAlias);
+  if (isExcludedFromSuperIndex(metaOfferMatch)) return true;
+  const rawMatch = rawCatalogRowSearchTables(snapshot).find(
+    (entry) => entry.dataset === datasetAlias,
+  );
+  return isExcludedFromSuperIndex(rawMatch);
+}
+
 const isSearchTable = (value: unknown): value is RowTable =>
   isObject(value) &&
   texts([value.dataset, value.datasetId, value.versionId, value.title]) &&
@@ -518,7 +670,9 @@ const isSearchTable = (value: unknown): value is RowTable =>
   optional(value.link) &&
   optional(value.group_by) &&
   (value.facets === undefined || texts(value.facets)) &&
-  (value.metadataFields === undefined || texts(value.metadataFields));
+  (value.metadataFields === undefined || texts(value.metadataFields)) &&
+  (value.suggestFilters === undefined || isStringArrayMap(value.suggestFilters)) &&
+  (value.excludeFromSuperIndex === undefined || typeof value.excludeFromSuperIndex === 'boolean');
 
 const isExactKeyTable = (value: unknown): value is ExactKeyTableMeta =>
   isObject(value) &&
@@ -529,6 +683,7 @@ const isExactKeyTable = (value: unknown): value is ExactKeyTableMeta =>
   Array.isArray(value.lookupIndexes) &&
   value.lookupIndexes.every(isLookupIndex) &&
   (value.payloadFields === undefined || texts(value.payloadFields)) &&
+  (value.suggestFilters === undefined || isStringArrayMap(value.suggestFilters)) &&
   (value.statusField === undefined ||
     value.statusField === null ||
     typeof value.statusField === 'string') &&
@@ -630,13 +785,17 @@ function isWholeDisclosedDataset(
   if (!disclosed?.size) return false;
   if ('disclosure' in dataset && dataset.disclosure !== 'disclosed') return false;
   if (withheldDatasetColumns(snapshot, dataset.id).size > 0) return false;
-  if ('fullSnapshot' in snapshot) return 'disclosure' in dataset && dataset.disclosure === 'disclosed';
+  if ('fullSnapshot' in snapshot)
+    return 'disclosure' in dataset && dataset.disclosure === 'disclosed';
   const props = snapshot.definitions?.[dataset.alias]?.properties;
   return Boolean(props && props.every((p) => disclosed.has(p.name)));
 }
 
-function sanitizeCardSnippet(value: unknown): { text: string; spans: [number, number][] } | undefined {
-  if (!isObject(value) || value.redacted === true || typeof value.text !== 'string') return undefined;
+function sanitizeCardSnippet(
+  value: unknown,
+): { text: string; spans: [number, number][] } | undefined {
+  if (!isObject(value) || value.redacted === true || typeof value.text !== 'string')
+    return undefined;
   const text = sanitizeCardText(value.text, limits.snippet + 4);
   if (text === undefined || !Array.isArray(value.spans)) return undefined;
   // Re-check against raw string so span offsets stay accurate; reject strings needing whitespace rewriting.
@@ -674,11 +833,7 @@ async function disclosedTitle(
     hit.pk.dataset_overview === true &&
     hit.pk.dataset === dataset.alias &&
     Object.keys(hit.pk).length === 2;
-  if (
-    !columns?.size ||
-    (!isDatasetOverview && !keys.length) ||
-    !keys.every((k) => columns.has(k))
-  )
+  if (!columns?.size || (!isDatasetOverview && !keys.length) || !keys.every((k) => columns.has(k)))
     return;
   if (
     hit.columns !== undefined &&
@@ -719,9 +874,10 @@ async function disclosedTitle(
     return;
 
   let whole = isWholeDisclosedDataset(snapshot, dataset, columns);
-  // A native bundle may omit tables. Resolve only partial hits against the same pinned release.
+  // A native bundle may omit tables. Hydrate RoutingSnapshots when tables are absent so
+  // excludeFromSuperIndex and visibility_rank guards on wholly disclosed datasets fail closed.
   let metadata: CatalogMetadata | undefined = 'fullSnapshot' in snapshot ? undefined : snapshot;
-  if (!table && !whole) {
+  if (!table && (!whole || 'fullSnapshot' in snapshot)) {
     metadata = await hydrate(snapshot);
     const metaDataset = metadata?.catalog.datasets.find(
       (d) => d.id === dataset.id && d.alias === dataset.alias,
@@ -738,6 +894,21 @@ async function disclosedTitle(
   const offers = metadata && titleOffers(metadata);
   const matchingOffers = offers?.filter((t) => t.dataset === dataset.alias);
   const declared = table ?? (matchingOffers?.length === 1 ? matchingOffers[0] : undefined);
+  if (
+    isExcludedFromSuperIndex(hit) ||
+    isDatasetExcludedFromSuperIndex(snapshot, dataset.alias, table, declared) ||
+    (metadata !== undefined &&
+      metadata !== snapshot &&
+      isDatasetExcludedFromSuperIndex(metadata, dataset.alias, table, declared))
+  ) {
+    return;
+  }
+  const guardedVisibility =
+    datasetRequiresVisibilityRankZero(snapshot, dataset.alias, table, declared) ||
+    (metadata !== undefined &&
+      metadata !== snapshot &&
+      datasetRequiresVisibilityRankZero(metadata, dataset.alias, table, declared));
+  if (!rowPassesVisibilityRankZero(hit, guardedVisibility)) return;
   // Never let updatedAt/asOfDate overwrite publication_date, or empty date/link shadow fallbacks.
   const date =
     typeof hit.date === 'string' && hit.date.trim()
@@ -783,11 +954,7 @@ async function disclosedTitle(
       !keys.every((k) => Object.hasOwn(pk, k)))
   )
     return;
-  const key = isDatasetOverview
-    ? [dataset.alias]
-    : isObject(pk)
-      ? keys.map((k) => pk[k])
-      : hit.key;
+  const key = isDatasetOverview ? [dataset.alias] : isObject(pk) ? keys.map((k) => pk[k]) : hit.key;
   const rawSnippet = hit.snippet;
   const row = {
     ...hit,
@@ -1030,6 +1197,11 @@ export class RowSearch implements SearchEnginePort {
             fail('disclosure_refused', 'Filter column is withheld from this catalog view.', 403);
         }
       }
+    }
+    const facetGuarded = datasetRequiresVisibilityRankZero(snapshot, dataset.alias);
+    assertAllowedVisibilityFilter(filters, facetGuarded);
+    if (facetGuarded && !filters?.[VISIBILITY_RANK_FIELD]) {
+      filters = { ...(filters ?? {}), [VISIBILITY_RANK_FIELD]: ['0'] };
     }
 
     const limit = request.limit ?? 20;
@@ -1521,6 +1693,9 @@ export class RowSearch implements SearchEnginePort {
             reason: isHttpErrorLike(answer.reason) ? answer.reason.code : 'search_unavailable',
           })),
     );
+    const tableNotices = answers.flatMap((answer) =>
+      answer.status === 'fulfilled' ? ((answer.value as Found).tableNotices ?? []) : [],
+    );
     /* Single-catalog calls stay pre-paginated; multi-catalog merges use unified ranking and anti-crowding. */
     const knowsExact = !failed.length && found.every(({ exactMatch }) => exactMatch !== undefined);
     if (single) {
@@ -1535,6 +1710,7 @@ export class RowSearch implements SearchEnginePort {
         ...(only.degraded ? { degraded: true } : {}),
         ...(only.pageLimitReached ? { pageLimitReached: true } : {}),
         ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
+        ...(tableNotices.length ? { tableNotices } : {}),
       };
       return this.withRelated(request, answer, options.snapshots, options.signal);
     }
@@ -1562,6 +1738,7 @@ export class RowSearch implements SearchEnginePort {
       ...(found.some(({ degraded }) => degraded) ? { degraded: true } : {}),
       ...(found.some(({ pageLimitReached }) => pageLimitReached) ? { pageLimitReached: true } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
+      ...(tableNotices.length ? { tableNotices } : {}),
     };
     return this.withRelated(request, answer, options.snapshots, options.signal);
   }
@@ -1574,6 +1751,15 @@ export class RowSearch implements SearchEnginePort {
     if (!url) fail('search_not_supported', 'No public title index is configured.', 501);
     if (request.search_fields != null || identifierOf(request))
       fail('invalid_search_request', 'Title search does not support column or identifier filters.');
+    if (request.filters !== undefined && Object.keys(request.filters).length > 0) {
+      const checkedFilters = checkedStringFilters(request.filters);
+      const anyGuarded = options.snapshots.some((snap) =>
+        request.dataset
+          ? datasetRequiresVisibilityRankZero(snap, request.dataset)
+          : snap.catalog.datasets.some((d) => datasetRequiresVisibilityRankZero(snap, d.alias)),
+      );
+      assertAllowedVisibilityFilter(checkedFilters, anyGuarded);
+    }
     const defaultMode: 'sparse' | 'hybrid' =
       request.searchMode === 'literal' || request.searchMode === 'identifier' ? 'sparse' : 'hybrid';
     const {
@@ -1726,6 +1912,25 @@ export class RowSearch implements SearchEnginePort {
     let permittedByPredicates: Set<string> | undefined;
     if (caps.version === 'v2') {
       const translated = translateV2Request(request, caps.capabilities, dataset?.alias);
+      const targetGuarded = dataset
+        ? datasetRequiresVisibilityRankZero(snapshot, dataset.alias)
+        : snapshot.catalog.datasets.some((entry) =>
+            datasetRequiresVisibilityRankZero(snapshot, entry.alias),
+          );
+      assertAllowedVisibilityFilter(translated.filters, targetGuarded);
+      if (
+        dataset &&
+        targetGuarded &&
+        caps.capabilities.has('facets') &&
+        !translated.filters?.[VISIBILITY_RANK_FIELD]
+      ) {
+        const nextFilters = {
+          ...(translated.filters ?? {}),
+          [VISIBILITY_RANK_FIELD]: ['0'],
+        };
+        translated.filters = nextFilters;
+        translated.payload.filters = nextFilters;
+      }
       const filterCols = translated.filters ? Object.keys(translated.filters) : [];
       const dateCol =
         typeof translated.dateRange?.field === 'string' && translated.dateRange.field.trim()
@@ -1782,14 +1987,27 @@ export class RowSearch implements SearchEnginePort {
         ? 'hidden_columns'
         : table.live || !isCurrent(snapshot, table)
           ? 'older_index'
-          : 'long' in table && table.long
-            ? 'long_rows'
-            : undefined;
+          : undefined;
       return reason ? [{ catalogId, reason: `${table.dataset}:${reason}` }] : [];
     });
+    const tableNotices = tables.flatMap((table): Skipped[] =>
+      shown.has(table.dataset) && 'long' in table && table.long
+        ? [{ catalogId, reason: `${table.dataset}:long_rows` }]
+        : [],
+    );
     const results = answer.rows.flatMap((row) => {
       const from = shown.get(row.dataset);
       if (!from) return [];
+      const guardedVisibility = datasetRequiresVisibilityRankZero(
+        snapshot,
+        row.dataset,
+        from.table,
+      );
+      if (
+        !rowPassesVisibilityRankZero(row as unknown as Record<string, unknown>, guardedVisibility)
+      ) {
+        return [];
+      }
       if (row.key.length !== from.table.key.length) broken();
       const searchTable =
         typeof (from.table as RowTable).title === 'string' ? (from.table as RowTable) : undefined;
@@ -1866,7 +2084,7 @@ export class RowSearch implements SearchEnginePort {
       !answer.unread &&
       !answer.unreadTables?.length &&
       !answer.degraded &&
-      skippedCatalogs.every(({ reason }) => reason.endsWith(':long_rows'));
+      skippedCatalogs.length === 0;
     return {
       results: shownRows,
       ...(identifier && (exactMatch || readAll) ? { exactMatch } : {}),
@@ -1879,6 +2097,7 @@ export class RowSearch implements SearchEnginePort {
       ...(answer.nextCursor !== undefined ? { nextCursor: answer.nextCursor } : {}),
       ...(answer.degraded !== undefined ? { degraded: answer.degraded } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
+      ...(tableNotices.length ? { tableNotices } : {}),
     };
   }
 

@@ -10,6 +10,7 @@ from .catalog_descriptions import stated_layers
 from .column_semantics import declares_semantics, semantics_problems
 from .definitions import definition_target, field_label
 from .documents import DocumentError, RegistryError, ResourceLimit, json_dumps, json_pointer, resolve_path, schema_registry
+from .index_hygiene import INDEX_HYGIENE_GROUP, INDEX_HYGIENE_REQUIREMENT, check_project_index_hygiene
 from .inventory import Artifact, ProjectInventory
 from .policies import check_policy, record_definition_uses
 from .results import CORE_GROUPS, diagnostic, location
@@ -339,6 +340,26 @@ def check_inventory(
                 _check_semantics(inventory, alias, artifact)
                 _check_concept_links(inventory, artifact, registered)
         record_definition_uses(inventory, inventory.selected_aliases)
+        hygiene_checked, hygiene_findings = check_project_index_hygiene(inventory)
+        if hygiene_checked:
+            diags = [
+                diagnostic(
+                    item.code,
+                    f"[{item.rule}] {item.message}",
+                    path=inventory.display_path(inventory.path),
+                    pointer=item.pointer,
+                    severity=item.severity,
+                )
+                for item in hygiene_findings
+            ]
+            has_errors = any(item.severity == "error" for item in hygiene_findings)
+            report.add(
+                INDEX_HYGIENE_REQUIREMENT,
+                INDEX_HYGIENE_GROUP,
+                "index-hygiene",
+                "failed" if has_errors else "passed",
+                diagnostics=diags,
+            )
     except ResourceLimit as exc:
         _resource_error(inventory, exc)
     _inventory_unavailable(inventory, handled_groups)
