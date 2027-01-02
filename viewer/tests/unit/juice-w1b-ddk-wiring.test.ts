@@ -189,7 +189,10 @@ function createHarness(
     },
     searchPassages: async (_bucket, _manifest, req) => {
       lastPassagesReq = req;
-      return { docs: [{ docId: 7, score: 0.91 }], telemetry: { totalSubrequests: 2 } };
+      return {
+        docs: [{ docId: 7, score: 0.91, visibility_rank: 0 }],
+        telemetry: { totalSubrequests: 2 },
+      };
     },
     ...overrides,
   };
@@ -527,7 +530,7 @@ test('/api/search, /api/facets, and /api/passages enforce 403-before-400, valida
     } as never);
     assert.equal(okRes.status, 200);
     assert.deepEqual(((await okRes.json()) as { docs: unknown[] }).docs, [
-      { docId: 7, score: 0.91 },
+      { docId: 7, score: 0.91, visibility_rank: 0 },
     ]);
     assert.equal(h.getLastPassagesReq()?.dataset, 'vessels');
     assert.deepEqual(h.getLastPassagesReq()?.queryVector, vector512);

@@ -226,6 +226,7 @@ export type CachedQueryProps = {
   body: Record<string, unknown>;
   shaPin?: string;
   rerankEnabled: boolean;
+  rerankModel?: string;
 };
 
 export type CachedQueryBinding = {
@@ -250,7 +251,14 @@ const QUERY_CACHE_SCHEMA_VERSION = 'v1';
 const QUERY_CACHE_PREFIX = `/__query/${QUERY_CACHE_SCHEMA_VERSION}/`;
 const QUERY_CACHE_PATH_RE = /^\/__query\/v1\/([a-f0-9]{64})$/;
 const QUERY_CACHE_CONTROL = 'public, max-age=300';
+const DEFAULT_AI_RERANK_MODEL = '@cf/baai/bge-reranker-base';
 const SUBREQUEST_BUDGET_ERROR_RE = /subrequest budget exhausted|too many subrequests/i;
+
+function effectiveAiRerankModel(env: Env): string {
+  return typeof env.AI_RERANK_MODEL === 'string' && env.AI_RERANK_MODEL.trim()
+    ? env.AI_RERANK_MODEL.trim()
+    : DEFAULT_AI_RERANK_MODEL;
+}
 const CACHEABLE_ROUTES = new Set<string>([
   'search_v1',
   'search_v2',
@@ -392,6 +400,7 @@ async function queryCacheDigest(
   route: Exclude<MatchedRoute['route'], 'capabilities'>,
   body: Record<string, unknown>,
   rerankEnabled: boolean,
+  rerankModel?: string,
 ): Promise<string> {
   const canonical = canonicalJson([
     QUERY_CACHE_SCHEMA_VERSION,
@@ -400,6 +409,7 @@ async function queryCacheDigest(
     route,
     body,
     rerankEnabled,
+    ...(rerankEnabled ? [rerankModel ?? DEFAULT_AI_RERANK_MODEL] : []),
   ]);
   const bytes = new TextEncoder().encode(canonical);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -1066,6 +1076,7 @@ const isManifestNonPublic = (manifest: AnyRowManifest): boolean =>
       (manifest.planes.search ?? []).some((table) => isNonPublicAudience(table.passages))));
 
 const VISIBILITY_RANK_KEY = 'visibility_rank';
+const VISIBILITY_FIELD_LIST_KEYS = ['metadataFields', 'facets', 'payloadFields'] as const;
 const VISIBILITY_ENVELOPE_KEYS = [
   'metadata',
   'facets',
@@ -1073,12 +1084,20 @@ const VISIBILITY_ENVELOPE_KEYS = [
   'properties',
   'attributes',
   'node',
+  'target',
   'edge',
   'payload',
 ] as const;
 
 const isVisibleZeroRankValue = (value: unknown): boolean =>
   Object.is(value, 0) || value === '0';
+
+function hasRefusedVisibilityRankQueryParam(url: URL): boolean {
+  for (const [key, value] of url.searchParams.entries()) {
+    if (key.toLowerCase() === VISIBILITY_RANK_KEY && value !== '0') return true;
+  }
+  return false;
+}
 
 /**
  * Recursively detects any own `visibility_rank` filter/field specifying a value other than `0` or `"0"`
@@ -1118,10 +1137,23 @@ export function hasRefusedVisibilityRankFilter(value: unknown, maxDepth = 8): bo
 }
 
 function isTableVisibilityGuarded(table: unknown): boolean {
-  if (!isRecord(table) || !isRecord(table.suggestFilters)) return false;
-  return Object.keys(table.suggestFilters).some(
-    (key) => key.toLowerCase() === VISIBILITY_RANK_KEY,
-  );
+  if (!isRecord(table)) return false;
+  if (
+    isRecord(table.suggestFilters) &&
+    Object.keys(table.suggestFilters).some((key) => key.toLowerCase() === VISIBILITY_RANK_KEY)
+  ) {
+    return true;
+  }
+  for (const fieldListKey of VISIBILITY_FIELD_LIST_KEYS) {
+    const list = table[fieldListKey];
+    if (
+      Array.isArray(list) &&
+      list.some((item) => typeof item === 'string' && item.toLowerCase() === VISIBILITY_RANK_KEY)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 type VisibilityGuardMap = {
@@ -1174,6 +1206,13 @@ function isRequestVisibilityGuarded(
       : guards.searchAnyGuarded;
   }
   if (guards.graphAnyGuarded) return true;
+  if (
+    route === 'graph_paths' &&
+    typeof body.targetDataset === 'string' &&
+    guards.guardedDatasets.has(body.targetDataset)
+  ) {
+    return true;
+  }
   for (const refKey of ['node', 'start', 'target'] as const) {
     const ref = body[refKey];
     if (isRecord(ref) && typeof ref.dataset === 'string' && guards.guardedDatasets.has(ref.dataset)) {
@@ -1234,6 +1273,9 @@ function datasetGuardForItem(
     if (isRecord(item.node) && typeof item.node.dataset === 'string' && item.node.dataset) {
       return guards.guardedDatasets.has(item.node.dataset);
     }
+    if (isRecord(item.target) && typeof item.target.dataset === 'string' && item.target.dataset) {
+      return guards.guardedDatasets.has(item.target.dataset);
+    }
   }
   return defaultGuarded;
 }
@@ -1244,12 +1286,14 @@ function isPathVisibilityAllowed(
   defaultGuarded: boolean,
 ): boolean {
   if (!isRecord(path)) return true;
-  const listKeys = (['nodes', 'edges', 'steps'] as const).filter((k) => Array.isArray(path[k]));
+  const listKeys = (['nodes', 'edges', 'steps', 'hops'] as const).filter((k) =>
+    Array.isArray(path[k]),
+  );
   if (listKeys.length === 0) {
     return isObjectVisibilityAllowed(path, datasetGuardForItem(path, guards, defaultGuarded));
   }
   // Check any visibility_rank carried directly on the path wrapper, while requiring
-  // element-level rank verification on its nodes/edges/steps when guarded.
+  // element-level rank verification on its nodes/edges/steps/hops when guarded.
   if (!isObjectVisibilityAllowed(path, false)) return false;
   let elementCount = 0;
   for (const listKey of listKeys) {
@@ -1285,7 +1329,8 @@ function filterVisibilityRankFacetBuckets(raw: unknown): { value: unknown; dropp
     }
     return { value: out, dropped };
   }
-  return { value: raw, dropped: false };
+  if (isVisibleZeroRankValue(raw)) return { value: raw, dropped: false };
+  return { value: [], dropped: true };
 }
 
 function filterVisibilityRankResult(
@@ -1318,6 +1363,7 @@ function filterVisibilityRankResult(
   for (const listKey of [
     'rows',
     'results',
+    'hits',
     'matches',
     'records',
     'docs',
@@ -1376,6 +1422,7 @@ function filterVisibilityRankResult(
   if (droppedAny && next) {
     delete next.total;
     delete next.totalCount;
+    delete next.totalMatching;
     delete next.count;
     next.degraded = true;
     return { refused: false, value: next };
@@ -1769,6 +1816,11 @@ function isValidCachedQueryProps(props: unknown, env: Env): props is CachedQuery
   }
   if (typeof props.rerankEnabled !== 'boolean') return false;
   if (props.rerankEnabled !== (env.ENABLE_AI_RERANK === 'true')) return false;
+  if (props.rerankEnabled) {
+    if (props.rerankModel !== effectiveAiRerankModel(env)) return false;
+  } else if (props.rerankModel !== undefined) {
+    return false;
+  }
   return true;
 }
 
@@ -2391,6 +2443,7 @@ export function searchGraphEntrypoints(
         props.route,
         props.body,
         props.rerankEnabled,
+        props.rerankModel,
       );
     } catch {
       return problem('question', 400);
@@ -2549,7 +2602,8 @@ export function searchGraphEntrypoints(
       (typeof env.AUDIENCE_SCOPE === 'string' &&
         env.AUDIENCE_SCOPE.trim() !== '' &&
         env.AUDIENCE_SCOPE.trim() !== 'public') ||
-      isNonPublicRequestScope(request, url)
+      isNonPublicRequestScope(request, url) ||
+      hasRefusedVisibilityRankQueryParam(url)
     ) {
       observe.errorCode = 'disclosure_refused';
       return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
@@ -2707,13 +2761,16 @@ export function searchGraphEntrypoints(
           bodyRecord.cursor === null
             ? (({ cursor: _nullCursor, ...rest }) => rest)(bodyRecord)
             : bodyRecord;
+        const rerankEnabled = env.ENABLE_AI_RERANK === 'true';
+        const rerankModel = rerankEnabled ? effectiveAiRerankModel(env) : undefined;
         const props: CachedQueryProps = {
           catalogName: name,
           releasePin: releasePin!,
           route,
           body: JSON.parse(canonicalJson(cacheableBody)) as Record<string, unknown>,
           ...(shaPin ? { shaPin } : {}),
-          rerankEnabled: env.ENABLE_AI_RERANK === 'true',
+          rerankEnabled,
+          ...(rerankModel !== undefined ? { rerankModel } : {}),
         };
         const digest = await queryCacheDigest(
           props.catalogName,
@@ -2721,6 +2778,7 @@ export function searchGraphEntrypoints(
           props.route,
           props.body,
           props.rerankEnabled,
+          props.rerankModel,
         );
         const syntheticGet = new Request(`${INTERNAL_CACHE_ORIGIN}${QUERY_CACHE_PREFIX}${digest}`, {
           method: 'GET',

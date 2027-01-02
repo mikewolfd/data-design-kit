@@ -767,3 +767,394 @@ test('subrequests=2000 ceiling, shard CachedR2Meta caching & budget accounting, 
   assert.equal(seenBlockPath, '/civic/graph/hodge-cut');
   assert.equal(seenBlockCtx, blockCtx);
 });
+
+test('blind review fixes: v2 graph target/hops, metadataFields/facets/payloadFields guards, hits, totalMatching, targetDataset, scalar facets, query param, and rerankModel cache key', async () => {
+  const wire = JSON.parse(
+    readFileSync(new URL('../../../examples/search-graph-v2-wire.json', import.meta.url), 'utf8'),
+  );
+  const baseV2 = structuredClone(wire.bucket_manifest);
+
+  // [P0-1] Exact v2 /graph/neighbors (target) and /graph/paths (hops[].target) wire shapes
+  // on both mixed/unguarded graphs and guarded graphs.
+  const unguardedGraphManifest = structuredClone(baseV2);
+  unguardedGraphManifest.planes.search[0].metadataFields = ['attribution_group'];
+  const unguardedGraphWorker = searchGraphWorker({
+    capabilities: ['graph_neighbors', 'graph_paths'],
+    graphNeighbors: async () => ({
+      ...structuredClone(wire.wire_examples.graph_neighbors_response),
+      neighbors: [
+        {
+          edgeId: 'urn:example:harbor:rel:voyages:vessels',
+          direction: 'in',
+          target: { dataset: 'vessels', key: ['V-OK'], external: false, visibility_rank: 0 },
+          edgeState: { current: true, asserted: true, conflict: false, quarantined: false },
+          startYear: 2024,
+          endYear: null,
+          weight: 1.0,
+        },
+        {
+          edgeId: 'urn:example:harbor:rel:voyages:vessels',
+          direction: 'in',
+          target: { dataset: 'vessels', key: ['V-LEAK'], external: false, visibility_rank: 1 },
+          edgeState: { current: true, asserted: true, conflict: false, quarantined: false },
+          startYear: 2024,
+          endYear: null,
+          weight: 1.0,
+        },
+      ],
+    }),
+    graphPaths: async () => ({
+      ...structuredClone(wire.wire_examples.graph_paths_response),
+      paths: [
+        {
+          hops: [
+            {
+              edgeId: 'urn:example:harbor:rel:voyages:vessels',
+              direction: 'in',
+              target: { dataset: 'vessels', key: ['V-OK'], external: false, visibility_rank: 0 },
+              edgeState: { current: true, asserted: true, conflict: false, quarantined: false },
+              startYear: 2024,
+              endYear: null,
+              weight: 1.0,
+            },
+          ],
+          score: 1.0,
+        },
+        {
+          hops: [
+            {
+              edgeId: 'urn:example:harbor:rel:voyages:vessels',
+              direction: 'in',
+              target: { dataset: 'vessels', key: ['V-OK'], external: false, visibility_rank: 0 },
+              edgeState: { current: true, asserted: true, conflict: false, quarantined: false },
+              startYear: 2024,
+              endYear: null,
+              weight: 1.0,
+            },
+            {
+              edgeId: 'urn:example:federation:rel:vessels:insurers',
+              direction: 'out',
+              target: {
+                dataset: 'insurers',
+                key: ['INS-LEAK'],
+                external: true,
+                externalCatalog: 'maritime-registry',
+                visibility_rank: 1,
+              },
+              edgeState: { current: true, asserted: true, conflict: false, quarantined: false },
+              startYear: 2023,
+              endYear: null,
+              weight: 1.0,
+            },
+          ],
+          score: 0.9,
+        },
+      ],
+    }),
+  });
+  const unguardedNbr = await (
+    await unguardedGraphWorker.fetch(
+      jsonPost('https://rows.example/harbor/graph/neighbors', {
+        node: { dataset: 'berths', key: ['OSL', 14] },
+      }),
+      { ROW_SEARCH_BUCKET: makeManifestBucket(unguardedGraphManifest).bucket },
+      {},
+    )
+  ).json();
+  assert.deepEqual(
+    unguardedNbr.neighbors.map((n: { target: { key: string[] } }) => n.target.key[0]),
+    ['V-OK'],
+    'visibility_rank=1 neighbor target must be stripped even on unguarded graph',
+  );
+  const unguardedPaths = await (
+    await unguardedGraphWorker.fetch(
+      jsonPost('https://rows.example/harbor/graph/paths', {
+        start: { dataset: 'berths', key: ['OSL', 14] },
+      }),
+      { ROW_SEARCH_BUCKET: makeManifestBucket(unguardedGraphManifest).bucket },
+      {},
+    )
+  ).json();
+  assert.equal(unguardedPaths.paths.length, 1);
+  assert.equal(unguardedPaths.paths[0].hops[0].target.key[0], 'V-OK');
+
+  // Guarded graph (via manifest metadataFields: ['visibility_rank'] on vessels, with no suggestFilters)
+  // preserves rank=0 targets/hops and drops rankless vessels targets/hops; also verifies [P2-5] targetDataset.
+  const guardedV2 = structuredClone(baseV2);
+  guardedV2.planes.graph.nodeTables[0].metadataFields = ['visibility_rank'];
+  const guardedGraphWorker = searchGraphWorker({
+    capabilities: ['graph_neighbors', 'graph_paths'],
+    graphNeighbors: async () => ({
+      ...structuredClone(wire.wire_examples.graph_neighbors_response),
+      neighbors: [
+        {
+          edgeId: 'e1',
+          direction: 'in',
+          target: { dataset: 'vessels', key: ['V-0'], external: false, visibility_rank: 0 },
+        },
+        {
+          edgeId: 'e1',
+          direction: 'in',
+          target: { dataset: 'vessels', key: ['V-RANKLESS'], external: false },
+        },
+      ],
+    }),
+    graphPaths: async () => ({
+      ...structuredClone(wire.wire_examples.graph_paths_response),
+      paths: [
+        {
+          hops: [
+            {
+              edgeId: 'e1',
+              direction: 'in',
+              target: { dataset: 'vessels', key: ['V-0'], external: false, visibility_rank: 0 },
+            },
+          ],
+          score: 1.0,
+        },
+        {
+          hops: [
+            {
+              edgeId: 'e1',
+              direction: 'in',
+              target: { dataset: 'vessels', key: ['V-RANKLESS'], external: false },
+            },
+          ],
+          score: 0.8,
+        },
+      ],
+    }),
+  });
+  const guardedNbr = await (
+    await guardedGraphWorker.fetch(
+      jsonPost('https://rows.example/harbor/graph/neighbors', {
+        node: { dataset: 'berths', key: ['OSL', 14] },
+      }),
+      { ROW_SEARCH_BUCKET: makeManifestBucket(guardedV2).bucket },
+      {},
+    )
+  ).json();
+  assert.deepEqual(
+    guardedNbr.neighbors.map((n: { target: { key: string[] } }) => n.target.key[0]),
+    ['V-0'],
+  );
+  // [P2-5] Only targetDataset references guarded 'vessels'; unguarded 'berths' is start.
+  const onlyTargetGuarded = structuredClone(baseV2);
+  const targetGuardedPaths = await (
+    await guardedGraphWorker.fetch(
+      jsonPost('https://rows.example/harbor/graph/paths', {
+        start: { dataset: 'berths', key: ['OSL', 14] },
+        targetDataset: 'vessels',
+      }),
+      { ROW_SEARCH_BUCKET: makeManifestBucket(onlyTargetGuarded).bucket },
+      {},
+    )
+  ).json();
+  assert.equal(targetGuardedPaths.paths.length, 1);
+  assert.equal(targetGuardedPaths.paths[0].hops[0].target.key[0], 'V-0');
+
+  // [P0-2] metadataFields-only, facets-only, and payloadFields-only declarations all trigger guard.
+  for (const fieldListKey of ['metadataFields', 'facets', 'payloadFields'] as const) {
+    const manifest = {
+      schema_version: 'ddk-search-graph-v2' as const,
+      catalog: 'urn:field-guard',
+      capabilities: ['sparse'],
+      planes: {
+        search: [
+          {
+            dataset: 'docs',
+            datasetId: 'urn:docs',
+            versionId: 'v1',
+            key: ['id'],
+            title: 'title',
+            text: ['body'],
+            [fieldListKey]: ['Visibility_Rank'],
+            index: SHA_A,
+            rows: 2,
+            long: 0,
+          },
+        ],
+      },
+    };
+    let seenFilters: unknown;
+    const w = searchGraphWorker({
+      capabilities: ['sparse'],
+      searchV2: async (_b, _m, req) => {
+        seenFilters = req.filters;
+        return {
+          rows: [
+            { dataset: 'docs', key: ['1'], title: 'ok', visibility_rank: 0 },
+            { dataset: 'docs', key: ['2'], title: 'rankless' },
+          ],
+          hits: [
+            { dataset: 'docs', key: ['1'], title: 'hit-ok', visibility_rank: 0 },
+            { dataset: 'docs', key: ['2'], title: 'hit-v1', visibility_rank: 1 },
+            { dataset: 'docs', key: ['3'], title: 'hit-rankless' },
+          ],
+          totalMatching: 3,
+        };
+      },
+    });
+    const res = await w.fetch(
+      jsonPost('https://rows.example/field-guard/search', { query: 'test', dataset: 'docs' }),
+      { ROW_SEARCH_BUCKET: makeManifestBucket(manifest).bucket },
+      {},
+    );
+    assert.equal(res.status, 200, fieldListKey);
+    assert.deepEqual(seenFilters, { visibility_rank: ['0'] }, `${fieldListKey} must inject filter`);
+    const body = await res.json();
+    assert.deepEqual(
+      body.rows.map((r: { title: string }) => r.title),
+      ['ok'],
+      fieldListKey,
+    );
+    // [P1-3] hits array also strips visibility_rank: 1 and rankless guarded hits.
+    assert.deepEqual(
+      body.hits.map((h: { title: string }) => h.title),
+      ['hit-ok'],
+      `${fieldListKey} hits must be filtered`,
+    );
+    // [P1-4] totalMatching stripped when items are dropped.
+    assert.equal(body.totalMatching, undefined, `${fieldListKey} totalMatching must be stripped`);
+  }
+
+  // [P1-4] + [P2-6] /facets strips totalMatching and fails closed on non-0 scalar visibility_rank facet value.
+  const facetManifest = makeGuardedManifest();
+  const facetWorker = searchGraphWorker({
+    capabilities: ['facets'],
+    facets: async () => ({
+      dataset: 'bills',
+      totalMatching: 42,
+      facets: {
+        visibility_rank: 1,
+        status: [{ value: 'open', count: 1 }],
+      },
+    }),
+  });
+  const facetRes = await (
+    await facetWorker.fetch(
+      jsonPost('https://rows.example/civic/facets', { dataset: 'bills' }),
+      { ROW_SEARCH_BUCKET: makeManifestBucket(facetManifest).bucket },
+      {},
+    )
+  ).json();
+  assert.deepEqual(facetRes.facets.visibility_rank, []);
+  assert.equal(facetRes.totalMatching, undefined);
+  assert.equal(facetRes.degraded, true);
+
+  const facetNullWorker = searchGraphWorker({
+    capabilities: ['facets'],
+    facets: async () => ({
+      dataset: 'bills',
+      totalMatching: 5,
+      facets: { visibility_rank: null },
+    }),
+  });
+  const facetNullRes = await (
+    await facetNullWorker.fetch(
+      jsonPost('https://rows.example/civic/facets', { dataset: 'bills' }),
+      { ROW_SEARCH_BUCKET: makeManifestBucket(facetManifest).bucket },
+      {},
+    )
+  ).json();
+  assert.deepEqual(facetNullRes.facets.visibility_rank, []);
+  assert.equal(facetNullRes.totalMatching, undefined);
+  assert.equal(facetNullRes.degraded, true);
+
+  // [P2-7] Query-string ?visibility_rank!=0 (case-insensitive) fails closed 403 before body 413 or R2 read.
+  const mb = makeManifestBucket(facetManifest);
+  const qpWorker = searchGraphWorker({
+    capabilities: ['sparse'],
+    searchV2: async () => ({ rows: [] }),
+  });
+  for (const qs of [
+    '?visibility_rank=1',
+    '?Visibility_Rank=1',
+    '?visibility_rank=',
+    '?visibility_rank=0%20',
+  ]) {
+    const res = await qpWorker.fetch(
+      jsonPost(`https://rows.example/civic/search${qs}`, { query: 'x'.repeat(40_000) }),
+      { ROW_SEARCH_BUCKET: mb.bucket },
+      {},
+    );
+    assert.equal(res.status, 403, `expected 403-before-413 for ${qs}`);
+    assert.deepEqual(await res.json(), { problem: 'unsupported', code: 'disclosure_refused' });
+  }
+  assert.equal(mb.reads(), 0);
+  // Exact ?visibility_rank=0 is allowed (hits normal validation/route).
+  assert.equal(
+    (
+      await qpWorker.fetch(
+        jsonPost('https://rows.example/civic/search?visibility_rank=0', {
+          query: 'ok',
+          dataset: 'open_notes',
+        }),
+        { ROW_SEARCH_BUCKET: makeManifestBucket(facetManifest).bucket },
+        {},
+      )
+    ).status,
+    200,
+  );
+
+  // [P2-8] CachedQuery key includes AI_RERANK_MODEL when ENABLE_AI_RERANK === 'true'
+  // and cachedQueryFetch rejects mismatched rerankModel props.
+  const cacheUrls: string[] = [];
+  const ep = searchGraphEntrypoints({
+    capabilities: ['sparse'],
+    searchV2: async () => ({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:civic',
+      tables: [],
+      rows: [],
+      more: false,
+      unread: false,
+    }),
+  });
+  const callWithModel = async (model: string) => {
+    const env: Env = {
+      ROW_SEARCH_BUCKET: makeManifestBucket(makeGuardedManifest()).bucket,
+      ENABLE_AI_RERANK: 'true',
+      AI_RERANK_MODEL: model,
+    };
+    const seenProps: unknown[] = [];
+    const ctx = {
+      exports: {
+        CachedQuery: ({ props }: { props: unknown }) => ({
+          async fetch(req: Request) {
+            cacheUrls.push(req.url);
+            seenProps.push(props);
+            return ep.cachedQueryFetch(req, env, { props });
+          },
+        }),
+      },
+    };
+    const res = await ep.fetch(
+      jsonPost('https://rows.example/civic/search', { query: 'water', dataset: 'open_notes' }),
+      env,
+      ctx,
+    );
+    assert.equal(res.status, 200);
+    return seenProps[0] as Record<string, unknown>;
+  };
+  const propsV1 = await callWithModel('@cf/baai/bge-reranker-base');
+  const propsV2 = await callWithModel('@cf/baai/bge-reranker-base-v2');
+  assert.notEqual(
+    cacheUrls[0],
+    cacheUrls[1],
+    'different AI_RERANK_MODEL must use distinct cache keys',
+  );
+  assert.equal(propsV1.rerankModel, '@cf/baai/bge-reranker-base');
+  assert.equal(propsV2.rerankModel, '@cf/baai/bge-reranker-base-v2');
+  // Calling cachedQueryFetch with stale rerankModel against new env fails closed 400.
+  const staleRes = await ep.cachedQueryFetch(
+    new Request(cacheUrls[0]!, { method: 'GET' }),
+    {
+      ROW_SEARCH_BUCKET: makeManifestBucket(makeGuardedManifest()).bucket,
+      ENABLE_AI_RERANK: 'true',
+      AI_RERANK_MODEL: '@cf/baai/bge-reranker-base-v2',
+    },
+    { props: propsV1 },
+  );
+  assert.equal(staleRes.status, 400);
+});

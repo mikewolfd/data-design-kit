@@ -183,7 +183,15 @@ function createV2Harness(overrides: Partial<SearchGraphWorkerEngine> = {}) {
     },
     graphPaths: async (_bucket, _manifest, request) => {
       graphRequests.push(request);
-      return contract.wire_examples.graph_paths_response;
+      const response = structuredClone(contract.wire_examples.graph_paths_response) as {
+        paths: Array<{ hops: Array<{ target: Record<string, unknown> }> }>;
+      };
+      for (const path of response.paths) {
+        for (const hop of path.hops) {
+          if (hop.target.dataset === 'vessels') hop.target.visibility_rank = 0;
+        }
+      }
+      return response;
     },
     ...overrides,
   };
@@ -887,7 +895,16 @@ test('GraphQueryClient preserves external stubs, drops withheld local targets, a
 
   // An answer that was cut off says so in words. A whole one has no such note.
   assert.ok(!('note' in paths) && !('note' in filteredNbr));
-  const cutOff = { ...contract.wire_examples.graph_paths_response, unread: true };
+  const cutOff = structuredClone(contract.wire_examples.graph_paths_response) as {
+    unread: boolean;
+    paths: Array<{ hops: Array<{ target: Record<string, unknown> }> }>;
+  };
+  cutOff.unread = true;
+  for (const path of cutOff.paths) {
+    for (const hop of path.hops) {
+      if (hop.target.dataset === 'vessels') hop.target.visibility_rank = 0;
+    }
+  }
   for (const [answer, words] of [
     [
       { ...cutOff, paths: [] },
@@ -2424,7 +2441,10 @@ test('query encoder binding reaches only the engine context and extended options
   ])
     assert.equal((await ask(invalid)).status, 400);
   assert.equal(h.getManifestReads(), 0);
-  assert.deepEqual(await (await ask({})).json(), body);
+  assert.deepEqual(await (await ask({})).json(), {
+    ...body,
+    filters: { visibility_rank: ['0'] },
+  });
   assert.equal(
     (
       await ask(
