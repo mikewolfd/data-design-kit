@@ -59,6 +59,21 @@ import {
   type VpackContainerBinding,
 } from './container-accelerator';
 import {
+  runTitlesCoordinatorSearch,
+  type TitlesCoordinatorDeps,
+  type TitlesCoordinatorInput,
+  type TitlesCoordinatorResult,
+  type TitlesShardBinding,
+  type TitlesShardEnvMap,
+} from './titles-coordinator';
+import {
+  RevocationStateUnavailableError,
+  type DeltaRingDoc,
+  type MergedDeltaRingDoc,
+  type RevocationSnapshot,
+} from './delta-ring';
+import type { TitlesShardHit } from './titles-shard-serve';
+import {
   emitStructuredDegraded,
   emitStructuredError,
   isWasmError,
@@ -123,6 +138,30 @@ export type Env = {
   VPACK_CONTAINER_ENABLED?: string;
   /** Optional per-request timeout for `VPACK_CONTAINER` in milliseconds (clamped to `[50, 5000]`; defaults to `200`). */
   VPACK_CONTAINER_TIMEOUT_MS?: string;
+  /** Optional feature flag routing `all-titles` hybrid queries to dedicated shard Workers. */
+  TITLES_SHARD_ENABLED?: string;
+  /** Expected number of dedicated `TITLES_SHARD_0..N-1` bindings (1..32, default 16). */
+  TITLES_SHARD_COUNT?: string;
+  /** Per-shard timeout for `TITLES_SHARD_0..N-1` fanout in milliseconds (clamped to `[25, 5000]`; default `250`). */
+  TITLES_SHARD_TIMEOUT_MS?: string;
+  /** Optional KV namespace for Tier-C `< 5 s` hot-tip / 0-day revocation snapshots. */
+  TITLES_DELTA_KV?: { get(key: string, type?: string): Promise<unknown> };
+  TITLES_SHARD_0?: TitlesShardBinding;
+  TITLES_SHARD_1?: TitlesShardBinding;
+  TITLES_SHARD_2?: TitlesShardBinding;
+  TITLES_SHARD_3?: TitlesShardBinding;
+  TITLES_SHARD_4?: TitlesShardBinding;
+  TITLES_SHARD_5?: TitlesShardBinding;
+  TITLES_SHARD_6?: TitlesShardBinding;
+  TITLES_SHARD_7?: TitlesShardBinding;
+  TITLES_SHARD_8?: TitlesShardBinding;
+  TITLES_SHARD_9?: TitlesShardBinding;
+  TITLES_SHARD_10?: TitlesShardBinding;
+  TITLES_SHARD_11?: TitlesShardBinding;
+  TITLES_SHARD_12?: TitlesShardBinding;
+  TITLES_SHARD_13?: TitlesShardBinding;
+  TITLES_SHARD_14?: TitlesShardBinding;
+  TITLES_SHARD_15?: TitlesShardBinding;
   /** Optional shard ID -> Service Binding name mapping object expected by shard fanout transports. */
   SHARD_BINDINGS?: Record<string, string>;
   /** Optional JSON string form of `SHARD_BINDINGS` (parsed into a null-prototype object). */
@@ -161,6 +200,13 @@ export interface SearchGraphWorkerOptions {
     catalogRegistry?: Record<string, CatalogRegistryEntry>;
     catalogRootPrefix?: string;
   }) => Engine | SearchGraphWorkerEngine;
+  /** Optional DI override for the dedicated 16-shard `all-titles` coordinator path. */
+  titlesCoordinator?: (input: TitlesCoordinatorInput) => Promise<TitlesCoordinatorResult>;
+  /** Optional title-card hydrator converting scored shard hits into `disclosedTitle`-valid rows. */
+  hydrateTitleHits?: (
+    hits: readonly MergedDeltaRingDoc<TitlesShardHit>[],
+    context: SearchGraphWorkerContext,
+  ) => Promise<readonly Record<string, unknown>[]>;
 }
 
 export interface SearchGraphWorkerEngine {
@@ -254,6 +300,7 @@ export type CachedQueryProps = {
   shaPin?: string;
   rerankEnabled: boolean;
   rerankModel?: string;
+  titlesShardsEnabled?: boolean;
 };
 
 export type CachedQueryBinding = {
@@ -273,13 +320,86 @@ const INTERNAL_CACHE_ORIGIN = 'https://row-search.internal';
 const R2_META_CACHE_PREFIX = '/__r2meta/v1/';
 const R2_META_CACHE_PATH_RE = /^\/__r2meta\/v1\/([^/]+)$/;
 const R2_META_CACHE_CONTROL = 'public, max-age=31536000, immutable';
-const MAX_R2_META_CACHE_BYTES = 2 * 1024 * 1024;
+const MAX_R2_META_CACHE_BYTES = 4 * 1024 * 1024;
 const QUERY_CACHE_SCHEMA_VERSION = 'v1';
 const QUERY_CACHE_PREFIX = `/__query/${QUERY_CACHE_SCHEMA_VERSION}/`;
 const QUERY_CACHE_PATH_RE = /^\/__query\/v1\/([a-f0-9]{64})$/;
 const QUERY_CACHE_CONTROL = 'public, max-age=300';
 const DEFAULT_AI_RERANK_MODEL = '@cf/baai/bge-reranker-base';
 const SUBREQUEST_BUDGET_ERROR_RE = /subrequest budget exhausted|too many subrequests/i;
+const TITLES_REVOCATION_KV_KEY = 'titles:revocation:v1';
+const TITLES_HOT_TIP_KV_KEY = 'titles:hot_tip:v1';
+const QUERY_ENCODER_INTERNAL_URL = 'https://query-encoder.internal/encode';
+const MAX_TITLES_COORD_TOP_K = 256;
+
+function isHydratedTitleCard(row: unknown): row is Record<string, unknown> {
+  return (
+    isRecord(row) &&
+    typeof row.catalog === 'string' &&
+    row.catalog.length > 0 &&
+    typeof row.dataset === 'string' &&
+    row.dataset.length > 0 &&
+    Array.isArray(row.key) &&
+    row.key.length > 0 &&
+    typeof row.title === 'string' &&
+    row.title.length > 0
+  );
+}
+
+function buildTitlesCoordinatorDeps(env: Env, queryText: string): TitlesCoordinatorDeps {
+  const deps: TitlesCoordinatorDeps = {};
+  if (env.QUERY_ENCODER && typeof env.QUERY_ENCODER.fetch === 'function') {
+    const encoder = env.QUERY_ENCODER;
+    deps.encodeQuery = async ({ signal }) => {
+      const res = await encoder.fetch(
+        new Request(QUERY_ENCODER_INTERNAL_URL, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          body: JSON.stringify({ query: queryText, audienceScope: 'public' }),
+          signal,
+        }),
+      );
+      if (res.status !== 200) {
+        await res.body?.cancel?.().catch(() => {});
+        return null;
+      }
+      const data: unknown = await res.json();
+      if (!isRecord(data) || !Array.isArray(data.vector)) return null;
+      return { vector: data.vector as number[] };
+    };
+  }
+  if (env.TITLES_DELTA_KV && typeof env.TITLES_DELTA_KV.get === 'function') {
+    const kv = env.TITLES_DELTA_KV;
+    deps.loadRevocationState = async () => {
+      let raw: unknown;
+      try {
+        raw = await kv.get(TITLES_REVOCATION_KV_KEY, 'json');
+      } catch (cause) {
+        throw new RevocationStateUnavailableError('TITLES_DELTA_KV revocation read failed', {
+          cause,
+        });
+      }
+      if (!isRecord(raw)) {
+        throw new RevocationStateUnavailableError(
+          'TITLES_DELTA_KV revocation snapshot missing or invalid',
+        );
+      }
+      return raw as RevocationSnapshot;
+    };
+    deps.loadHotTip = async () => {
+      const raw = await kv.get(TITLES_HOT_TIP_KV_KEY, 'json');
+      if (raw === null || raw === undefined) return [];
+      if (!Array.isArray(raw)) {
+        throw new Error('TITLES_DELTA_KV hot tip snapshot must be an array');
+      }
+      return raw as DeltaRingDoc<TitlesShardHit>[];
+    };
+  }
+  return deps;
+}
 
 function effectiveAiRerankModel(env: Env): string {
   return typeof env.AI_RERANK_MODEL === 'string' && env.AI_RERANK_MODEL.trim()
@@ -429,6 +549,7 @@ async function queryCacheDigest(
   body: Record<string, unknown>,
   rerankEnabled: boolean,
   rerankModel?: string,
+  titlesShardsEnabled = false,
 ): Promise<string> {
   const canonical = canonicalJson([
     QUERY_CACHE_SCHEMA_VERSION,
@@ -438,6 +559,7 @@ async function queryCacheDigest(
     body,
     rerankEnabled,
     ...(rerankEnabled ? [rerankModel ?? DEFAULT_AI_RERANK_MODEL] : []),
+    ...(titlesShardsEnabled ? ['titles_shards_v1'] : []),
   ]);
   const bytes = new TextEncoder().encode(canonical);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -556,7 +678,7 @@ export async function fetchCachedR2MetaObject(
   return syntheticR2Object(res);
 }
 
-/** Pure `CachedR2Meta` entrypoint handler caching whole immutable `<= 2 MiB` R2 objects. */
+/** Pure `CachedR2Meta` entrypoint handler caching whole immutable `<= 4 MiB` R2 objects. */
 export function createCachedR2MetaHandler() {
   return async (request: Request, env: Env): Promise<Response> => {
     let url: URL;
@@ -1978,6 +2100,11 @@ function isValidCachedQueryProps(props: unknown, env: Env): props is CachedQuery
   } else if (props.rerankModel !== undefined) {
     return false;
   }
+  const envTitlesShards = env.TITLES_SHARD_ENABLED === 'true';
+  if (props.titlesShardsEnabled !== undefined && typeof props.titlesShardsEnabled !== 'boolean') {
+    return false;
+  }
+  if ((props.titlesShardsEnabled ?? false) !== envTitlesShards) return false;
   return true;
 }
 
@@ -2405,6 +2532,104 @@ export function searchGraphEntrypoints(
         { ...parsedBody, matching: parsedBody.matching ?? 'all' },
         visGuarded,
       );
+      const page = typeof searchV2Body.page === 'number' ? searchV2Body.page : 1;
+      const limit = typeof searchV2Body.limit === 'number' ? searchV2Body.limit : 20;
+      const offset = (page - 1) * limit;
+      const requestedTopK = offset + limit + 1;
+      const hasRawFilters =
+        isRecord(parsedBody.filters) && Object.keys(parsedBody.filters).length > 0;
+      const isUnfilteredInterpretedHybrid =
+        name === 'all-titles' &&
+        (searchV2Body.mode === 'hybrid' || searchV2Body.queryVector !== undefined) &&
+        parsedBody.dataset === undefined &&
+        !hasRawFilters &&
+        parsedBody.dateRange == null &&
+        parsedBody.cursor == null &&
+        parsedBody.regex === undefined &&
+        (parsedBody.searchMode === undefined || parsedBody.searchMode === 'interpreted');
+      const useTitlesShards =
+        isUnfilteredInterpretedHybrid &&
+        requestedTopK <= MAX_TITLES_COORD_TOP_K &&
+        workerCtx.env.TITLES_SHARD_ENABLED === 'true' &&
+        (Boolean(workerOptions.titlesCoordinator) || Boolean(workerCtx.env.TITLES_SHARD_0));
+      if (useTitlesShards) {
+        const coordinator = workerOptions.titlesCoordinator ?? runTitlesCoordinatorSearch;
+        const queryText = String(searchV2Body.query ?? '');
+        const coordDeps = buildTitlesCoordinatorDeps(workerCtx.env, queryText);
+        const coordResult = await coordinator({
+          query: queryText,
+          queryVector: Array.isArray(searchV2Body.queryVector)
+            ? (searchV2Body.queryVector as number[])
+            : undefined,
+          topK: requestedTopK,
+          releaseDigest:
+            manifest.schema_version === 'ddk-search-graph-v2' &&
+            typeof manifest.releaseDigest === 'string'
+              ? manifest.releaseDigest
+              : undefined,
+          env: workerCtx.env as TitlesShardEnvMap,
+          deps: coordDeps,
+        });
+        if (coordResult.kind === 'error') {
+          if (observe) observe.errorCode = coordResult.code;
+          return say(
+            { problem: coordResult.status === 400 ? 'question' : 'broken', code: coordResult.code },
+            coordResult.status,
+          );
+        }
+        if (coordResult.kind === 'exact_short_circuit') {
+          return replyWithVisibility(
+            {
+              schema_version: 'ddk-search-graph-v2',
+              catalog: manifest.catalog,
+              tables: [],
+              rows: [coordResult.exact],
+              more: false,
+              unread: false,
+              degraded: false,
+              shortCircuited: true,
+              wave0: coordResult.wave0,
+            },
+            parsedBody,
+            { 'x-row-search-accelerator': 'titles-shards' },
+          );
+        }
+        if (!coordResult.allShardsFailed && !coordResult.denseUnavailable) {
+          const pageDocs = coordResult.hits.slice(offset, offset + limit);
+          let hydratedRows: Record<string, unknown>[] | null = null;
+          if (workerOptions.hydrateTitleHits) {
+            const out = await workerOptions.hydrateTitleHits(pageDocs, workerCtx);
+            if (out.every(isHydratedTitleCard)) hydratedRows = [...out];
+          } else if (pageDocs.length === 0) {
+            hydratedRows = [];
+          } else {
+            const embedded: unknown[] = pageDocs.map((doc) => doc.payload);
+            if (embedded.every(isHydratedTitleCard)) hydratedRows = embedded;
+          }
+          // Never emit unhydrated empty-title skeleton rows that RowSearch.disclosedTitle drops.
+          if (hydratedRows !== null) {
+            return replyWithVisibility(
+              {
+                schema_version: 'ddk-search-graph-v2',
+                catalog: manifest.catalog,
+                tables: [],
+                rows: hydratedRows,
+                more: coordResult.hits.length > offset + limit,
+                unread: false,
+                degraded: coordResult.degraded,
+                shardsContacted: coordResult.shardsContacted,
+                shardsSucceeded: coordResult.shardsSucceeded,
+                degradedShards: coordResult.degradedShards,
+                vectorSource: coordResult.vectorSource,
+                wave0: coordResult.wave0,
+                ...(coordResult.deltaRing ? { deltaRing: coordResult.deltaRing } : {}),
+              },
+              parsedBody,
+              { 'x-row-search-accelerator': 'titles-shards' },
+            );
+          }
+        }
+      }
       const accel = await maybeAccelerate(searchV2Body);
       if (accel.response) return accel.response;
       if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
@@ -2637,6 +2862,7 @@ export function searchGraphEntrypoints(
         props.body,
         props.rerankEnabled,
         props.rerankModel,
+        props.titlesShardsEnabled ?? false,
       );
     } catch {
       return problem('question', 400);
@@ -2966,6 +3192,7 @@ export function searchGraphEntrypoints(
             : bodyRecord;
         const rerankEnabled = env.ENABLE_AI_RERANK === 'true';
         const rerankModel = rerankEnabled ? effectiveAiRerankModel(env) : undefined;
+        const titlesShardsEnabled = env.TITLES_SHARD_ENABLED === 'true';
         const props: CachedQueryProps = {
           catalogName: name,
           releasePin: releasePin!,
@@ -2974,6 +3201,7 @@ export function searchGraphEntrypoints(
           ...(shaPin ? { shaPin } : {}),
           rerankEnabled,
           ...(rerankModel !== undefined ? { rerankModel } : {}),
+          ...(titlesShardsEnabled ? { titlesShardsEnabled: true } : {}),
         };
         const digest = await queryCacheDigest(
           props.catalogName,
@@ -2982,6 +3210,7 @@ export function searchGraphEntrypoints(
           props.body,
           props.rerankEnabled,
           props.rerankModel,
+          titlesShardsEnabled,
         );
         const syntheticGet = new Request(`${INTERNAL_CACHE_ORIGIN}${QUERY_CACHE_PREFIX}${digest}`, {
           method: 'GET',

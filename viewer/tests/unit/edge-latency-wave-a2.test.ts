@@ -142,8 +142,11 @@ test('row search binds the private shard and encoder services and leaves its all
     CachedR2Meta: { type: 'worker', cache: { enabled: true } },
     CachedQuery: { type: 'worker', cache: { enabled: true } },
   });
-  assert.equal(config('').vars.MAX_SUBREQUESTS, '120');
-  assert.equal(config('').vars.MAX_FANOUT_SUBREQUESTS, '250');
+  assert.equal(config('').vars.MAX_SUBREQUESTS, '400');
+  assert.equal(config('').vars.MAX_FANOUT_SUBREQUESTS, '1200');
+  assert.equal(config('').vars.TITLES_SHARD_ENABLED, 'false');
+  assert.equal(config('').vars.TITLES_SHARD_COUNT, '16');
+  assert.equal(config('').vars.TITLES_SHARD_TIMEOUT_MS, '250');
   assert.equal(config('').vars.ENABLE_AI_RERANK, 'false');
   assert.equal(config('').vars.AI_RERANK_MODEL, '@cf/baai/bge-reranker-base');
   for (const folder of ['', 'query-encoder/', 'query-server/']) {
@@ -156,6 +159,7 @@ test('row search binds the private shard and encoder services and leaves its all
   assert.deepEqual(config('').services, [
     { binding: 'SHARD_WORKERS', service: shard.name },
     { binding: 'QUERY_ENCODER', service: 'ddk-query-encoder' },
+    { binding: 'VPACK_CONTAINER', service: 'ddk-vpack-container' },
   ]);
 });
 

@@ -36,6 +36,8 @@
     { "binding": "SHARD_WORKERS", "service": "ddk-row-search-shard" },
     { "binding": "QUERY_ENCODER", "service": "ddk-query-encoder" },
     { "binding": "VPACK_CONTAINER", "service": "ddk-vpack-container" }
+    // Uncomment after `deploy-titles-shards.mjs --deploy` publishes ddk-titles-shard-0..15:
+    // { "binding": "TITLES_SHARD_0", "service": "ddk-titles-shard-0" }, ... TITLES_SHARD_15
   ],
   "analytics_engine_datasets": [
     { "binding": "SEARCH_ANALYTICS", "dataset": "ddk_search_metrics" }
@@ -49,8 +51,11 @@
     "ENABLE_PAGE_CACHE": "false",
     "MANIFEST_TTL_MS": "30000",
     // File reads for one table, and the total after which a search over every table starts no further one.
-    "MAX_SUBREQUESTS": "120",
-    "MAX_FANOUT_SUBREQUESTS": "250",
+    "MAX_SUBREQUESTS": "400",
+    "MAX_FANOUT_SUBREQUESTS": "1200",
+    "TITLES_SHARD_ENABLED": "false",
+    "TITLES_SHARD_COUNT": "16",
+    "TITLES_SHARD_TIMEOUT_MS": "250",
     "ENABLE_AI_RERANK": "false",
     "AI_RERANK_MODEL": "@cf/baai/bge-reranker-base",
     "VPACK_CONTAINER_ENABLED": "true",
