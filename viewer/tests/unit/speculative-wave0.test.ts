@@ -5,7 +5,7 @@ import {
   HARD_MAX_WAVE0_CONCURRENCY,
   isValidQueryVector,
   runSpeculativeWave0,
-} from './speculative-wave0';
+} from '../../search-server/speculative-wave0';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -243,4 +243,75 @@ test('does not deadlock at maxConcurrency = 1 when denseFanout uses runWithLimit
   assert.equal(res.kind, 'hybrid');
   assert.deepEqual(res.dense, ['s0', 's1']);
   assert.equal(res.diagnostics.peakConcurrency, 1);
+});
+
+test('regression: slow non-aborting superseded encoder does NOT delay fast SPQV+lexical+dense hybrid return', async () => {
+  const start = Date.now();
+  let encoderSettledLate = false;
+  const res = await runSpeculativeWave0({
+    exactResolve: async () => ({ matched: false }),
+    spqvLookup: async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return { vector: [0.6, 0.8] };
+    },
+    encodeQuery: async () => {
+      // Deliberately ignores AbortSignal and rejects late.
+      await new Promise((r) => setTimeout(r, 120));
+      encoderSettledLate = true;
+      throw new Error('late encoder failure');
+    },
+    lexicalFetch: async () => {
+      await new Promise((r) => setTimeout(r, 5));
+      return ['l1'];
+    },
+    denseFanout: async (_vec, ctx) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return { source: ctx.vectorSource };
+    },
+  });
+  const elapsedMs = Date.now() - start;
+
+  assert.equal(res.kind, 'hybrid');
+  assert.equal(res.vectorSource, 'spqv');
+  assert.deepEqual(res.lexical, ['l1']);
+  assert.deepEqual(res.dense, { source: 'spqv' });
+  assert.equal(encoderSettledLate, false);
+  assert.ok(elapsedMs < 80, `Expected fast SPQV return < 80ms, got ${elapsedMs}ms`);
+  assert.equal(res.diagnostics.branches.encoder.status, 'superseded');
+
+  // Snapshot diagnostics must stay immutable when the late encoder rejects.
+  const encoderSnapshot = { ...res.diagnostics.branches.encoder };
+  await new Promise((r) => setTimeout(r, 140));
+  assert.equal(encoderSettledLate, true);
+  assert.deepEqual(res.diagnostics.branches.encoder, encoderSnapshot);
+});
+
+test('regression: rejects sumSq overflow to Infinity, clones diagnostics on short-circuit, and skips queued aborted branches', async () => {
+  assert.equal(isValidQueryVector([1e200, 1e200]), false);
+
+  let invokedAfterAbort = 0;
+  const res = await runSpeculativeWave0(
+    {
+      exactResolve: async () => ({ matched: true, pinned: true, result: { id: 'PIN-1' } }),
+      spqvLookup: async () => {
+        invokedAfterAbort += 1;
+        return { vector: [1, 0] };
+      },
+      encodeQuery: async () => {
+        invokedAfterAbort += 1;
+        return { vector: [1, 0] };
+      },
+      lexicalFetch: async () => {
+        invokedAfterAbort += 1;
+        return ['should-not-run'];
+      },
+    },
+    { maxConcurrency: 1 },
+  );
+
+  assert.equal(res.kind, 'exact_short_circuit');
+  assert.equal(invokedAfterAbort, 0);
+  const lexSnapshot = { ...res.diagnostics.branches.lexical };
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(res.diagnostics.branches.lexical, lexSnapshot);
 });

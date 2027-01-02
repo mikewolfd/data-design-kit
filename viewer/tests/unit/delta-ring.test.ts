@@ -5,7 +5,7 @@ import {
   mergeDeltaRing,
   RevocationStateUnavailableError,
   type DeltaRingDoc,
-} from './delta-ring';
+} from '../../search-server/delta-ring';
 
 const NOW = 1_800_000_000_000;
 
@@ -147,4 +147,73 @@ test('drops stale hot tip records older than maxTipAgeMs (5 s) and degrades grac
   assert.deepEqual(resDegraded.docs.map((d) => d.docId), ['ok']);
   assert.equal(resDegraded.diagnostics.hotTipDegraded, true);
   assert.equal(resDegraded.diagnostics.hotTipError, 'KV timeout');
+});
+
+test('regression: SQLite integer/string takedown flags, string/null revocation fields, null docs, and revoked NaN-score baseDoc', async () => {
+  // 1. D1/SQLite integer & truthy-string flags must fail closed (only undefined or false allowed).
+  const flagRes = await mergeDeltaRing(
+    [
+      { docId: 'ok-undef', nodeId: 1, score: 0.5, visibility_rank: 0 },
+      { docId: 'ok-false', nodeId: 2, score: 0.4, visibility_rank: 0, statutory_takedown: false, revoked: false },
+      { docId: 'td-int-1', nodeId: 3, score: 0.9, visibility_rank: 0, statutory_takedown: 1 as unknown as boolean },
+      { docId: 'td-str-1', nodeId: 4, score: 0.9, visibility_rank: 0, statutory_takedown: '1' as unknown as boolean },
+      { docId: 'td-str-true', nodeId: 5, score: 0.9, visibility_rank: 0, statutory_takedown: 'true' as unknown as boolean },
+      { docId: 'td-null', nodeId: 6, score: 0.9, visibility_rank: 0, statutory_takedown: null as unknown as boolean },
+      { docId: 'rev-int-1', nodeId: 7, score: 0.9, visibility_rank: 0, revoked: 1 as unknown as boolean },
+      { docId: 'rev-str-true', nodeId: 8, score: 0.9, visibility_rank: 0, revoked: 'true' as unknown as boolean },
+      { docId: 'rev-null', nodeId: 9, score: 0.9, visibility_rank: 0, revoked: null as unknown as boolean },
+    ],
+    { now: () => NOW, loadRevocationState: async () => ({}) },
+  );
+  assert.deepEqual(
+    flagRes.docs.map((d) => d.docId),
+    ['ok-undef', 'ok-false'],
+  );
+  assert.equal(flagRes.diagnostics.droppedByRevocation, 7);
+
+  // 2. String and null revocation snapshot fields must throw RevocationStateUnavailableError (never iterate chars or throw raw TypeError).
+  for (const badSnap of [
+    { statutoryTakedowns: 'doc-1' as unknown as string[] },
+    { revokedDocIds: 'abc' as unknown as string[] },
+    { statutoryTakedowns: null as unknown as string[] },
+    { revokedDocIds: null as unknown as string[] },
+    { revokedNodes: null as unknown as number[] },
+  ]) {
+    await assert.rejects(
+      () =>
+        mergeDeltaRing([], {
+          loadRevocationState: async () => badSnap,
+        }),
+      RevocationStateUnavailableError,
+    );
+  }
+
+  // 3. null docs in baseDocs/tipDocs must not crash registerPoison(null).
+  // 4. Revoked baseDoc with malformed NaN score must poison docId & nodeId so hot_tip cannot resurrect it.
+  const poisonRes = await mergeDeltaRing(
+    [
+      null as unknown as DeltaRingDoc,
+      { docId: 'ok-survives', nodeId: 10, score: 0.5, visibility_rank: 0 },
+      { docId: 'revoked-nan', nodeId: 50, score: Number.NaN, visibility_rank: 0, statutory_takedown: 1 as unknown as boolean },
+      { docId: 'revoked-list-nan', nodeId: 51, score: Number.NaN, visibility_rank: 0 },
+      { docId: 'invalid-nan-base', nodeId: 52, score: Number.NaN, visibility_rank: 0 },
+    ],
+    {
+      now: () => NOW,
+      loadRevocationState: async () => ({ revokedDocIds: ['revoked-list-nan'] }),
+      loadHotTip: async () => [
+        null as unknown as DeltaRingDoc,
+        { docId: 'revoked-nan', nodeId: 500, score: 0.99, visibility_rank: 0, updatedAtMs: NOW - 100 },
+        { docId: 'other-same-node', nodeId: 50, score: 0.99, visibility_rank: 0, updatedAtMs: NOW - 100 },
+        { docId: 'revoked-list-nan', nodeId: 510, score: 0.99, visibility_rank: 0, updatedAtMs: NOW - 100 },
+        { docId: 'invalid-nan-base', nodeId: 520, score: 0.99, visibility_rank: 0, updatedAtMs: NOW - 100 },
+      ],
+    },
+  );
+  assert.deepEqual(
+    poisonRes.docs.map((d) => d.docId),
+    ['ok-survives'],
+  );
+  assert.ok(poisonRes.diagnostics.droppedByInvalid >= 3);
+  assert.ok(poisonRes.diagnostics.droppedByRevocation >= 2);
 });

@@ -173,7 +173,7 @@ export function isValidQueryVector(
     if (typeof v !== 'number' || !Number.isFinite(v)) return false;
     sumSq += v * v;
   }
-  return sumSq > 0;
+  return Number.isFinite(sumSq) && sumSq > 0;
 }
 
 function validateOptions(options: Wave0Options): {
@@ -234,6 +234,7 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
   };
 
   let shortCircuited = false;
+  let spqvWon = false;
   let denseStarted = false;
   let denseTrigger: 'spqv' | 'encoder' | 'none' = 'none';
   let lexicalResult: TLex | undefined;
@@ -252,6 +253,11 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
     if (!denseAbort.signal.aborted) denseAbort.abort(reason);
   };
 
+  let releaseEncoderWait!: () => void;
+  const encoderSupersededGate = new Promise<void>((resolve) => {
+    releaseEncoderWait = resolve;
+  });
+
   const buildDiagnostics = (): Wave0Diagnostics => ({
     startedAtMs,
     completedAtMs: now(),
@@ -259,7 +265,13 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
     peakConcurrency: limiter.getPeak(),
     shortCircuited,
     denseTrigger,
-    branches,
+    branches: {
+      exact: { ...branches.exact },
+      spqv: { ...branches.spqv },
+      encoder: { ...branches.encoder },
+      lexical: { ...branches.lexical },
+      dense: { ...branches.dense },
+    },
   });
 
   const triggerShortCircuit = (exact: TExact) => {
@@ -329,9 +341,22 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
     const fn = deps.exactResolve;
     branches.exact.startedAtMs = now();
     return limiter
-      .run(() => fn({ signal: exactAbort.signal }))
+      .run(async () => {
+        if (shortCircuited || exactAbort.signal.aborted) {
+          return { matched: false } as ExactResolveOutcome<TExact>;
+        }
+        const outcome = await fn({ signal: exactAbort.signal });
+        // Abort siblings before `limiter.run` releases its slot so queued tasks never fire post-match.
+        if (outcome && outcome.matched === true && outcome.pinned === true) {
+          branches.exact.settledAtMs = now();
+          branches.exact.status = 'hit';
+          triggerShortCircuit(outcome.result);
+        }
+        return outcome;
+      })
       .then(
         (outcome) => {
+          if (branches.exact.status === 'hit') return;
           branches.exact.settledAtMs = now();
           if (outcome && outcome.matched === true && outcome.pinned === true) {
             branches.exact.status = 'hit';
@@ -353,7 +378,28 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
     const fn = deps.spqvLookup;
     branches.spqv.startedAtMs = now();
     return limiter
-      .run(() => fn({ signal: spqvAbort.signal }))
+      .run(async () => {
+        if (shortCircuited || spqvAbort.signal.aborted) {
+          return null;
+        }
+        const hit = await fn({ signal: spqvAbort.signal });
+        // Abort encoder before `limiter.run` releases its slot so a queued encoder never starts.
+        if (
+          !shortCircuited &&
+          !spqvAbort.signal.aborted &&
+          hit &&
+          isValidQueryVector(hit.vector, cfg.expectedDim)
+        ) {
+          spqvWon = true;
+          if (cfg.abortEncoderOnSpqvHit && !encoderAbort.signal.aborted) {
+            encoderAbort.abort('spqv_hit');
+          }
+          if (branches.encoder.startedAtMs !== null && branches.encoder.settledAtMs === null) {
+            branches.encoder.status = 'superseded';
+          }
+        }
+        return hit;
+      })
       .then(
         (hit) => {
           branches.spqv.settledAtMs = now();
@@ -373,12 +419,14 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
           branches.spqv.status = 'hit';
           if (cfg.abortEncoderOnSpqvHit && !encoderAbort.signal.aborted) {
             encoderAbort.abort('spqv_hit');
-            if (branches.encoder.startedAtMs !== null && branches.encoder.settledAtMs === null) {
-              branches.encoder.status = 'superseded';
-            }
           }
-          // Speculatively start dense shard fanout the instant SPQV0001 hits.
+          if (branches.encoder.startedAtMs !== null && branches.encoder.settledAtMs === null) {
+            branches.encoder.status = 'superseded';
+          }
+          // Speculatively start dense shard fanout the instant SPQV0001 hits,
+          // and unblock hybrid completion without awaiting the superseded encoder.
           maybeStartDense(hit.vector, 'spqv');
+          releaseEncoderWait();
         },
         (err) => {
           branches.spqv.settledAtMs = now();
@@ -397,7 +445,12 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
     const fn = deps.encodeQuery;
     branches.encoder.startedAtMs = now();
     return limiter
-      .run(() => fn({ signal: encoderAbort.signal }))
+      .run(() => {
+        if (shortCircuited || encoderAbort.signal.aborted || (denseStarted && denseTrigger === 'spqv')) {
+          return Promise.resolve(null);
+        }
+        return fn({ signal: encoderAbort.signal });
+      })
       .then(
         (encoded) => {
           branches.encoder.settledAtMs = now();
@@ -405,7 +458,7 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
             branches.encoder.status = 'aborted';
             return;
           }
-          if (denseStarted && denseTrigger === 'spqv') {
+          if (spqvWon || (denseStarted && denseTrigger === 'spqv')) {
             branches.encoder.status = 'superseded';
             return;
           }
@@ -431,7 +484,7 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
             branches.encoder.status = 'aborted';
             return;
           }
-          if (denseStarted && denseTrigger === 'spqv') {
+          if (spqvWon || (denseStarted && denseTrigger === 'spqv')) {
             branches.encoder.status = 'superseded';
             return;
           }
@@ -450,7 +503,12 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
     const fn = deps.lexicalFetch;
     branches.lexical.startedAtMs = now();
     return limiter
-      .run(() => fn({ signal: lexicalAbort.signal }))
+      .run(() => {
+        if (shortCircuited || lexicalAbort.signal.aborted) {
+          return Promise.resolve(undefined as TLex);
+        }
+        return fn({ signal: lexicalAbort.signal });
+      })
       .then(
         (res) => {
           branches.lexical.settledAtMs = now();
@@ -474,11 +532,18 @@ export async function runSpeculativeWave0<TExact, TLex, TDense>(
   };
 
   // Launch all Wave 0 branches together at t = 0 ms via Promise.allSettled.
+  const exactDone = runExact();
+  const spqvDone = runSpqv();
+  const encDone = runEncoder();
+  const lexDone = runLexical();
+  // Ensure late rejections from a superseded encoder are always handled.
+  void encDone.catch(() => {});
+
   const wave0Settled = Promise.allSettled([
-    runExact(),
-    runSpqv(),
-    runEncoder(),
-    runLexical(),
+    exactDone,
+    spqvDone,
+    lexDone,
+    Promise.race([encDone, encoderSupersededGate]),
   ]).then(async (): Promise<Wave0Result<TExact, TLex, TDense>> => {
     if (shortCircuited) {
       return shortCircuitPromise;

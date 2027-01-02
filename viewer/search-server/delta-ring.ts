@@ -109,6 +109,18 @@ function isFiniteTimestamp(ts: unknown): ts is number {
   return typeof ts === 'number' && Number.isFinite(ts) && ts >= 0;
 }
 
+function assertNonStringIterable(field: unknown, label: string): Iterable<unknown> {
+  if (
+    field === null ||
+    typeof field === 'string' ||
+    typeof field !== 'object' ||
+    typeof (field as Iterable<unknown>)[Symbol.iterator] !== 'function'
+  ) {
+    throw new RevocationStateUnavailableError(`${label} must be a non-string iterable`);
+  }
+  return field as Iterable<unknown>;
+}
+
 function compileRevocationSnapshot(raw: unknown): CompiledRevocation {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new RevocationStateUnavailableError('Revocation snapshot must be a non-null object');
@@ -119,10 +131,7 @@ function compileRevocationSnapshot(raw: unknown): CompiledRevocation {
   const revokedNodes = new Set<number>();
 
   if (snap.statutoryTakedowns !== undefined) {
-    if (typeof (snap.statutoryTakedowns as Iterable<unknown>)[Symbol.iterator] !== 'function') {
-      throw new RevocationStateUnavailableError('statutoryTakedowns must be iterable');
-    }
-    for (const id of snap.statutoryTakedowns) {
+    for (const id of assertNonStringIterable(snap.statutoryTakedowns, 'statutoryTakedowns')) {
       if (!isValidDocId(id)) {
         throw new RevocationStateUnavailableError('statutoryTakedowns contains invalid docId');
       }
@@ -131,10 +140,7 @@ function compileRevocationSnapshot(raw: unknown): CompiledRevocation {
   }
 
   if (snap.revokedDocIds !== undefined) {
-    if (typeof (snap.revokedDocIds as Iterable<unknown>)[Symbol.iterator] !== 'function') {
-      throw new RevocationStateUnavailableError('revokedDocIds must be iterable');
-    }
-    for (const id of snap.revokedDocIds) {
+    for (const id of assertNonStringIterable(snap.revokedDocIds, 'revokedDocIds')) {
       if (!isValidDocId(id)) {
         throw new RevocationStateUnavailableError('revokedDocIds contains invalid docId');
       }
@@ -143,10 +149,7 @@ function compileRevocationSnapshot(raw: unknown): CompiledRevocation {
   }
 
   if (snap.revokedNodes !== undefined) {
-    if (typeof (snap.revokedNodes as Iterable<unknown>)[Symbol.iterator] !== 'function') {
-      throw new RevocationStateUnavailableError('revokedNodes must be iterable');
-    }
-    for (const nodeId of snap.revokedNodes) {
+    for (const nodeId of assertNonStringIterable(snap.revokedNodes, 'revokedNodes')) {
       if (!isValidNodeId(nodeId)) {
         throw new RevocationStateUnavailableError('revokedNodes contains invalid nodeId');
       }
@@ -197,18 +200,32 @@ function checkRevocationAndVisibility(
   revocation: CompiledRevocation,
 ): 'ok' | 'invalid' | 'revocation' | 'visibility' {
   if (!doc || typeof doc !== 'object') return 'invalid';
+  // Check revocation and visibility flags BEFORE numeric/score validation so malformed
+  // fields (e.g. NaN score) cannot mask a takedown/revocation signal.
+  if (doc.statutory_takedown !== undefined && doc.statutory_takedown !== false) {
+    return 'revocation';
+  }
+  if (doc.revoked !== undefined && doc.revoked !== false) {
+    return 'revocation';
+  }
+  if (isValidDocId(doc.docId)) {
+    if (revocation.statutoryTakedowns.has(doc.docId)) return 'revocation';
+    if (revocation.revokedDocIds.has(doc.docId)) return 'revocation';
+  }
+  if (isValidNodeId(doc.nodeId) && revocation.revokedNodes.has(doc.nodeId)) {
+    return 'revocation';
+  }
+  if (!isVisibleZeroRank(doc.visibility_rank)) return 'visibility';
   if (!isValidDocId(doc.docId)) return 'invalid';
   if (typeof doc.score !== 'number' || !Number.isFinite(doc.score)) return 'invalid';
   if (doc.nodeId !== undefined && !isValidNodeId(doc.nodeId)) return 'invalid';
   if (doc.updatedAtMs !== undefined && !isFiniteTimestamp(doc.updatedAtMs)) return 'invalid';
-  if (doc.version !== undefined && (typeof doc.version !== 'number' || !Number.isSafeInteger(doc.version))) {
+  if (
+    doc.version !== undefined &&
+    (typeof doc.version !== 'number' || !Number.isSafeInteger(doc.version))
+  ) {
     return 'invalid';
   }
-  if (doc.statutory_takedown === true || doc.revoked === true) return 'revocation';
-  if (revocation.statutoryTakedowns.has(doc.docId)) return 'revocation';
-  if (revocation.revokedDocIds.has(doc.docId)) return 'revocation';
-  if (doc.nodeId !== undefined && revocation.revokedNodes.has(doc.nodeId)) return 'revocation';
-  if (!isVisibleZeroRank(doc.visibility_rank)) return 'visibility';
   return 'ok';
 }
 
@@ -308,6 +325,7 @@ export async function mergeDeltaRing<TPayload = unknown>(
   const poisonedDocIds = new Set<string>();
   const poisonedNodeIds = new Set<number>();
   const registerPoison = (doc: DeltaRingDoc<unknown>) => {
+    if (!doc || typeof doc !== 'object') return;
     if (isValidDocId(doc.docId)) poisonedDocIds.add(doc.docId);
     if (isValidNodeId(doc.nodeId)) poisonedNodeIds.add(doc.nodeId);
   };
@@ -368,6 +386,7 @@ export async function mergeDeltaRing<TPayload = unknown>(
     }
     if (verdict === 'invalid') {
       diagnostics.droppedByInvalid += 1;
+      registerPoison(doc);
       continue;
     }
     if (

@@ -85,6 +85,9 @@ export function parseArgs(argv) {
       const name = raw.slice(0, colon).trim();
       const value = raw.slice(colon + 1).trim();
       if (!name) throw new Error(`Empty header name in: ${raw}`);
+      if (name.toLowerCase() === 'user-agent' && !value) {
+        throw new Error('User-Agent header value must be non-empty');
+      }
       opts.headers[name] = value;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
@@ -179,10 +182,19 @@ function buildRequestSpec(baseUrl, target, opts, popLabel) {
     url.searchParams.set('_warm_pop', popLabel);
   }
   const headers = {
-    'User-Agent': opts.userAgent,
     Accept: 'application/json',
-    ...opts.headers,
   };
+  let effectiveUserAgent = opts.userAgent;
+  for (const [name, value] of Object.entries(opts.headers)) {
+    if (name.toLowerCase() === 'user-agent') {
+      const trimmed = String(value).trim();
+      if (!trimmed) throw new Error('User-Agent header value must be non-empty');
+      effectiveUserAgent = trimmed;
+      continue;
+    }
+    headers[name] = value;
+  }
+  headers['User-Agent'] = effectiveUserAgent;
   const init = { method: opts.method, headers };
   if (opts.method === 'POST') {
     headers['Content-Type'] = 'application/json';
@@ -290,8 +302,10 @@ export async function main(argv = process.argv.slice(2)) {
     try {
       const res = await fetch(spec.url, { ...spec.init, signal: controller.signal });
       const latencyMs = Date.now() - start;
-      // Drain body lightly so keep-alive connections can be reused without buffering unbounded data.
-      await res.arrayBuffer();
+      // Cancel/drain stream without buffering arbitrary response bodies into memory.
+      if (res.body && typeof res.body.cancel === 'function') {
+        await res.body.cancel();
+      }
       return {
         ok: res.ok,
         status: res.status,
