@@ -47,7 +47,7 @@ import {
   type SuggestRequestInput,
 } from '../lib/search-params';
 import { publicRanking, validRanking } from '../lib/search-rank';
-import { mergeCrossCatalogResults } from '../lib/unified-merge';
+import { deduplicateCanonicalMirrors, mergeCrossCatalogResults } from '../lib/unified-merge';
 import type {
   CatalogMetadata,
   CatalogServicePort,
@@ -96,6 +96,7 @@ type NegotiatedCaps = {
 const CATALOG_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const MAX_CAPABILITY_ENTRIES = LIMITS.catalogs * 4;
+const MAX_SUPER_INDEX_TOP_K = 100;
 
 /** Shared worker error mapping matching `examples/search-graph-v2-wire.json::wire_examples.error_envelopes`. */
 export const WORKER_ERROR_REASONS: Record<
@@ -496,6 +497,87 @@ function translateV2Request(
     );
   }
   return { payload, asked, filters, dateRange };
+}
+
+/**
+ * Translates an `all-titles` super-index identifier query while preserving raw punctuation and spaces
+ * (never calling `identifierWords()` or inflating `limit` to `limits.pageRows`).
+ */
+function translateSuperIndexIdentifierRequest(
+  request: SereneDbSearchRequestInput,
+  identifier: string,
+  datasetAlias?: string,
+) {
+  if (isNonPublicAudience(request as unknown as Record<string, unknown>)) {
+    fail(
+      'disclosure_refused',
+      'Access to this index resource was refused by disclosure policy.',
+      403,
+    );
+  }
+  if (!validSearchOptions(request))
+    fail('invalid_search_request', 'Check collapseGroups, groupCollapseStage and useSuperIndex.');
+  const qvCheck = validateQueryVectorPair(request as unknown as Record<string, unknown>);
+  if (!qvCheck.ok) {
+    fail('invalid_search_request', qvCheck.message);
+  }
+  if (request.regex !== undefined || request.searchMode === 'regex') {
+    fail('search_not_supported', 'This catalog does not support regex search.', 501);
+  }
+  if (asksForDates(request)) noDates();
+  const allowed = new Set(V2_BASE_UNDERSTOOD);
+  allowed.add('hybrid');
+  allowed.add('queryVector');
+  allowed.add('queryVectorSpace');
+  const extra = Object.entries(request).filter(
+    ([name, value]) => !allowed.has(name) && isSet(value) && value !== 'ranked',
+  );
+  if (extra.length) {
+    fail(
+      'invalid_search_request',
+      `This catalog's search worker does not support ${extra.map(([name]) => name).join(', ')}.`,
+    );
+  }
+  const { limit, page, matching } = checkBasicSearchFields(request);
+  if (limit * page > MAX_SUPER_INDEX_TOP_K) {
+    fail(
+      'invalid_search_request',
+      `A title identifier search shows the first ${MAX_SUPER_INDEX_TOP_K} rows. Read the table for more.`,
+    );
+  }
+  const extraQuery = request.query?.trim() ?? '';
+  const query =
+    extraQuery && extraQuery.toLowerCase() !== identifier.toLowerCase()
+      ? `${identifier} ${extraQuery}`
+      : identifier;
+  if (query.length > limits.query) {
+    fail('invalid_search_request', `Search for 1 to ${limits.query} characters.`);
+  }
+  const requestedLimit = limit;
+  const payload = {
+    query,
+    mode: 'sparse' as const,
+    matching,
+    identifier,
+    searchMode: 'identifier' as const,
+    ...(request.typoMode !== undefined ? { typoMode: request.typoMode } : {}),
+    ...(datasetAlias ? { dataset: datasetAlias } : {}),
+    ...(request.collapseGroups !== undefined ? { collapseGroups: request.collapseGroups } : {}),
+    ...(request.groupCollapseStage !== undefined
+      ? { groupCollapseStage: request.groupCollapseStage }
+      : {}),
+    useSuperIndex: true,
+    limit: requestedLimit,
+    page,
+  };
+  if (!isWithinJsonByteCap(payload, SEARCH_QUERY_BYTES_CAP)) {
+    fail(
+      'invalid_search_request',
+      `Search request exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
+      413,
+    );
+  }
+  return { payload, asked: { limit, page }, requestedLimit };
 }
 
 /** Ensures filter, date, and `search_fields.text` columns are disclosed on the selected dataset (or at least one catalog dataset when unscoped). */
@@ -2534,25 +2616,31 @@ export class RowSearch implements SearchEnginePort {
       identifier || request.searchMode === 'literal' || request.searchMode === 'identifier'
         ? 'sparse'
         : 'hybrid';
+    const translated = identifier
+      ? translateSuperIndexIdentifierRequest(request, identifier, request.dataset)
+      : (() => {
+          const v2 = translateV2Request(
+            {
+              ...request,
+              mode: request.mode === undefined ? defaultMode : request.mode,
+              useSuperIndex: true,
+            },
+            new Set(['hybrid']),
+            request.dataset,
+          );
+          return { ...v2, requestedLimit: v2.asked.limit };
+        })();
     const {
       payload,
       asked: { limit, page },
-    } = translateV2Request(
-      {
-        ...request,
-        ...(identifier ? { searchMode: 'identifier' as const, mode: 'sparse' as const } : {}),
-        ...(identifier ? {} : { mode: request.mode === undefined ? defaultMode : request.mode }),
-        useSuperIndex: true,
-      },
-      new Set(['hybrid']),
-      request.dataset,
-    );
+      requestedLimit,
+    } = translated;
     const answer = await this.callPost(url + '/search', payload, options.signal);
     if (
       !isObject(answer) ||
       isNonPublicAudience(answer) ||
       !Array.isArray(answer.rows) ||
-      answer.rows.length > limit ||
+      answer.rows.length > requestedLimit ||
       (answer.tables !== undefined &&
         (!Array.isArray(answer.tables) || !answer.tables.every(isTable)))
     )
@@ -2577,27 +2665,38 @@ export class RowSearch implements SearchEnginePort {
     );
     const results = cards.filter((card) => card !== undefined);
     const idLower = identifier.toLowerCase();
-    const superExactMatch =
+    const isExactCard = (card: unknown): boolean => {
+      if (identifier === '') return false;
+      const rank = (card as { rank?: { tier?: number; plane?: string } }).rank;
+      if (rank?.tier === 0 && rank.plane === 'exact') return true;
+      const pk = (card as { locator?: { primaryKey?: Record<string, unknown> } }).locator
+        ?.primaryKey;
+      if (!pk) return false;
+      const vals = Object.values(pk);
+      return vals.length === 1 && String(vals[0]).toLowerCase() === idLower;
+    };
+    const orderedCards =
       identifier !== ''
-        ? results.some((card) => {
-            const rank = (card as { rank?: { tier?: number; plane?: string } }).rank;
-            if (rank?.tier === 0 && rank.plane === 'exact') return true;
-            const pk = (card as { locator?: { primaryKey?: Record<string, unknown> } }).locator
-              ?.primaryKey;
-            if (!pk) return false;
-            const vals = Object.values(pk);
-            return vals.length === 1 && String(vals[0]).toLowerCase() === idLower;
-          })
-        : undefined;
+        ? [...results.filter(isExactCard), ...results.filter((card) => !isExactCard(card))]
+        : results;
+    const merged = deduplicateCanonicalMirrors(orderedCards, {
+      collapseGroups: request.collapseGroups === true,
+      isExact: identifier !== '' ? isExactCard : undefined,
+    });
+    const superExactMatch = identifier !== '' ? merged.exactCount > 0 : undefined;
+    const finalResults = merged.results.slice(0, limit);
     const superDidYouMean =
       answer.didYouMean !== undefined
         ? sanitizeDidYouMean(answer.didYouMean, limits.query)
         : undefined;
     const superAnswer: Record<string, unknown> = {
-      results,
+      results: finalResults,
       page,
       limit,
-      hasMore: answer.more === true || (answer.unread === true && results.length > 0),
+      hasMore:
+        answer.more === true ||
+        merged.results.length > limit ||
+        (answer.unread === true && finalResults.length > 0),
       ...(superExactMatch !== undefined ? { exactMatch: superExactMatch } : {}),
       ...(superDidYouMean !== undefined ? { didYouMean: superDidYouMean } : {}),
       ...extractCoverageCandorResponseFields(answer),

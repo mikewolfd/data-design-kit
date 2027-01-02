@@ -23,7 +23,11 @@ import {
 } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { CATALOG_INDEX_OFFERS_EXT } from '../../src/lib/offers';
-import { loadCrossCatalogSnapshots, rowsMentioning } from '../../src/server/cross-catalog';
+import {
+  isImplicitSuperIndexRequest,
+  loadCrossCatalogSnapshots,
+  rowsMentioning,
+} from '../../src/server/cross-catalog';
 import type {
   CatalogServicePort,
   SearchEnginePort,
@@ -3217,4 +3221,306 @@ test('fs-bha3: sanitizeCardExcerpt and snippet guards strip low-signal, letterle
     spans: [[0, 5]],
   });
   assert.deepEqual(singleHits[5]?.snippet, { text: '202510', spans: [[0, 6]] });
+});
+
+test('ddk-a88j: searchSuperIndex handles punctuated/spaced identifiers, >20-hit limit=10, mirror dedup, implicit routing, and negative controls', async () => {
+  const wholeCatalog = (id: string, dataset: string, pkCol: string) => ({
+    id,
+    title: id.toUpperCase(),
+    audience: 'public' as const,
+    identity: { catalogSha256: 'a'.repeat(64), lockSha256: 'b'.repeat(64) },
+    catalog: {
+      id: `urn:${id}`,
+      version: '1',
+      project: { id, version: '1' },
+      audience: 'public' as const,
+      datasets: [
+        {
+          id: `urn:${id}:${dataset}`,
+          alias: dataset,
+          title: dataset,
+          role: 'primary',
+          origin: 'official',
+        },
+      ],
+      identities: [{ dataset, kind: 'key', fields: [{ path: [{ field: pkCol }] }] }],
+      versions: [{ dataset, id: 'v1', retention: 'present' }],
+      representations: [{ id: 'r1', version: 'v1', availability: 'available' }],
+      releases: [],
+      selections: [],
+      relationships: [],
+      recipes: [],
+      extensions: {
+        [ASSEMBLY]: {
+          datasetDefinitions: {
+            [dataset]: {
+              properties: [
+                { name: pkCol, logicalType: 'string' },
+                { name: 'title', logicalType: 'string' },
+              ],
+            },
+          },
+          disclosedDefinitionPaths: {
+            [dataset]: [[{ field: pkCol }], [{ field: 'title' }]],
+          },
+        },
+      },
+    },
+    definitions: {
+      [dataset]: {
+        properties: [
+          { name: pkCol, logicalType: 'string' },
+          { name: 'title', logicalType: 'string' },
+        ],
+      },
+    },
+    report: { status: 'not_run' },
+    capabilities: { read: false },
+  }) as unknown as CatalogSnapshot;
+
+  const docketSnap = wholeCatalog('spicygov', 'dockets', 'docket_id');
+  const billSnapA = wholeCatalog('spicygov', 'congress-bills', 'bill_id');
+  const billSnapB = wholeCatalog('congressional-tech', 'bills', 'bill_id');
+
+  // isImplicitSuperIndexRequest alignment for identifier queries
+  assert.equal(isImplicitSuperIndexRequest({ identifier: 'Public Law 117-58' }, true), true);
+  assert.equal(
+    isImplicitSuperIndexRequest(
+      { identifier: 'EPA-HQ-OLEM-2019-0341', searchMode: 'identifier' },
+      true,
+    ),
+    true,
+  );
+  assert.equal(isImplicitSuperIndexRequest({ identifier: 'Public Law 117-58' }, false), false);
+  assert.equal(
+    isImplicitSuperIndexRequest(
+      { identifier: 'EPA-HQ-OLEM-2019-0341', searchMode: 'interpreted' },
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    isImplicitSuperIndexRequest(
+      { identifier: 'EPA-HQ-OLEM-2019-0341', searchMode: 'literal' },
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    isImplicitSuperIndexRequest(
+      { identifier: 'EPA-HQ-OLEM-2019-0341', dataset: 'dockets' },
+      true,
+    ),
+    false,
+  );
+
+  // 25-hit backing store obeying payload.limit/page (verifies no limit=50 inflation trap!)
+  const backingRows = Array.from({ length: 25 }, (_, i) => ({
+    catalog: 'spicygov',
+    dataset: 'dockets',
+    datasetId: 'urn:spicygov:dockets',
+    versionId: 'v1',
+    key: [i === 0 ? 'EPA-HQ-OLEM-2019-0341' : `EPA-HIT-${i}`],
+    pk: { docket_id: i === 0 ? 'EPA-HQ-OLEM-2019-0341' : `EPA-HIT-${i}` },
+    title: i === 0 ? 'Exact Superfund Docket' : `Related Docket ${i}`,
+    score: 2.5 - i * 0.05,
+  }));
+  const sentPayloads: Array<Record<string, unknown>> = [];
+  let forceOverflow = false;
+  let customRows: Array<Record<string, unknown>> | undefined;
+  const engine = new RowSearch(
+    none,
+    undefined,
+    async (url, init) => {
+      assert.equal(String(url), 'https://titles.example/all-titles/search');
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sentPayloads.push(body);
+      if (customRows) {
+        return Response.json({
+          catalog: 'all-titles',
+          tables: [],
+          rows: customRows,
+          more: false,
+          unread: false,
+        });
+      }
+      const reqLimit = Number(body.limit ?? 20);
+      const reqPage = Number(body.page ?? 1);
+      const start = (reqPage - 1) * reqLimit;
+      const rows = forceOverflow
+        ? backingRows.slice(0, reqLimit + 1)
+        : backingRows.slice(start, start + reqLimit);
+      return Response.json({
+        catalog: 'all-titles',
+        tables: [],
+        rows,
+        more: start + reqLimit < backingRows.length,
+        unread: false,
+      });
+    },
+    undefined,
+    undefined,
+    'https://titles.example/all-titles',
+  );
+
+  // 1. Punctuated identifier with >20 hits and limit=10 returns 10 rows (zero 503 broken()).
+  const page1 = await engine.searchAll(
+    {
+      catalogIds: 'all',
+      useSuperIndex: true,
+      identifier: 'EPA-HQ-OLEM-2019-0341',
+      limit: 10,
+      page: 1,
+    },
+    { snapshots: [docketSnap] },
+  );
+  assert.equal((page1.results as unknown[]).length, 10);
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.exactMatch, true);
+  assert.equal(sentPayloads[0]?.query, 'EPA-HQ-OLEM-2019-0341');
+  assert.equal(sentPayloads[0]?.identifier, 'EPA-HQ-OLEM-2019-0341');
+  assert.equal(sentPayloads[0]?.mode, 'sparse');
+  assert.equal(sentPayloads[0]?.searchMode, 'identifier');
+  assert.equal(sentPayloads[0]?.useSuperIndex, true);
+  assert.equal(sentPayloads[0]?.limit, 10);
+  assert.equal(sentPayloads[0]?.page, 1);
+
+  const page2 = await engine.searchAll(
+    {
+      catalogIds: 'all',
+      useSuperIndex: true,
+      identifier: 'EPA-HQ-OLEM-2019-0341',
+      limit: 10,
+      page: 2,
+    },
+    { snapshots: [docketSnap] },
+  );
+  assert.equal((page2.results as unknown[]).length, 10);
+  assert.equal(page2.hasMore, true);
+  assert.equal(sentPayloads[1]?.limit, 10);
+  assert.equal(sentPayloads[1]?.page, 2);
+
+  // 2. Spaced identifier ("Public Law 117-58") works via both explicit and implicit super-index routing.
+  const spacedExplicit = await engine.searchAll(
+    {
+      catalogIds: 'all',
+      useSuperIndex: true,
+      identifier: 'Public Law 117-58',
+      query: 'bridges',
+      limit: 10,
+    },
+    { snapshots: [docketSnap] },
+  );
+  assert.equal((spacedExplicit.results as unknown[]).length, 10);
+  assert.equal(sentPayloads[2]?.query, 'Public Law 117-58 bridges');
+  assert.equal(sentPayloads[2]?.identifier, 'Public Law 117-58');
+
+  const spacedImplicit = await engine.searchAll(
+    {
+      catalogIds: 'all',
+      identifier: 'Public Law 117-58',
+      query: 'Public Law 117-58',
+      limit: 5,
+    },
+    { snapshots: [docketSnap] },
+  );
+  assert.equal((spacedImplicit.results as unknown[]).length, 5);
+  assert.equal(sentPayloads[3]?.query, 'Public Law 117-58');
+
+  // 3. Canonical mirror dedup inside searchSuperIndex keeps Tier-0 pinned #1 and collapses duplicates.
+  customRows = [
+    {
+      catalog: 'spicygov',
+      dataset: 'congress-bills',
+      datasetId: 'urn:spicygov:congress-bills',
+      versionId: 'v1',
+      key: ['119-hr-99'],
+      pk: { bill_id: '119-hr-99' },
+      title: 'Higher-Scoring Body Mention',
+      score: 2.9,
+    },
+    {
+      catalog: 'spicygov',
+      dataset: 'congress-bills',
+      datasetId: 'urn:spicygov:congress-bills',
+      versionId: 'v1',
+      key: ['119-hr-1'],
+      pk: { bill_id: '119-hr-1' },
+      title: 'Exact Bill (SpicyGov)',
+      score: 0.7,
+    },
+    {
+      catalog: 'congressional-tech',
+      dataset: 'bills',
+      datasetId: 'urn:congressional-tech:bills',
+      versionId: 'v1',
+      key: ['119-HR-1'],
+      pk: { bill_id: '119-HR-1' },
+      title: 'Exact Bill (Mirror)',
+      score: 0.9,
+    },
+  ];
+  const deduped = await engine.searchAll(
+    { catalogIds: 'all', useSuperIndex: true, identifier: '119-hr-1', limit: 10 },
+    { snapshots: [billSnapA, billSnapB] },
+  );
+  assert.equal(deduped.exactMatch, true);
+  assert.deepEqual(
+    (deduped.results as Array<{ title: string }>).map((r) => r.title),
+    ['Exact Bill (Mirror)', 'Higher-Scoring Body Mention'],
+  );
+  customRows = undefined;
+
+  // 4. Negative controls: limit * page > 100 -> 400; search_fields != null -> 400; visibility_rank/local -> 403; overflow -> 503.
+  await assert.rejects(
+    engine.searchAll(
+      { catalogIds: 'all', useSuperIndex: true, identifier: 'EPA-HQ-OLEM-2019-0341', limit: 40, page: 3 },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        search_fields: { text: ['title'] },
+      },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        filters: { visibility_rank: ['1'] },
+      },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        audienceScope: 'local',
+      } as SereneDbSearchRequestInput,
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+  forceOverflow = true;
+  await assert.rejects(
+    engine.searchAll(
+      { catalogIds: 'all', useSuperIndex: true, identifier: 'EPA-HQ-OLEM-2019-0341', limit: 10 },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'search_unavailable', status: 503 },
+  );
 });

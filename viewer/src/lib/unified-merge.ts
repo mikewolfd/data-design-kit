@@ -103,7 +103,7 @@ type Candidate<T> = {
   normalizedTitle: string;
   urnKey: string | undefined;
   localKey: string | undefined;
-  mirrorKey: string | undefined;
+  aliasKeys: string[];
   mirrorFamily: string | undefined;
   canonicalKey: string | undefined;
   rank?: CalibratedRank;
@@ -119,10 +119,158 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-const normalizeDatasetAlias = (value: string): string =>
+export const normalizeDatasetAlias = (value: string): string =>
   value.trim().toLowerCase().replace(/[-_]+/g, '_');
 
 const normalizePkKey = (key: string): string => key.trim().toLowerCase();
+
+const normalizeTypedScalar = (value: unknown): string | undefined => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim().toLowerCase();
+    return trimmed ? trimmed : undefined;
+  }
+  if (typeof value === 'number' && Number.isSafeInteger(value)) {
+    return String(value);
+  }
+  return undefined;
+};
+
+const normalizeBillKey = (value: unknown): string | undefined => {
+  const scalar = normalizeTypedScalar(value);
+  return scalar ? scalar.replace(/[\s_]+/g, '-') : undefined;
+};
+
+const TYPED_SINGLE_KEY_ALIASES: Readonly<
+  Record<string, (value: unknown) => string | undefined>
+> = {
+  bill_id: normalizeBillKey,
+  bioguide_id: normalizeTypedScalar,
+  docket_id: normalizeTypedScalar,
+  document_number: normalizeTypedScalar,
+  rin: normalizeTypedScalar,
+  id_submission: normalizeTypedScalar,
+  filing_uuid: normalizeTypedScalar,
+};
+
+const CFR_TITLE_RE = /^\d{1,3}$/;
+const CFR_PART_RE = /^\d{1,4}[a-z]?$/;
+const CFR_RESOURCE_PATTERNS: readonly RegExp[] = [
+  /^(?:urn:[^:]+:)*cfr:(?:title[-_:]?)?(\d{1,3}):(?:part[-_:]?)?(\d{1,4}[a-z]?)$/i,
+  /\/cfr\/(?:title[-_/]?)?(\d{1,3})\/(?:part[-_/]?)?(\d{1,4}[a-z]?)\/?$/i,
+  /^(\d{1,3})[\s-]+c\.?f\.?r\.?[\s-]+(?:part[\s-]+)?(\d{1,4}[a-z]?)$/i,
+  /^(?:cfr[-_:]?part|cfr[-_:]?title)[-_:](\d{1,3})[-_:](?:part[-_:]?)?(\d{1,4}[a-z]?)$/i,
+];
+
+function parseCfrPartPair(rawTitle: unknown, rawPart: unknown): [string, string] | undefined {
+  const titleStr = normalizeTypedScalar(rawTitle);
+  const partStr = normalizeTypedScalar(rawPart);
+  if (!titleStr || !partStr || !CFR_TITLE_RE.test(titleStr) || !CFR_PART_RE.test(partStr)) {
+    return undefined;
+  }
+  const titleNum = Number(titleStr);
+  const partLeading = Number(/^\d+/.exec(partStr)![0]);
+  if (titleNum < 1 || partLeading < 1) return undefined;
+  return [String(titleNum), partStr.replace(/^0+(?=\d)/, '')];
+}
+
+function parseCfrPartResource(raw: unknown): [string, string] | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  for (const pattern of CFR_RESOURCE_PATTERNS) {
+    const match = pattern.exec(trimmed);
+    if (match) return parseCfrPartPair(match[1], match[2]);
+  }
+  return undefined;
+}
+
+/**
+ * Derives a domain-typed canonical mirror identity strictly from explicit, non-generic primary-key
+ * schemas (never generic `{ id }`, `{ key }`, `{ uuid }`, or publisher/table names).
+ */
+function typedMirrorIdentity(
+  pk: unknown,
+): { family: string; aliasKey: string } | undefined {
+  if (!isRecord(pk)) return undefined;
+  const rawKeys = Object.keys(pk);
+  if (rawKeys.length === 1) {
+    const rawKey = rawKeys[0]!;
+    const normKey = normalizePkKey(rawKey);
+    const val = pk[rawKey];
+    if (Object.prototype.hasOwnProperty.call(TYPED_SINGLE_KEY_ALIASES, normKey)) {
+      const normalized = TYPED_SINGLE_KEY_ALIASES[normKey]!(val);
+      if (!normalized) return undefined;
+      return {
+        family: `typed:${normKey}`,
+        aliasKey: JSON.stringify(['alias', normKey, normalized]),
+      };
+    }
+    if (normKey === 'resource') {
+      const cfr = parseCfrPartResource(val);
+      if (!cfr) return undefined;
+      return {
+        family: 'typed:cfr_part',
+        aliasKey: JSON.stringify(['alias', 'cfr_part', cfr[0], cfr[1]]),
+      };
+    }
+    return undefined;
+  }
+  if (rawKeys.length === 2) {
+    const normalizedEntries = new Map<string, unknown>();
+    for (const rawKey of rawKeys) {
+      normalizedEntries.set(normalizePkKey(rawKey), pk[rawKey]);
+    }
+    if (normalizedEntries.has('document_number') && normalizedEntries.has('publication_date')) {
+      const docNum = normalizeTypedScalar(normalizedEntries.get('document_number'));
+      if (!docNum) return undefined;
+      return {
+        family: 'typed:document_number',
+        aliasKey: JSON.stringify(['alias', 'document_number', docNum]),
+      };
+    }
+    if (normalizedEntries.has('rin') && normalizedEntries.has('agenda_edition')) {
+      const rinVal = normalizeTypedScalar(normalizedEntries.get('rin'));
+      if (!rinVal) return undefined;
+      return {
+        family: 'typed:rin',
+        aliasKey: JSON.stringify(['alias', 'rin', rinVal]),
+      };
+    }
+    if (normalizedEntries.has('jurisdiction') && normalizedEntries.has('comment_id')) {
+      const jur = normalizeTypedScalar(normalizedEntries.get('jurisdiction'));
+      const commentId = normalizeTypedScalar(normalizedEntries.get('comment_id'));
+      if (!jur || !commentId) return undefined;
+      return {
+        family: 'typed:state_comment',
+        aliasKey: JSON.stringify(['alias', 'state_comment', jur, commentId]),
+      };
+    }
+    if (normalizedEntries.has('cfr_title') && normalizedEntries.has('cfr_part')) {
+      const cfr = parseCfrPartPair(
+        normalizedEntries.get('cfr_title'),
+        normalizedEntries.get('cfr_part'),
+      );
+      if (!cfr) return undefined;
+      return {
+        family: 'typed:cfr_part',
+        aliasKey: JSON.stringify(['alias', 'cfr_part', cfr[0], cfr[1]]),
+      };
+    }
+  }
+  return undefined;
+}
+
+/** Resolves a canonical mirror family from caller-supplied `mirrorFamilies` or a domain-typed primary key. */
+export function canonicalMirrorFamily(
+  _catalogId: string | undefined,
+  dataset: string | undefined,
+  mirrorFamilies?: Readonly<Record<string, string>>,
+  pk?: unknown,
+): string | undefined {
+  const explicit = dataset ? mirrorFamilyOf(dataset, mirrorFamilies) : undefined;
+  if (explicit) return explicit;
+  return typedMirrorIdentity(pk)?.family;
+}
 
 function stableKeyValue(value: unknown): unknown {
   if (typeof value === 'string') return value.trim().toLowerCase();
@@ -171,7 +319,7 @@ export function normalizeTitleKey(title: unknown): string {
     .trim();
 }
 
-function identityKeys(
+export function identityKeys(
   item: unknown,
   fallbackCatalogId?: string,
   collapseGroups = false,
@@ -180,14 +328,14 @@ function identityKeys(
 ): {
   urnKey: string | undefined;
   localKey: string | undefined;
-  mirrorKey: string | undefined;
+  aliasKeys: string[];
   mirrorFamily: string | undefined;
 } {
   if (!isRecord(item) || !isRecord(item.locator)) {
     return {
       urnKey: undefined,
       localKey: undefined,
-      mirrorKey: undefined,
+      aliasKeys: [],
       mirrorFamily: undefined,
     };
   }
@@ -196,7 +344,7 @@ function identityKeys(
     return {
       urnKey: undefined,
       localKey: undefined,
-      mirrorKey: undefined,
+      aliasKeys: [],
       mirrorFamily: undefined,
     };
   }
@@ -213,15 +361,19 @@ function identityKeys(
     rawCatalogId && rawDataset
       ? JSON.stringify(['local', rawCatalogId.toLowerCase(), rawDataset, pk])
       : undefined;
-  const mirrorFamily = rawDataset ? mirrorFamilyOf(rawDataset, mirrorFamilies) : undefined;
-  const mirrorKey = collapseGroups
-    ? mirrorFamily
-      ? JSON.stringify(['mirror', mirrorFamily, pk])
-      : normalizedTitle
-        ? JSON.stringify(['mirror-pk-title', pk, normalizedTitle])
-        : undefined
-    : undefined;
-  return { urnKey, localKey, mirrorKey, mirrorFamily };
+  const explicitFamily = rawDataset ? mirrorFamilyOf(rawDataset, mirrorFamilies) : undefined;
+  const typed = typedMirrorIdentity(item.locator.primaryKey);
+  const mirrorFamily = explicitFamily ?? typed?.family;
+  const aliasKeys: string[] = [];
+  if (typed) aliasKeys.push(typed.aliasKey);
+  if (collapseGroups) {
+    if (explicitFamily) {
+      aliasKeys.push(JSON.stringify(['mirror', explicitFamily, pk]));
+    } else if (!typed && normalizedTitle) {
+      aliasKeys.push(JSON.stringify(['mirror-pk-title', pk, normalizedTitle]));
+    }
+  }
+  return { urnKey, localKey, aliasKeys, mirrorFamily };
 }
 
 /**
@@ -308,7 +460,7 @@ function makeCandidate<T>(
   const dataset = (locatorField(item, 'dataset') ?? '').toLowerCase();
   const title = isRecord(item) ? item.title : undefined;
   const normalizedTitle = normalizeTitleKey(title);
-  const { urnKey, localKey, mirrorKey, mirrorFamily } = identityKeys(
+  const { urnKey, localKey, aliasKeys, mirrorFamily } = identityKeys(
     item,
     catalogId,
     options.collapseGroups === true,
@@ -331,9 +483,9 @@ function makeCandidate<T>(
     normalizedTitle,
     urnKey,
     localKey,
-    mirrorKey,
+    aliasKeys,
     mirrorFamily,
-    canonicalKey: mirrorKey ?? urnKey ?? localKey,
+    canonicalKey: urnKey ?? localKey ?? aliasKeys[0],
     rank,
     boost,
     rawScore: finiteScore(item),
@@ -405,7 +557,7 @@ function deduplicateByIdentity<T>(
   }
   const first = new Map<string, number>();
   candidates.forEach((candidate, i) => {
-    for (const key of [candidate.urnKey, candidate.localKey, candidate.mirrorKey]) {
+    for (const key of [candidate.urnKey, candidate.localKey, ...candidate.aliasKeys]) {
       if (!key) continue;
       const previous = first.get(key);
       if (previous === undefined) first.set(key, i);
@@ -445,6 +597,9 @@ function groupTitleKey(c: Candidate<unknown>, collapseGroups = false): string | 
     return undefined;
   if (collapseGroups) {
     return JSON.stringify([tierOf(c), c.mirrorFamily ?? 'cross-table', c.normalizedTitle]);
+  }
+  if (c.mirrorFamily) {
+    return JSON.stringify([tierOf(c), c.mirrorFamily, c.normalizedTitle]);
   }
   return JSON.stringify([tierOf(c), c.catalogId, c.dataset, c.normalizedTitle]);
 }
@@ -676,5 +831,81 @@ export function mergeCrossCatalogResults<T = unknown>(
     results: [...orderedExact.map((c) => c.item), ...scored.map((entry) => entry.item)],
     exactCount: orderedExact.length,
     deduplicatedCount,
+  };
+}
+
+/**
+ * Deduplicates a single globally ranked list (e.g., `all-titles` super-index results) by
+ * same-catalog `localKey` and canonical mirror `aliasKeys` without round-robin reordering
+ * or per-catalog decay. Preserves Tier-0 pinned exact matches strictly ahead of body rows.
+ */
+export function deduplicateCanonicalMirrors<T = unknown>(
+  items: readonly T[],
+  options: Pick<RecencyOptions, 'collapseGroups' | 'mirrorFamilies'> & {
+    /** Optional predicate marking Tier-0 exact-ID matches (hoisted first and preferred on collision). */
+    isExact?: (item: T) => boolean;
+  } = {},
+): UnifiedMergeResult<T> {
+  if (items.length === 0) {
+    return { results: [], exactCount: 0, deduplicatedCount: 0 };
+  }
+  const candidates = items.map((item, index) => {
+    const isExact = options.isExact ? options.isExact(item) : false;
+    const candidate = makeCandidate(item, 0, { results: items }, isExact, {
+      collapseGroups: options.collapseGroups,
+      mirrorFamilies: options.mirrorFamilies,
+      recencyPolicy: 'none',
+    });
+    return { candidate, index };
+  });
+  const parent = candidates.map((_, i) => i);
+  function root(i: number): number {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]!]!;
+      i = parent[i]!;
+    }
+    return i;
+  }
+  const first = new Map<string, number>();
+  candidates.forEach(({ candidate }, i) => {
+    for (const key of [candidate.localKey, ...candidate.aliasKeys]) {
+      if (!key) continue;
+      const previous = first.get(key);
+      if (previous === undefined) first.set(key, i);
+      else parent[root(i)] = root(previous);
+    }
+  });
+  const winners = new Map<number, { candidate: Candidate<T>; index: number; earliest: number }>();
+  candidates.forEach(({ candidate, index }, i) => {
+    const id = root(i);
+    const incumbent = winners.get(id);
+    if (!incumbent) {
+      winners.set(id, { candidate, index, earliest: index });
+      return;
+    }
+    const earliest = Math.min(incumbent.earliest, index);
+    if (
+      isBetterDuplicate(
+        candidate,
+        candidate.rawScore,
+        incumbent.candidate,
+        incumbent.candidate.rawScore,
+      )
+    ) {
+      winners.set(id, { candidate, index, earliest });
+    } else {
+      incumbent.earliest = earliest;
+    }
+  });
+  const ordered = [...winners.values()].sort(
+    (a, b) =>
+      Number(b.candidate.idTier) - Number(a.candidate.idTier) ||
+      a.earliest - b.earliest,
+  );
+  const exactCount = ordered.filter((entry) => entry.candidate.idTier).length;
+  return {
+    results: ordered.map((entry) => entry.candidate.item),
+    exactCount,
+    deduplicatedCount: items.length - ordered.length,
   };
 }
