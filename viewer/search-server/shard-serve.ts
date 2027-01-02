@@ -7,7 +7,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   fetchCachedR2MetaObject,
+  fetchCachedR2RangeObject,
   getCachedR2MetaBinding,
+  isCacheableR2Range,
   isSafeImmutableR2Key,
   type Bucket,
   type CachedR2MetaBinding,
@@ -115,13 +117,18 @@ function getStableCountedBucket(
   const proxy: ShardEnv['ROW_SEARCH_BUCKET'] = {
     async get(key, options) {
       const store = take();
-      if (
-        store.cachedR2Meta &&
-        options?.range === undefined &&
-        options?.onlyIf === undefined &&
-        isSafeImmutableR2Key(key)
-      ) {
-        return fetchCachedR2MetaObject(store.cachedR2Meta, key);
+      if (store.cachedR2Meta && options?.onlyIf === undefined && isSafeImmutableR2Key(key)) {
+        if (options?.range === undefined) {
+          return fetchCachedR2MetaObject(store.cachedR2Meta, key);
+        }
+        if (isCacheableR2Range(options.range)) {
+          return fetchCachedR2RangeObject(
+            store.cachedR2Meta,
+            key,
+            options.range.offset,
+            options.range.length,
+          );
+        }
       }
       return bucket.get(key, options);
     },

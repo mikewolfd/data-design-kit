@@ -34,7 +34,7 @@ import {
 } from './titles-shard-serve';
 
 export const DEFAULT_TITLES_SHARD_COUNT = 16;
-export const DEFAULT_TITLES_SHARD_TIMEOUT_MS = 250;
+export const DEFAULT_TITLES_SHARD_TIMEOUT_MS = 800;
 export const MIN_TITLES_SHARD_TIMEOUT_MS = 25;
 export const MAX_TITLES_SHARD_TIMEOUT_MS = 5000;
 const TITLES_SHARD_INTERNAL_ORIGIN = 'https://titles-shard.internal';
@@ -170,7 +170,7 @@ function resolveShardCount(env: TitlesShardEnvMap, explicit?: number): number {
   return DEFAULT_TITLES_SHARD_COUNT;
 }
 
-/** Resolves the per-shard timeout clamped to `[25, 5000]` ms (defaults to `250`). */
+/** Resolves the per-shard timeout clamped to `[25, 5000]` ms (defaults to `800`). */
 export function resolveTitlesShardTimeoutMs(
   envTimeoutRaw: string | undefined,
   explicitTimeoutMs: number | undefined,

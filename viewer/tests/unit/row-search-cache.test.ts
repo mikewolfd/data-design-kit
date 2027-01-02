@@ -73,9 +73,10 @@ function makeFakeEdgeCache<T>(handler: (request: Request, props: T) => Promise<R
   };
 }
 
-test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json/Range/>4MiB/encoded, and preserves budget.used on HIT', async () => {
+test('CachedR2Meta caches immutable <=4 MiB whole objects and <=2 MiB ranges, bypasses current.json/>2MiB range/onlyIf/>4MiB/encoded, and preserves budget.used on HIT', async () => {
   const metaBody = bytesOf('{"ok":true}');
   const bigSize = 4 * 1024 * 1024 + 1;
+  const overRangeLen = 2 * 1024 * 1024 + 1;
   const bigBody = new Uint8Array(16).buffer;
   const gzBody = bytesOf('compressed');
   const rawReads: string[] = [];
@@ -88,13 +89,16 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
         return { json: async () => manifest, size: 100, etag: 'cur', httpEtag: '"cur"' };
       }
       if (key === `sea/${shaB}/meta.json`) {
+        const slice = options?.range
+          ? metaBody.slice(options.range.offset, options.range.offset + options.range.length)
+          : metaBody.slice(0);
         return {
           size: metaBody.byteLength,
           etag: 'etag123',
           httpEtag: '"etag123"',
           httpMetadata: {},
-          arrayBuffer: async () => metaBody.slice(0),
-          json: async () => JSON.parse(new TextDecoder().decode(metaBody)),
+          arrayBuffer: async () => slice.slice(0),
+          json: async () => JSON.parse(new TextDecoder().decode(slice)),
         };
       }
       if (key === `sea/${shaB}/big.bin`) {
@@ -148,7 +152,12 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
         assert.equal(await (obj as unknown as { text(): Promise<string> }).text(), '{"ok":true}');
         engineReads += 1;
       } else if (mode === 'range') {
-        await bucket.get(`sea/${shaB}/meta.json`, { range: { offset: 0, length: 4 } });
+        const slice = await bucket.get(`sea/${shaB}/meta.json`, { range: { offset: 0, length: 4 } });
+        assert.ok(slice);
+        assert.equal(slice.size, metaBody.byteLength);
+        assert.equal(new TextDecoder().decode(await slice.arrayBuffer!()), '{"ok');
+      } else if (mode === 'range-over') {
+        await bucket.get(`sea/${shaB}/meta.json`, { range: { offset: 0, length: overRangeLen } });
       } else if (mode === 'onlyif') {
         await bucket.get(`sea/${shaB}/meta.json`, { onlyIf: { etagMatches: '"etag123"' } });
       } else if (mode === 'budget-hit') {
@@ -304,16 +313,20 @@ test('CachedR2Meta caches immutable <=4 MiB whole objects, bypasses current.json
   // current.json bypassed CachedR2Meta and went directly to raw bucket.
   assert.equal(rawReads.includes('sea/current.json'), true);
 
-  // Range and onlyIf bypass CachedR2Meta straight to rawBucket.get.
+  // Immutable <= 2 MiB ranges hit CachedR2Meta on repeat; > 2 MiB ranges and onlyIf bypass straight to rawBucket.get.
   assert.equal((await ask('range')).status, 200);
+  assert.equal((await ask('range')).status, 200);
+  assert.equal(rawReads.filter((r) => r === `sea/${shaB}/meta.json:range`).length, 1);
+  assert.equal(metaCache.originCalls, 2);
+  assert.equal((await ask('range-over')).status, 200);
   assert.equal((await ask('onlyif')).status, 200);
-  assert.equal(rawReads.includes(`sea/${shaB}/meta.json:range`), true);
+  assert.equal(rawReads.filter((r) => r === `sea/${shaB}/meta.json:range`).length, 2);
   assert.equal(rawReads.includes(`sea/${shaB}/meta.json:onlyIf`), true);
-  assert.equal(metaCache.originCalls, 1);
+  assert.equal(metaCache.originCalls, 2);
 
-  // > 4 MiB, contentEncoding, weak ETag, and 404 never enter edge cache.
+  // > 4 MiB, contentEncoding, weak ETag, and 404 never enter edge cache (meta + 1 cached range = 2 entries).
   assert.equal((await ask('special')).status, 200);
-  assert.equal(metaCache.size, 1);
+  assert.equal(metaCache.size, 2);
 
   // budget.used still increments on EVERY CachedR2Meta HIT -> 121 HITs triggers 504 interrupted!
   const over = await ask('budget-hit');

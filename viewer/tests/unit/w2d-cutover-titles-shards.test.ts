@@ -19,11 +19,15 @@ import { pathToFileURL } from 'node:url';
 import { RevocationStateUnavailableError } from '../../search-server/delta-ring';
 import {
   createCachedR2MetaHandler,
+  fetchCachedR2RangeObject,
+  isCacheableR2Range,
+  MAX_R2_RANGE_CACHE_BYTES,
   searchGraphWorker,
   type Bucket,
   type Env,
 } from '../../search-server/serve';
 import {
+  DEFAULT_TITLES_SHARD_TIMEOUT_MS,
   discoverTitlesShardBindings,
   runTitlesCoordinatorSearch,
   type TitlesShardBinding,
@@ -1338,4 +1342,289 @@ test('serve.ts wires denseShardScorer onto engine.searchV2 for all-titles and em
   assert.equal(res.headers.get('x-row-search-accelerator'), 'titles-shards');
   const body = (await res.json()) as { rows: Array<{ title: string }> };
   assert.equal(body.rows[0]?.title, 'Hydrated Card 42');
+});
+
+test('CachedR2Meta /__r2range/v1 caches <=2 MiB immutable slices with full x-r2-size, clamps tails, and fails closed on negative controls', async () => {
+  assert.equal(DEFAULT_TITLES_SHARD_TIMEOUT_MS, 800);
+  assert.equal(MAX_R2_RANGE_CACHE_BYTES, 2 * 1024 * 1024);
+
+  // isCacheableR2Range boundary + negative controls.
+  assert.equal(isCacheableR2Range({ offset: 0, length: 1 }), true);
+  assert.equal(isCacheableR2Range({ offset: 1024, length: MAX_R2_RANGE_CACHE_BYTES }), true);
+  assert.equal(isCacheableR2Range({ offset: 0, length: MAX_R2_RANGE_CACHE_BYTES + 1 }), false);
+  assert.equal(isCacheableR2Range({ offset: -1, length: 16 }), false);
+  assert.equal(isCacheableR2Range({ offset: 0, length: 0 }), false);
+  assert.equal(
+    isCacheableR2Range({ offset: 0, length: 16, suffix: 8 } as unknown as {
+      offset: number;
+      length: number;
+    }),
+    false,
+  );
+  assert.equal(
+    isCacheableR2Range({ suffix: 16 } as unknown as { offset: number; length: number }),
+    false,
+  );
+
+  const payload = new Uint8Array(64);
+  for (let i = 0; i < payload.length; i += 1) payload[i] = i;
+  let r2Reads = 0;
+  let forceShortSlice = false;
+  let forceWeak = false;
+  let forceEncoded = false;
+
+  const bucket: Bucket = {
+    async get(key, options) {
+      r2Reads += 1;
+      if (key.endsWith('missing.bin')) return null;
+      const off = options?.range?.offset ?? 0;
+      const len = options?.range?.length ?? payload.length;
+      const end = Math.min(payload.length, off + len);
+      const rawSlice = forceShortSlice
+        ? payload.slice(off, Math.max(off, end - 1))
+        : payload.slice(off, end);
+      return {
+        size: payload.length,
+        etag: forceWeak ? 'W/"weak"' : 'r2etag',
+        httpEtag: forceWeak ? 'W/"weak"' : '"r2etag"',
+        httpMetadata: forceEncoded ? { contentEncoding: 'gzip' } : {},
+        arrayBuffer: async () =>
+          rawSlice.buffer.slice(rawSlice.byteOffset, rawSlice.byteOffset + rawSlice.byteLength),
+        json: async () => ({}),
+      };
+    },
+  };
+
+  const handler = createCachedR2MetaHandler();
+  const key = `all-titles/${DIGEST_A}/sparse_hi.buckets.bin`;
+  const env: Env = { ROW_SEARCH_BUCKET: bucket };
+
+  // Happy path: exact slice, immutable cache-control, x-r2-size == full object size (64), content-length == slice (16).
+  const okRes = await handler(
+    new Request(`https://row-search.internal/__r2range/v1/10/16/${encodeURIComponent(key)}`),
+    env,
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(okRes.headers.get('content-length'), '16');
+  assert.equal(okRes.headers.get('x-r2-size'), '64');
+  assert.equal(okRes.headers.get('etag'), '"r2etag"');
+  assert.equal(okRes.headers.get('x-r2-etag'), 'r2etag');
+  const okBytes = new Uint8Array(await okRes.arrayBuffer());
+  assert.deepEqual([...okBytes], [...payload.slice(10, 26)]);
+
+  // fetchCachedR2RangeObject preserves full size (64) on synthetic R2 object while delivering 16-byte slice.
+  const synth = await fetchCachedR2RangeObject(
+    { fetch: (req) => handler(req as Request, env) },
+    key,
+    10,
+    16,
+  );
+  assert.ok(synth);
+  assert.equal(synth.size, 64);
+  assert.equal(synth.etag, 'r2etag');
+  assert.deepEqual([...new Uint8Array(await synth.arrayBuffer())], [...payload.slice(10, 26)]);
+
+  // Tail-clamped range (offset=56, length=32 on 64-byte object -> returns 8 bytes, immutable).
+  const tailRes = await handler(
+    new Request(`https://row-search.internal/__r2range/v1/56/32/${encodeURIComponent(key)}`),
+    env,
+  );
+  assert.equal(tailRes.status, 200);
+  assert.equal(tailRes.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal(tailRes.headers.get('content-length'), '8');
+  assert.equal(tailRes.headers.get('x-r2-size'), '64');
+  assert.deepEqual([...new Uint8Array(await tailRes.arrayBuffer())], [...payload.slice(56, 64)]);
+
+  // Out-of-bounds range (offset >= size) returns 416 no-store.
+  const oobRes = await handler(
+    new Request(`https://row-search.internal/__r2range/v1/64/8/${encodeURIComponent(key)}`),
+    env,
+  );
+  assert.equal(oobRes.status, 416);
+  assert.equal(oobRes.headers.get('cache-control'), 'no-store');
+
+  // Truncated R2 slice fails closed with 503 no-store (never caches corrupt bytes).
+  forceShortSlice = true;
+  const shortRes = await handler(
+    new Request(`https://row-search.internal/__r2range/v1/0/16/${encodeURIComponent(key)}`),
+    env,
+  );
+  assert.equal(shortRes.status, 503);
+  assert.equal(shortRes.headers.get('cache-control'), 'no-store');
+  forceShortSlice = false;
+
+  // Weak ETag & contentEncoding never enter cache (no-store).
+  forceWeak = true;
+  const weakRes = await handler(
+    new Request(`https://row-search.internal/__r2range/v1/0/16/${encodeURIComponent(key)}`),
+    env,
+  );
+  assert.equal(weakRes.status, 200);
+  assert.equal(weakRes.headers.get('cache-control'), 'no-store');
+  forceWeak = false;
+
+  forceEncoded = true;
+  const encRes = await handler(
+    new Request(`https://row-search.internal/__r2range/v1/0/16/${encodeURIComponent(key)}`),
+    env,
+  );
+  assert.equal(encRes.status, 200);
+  assert.equal(encRes.headers.get('cache-control'), 'no-store');
+  forceEncoded = false;
+
+  // Missing object returns null via fetchCachedR2RangeObject and 404 no-store directly.
+  const missingObj = await fetchCachedR2RangeObject(
+    { fetch: (req) => handler(req as Request, env) },
+    `all-titles/${DIGEST_A}/missing.bin`,
+    0,
+    16,
+  );
+  assert.equal(missingObj, null);
+
+  // Planted negative controls BEFORE R2 access: 403 audience, 400 malformed/leading-zero/over-limit/Range-header/current.json.
+  const readsBeforeNeg = r2Reads;
+  const res403 = await handler(
+    new Request(`https://row-search.internal/__r2range/v1/0/16/${encodeURIComponent(key)}`),
+    { ROW_SEARCH_BUCKET: bucket, AUDIENCE_SCOPE: 'enclave_private' },
+  );
+  assert.equal(res403.status, 403);
+  assert.deepEqual(await res403.json(), { problem: 'unsupported', code: 'disclosure_refused' });
+
+  for (const badUrl of [
+    `https://row-search.internal/__r2range/v1/00/16/${encodeURIComponent(key)}`,
+    `https://row-search.internal/__r2range/v1/0/0/${encodeURIComponent(key)}`,
+    `https://row-search.internal/__r2range/v1/0/${MAX_R2_RANGE_CACHE_BYTES + 1}/${encodeURIComponent(key)}`,
+    `https://row-search.internal/__r2range/v1/-1/16/${encodeURIComponent(key)}`,
+    `https://row-search.internal/__r2range/v1/0/16/${encodeURIComponent(key)}?q=1`,
+    `https://row-search.internal/__r2range/v1/0/16/${encodeURIComponent('all-titles/current.json')}`,
+    `https://row-search.internal/__r2range/v1/0/16/${encodeURIComponent('all-titles/../secret')}`,
+  ]) {
+    const badRes = await handler(new Request(badUrl), env);
+    assert.equal(badRes.status, 400, badUrl);
+    assert.equal(badRes.headers.get('cache-control'), 'no-store', badUrl);
+  }
+  const rangeHdrRes = await handler(
+    new Request(`https://row-search.internal/__r2range/v1/0/16/${encodeURIComponent(key)}`, {
+      headers: { range: 'bytes=0-15' },
+    }),
+    env,
+  );
+  assert.equal(rangeHdrRes.status, 400);
+  assert.equal(rangeHdrRes.headers.get('cache-control'), 'no-store');
+  assert.equal(r2Reads, readsBeforeNeg, 'negative controls must never touch ROW_SEARCH_BUCKET');
+
+  // P2-1: fetchCachedR2RangeObject propagates 403 disclosure_refused, throws on 416/503, and omits size when x-r2-size is absent.
+  await assert.rejects(
+    () =>
+      fetchCachedR2RangeObject(
+        {
+          fetch: (req) =>
+            handler(req as Request, { ROW_SEARCH_BUCKET: bucket, AUDIENCE_SCOPE: 'enclave_private' }),
+        },
+        key,
+        0,
+        16,
+      ),
+    (err: unknown) =>
+      typeof err === 'object' &&
+      err !== null &&
+      (err as { status?: number; code?: string }).status === 403 &&
+      (err as { code?: string }).code === 'disclosure_refused',
+  );
+  await assert.rejects(
+    () => fetchCachedR2RangeObject({ fetch: (req) => handler(req as Request, env) }, key, 64, 8),
+    /HTTP 416/,
+  );
+  forceShortSlice = true;
+  await assert.rejects(
+    () => fetchCachedR2RangeObject({ fetch: (req) => handler(req as Request, env) }, key, 0, 16),
+    /HTTP 503/,
+  );
+  forceShortSlice = false;
+
+  const noSizeBucket: Bucket = {
+    async get() {
+      const slice = payload.slice(0, 12);
+      return {
+        etag: 'nosz',
+        httpEtag: '"nosz"',
+        httpMetadata: {},
+        arrayBuffer: async () => slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength),
+        json: async () => ({}),
+      };
+    },
+  };
+  const noSizeRes = await handler(
+    new Request(`https://row-search.internal/__r2range/v1/0/12/${encodeURIComponent(key)}`),
+    { ROW_SEARCH_BUCKET: noSizeBucket },
+  );
+  assert.equal(noSizeRes.status, 200);
+  assert.equal(noSizeRes.headers.get('cache-control'), 'no-store');
+  assert.equal(noSizeRes.headers.get('x-r2-size'), null);
+  const noSizeSynth = await fetchCachedR2RangeObject(
+    { fetch: (req) => handler(req as Request, { ROW_SEARCH_BUCKET: noSizeBucket }) },
+    key,
+    0,
+    12,
+  );
+  assert.ok(noSizeSynth);
+  assert.equal(noSizeSynth.size, undefined);
+  assert.equal((await noSizeSynth.arrayBuffer()).byteLength, 12);
+
+  // P2-2: >= 64 KiB slice (BYOB threshold) + no-store streaming body cancel passthrough.
+  const bigChunk = new Uint8Array(72 * 1024);
+  for (let i = 0; i < bigChunk.length; i += 1) bigChunk[i] = i & 0xff;
+  let streamCancelled = false;
+  const streamBucket: Bucket = {
+    async get(k, options) {
+      if (k.endsWith('weak-stream.bin')) {
+        return {
+          size: 1024,
+          etag: 'W/"weak"',
+          httpEtag: 'W/"weak"',
+          httpMetadata: {},
+          body: new ReadableStream<Uint8Array>({
+            start(c) {
+              c.enqueue(new Uint8Array(16));
+            },
+            cancel() {
+              streamCancelled = true;
+            },
+          }),
+          json: async () => ({}),
+        };
+      }
+      const off = options?.range?.offset ?? 0;
+      const len = options?.range?.length ?? bigChunk.length;
+      const slice = bigChunk.slice(off, Math.min(bigChunk.length, off + len));
+      return {
+        size: bigChunk.length,
+        etag: 'big72k',
+        httpEtag: '"big72k"',
+        httpMetadata: {},
+        arrayBuffer: async () => slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength),
+        json: async () => ({}),
+      };
+    },
+  };
+  const big72k = await fetchCachedR2RangeObject(
+    { fetch: (req) => handler(req as Request, { ROW_SEARCH_BUCKET: streamBucket }) },
+    `all-titles/${DIGEST_A}/big72k.bin`,
+    4096,
+    65536,
+  );
+  assert.ok(big72k);
+  assert.equal(big72k.size, bigChunk.length);
+  assert.equal((await big72k.arrayBuffer()).byteLength, 65536);
+
+  const weakStreamObj = await fetchCachedR2RangeObject(
+    { fetch: (req) => handler(req as Request, { ROW_SEARCH_BUCKET: streamBucket }) },
+    `all-titles/${DIGEST_A}/weak-stream.bin`,
+    0,
+    16,
+  );
+  assert.ok(weakStreamObj?.body);
+  await weakStreamObj.body.cancel();
+  assert.equal(streamCancelled, true);
 });

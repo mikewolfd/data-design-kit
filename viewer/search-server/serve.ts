@@ -145,7 +145,7 @@ export type Env = {
   TITLES_SHARD_ENABLED?: string;
   /** Expected number of dedicated `TITLES_SHARD_0..N-1` bindings (1..32, default 16). */
   TITLES_SHARD_COUNT?: string;
-  /** Per-shard timeout for `TITLES_SHARD_0..N-1` fanout in milliseconds (clamped to `[25, 5000]`; default `250`). */
+  /** Per-shard timeout for `TITLES_SHARD_0..N-1` fanout in milliseconds (clamped to `[25, 5000]`; default `800`). */
   TITLES_SHARD_TIMEOUT_MS?: string;
   /** Optional KV namespace for Tier-C `< 5 s` hot-tip / 0-day revocation snapshots. */
   TITLES_DELTA_KV?: { get(key: string, type?: string): Promise<unknown> };
@@ -323,8 +323,11 @@ export type SearchGraphExecutionContext = {
 const INTERNAL_CACHE_ORIGIN = 'https://row-search.internal';
 const R2_META_CACHE_PREFIX = '/__r2meta/v1/';
 const R2_META_CACHE_PATH_RE = /^\/__r2meta\/v1\/([^/]+)$/;
+const R2_RANGE_CACHE_PREFIX = '/__r2range/v1/';
+const R2_RANGE_CACHE_PATH_RE = /^\/__r2range\/v1\/(0|[1-9]\d*)\/([1-9]\d*)\/([^/]+)$/;
 const R2_META_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const MAX_R2_META_CACHE_BYTES = 4 * 1024 * 1024;
+export const MAX_R2_RANGE_CACHE_BYTES = 2 * 1024 * 1024;
 const QUERY_CACHE_SCHEMA_VERSION = 'v1';
 const QUERY_CACHE_PREFIX = `/__query/${QUERY_CACHE_SCHEMA_VERSION}/`;
 const QUERY_CACHE_PATH_RE = /^\/__query\/v1\/([a-f0-9]{64})$/;
@@ -621,8 +624,10 @@ function getCachedQueryFactory(
     : undefined;
 }
 
-function syntheticR2Object(response: Response) {
-  const rawSize = response.headers.get('x-r2-size') ?? response.headers.get('content-length');
+function syntheticR2Object(response: Response, isRange = false) {
+  const rawSize = isRange
+    ? response.headers.get('x-r2-size')
+    : (response.headers.get('x-r2-size') ?? response.headers.get('content-length'));
   const parsedSize = rawSize && /^\d+$/.test(rawSize) ? Number(rawSize) : undefined;
   const size =
     parsedSize !== undefined && Number.isSafeInteger(parsedSize) ? parsedSize : undefined;
@@ -657,6 +662,25 @@ function syntheticR2Object(response: Response) {
   };
 }
 
+/** True iff `range` is a strict `{ offset, length }` pair bounded by `MAX_R2_RANGE_CACHE_BYTES`. */
+export function isCacheableR2Range(
+  range: { offset: number; length: number } | undefined,
+): range is { offset: number; length: number } {
+  return (
+    range !== undefined &&
+    typeof range === 'object' &&
+    range !== null &&
+    Object.keys(range).every((k) => k === 'offset' || k === 'length') &&
+    typeof range.offset === 'number' &&
+    Number.isSafeInteger(range.offset) &&
+    range.offset >= 0 &&
+    typeof range.length === 'number' &&
+    Number.isSafeInteger(range.length) &&
+    range.length >= 1 &&
+    range.length <= MAX_R2_RANGE_CACHE_BYTES
+  );
+}
+
 /** Fetch an immutable whole object through a managed `CachedR2Meta` Worker entrypoint binding. */
 export async function fetchCachedR2MetaObject(
   binding: CachedR2MetaBinding,
@@ -682,7 +706,58 @@ export async function fetchCachedR2MetaObject(
   return syntheticR2Object(res);
 }
 
-/** Pure `CachedR2Meta` entrypoint handler caching whole immutable `<= 4 MiB` R2 objects. */
+/** Fetch an immutable `<= 2 MiB` byte range through a managed `CachedR2Meta` Worker entrypoint binding. */
+export async function fetchCachedR2RangeObject(
+  binding: CachedR2MetaBinding,
+  key: string,
+  offset: number,
+  length: number,
+): Promise<ReturnType<typeof syntheticR2Object> | null> {
+  const res = await binding.fetch(
+    new Request(
+      `${INTERNAL_CACHE_ORIGIN}${R2_RANGE_CACHE_PREFIX}${offset}/${length}/${encodeURIComponent(key)}`,
+      { method: 'GET' },
+    ),
+  );
+  if (res.status === 404) {
+    await res.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (res.status === 403) {
+    await res.body?.cancel?.().catch(() => {});
+    throw { status: 403, code: 'disclosure_refused' };
+  }
+  if (res.status !== 200) {
+    await res.body?.cancel?.().catch(() => {});
+    throw new Error(`CachedR2Meta range returned HTTP ${res.status}`);
+  }
+  return syntheticR2Object(res, true);
+}
+
+function applyNoStoreR2Headers(
+  headers: Headers,
+  obj: { etag?: string; httpEtag?: string },
+  strong: { etag: string; httpEtag: string } | undefined,
+  contentEncoding: string | undefined,
+): void {
+  if (strong) {
+    headers.set('etag', strong.httpEtag);
+    headers.set('x-r2-etag', strong.etag);
+  } else {
+    const rawEtag = typeof obj.etag === 'string' ? obj.etag.trim() : '';
+    const rawHttpEtag = typeof obj.httpEtag === 'string' ? obj.httpEtag.trim() : '';
+    const isWeak = (value: string) => /^W\//i.test(value);
+    if (rawHttpEtag && (!isWeak(rawEtag) || isWeak(rawHttpEtag))) {
+      headers.set('etag', rawHttpEtag);
+    }
+    if (rawEtag) {
+      headers.set('x-r2-etag', rawEtag);
+    }
+  }
+  if (contentEncoding) headers.set('x-r2-content-encoding', contentEncoding);
+}
+
+/** Pure `CachedR2Meta` entrypoint handler caching whole immutable `<= 4 MiB` objects and `<= 2 MiB` ranges. */
 export function createCachedR2MetaHandler() {
   return async (request: Request, env: Env): Promise<Response> => {
     let url: URL;
@@ -701,30 +776,103 @@ export function createCachedR2MetaHandler() {
     }
     if (request.method !== 'GET') return problem('question', 405);
     if (url.search !== '' || request.headers.has('range')) return problem('question', 400);
-    const match = R2_META_CACHE_PATH_RE.exec(url.pathname);
-    if (!match) return problem('question', 400);
+    const metaMatch = R2_META_CACHE_PATH_RE.exec(url.pathname);
+    const rangeMatch = metaMatch ? null : R2_RANGE_CACHE_PATH_RE.exec(url.pathname);
+    if (!metaMatch && !rangeMatch) return problem('question', 400);
     let key: string;
-    try {
-      key = decodeURIComponent(match[1]!);
-    } catch {
-      return problem('question', 400);
+    let range: { offset: number; length: number } | undefined;
+    if (rangeMatch) {
+      const offset = Number(rangeMatch[1]!);
+      const length = Number(rangeMatch[2]!);
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        !Number.isSafeInteger(length) ||
+        length < 1 ||
+        length > MAX_R2_RANGE_CACHE_BYTES
+      ) {
+        return problem('question', 400);
+      }
+      range = { offset, length };
+      try {
+        key = decodeURIComponent(rangeMatch[3]!);
+      } catch {
+        return problem('question', 400);
+      }
+    } else {
+      try {
+        key = decodeURIComponent(metaMatch![1]!);
+      } catch {
+        return problem('question', 400);
+      }
     }
     if (!isSafeImmutableR2Key(key)) return problem('question', 400);
     if (!env.ROW_SEARCH_BUCKET || typeof env.ROW_SEARCH_BUCKET.get !== 'function') {
       return problem('broken', 503);
     }
     try {
-      const obj = await env.ROW_SEARCH_BUCKET.get(key);
+      const obj = range
+        ? await env.ROW_SEARCH_BUCKET.get(key, { range })
+        : await env.ROW_SEARCH_BUCKET.get(key);
       if (!obj) {
         return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
       }
       const strong = strongEtagOf(obj);
       const contentEncoding = obj.httpMetadata?.contentEncoding;
-      const validCacheSize =
-        typeof obj.size === 'number' &&
-        Number.isSafeInteger(obj.size) &&
-        obj.size > 0 &&
-        obj.size <= MAX_R2_META_CACHE_BYTES;
+      const validSize =
+        typeof obj.size === 'number' && Number.isSafeInteger(obj.size) && obj.size >= 0;
+
+      if (range) {
+        if (validSize && range.offset >= obj.size!) {
+          await obj.body?.cancel?.().catch(() => {});
+          return new Response(null, { status: 416, headers: { 'cache-control': 'no-store' } });
+        }
+        const expectedLen = validSize ? Math.min(range.length, obj.size! - range.offset) : undefined;
+        if (
+          validSize &&
+          obj.size! > 0 &&
+          expectedLen !== undefined &&
+          expectedLen >= 1 &&
+          expectedLen <= MAX_R2_RANGE_CACHE_BYTES &&
+          strong &&
+          !contentEncoding &&
+          typeof obj.arrayBuffer === 'function'
+        ) {
+          const bytes = await obj.arrayBuffer();
+          if (bytes.byteLength !== expectedLen) return problem('broken', 503);
+          return new Response(bytes, {
+            status: 200,
+            headers: {
+              'cache-control': R2_META_CACHE_CONTROL,
+              'content-length': String(bytes.byteLength),
+              'x-r2-size': String(obj.size),
+              'content-type': 'application/octet-stream',
+              etag: strong.httpEtag,
+              'x-r2-etag': strong.etag,
+            },
+          });
+        }
+        const headers = new Headers({
+          'cache-control': 'no-store',
+          'content-type': 'application/octet-stream',
+        });
+        applyNoStoreR2Headers(headers, obj, strong, contentEncoding);
+        if (validSize) {
+          headers.set('x-r2-size', String(obj.size));
+        }
+        if (obj.body) return new Response(obj.body, { status: 200, headers });
+        if (typeof obj.arrayBuffer === 'function') {
+          const bytes = await obj.arrayBuffer();
+          if (expectedLen !== undefined && bytes.byteLength !== expectedLen) {
+            return problem('broken', 503);
+          }
+          headers.set('content-length', String(bytes.byteLength));
+          return new Response(bytes, { status: 200, headers });
+        }
+        return problem('broken', 503);
+      }
+
+      const validCacheSize = validSize && obj.size! > 0 && obj.size! <= MAX_R2_META_CACHE_BYTES;
       if (validCacheSize && strong && !contentEncoding && typeof obj.arrayBuffer === 'function') {
         const bytes = await obj.arrayBuffer();
         if (bytes.byteLength !== obj.size) return problem('broken', 503);
@@ -744,22 +892,8 @@ export function createCachedR2MetaHandler() {
         'cache-control': 'no-store',
         'content-type': 'application/octet-stream',
       });
-      if (strong) {
-        headers.set('etag', strong.httpEtag);
-        headers.set('x-r2-etag', strong.etag);
-      } else {
-        const rawEtag = typeof obj.etag === 'string' ? obj.etag.trim() : '';
-        const rawHttpEtag = typeof obj.httpEtag === 'string' ? obj.httpEtag.trim() : '';
-        const isWeak = (value: string) => /^W\//i.test(value);
-        if (rawHttpEtag && (!isWeak(rawEtag) || isWeak(rawHttpEtag))) {
-          headers.set('etag', rawHttpEtag);
-        }
-        if (rawEtag) {
-          headers.set('x-r2-etag', rawEtag);
-        }
-      }
-      if (contentEncoding) headers.set('x-r2-content-encoding', contentEncoding);
-      if (typeof obj.size === 'number' && Number.isSafeInteger(obj.size) && obj.size >= 0) {
+      applyNoStoreR2Headers(headers, obj, strong, contentEncoding);
+      if (validSize) {
         headers.set('content-length', String(obj.size));
         headers.set('x-r2-size', String(obj.size));
       }
@@ -1008,13 +1142,18 @@ function getStableCountedBucket(raw: Bucket): Bucket {
     async get(key, options) {
       const store = requestBudgetStorage.getStore();
       if (store) store.used += 1;
-      if (
-        store?.cachedR2Meta &&
-        options?.range === undefined &&
-        options?.onlyIf === undefined &&
-        isSafeImmutableR2Key(key)
-      ) {
-        return fetchCachedR2MetaObject(store.cachedR2Meta, key);
+      if (store?.cachedR2Meta && options?.onlyIf === undefined && isSafeImmutableR2Key(key)) {
+        if (options?.range === undefined) {
+          return fetchCachedR2MetaObject(store.cachedR2Meta, key);
+        }
+        if (isCacheableR2Range(options.range)) {
+          return fetchCachedR2RangeObject(
+            store.cachedR2Meta,
+            key,
+            options.range.offset,
+            options.range.length,
+          );
+        }
       }
       return raw.get(key, options);
     },

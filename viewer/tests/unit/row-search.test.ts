@@ -655,7 +655,7 @@ test('a deploy keeps what the search server needs', () => {
     MAX_FANOUT_SUBREQUESTS: '1200',
     TITLES_SHARD_ENABLED: 'false',
     TITLES_SHARD_COUNT: '16',
-    TITLES_SHARD_TIMEOUT_MS: '250',
+    TITLES_SHARD_TIMEOUT_MS: '800',
     ENABLE_AI_RERANK: 'false',
     AI_RERANK_MODEL: '@cf/baai/bge-reranker-base',
     VPACK_CONTAINER_ENABLED: 'true',

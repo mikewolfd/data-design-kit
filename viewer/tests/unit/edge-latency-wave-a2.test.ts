@@ -146,7 +146,7 @@ test('row search binds the private shard and encoder services and leaves its all
   assert.equal(config('').vars.MAX_FANOUT_SUBREQUESTS, '1200');
   assert.equal(config('').vars.TITLES_SHARD_ENABLED, 'false');
   assert.equal(config('').vars.TITLES_SHARD_COUNT, '16');
-  assert.equal(config('').vars.TITLES_SHARD_TIMEOUT_MS, '250');
+  assert.equal(config('').vars.TITLES_SHARD_TIMEOUT_MS, '800');
   assert.equal(config('').vars.ENABLE_AI_RERANK, 'false');
   assert.equal(config('').vars.AI_RERANK_MODEL, '@cf/baai/bge-reranker-base');
   for (const folder of ['', 'query-encoder/', 'query-server/']) {

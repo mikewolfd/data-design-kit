@@ -657,7 +657,7 @@ test('subrequests=2000 ceiling, shard CachedR2Meta caching & budget accounting, 
   assert.equal(okMeta.headers.get('cache-control'), 'public, max-age=31536000, immutable');
   assert.equal(overMeta.headers.get('cache-control'), 'no-store');
 
-  // shard-serve routes whole-object immutable reads through ctx.exports.CachedR2Meta, counts budget, and propagates 403.
+  // shard-serve routes whole-object and <= 2 MiB immutable range reads through ctx.exports.CachedR2Meta, bypasses > 2 MiB ranges, counts budget, and propagates 403.
   let rawGets = 0;
   let cacheFetches = 0;
   let force403 = false;
@@ -672,6 +672,9 @@ test('subrequests=2000 ceiling, shard CachedR2Meta caching & budget accounting, 
     const bucket = env.ROW_SEARCH_BUCKET as Bucket;
     const obj = await bucket.get(`s0/${SHA_A}/meta.bin`);
     await bucket.get(`s0/${SHA_A}/meta.bin`, { range: { offset: 0, length: 4 } });
+    await bucket.get(`s0/${SHA_A}/meta.bin`, {
+      range: { offset: 0, length: 2 * 1024 * 1024 + 1 },
+    });
     return Response.json({ got: await obj?.json() });
   });
   const shardCtx = {
@@ -682,7 +685,11 @@ test('subrequests=2000 ceiling, shard CachedR2Meta caching & budget accounting, 
           if (force403) return Response.json({ problem: 'unsupported' }, { status: 403 });
           return new Response(JSON.stringify({ cached: true }), {
             status: 200,
-            headers: { 'content-type': 'application/octet-stream', 'x-r2-etag': 'e1' },
+            headers: {
+              'content-type': 'application/octet-stream',
+              'x-r2-etag': 'e1',
+              'x-r2-size': '1024',
+            },
           });
         },
       },
@@ -693,7 +700,7 @@ test('subrequests=2000 ceiling, shard CachedR2Meta caching & budget accounting, 
     SHARD_MANIFEST_ALLOWLIST_JSON: JSON.stringify({
       s0: { manifestKey: 's0/manifest.json', audienceScope: 'public' },
     }),
-    MAX_SUBREQUESTS: '2',
+    MAX_SUBREQUESTS: '3',
   };
   const shardReq = () =>
     jsonPost(`https://shard.internal${SHARD_SEARCH_PATH}`, {
@@ -705,8 +712,8 @@ test('subrequests=2000 ceiling, shard CachedR2Meta caching & budget accounting, 
   const sr = await shardWorker.fetch(shardReq(), shardEnv, shardCtx);
   assert.equal(sr.status, 200);
   assert.deepEqual(await sr.json(), { got: { cached: true } });
-  assert.equal(cacheFetches, 1);
-  assert.equal(rawGets, 1, 'range GET must bypass CachedR2Meta');
+  assert.equal(cacheFetches, 2);
+  assert.equal(rawGets, 1, '> 2 MiB range GET must bypass CachedR2Meta');
 
   // Budget limit=1 triggers 504 even on CachedR2Meta HIT.
   assert.equal(
