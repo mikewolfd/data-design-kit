@@ -104,6 +104,7 @@ export type SearchGraphManifestV2 = {
   catalog: string;
   catalogSha256?: string;
   releaseDigest?: string;
+  memberCatalogShas?: Record<string, string>;
   engineId?: string;
   capabilities: string[];
   passages?: Record<string, unknown> | string;

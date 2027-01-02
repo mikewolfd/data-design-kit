@@ -168,6 +168,7 @@ export interface SereneDbSearchRequestInput {
 export interface PassagesSearchRequestInput {
   catalogId?: string;
   dataset?: string;
+  mode?: 'hybrid' | 'fulltext';
   query: string;
   limit?: number;
   topK?: number;
@@ -179,6 +180,16 @@ export interface PassagesSearchRequestInput {
   filters?: Record<string, string[]>;
   audienceScope?: string;
   audience_scope?: string;
+}
+
+export interface PassageSectionRequestInput {
+  catalogId?: string;
+  url: string;
+}
+
+export interface PassageSectionResult {
+  payload: Record<string, unknown>;
+  cacheControl: string;
 }
 
 // Search never consumes the qualification report. A routing file grants only
@@ -252,6 +263,10 @@ export interface SearchEnginePort {
     request: PassagesSearchRequestInput,
     options?: { snapshot?: SearchSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
+  passageSection?(
+    request: PassageSectionRequestInput,
+    options?: { snapshot?: SearchSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<PassageSectionResult>;
   record(
     recordId: string,
     options?: {

@@ -1,6 +1,7 @@
 import {
   graphAnalytics,
   HODGE_CUT_REQUEST_BYTES,
+  SHEAF_AUDIT_REQUEST_BYTES,
   normalizeAnalyticsFloatFields,
   validAnalytics,
 } from '../../lib/graph-analytics';
@@ -181,8 +182,9 @@ async function readGraphRequestBody(
 ): Promise<{ payload: unknown; byteLength: number }> {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json'))
     fail('content_type', 'Send application/json.');
+  const maxGraphBodyBytes = Math.max(HODGE_CUT_REQUEST_BYTES, SHEAF_AUDIT_REQUEST_BYTES);
   const length = request.headers.get('content-length');
-  if (length && (!/^\d+$/.test(length) || Number(length) > HODGE_CUT_REQUEST_BYTES))
+  if (length && (!/^\d+$/.test(length) || Number(length) > maxGraphBodyBytes))
     fail('request_budget', 'The request exceeds the supported byte budget.', 413);
   if (!request.body) fail('invalid_request', 'A JSON request body is required.');
   const reader = request.body.getReader();
@@ -200,7 +202,7 @@ async function readGraphRequestBody(
       const { value, done } = await Promise.race([reader.read(), timeout]);
       if (done) break;
       size += value.byteLength;
-      if (size > HODGE_CUT_REQUEST_BYTES) {
+      if (size > maxGraphBodyBytes) {
         await reader.cancel();
         fail('request_budget', 'The request exceeds the supported byte budget.', 413);
       }
@@ -257,9 +259,12 @@ export const POST: APIRoute = ({ request, locals }) =>
         403,
       );
     }
-    const isHodgeCutAction =
-      payload.action === 'hodge-cut' || payload.action === 'graph_hodge_cut';
-    if (!isHodgeCutAction && byteLength > LIMITS.requestBytes) {
+    const isLargeGraphAction =
+      payload.action === 'hodge-cut' ||
+      payload.action === 'graph_hodge_cut' ||
+      payload.action === 'sheaf-audit' ||
+      payload.action === 'graph_sheaf_audit';
+    if (!isLargeGraphAction && byteLength > LIMITS.requestBytes) {
       fail('request_budget', 'The request exceeds the supported byte budget.', 413);
     }
     if (!container.graphQuery) {

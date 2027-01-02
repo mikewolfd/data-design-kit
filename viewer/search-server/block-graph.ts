@@ -35,9 +35,10 @@ export function withBlockGraph(
     if (resolveGraphEngineMethod(engine, method)) continue;
     const query: GraphQuery = async (bucket, manifest, body, context) => {
       const graph = manifest.schema_version === 'ddk-search-graph-v2' && manifest.planes.graph;
-      const isHodgeCut = capability === 'graph_hodge_cut';
+      const isPureCallerGraph =
+        capability === 'graph_hodge_cut' || capability === 'graph_sheaf_audit';
       const hasValidGraphIndex = Boolean(graph && /^[a-f0-9]{64}$/.test(graph.index));
-      if (!graph || (!isHodgeCut && (!graph.blockShards || !hasValidGraphIndex)))
+      if (!graph || (!isPureCallerGraph && (!graph.blockShards || !hasValidGraphIndex)))
         throw { problem: 'unsupported' };
       const catalog = context.catalogName;
       const request = new Request('https://graph.internal/' + catalog + '/graph/' + path, {

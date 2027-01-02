@@ -415,6 +415,7 @@ export type PassageRecordEntry = {
 export type PassagesSearchRequestInput = {
   catalogId: string;
   dataset?: string;
+  mode?: 'hybrid' | 'fulltext';
   query: string;
   topK?: number;
   limit?: number;

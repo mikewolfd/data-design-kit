@@ -19,6 +19,7 @@ export const GRAPH_METHOD_ALIASES: Readonly<Record<string, string>> = Object.fre
   graphAudit: 'audit',
   graphWitnessPack: 'witnessPack',
   graphHodgeCut: 'graphHodgeCut',
+  graphSheafAudit: 'sheafAudit',
   graphRpq: 'graphRpq',
 });
 
@@ -59,6 +60,29 @@ function schema(required: string[], properties: NonNullable<JsonSchemaObject['pr
 const HODGE_MAX_NODES = 4096;
 const HODGE_MAX_EDGES = 32768;
 export const HODGE_CUT_REQUEST_BYTES = 512 * 1024;
+export const SHEAF_AUDIT_REQUEST_BYTES = 512 * 1024;
+const SHEAF_MIN_DIM = 1;
+const SHEAF_MAX_DIM = 64;
+const SHEAF_MAX_NODES = 16_384;
+const SHEAF_MAX_EDGES = 65_536;
+const SHEAF_LOOP_KEYS = new Set([
+  'num_nodes',
+  'dim',
+  'tol',
+  'edges',
+  'audienceScope',
+  'audience_scope',
+]);
+const SHEAF_CYCLE_KEYS = new Set([
+  'dim',
+  'tol',
+  'probe',
+  'transports',
+  'audienceScope',
+  'audience_scope',
+]);
+const SHEAF_EDGE_KEYS = new Set(['u', 'v', 'transport']);
+const SHEAF_TRANSPORT_KEYS = new Set(['kind', 'v', 'scale']);
 const HODGE_MAX_WARNINGS = 64;
 const HODGE_MAX_WARNING_CHARS = 512;
 const HODGE_METHODS = new Set(['empty', 'exact_cholesky', 'jl_pcg', 'hybrid']);
@@ -189,11 +213,77 @@ const hodgeDirectedEdgeSchema = schema([...HODGE_DIRECTED_EDGE_KEYS], {
   is_conflict: { type: 'boolean' },
 });
 
-/** Unwrap exact-number `{ $number: "..." }` floats produced by `http.ts::body()` for raw Hodge edges only. */
+const unwrapFloat = (value: unknown): unknown =>
+  value && typeof value === 'object' && !Array.isArray(value) ? exactNumberToJs(value) : value;
+
+function normalizeSheafTransportFloats(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const rec = raw as Record<string, unknown>;
+  const hasV = Object.prototype.hasOwnProperty.call(rec, 'v') && Array.isArray(rec.v);
+  const hasScale = Object.prototype.hasOwnProperty.call(rec, 'scale');
+  if (!hasV && !hasScale) return raw;
+  return {
+    ...rec,
+    ...(hasV ? { v: (rec.v as unknown[]).map(unwrapFloat) } : {}),
+    ...(hasScale ? { scale: unwrapFloat(rec.scale) } : {}),
+  };
+}
+
+function isValidFiniteVector(value: unknown, dim: number): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length === dim &&
+    value.every((entry) => typeof entry === 'number' && Number.isFinite(entry))
+  );
+}
+
+function isValidSheafTransport(value: unknown, dim: number): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const rec = value as Record<string, unknown>;
+  if (Object.keys(rec).some((k) => !SHEAF_TRANSPORT_KEYS.has(k))) return false;
+  if (rec.kind === 'identity') {
+    return (
+      (rec.v === undefined || rec.v === null) && (rec.scale === undefined || rec.scale === null)
+    );
+  }
+  if (rec.kind === 'householder') {
+    if (!isValidFiniteVector(rec.v, dim)) return false;
+    if (rec.scale !== undefined && rec.scale !== null) {
+      if (typeof rec.scale !== 'number' || !Number.isFinite(rec.scale) || rec.scale === 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return false;
+}
+
+/** Unwrap exact-number `{ $number: "..." }` floats produced by `http.ts::body()` for raw Hodge and sheaf audit requests. */
 export function normalizeAnalyticsFloatFields(
   tool: GraphAnalytics,
   body: Record<string, unknown>,
 ): Record<string, unknown> {
+  if (tool.capability === 'graph_sheaf_audit') {
+    const out: Record<string, unknown> = { ...body };
+    if (Object.prototype.hasOwnProperty.call(out, 'tol')) {
+      out.tol = unwrapFloat(out.tol);
+    }
+    if (Array.isArray(out.probe)) {
+      out.probe = out.probe.map(unwrapFloat);
+    }
+    if (Array.isArray(out.edges)) {
+      out.edges = out.edges.map((edge) => {
+        if (!edge || typeof edge !== 'object' || Array.isArray(edge)) return edge;
+        const rec = edge as Record<string, unknown>;
+        if (!Object.prototype.hasOwnProperty.call(rec, 'transport')) return edge;
+        return { ...rec, transport: normalizeSheafTransportFloats(rec.transport) };
+      });
+    }
+    if (Array.isArray(out.transports)) {
+      out.transports = out.transports.map(normalizeSheafTransportFloats);
+    }
+    return out;
+  }
   if (tool.capability !== 'graph_hodge_cut' || body.mode !== 'raw' || !Array.isArray(body.edges)) {
     return body;
   }
@@ -338,6 +428,57 @@ export const graphAnalytics = [
       },
       method: { enum: ['auto', 'exact', 'jl'] },
       top_k: { type: 'integer', minimum: 0, maximum: 0xffffffff },
+      audienceScope: { enum: ['public'] },
+      audience_scope: { enum: ['public'] },
+    }),
+  },
+  {
+    capability: 'graph_sheaf_audit',
+    method: 'graphSheafAudit',
+    path: 'sheaf-audit',
+    description: `Run an O(d) Householder sheaf H^1 contradiction audit over caller-supplied public edge transports (${SHEAF_AUDIT_REQUEST_BYTES / 1024} KiB HTTP request body limit). Supply {num_nodes, dim, edges, tol?} for loop contradiction detection or {dim, transports, probe?, tol?} for cycle holonomy energy.`,
+    schema: schema(['dim'], {
+      num_nodes: { type: 'integer', minimum: 0, maximum: SHEAF_MAX_NODES },
+      dim: { type: 'integer', minimum: SHEAF_MIN_DIM, maximum: SHEAF_MAX_DIM },
+      tol: { type: ['number', 'null'], minimum: 0 },
+      edges: {
+        type: 'array',
+        maxItems: SHEAF_MAX_EDGES,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['u', 'v', 'transport'],
+          properties: {
+            u: { type: 'integer', minimum: 0, maximum: SHEAF_MAX_NODES - 1 },
+            v: { type: 'integer', minimum: 0, maximum: SHEAF_MAX_NODES - 1 },
+            transport: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['kind'],
+              properties: {
+                kind: { enum: ['identity', 'householder'] },
+                v: { type: ['array', 'null'], items: { type: 'number' }, maxItems: SHEAF_MAX_DIM },
+                scale: { type: ['number', 'null'] },
+              },
+            },
+          },
+        },
+      },
+      probe: { type: ['array', 'null'], items: { type: 'number' }, maxItems: SHEAF_MAX_DIM },
+      transports: {
+        type: 'array',
+        maxItems: SHEAF_MAX_EDGES,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['kind'],
+          properties: {
+            kind: { enum: ['identity', 'householder'] },
+            v: { type: ['array', 'null'], items: { type: 'number' }, maxItems: SHEAF_MAX_DIM },
+            scale: { type: ['number', 'null'] },
+          },
+        },
+      },
       audienceScope: { enum: ['public'] },
       audience_scope: { enum: ['public'] },
     }),
@@ -531,6 +672,57 @@ export function validAnalytics(tool: GraphAnalytics, body: Record<string, unknow
       )
         return false;
       return edges.every((edge) => isValidHodgeEdge(edge, mode, nodeCount));
+    }
+    case 'graph_sheaf_audit': {
+      const dim = body.dim;
+      if (
+        typeof dim !== 'number' ||
+        !Number.isSafeInteger(dim) ||
+        dim < SHEAF_MIN_DIM ||
+        dim > SHEAF_MAX_DIM
+      ) {
+        return false;
+      }
+      if (body.tol !== undefined && body.tol !== null) {
+        if (typeof body.tol !== 'number' || !Number.isFinite(body.tol) || body.tol < 0) {
+          return false;
+        }
+      }
+      const hasEdges = Object.prototype.hasOwnProperty.call(body, 'edges');
+      const hasTransports = Object.prototype.hasOwnProperty.call(body, 'transports');
+      if (!hasEdges && hasTransports) {
+        if (Object.keys(body).some((k) => !SHEAF_CYCLE_KEYS.has(k))) return false;
+        if (body.probe !== undefined && body.probe !== null && !isValidFiniteVector(body.probe, dim)) {
+          return false;
+        }
+        return (
+          Array.isArray(body.transports) &&
+          body.transports.length <= SHEAF_MAX_EDGES &&
+          body.transports.every((t) => isValidSheafTransport(t, dim))
+        );
+      }
+      if (Object.keys(body).some((k) => !SHEAF_LOOP_KEYS.has(k))) return false;
+      const numNodes = body.num_nodes;
+      if (
+        typeof numNodes !== 'number' ||
+        !Number.isSafeInteger(numNodes) ||
+        numNodes < 0 ||
+        numNodes > SHEAF_MAX_NODES ||
+        !Array.isArray(body.edges) ||
+        body.edges.length > SHEAF_MAX_EDGES
+      ) {
+        return false;
+      }
+      return body.edges.every((edge) => {
+        if (!edge || typeof edge !== 'object' || Array.isArray(edge)) return false;
+        const rec = edge as Record<string, unknown>;
+        if (Object.keys(rec).some((k) => !SHEAF_EDGE_KEYS.has(k))) return false;
+        return (
+          isUintBelow(rec.u, numNodes) &&
+          isUintBelow(rec.v, numNodes) &&
+          isValidSheafTransport(rec.transport, dim)
+        );
+      });
     }
     case 'graph_rpq': {
       if (body.minTier !== undefined && !RPQ_TIER_SET.has(String(body.minTier))) return false;
@@ -984,6 +1176,63 @@ export function publicGraphResult(
   if (capability === 'graph_macro') return publicMacroResult(result);
   if (capability === 'graph_audit') return publicAuditResult(result);
   if (capability === 'graph_witness_pack') return publicWitnessPackResult(result);
+  if (capability === 'graph_sheaf_audit') {
+    if (isNonPublicAudience(result) || hasRefusedVisibilityRankFilter(result)) return;
+    if (
+      typeof result.is_consistent === 'boolean' &&
+      isSafeNonNegInt(result.bridge_count) &&
+      isSafeNonNegInt(result.bcc_count) &&
+      typeof result.max_holonomy_energy === 'number' &&
+      Number.isFinite(result.max_holonomy_energy) &&
+      Array.isArray(result.contradicted_edges) &&
+      Array.isArray(result.contradicted_cycles)
+    ) {
+      return fitCompactRecord(
+        withCandor(
+          {
+            is_consistent: result.is_consistent,
+            bridge_count: result.bridge_count,
+            bcc_count: result.bcc_count,
+            max_holonomy_energy: result.max_holonomy_energy,
+            contradicted_edges: result.contradicted_edges,
+            contradicted_cycles: result.contradicted_cycles,
+          },
+          result,
+        ),
+        (copy) => {
+          if (Array.isArray(copy.contradicted_cycles) && copy.contradicted_cycles.length > 0) {
+            copy.contradicted_cycles = copy.contradicted_cycles.slice(
+              0,
+              Math.floor(copy.contradicted_cycles.length / 2),
+            );
+            return true;
+          }
+          if (Array.isArray(copy.contradicted_edges) && copy.contradicted_edges.length > 0) {
+            copy.contradicted_edges = copy.contradicted_edges.slice(
+              0,
+              Math.floor(copy.contradicted_edges.length / 2),
+            );
+            return true;
+          }
+          return false;
+        },
+      );
+    }
+    if (
+      typeof result.is_consistent === 'boolean' &&
+      typeof result.energy === 'number' &&
+      Number.isFinite(result.energy)
+    ) {
+      return withCandor(
+        {
+          is_consistent: result.is_consistent,
+          energy: result.energy,
+        },
+        result,
+      );
+    }
+    return;
+  }
   if (capability === 'graph_hodge_cut') {
     if (
       ![

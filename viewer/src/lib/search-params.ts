@@ -226,6 +226,7 @@ export const PASSAGE_LIMITS = Object.freeze({
 export const PASSAGE_REQUEST_FIELDS: ReadonlySet<string> = new Set([
   'dataset',
   'limit',
+  'mode',
   'query',
   'queryVector',
   'queryVectorSpace',
@@ -533,9 +534,21 @@ export function isValidPassagesBody(value: unknown): value is Record<string, unk
   if (Object.keys(value).some((key) => !PASSAGE_REQUEST_FIELDS.has(key))) return false;
   if (value.dataset !== undefined && (typeof value.dataset !== 'string' || !value.dataset.trim()))
     return false;
+  if (value.mode !== undefined && value.mode !== 'hybrid' && value.mode !== 'fulltext')
+    return false;
+  if (value.filters !== undefined && !isValidFilterMap(value.filters)) return false;
+  const citedRefFilter =
+    isPlainRecord(value.filters) && Array.isArray(value.filters.cited_reference)
+      ? value.filters.cited_reference
+      : undefined;
+  const hasCitedRefFilter = Boolean(
+    citedRefFilter &&
+      citedRefFilter.length > 0 &&
+      citedRefFilter.every((item) => typeof item === 'string' && item.trim().length > 0),
+  );
   if (
     typeof value.query !== 'string' ||
-    !value.query.trim() ||
+    (!value.query.trim() && !hasCitedRefFilter) ||
     value.query.length > PASSAGE_LIMITS.maxQuery ||
     CONTROL_CHAR_RE.test(value.query)
   )
@@ -582,7 +595,6 @@ export function isValidPassagesBody(value: unknown): value is Record<string, unk
         return false;
     }
   }
-  if (value.filters !== undefined && !isValidFilterMap(value.filters)) return false;
   return validateQueryVectorPair(value).ok;
 }
 

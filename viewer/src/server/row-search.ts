@@ -53,6 +53,8 @@ import type {
   CatalogServicePort,
   CloudflareServiceFetcherLike,
   SearchSnapshot,
+  PassageSectionRequestInput,
+  PassageSectionResult,
   PassagesSearchRequestInput,
   SearchEnginePort,
   SereneDbSearchRequestInput,
@@ -2114,6 +2116,110 @@ export class RowSearch implements SearchEnginePort {
     };
   }
 
+  async passageSection(
+    request: PassageSectionRequestInput,
+    options?: Parameters<NonNullable<SearchEnginePort['passageSection']>>[1],
+  ): Promise<PassageSectionResult> {
+    const rawUrl = typeof request?.url === 'string' ? request.url : '';
+    const qIdx = rawUrl.indexOf('?');
+    if (qIdx >= 0) {
+      const hashIdx = rawUrl.indexOf('#', qIdx);
+      const query = hashIdx >= 0 ? rawUrl.slice(qIdx + 1, hashIdx) : rawUrl.slice(qIdx + 1);
+      for (const part of query.split('&')) {
+        if (!part) continue;
+        const eq = part.indexOf('=');
+        const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+        const rawVal = eq >= 0 ? part.slice(eq + 1) : '';
+        try {
+          const key = decodeURIComponent(rawKey.replace(/\+/g, ' '));
+          const val = decodeURIComponent(rawVal.replace(/\+/g, ' '));
+          if ((key === 'audienceScope' || key === 'audience_scope') && val !== 'public') {
+            fail(
+              'disclosure_refused',
+              'Access to this index resource was refused by disclosure policy.',
+              403,
+            );
+          }
+          if (key.toLowerCase() === 'visibility_rank' && val !== '0') {
+            fail(
+              'disclosure_refused',
+              'Access to this index resource was refused by disclosure policy.',
+              403,
+            );
+          }
+        } catch {
+          // Malformed percent encoding will be rejected as 400 by the worker.
+        }
+      }
+    }
+    const snapshot = options?.snapshot;
+    const baseUrl = snapshot ? this.targetUrl(snapshot) : undefined;
+    if (!snapshot || !baseUrl) {
+      fail(
+        'search_not_supported',
+        'This catalog does not have a passage section worker configured.',
+        501,
+      );
+    }
+    const snapshotPin =
+      typeof snapshot.identity?.catalogSha256 === 'string' &&
+      SHA256_HEX_RE.test(snapshot.identity.catalogSha256)
+        ? snapshot.identity.catalogSha256
+        : undefined;
+    const targetUrl = `${baseUrl}/passages/section?url=${encodeURIComponent(rawUrl)}`;
+    const { response, text } = await this.requestIndex(
+      targetUrl,
+      {
+        method: 'GET',
+        ...(snapshotPin ? { headers: { 'x-ddk-catalog-sha256': snapshotPin } } : {}),
+      },
+      options?.signal,
+      { readConflictBody: true },
+    );
+    let said: unknown;
+    try {
+      said = text ? JSON.parse(text) : undefined;
+    } catch {
+      return broken();
+    }
+    if (!response.ok) {
+      if (isObject(said) && typeof said.code === 'string') {
+        const msg =
+          typeof said.message === 'string' && said.message
+            ? said.message
+            : workerErrorFromStatus(response.status)[1];
+        if (response.status === 403 && said.code === 'disclosure_refused') {
+          fail('disclosure_refused', msg, 403);
+        }
+        if (response.status === 409 && said.code === 'configuration_changed') {
+          fail('configuration_changed', msg, 409);
+        }
+        if (response.status === 400 && said.code === 'invalid_section_url') {
+          fail('invalid_section_url', msg, 400);
+        }
+      }
+      if (response.status === 403) fail(...workerErrorFromStatus(403));
+      if (response.status === 409) fail(...workerErrorFromStatus(409));
+      if (isObject(said) && 'problem' in said) {
+        return fail(
+          ...(WORKER_ERROR_REASONS[said.problem as RowProblem['problem']] ??
+            WORKER_ERROR_REASONS.broken),
+        );
+      }
+      return fail(...workerErrorFromStatus(response.status));
+    }
+    if (!isObject(said)) return broken();
+    if (isNonPublicAudience(said)) {
+      fail('disclosure_refused', 'Access to this index resource was refused.', 403);
+    }
+    const rawCache = response.headers.get('cache-control')?.trim();
+    const cacheControl =
+      rawCache === 'public, max-age=3600, immutable'
+        ? 'public, max-age=3600, immutable'
+        : 'no-store';
+    return { payload: said, cacheControl };
+  }
+
   async record(
     recordId: string,
     options?: Parameters<SearchEnginePort['record']>[1],
@@ -2875,9 +2981,14 @@ export class RowSearch implements SearchEnginePort {
     return workerReply(await this.requestIndex(url, request, signal));
   }
 
-  private async requestIndex(url: string, request: RequestInit, signal?: AbortSignal) {
+  private async requestIndex(
+    url: string,
+    request: RequestInit,
+    signal?: AbortSignal,
+    options?: { readConflictBody?: boolean },
+  ) {
     try {
-      return await fetchIndex(this.reach, url, request, signal);
+      return await fetchIndex(this.reach, url, request, signal, undefined, options);
     } catch (error) {
       signal?.throwIfAborted();
       if (error instanceof Error && error.name === 'TimeoutError') return interrupted();

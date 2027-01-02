@@ -3,10 +3,17 @@ import {
   graphAnalytics,
   analyticsBody,
   HODGE_CUT_REQUEST_BYTES,
+  SHEAF_AUDIT_REQUEST_BYTES,
   resolveGraphEngineMethod,
   validAnalytics,
   type GraphCapability,
 } from '../src/lib/graph-analytics';
+import {
+  hasPassageSectionConfig,
+  parsePassageSectionUrl,
+  PassageSectionError,
+  readPassageSection,
+} from './passage-section';
 import { RefreshGate, maxStaleMs } from '../src/lib/refresh-gate';
 import { readBoundedText } from '../src/lib/bounded-text';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -265,6 +272,8 @@ export interface SearchGraphWorkerEngine {
   splits?: SearchGraphWorkerEngine['graphPaths'];
   graphScoutLinks?: SearchGraphWorkerEngine['graphPaths'];
   graphHodgeCut?: SearchGraphWorkerEngine['graphPaths'];
+  graphSheafAudit?: SearchGraphWorkerEngine['graphPaths'];
+  sheafAudit?: SearchGraphWorkerEngine['graphPaths'];
   graphRpq?: SearchGraphWorkerEngine['graphPaths'];
   graphMacro?: SearchGraphWorkerEngine['graphPaths'];
   macro?: SearchGraphWorkerEngine['graphPaths'];
@@ -1529,6 +1538,7 @@ function routeTelemetryMode(route: MatchedRoute['route'], parsedBody: unknown): 
     route === 'capabilities' ||
     route === 'suggest' ||
     route === 'passages' ||
+    route === 'passages_section' ||
     route === 'facets' ||
     route === 'resolve'
   ) {
@@ -2212,6 +2222,7 @@ type MatchedRoute = {
     | 'search_v2'
     | 'suggest'
     | 'passages'
+    | 'passages_section'
     | 'facets'
     | 'resolve'
     | 'graph_neighbors'
@@ -2221,7 +2232,7 @@ type MatchedRoute = {
 
 function matchRoute(pathname: string): MatchedRoute | undefined {
   const match =
-    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|suggest|passages\/search|facets|resolve|graph\/[a-z-]+(?:\/[a-z-]+)?))?$/.exec(
+    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|suggest|passages\/search|passages\/section|facets|resolve|graph\/[a-z-]+(?:\/[a-z-]+)?))?$/.exec(
       pathname,
     );
   if (!match) return undefined;
@@ -2232,6 +2243,7 @@ function matchRoute(pathname: string): MatchedRoute | undefined {
   if (tail === 'search') return { catalog, route: 'search_v2' };
   if (tail === 'suggest') return { catalog, route: 'suggest' };
   if (tail === 'passages/search') return { catalog, route: 'passages' };
+  if (tail === 'passages/section') return { catalog, route: 'passages_section' };
   if (tail === 'facets') return { catalog, route: 'facets' };
   if (tail === 'resolve') return { catalog, route: 'resolve' };
   if (tail === 'graph/neighbors') return { catalog, route: 'graph_neighbors' };
@@ -2292,6 +2304,27 @@ function indexedTables({ planes }: SearchGraphManifestV2) {
         }
       : {}),
   };
+}
+
+const MEMBER_CATALOG_ALIAS_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+const FORBIDDEN_MEMBER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function extractValidReleaseDigest(raw: unknown): string | undefined {
+  return typeof raw === 'string' && sha256HexRe.test(raw) ? raw : undefined;
+}
+
+function extractValidMemberCatalogShas(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return undefined;
+  const out: Record<string, string> = {};
+  for (const key of keys) {
+    if (FORBIDDEN_MEMBER_KEYS.has(key) || !MEMBER_CATALOG_ALIAS_RE.test(key)) return undefined;
+    const val = raw[key];
+    if (typeof val !== 'string' || !sha256HexRe.test(val)) return undefined;
+    out[key] = val;
+  }
+  return out;
 }
 
 function capabilitiesPayload(
@@ -2361,7 +2394,11 @@ function capabilitiesPayload(
     // Legacy block shards cannot read the extended edge slices required by this query.
     const extended = hasGraphExtMeta(manifest.planes.graph);
     for (const { capability } of graphAnalytics)
-      if (capability !== 'graph_hodge_cut' && (!extended || capability !== 'graph_sparql'))
+      if (
+        capability !== 'graph_hodge_cut' &&
+        capability !== 'graph_sheaf_audit' &&
+        (!extended || capability !== 'graph_sparql')
+      )
         declared.push(capability);
   }
 
@@ -2406,6 +2443,39 @@ function capabilitiesPayload(
   ) {
     capabilities.push('graph_hodge_cut');
   }
+  // graph_sheaf_audit likewise evaluates caller-supplied public Householder transports with zero R2 graph reads.
+  if (
+    !(hasExplicitCaps && engineCaps.size === 0) &&
+    manifestIsPublic &&
+    manifest.planes.graph &&
+    resolveGraphEngineMethod(engine, 'graphSheafAudit') &&
+    (!hasExplicitCaps || engineCaps.has('graph_sheaf_audit')) &&
+    !capabilities.includes('graph_sheaf_audit')
+  ) {
+    capabilities.push('graph_sheaf_audit');
+  }
+  if (
+    manifestIsPublic &&
+    hasPassageSectionConfig(manifest.passages) &&
+    !isNonPublicAudience(manifest.passages) &&
+    !capabilities.includes('passages_section')
+  ) {
+    capabilities.push('passages_section');
+  }
+
+  const releaseDigest =
+    extractValidReleaseDigest(manifest.releaseDigest) ??
+    extractValidReleaseDigest(manifest.planes.superIndex?.releaseDigest);
+  const memberCatalogShas =
+    extractValidMemberCatalogShas(manifest.memberCatalogShas) ??
+    extractValidMemberCatalogShas(manifest.planes.superIndex?.memberCatalogShas);
+  const superIndexSummary =
+    releaseDigest || memberCatalogShas
+      ? {
+          ...(releaseDigest ? { releaseDigest } : {}),
+          ...(memberCatalogShas ? { memberCatalogShas } : {}),
+        }
+      : undefined;
 
   const vectorSpaces: Record<string, { vectorSpaceId: string; dim: number; metric: string }> = {};
   for (const table of searchTables) {
@@ -2425,6 +2495,8 @@ function capabilitiesPayload(
     schema_version: 'ddk-search-graph-v2',
     catalog: manifest.catalog,
     ...(manifest.catalogSha256 ? { catalogSha256: manifest.catalogSha256 } : {}),
+    ...(releaseDigest ? { releaseDigest } : {}),
+    ...(memberCatalogShas ? { memberCatalogShas } : {}),
     capabilities,
     ...(Object.keys(vectorSpaces).length > 0 ? { vectorSpaces } : {}),
     planes: {
@@ -2432,6 +2504,7 @@ function capabilitiesPayload(
       exactKeyTables: (manifest.planes.exactKeys ?? []).map((table) => table.dataset),
       graphEdgeTypes,
       ...(passageTables.length > 0 ? { passageTables } : {}),
+      ...(superIndexSummary ? { superIndex: superIndexSummary } : {}),
     },
     ...(withTables ? { tables: indexedTables(manifest) } : {}),
   };
@@ -2795,11 +2868,15 @@ export function searchGraphEntrypoints(
         const digest = raw.releaseDigest;
         if (digest !== undefined && (typeof digest !== 'string' || !sha256HexRe.test(digest)))
           throw new Error('Invalid title release digest.');
+        const memberCatalogShas =
+          extractValidMemberCatalogShas(raw.memberCatalogShas) ??
+          extractValidMemberCatalogShas(raw.planes.superIndex.memberCatalogShas);
         const prefix = digest ? name + '/' + digest : name;
         manifest = {
           ...raw,
           schema_version: 'ddk-search-graph-v2',
           catalog: name,
+          ...(memberCatalogShas ? { memberCatalogShas } : {}),
           capabilities: ['hybrid'],
           planes: {
             ...raw.planes,
@@ -2807,6 +2884,7 @@ export function searchGraphEntrypoints(
               ...raw.planes.superIndex,
               prefix,
               ...(digest ? { releaseDigest: digest } : {}),
+              ...(memberCatalogShas ? { memberCatalogShas } : {}),
             },
           },
         };
@@ -3513,7 +3591,7 @@ export function searchGraphEntrypoints(
     const methodAllowed =
       route === 'capabilities'
         ? request.method === 'GET'
-        : route === 'suggest'
+        : route === 'suggest' || route === 'passages_section'
           ? request.method === 'GET' || request.method === 'POST'
           : request.method === 'POST';
     if (!methodAllowed) return finish(problem('question', 405));
@@ -3560,9 +3638,14 @@ export function searchGraphEntrypoints(
     }
 
     let parsedBody: unknown;
+    let passageSectionUrl: string | undefined;
     if (expectedMethod === 'POST') {
       const maxBodyBytes =
-        route === 'graph_hodge_cut' ? HODGE_CUT_REQUEST_BYTES : limits.questionBytes;
+        route === 'graph_hodge_cut'
+          ? HODGE_CUT_REQUEST_BYTES
+          : route === 'graph_sheaf_audit'
+            ? SHEAF_AUDIT_REQUEST_BYTES
+            : limits.questionBytes;
       let body: string | undefined;
       try {
         body = await readBoundedText(request, maxBodyBytes);
@@ -3579,6 +3662,22 @@ export function searchGraphEntrypoints(
     } else if (route === 'suggest') {
       parsedBody = parseSuggestQueryParams(url);
       if (!parsedBody) return finish(problem('question', 400));
+    } else if (route === 'passages_section') {
+      const urlParams = url.searchParams.getAll('url');
+      if (urlParams.length !== 1) {
+        return finish(
+          say(
+            {
+              problem: 'question',
+              code: 'invalid_section_url',
+              status: 400,
+              message: 'Passages section GET requires exactly one url query parameter.',
+            },
+            400,
+          ),
+        );
+      }
+      passageSectionUrl = urlParams[0]!;
     }
 
     // Fail closed with 403 disclosure_refused before shaPin 400, schema 400, or any R2 read.
@@ -3588,6 +3687,34 @@ export function searchGraphEntrypoints(
     ) {
       observe.errorCode = 'disclosure_refused';
       return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
+    }
+
+    if (route === 'passages_section') {
+      if (expectedMethod === 'POST') {
+        if (!isRecord(parsedBody) || typeof parsedBody.url !== 'string') {
+          return finish(
+            say(
+              {
+                problem: 'question',
+                code: 'invalid_section_url',
+                status: 400,
+                message: 'Passages section POST requires a JSON object with a string url.',
+              },
+              400,
+            ),
+          );
+        }
+        passageSectionUrl = parsedBody.url;
+      }
+      try {
+        parsePassageSectionUrl(passageSectionUrl);
+      } catch (err) {
+        if (err instanceof PassageSectionError) {
+          if (err.status === 403) observe.errorCode = err.code;
+          return finish(say(err.toEnvelope(), err.status));
+        }
+        throw err;
+      }
     }
 
     const shaPin = request.headers.get('x-ddk-catalog-sha256')?.trim();
@@ -3660,6 +3787,74 @@ export function searchGraphEntrypoints(
             'BYPASS',
           ),
         );
+      }
+
+      if (route === 'passages_section') {
+        if (manifest.schema_version !== 'ddk-search-graph-v2') {
+          return finish(problem('unsupported', 501));
+        }
+        if (isNonPublicAudience(manifest.passages)) {
+          observe.errorCode = 'disclosure_refused';
+          return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
+        }
+        const firstExactTable = manifest.planes.exactKeys?.[0];
+        const resolveExactKey =
+          engine.resolve && firstExactTable
+            ? async (id: string): Promise<number | null> => {
+                const resolved = await engine.resolve!(
+                  bucket,
+                  manifest,
+                  {
+                    dataset: firstExactTable.dataset,
+                    key: [id],
+                    keyEncoding: 'raw',
+                    limit: 2,
+                  },
+                  workerCtx,
+                );
+                if (!isRecord(resolved) || !Array.isArray(resolved.matches)) return null;
+                if (resolved.matches.length !== 1) return null;
+                const match = resolved.matches[0];
+                if (!isRecord(match)) return null;
+                const payloadObj = isRecord(match.payload) ? match.payload : undefined;
+                const candidate =
+                  match.docId ??
+                  match.doc_id ??
+                  payloadObj?.docId ??
+                  payloadObj?.doc_id ??
+                  (typeof match.primaryKey === 'number' && Number.isSafeInteger(match.primaryKey)
+                    ? match.primaryKey
+                    : null);
+                return typeof candidate === 'number' &&
+                  Number.isSafeInteger(candidate) &&
+                  candidate >= 0 &&
+                  candidate <= 0xffffffff
+                  ? candidate
+                  : null;
+              }
+            : undefined;
+        try {
+          const section = await readPassageSection({
+            bucket,
+            manifest: manifest as unknown as Record<string, unknown>,
+            catalogName: name,
+            rawUrl: passageSectionUrl,
+            envAudienceScope: env.AUDIENCE_SCOPE,
+            resolveExactKey,
+          });
+          const res = say(section.payload, 200, { 'cache-control': section.cacheControl });
+          const headers = new Headers(res.headers);
+          headers.set('x-row-search-cache', 'BYPASS');
+          return finish(
+            withR2L1Header(new Response(res.body, { status: res.status, headers }), budget),
+          );
+        } catch (err) {
+          if (err instanceof PassageSectionError) {
+            if (err.status === 403 || err.status === 409) observe.errorCode = err.code;
+            return finish(say(err.toEnvelope(), err.status));
+          }
+          throw err;
+        }
       }
 
       const bodyRecord = parsedBody as Record<string, unknown>;

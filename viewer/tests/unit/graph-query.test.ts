@@ -2670,6 +2670,7 @@ test('the block adapter derives legacy capabilities, isolates catalog keys and d
     'graph_audit',
     'graph_witness_pack',
     'graph_hodge_cut',
+    'graph_sheaf_audit',
   ]);
   for (const name of ['harbor', 'cove', 'harbor']) {
     const key = name + '/' + (name === 'harbor' ? 'a' : 'b').repeat(64) + '/graph_manifest.json';
@@ -2695,6 +2696,7 @@ test('the block adapter requires shards and respects explicit capability limits'
   assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, [
     'graph_paths',
     'graph_hodge_cut',
+    'graph_sheaf_audit',
   ]);
   assert.equal((await h.ask('harbor', analyticsCases[0])).status, 501);
   legacy.capabilities.push('graph_sparql');

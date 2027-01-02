@@ -10,6 +10,7 @@ export async function fetchIndex(
   init: RequestInit,
   caller?: AbortSignal,
   timeoutMs: number = LIMITS.rowSearchMs,
+  options?: { readConflictBody?: boolean },
 ) {
   caller?.throwIfAborted();
   const timeout = new AbortController();
@@ -29,11 +30,12 @@ export async function fetchIndex(
       signal.throwIfAborted();
       // A refusal or stale pin is authoritative even if the error body never arrives.
       // Older workers also have no capabilities resource.
-      if (
-        [403, 409, 413].includes(response.status) ||
-        (init.method === 'GET' && (response.status === 404 || response.status === 405))
-      )
-        return { response, text: '' };
+      const skipBody =
+        response.status === 403 ||
+        response.status === 413 ||
+        (response.status === 409 && !options?.readConflictBody) ||
+        (init.method === 'GET' && (response.status === 404 || response.status === 405));
+      if (skipBody) return { response, text: '' };
       const bytes = await readBoundedBody(response.body, limits.answerBytes, signal);
       return { response, text: new TextDecoder().decode(bytes) };
     } finally {
