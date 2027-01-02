@@ -376,9 +376,13 @@ test('serve.ts enforces 403 disclosure_refused before 400 validation and R2 read
   assert.equal(h.getManifestReads(), 0);
 });
 
-test('serve.ts does not stub unimplemented /suggest, /graph/audit, or /graph/witness-pack routes', async () => {
+test('serve.ts wires /suggest, /graph/audit, and /graph/witness-pack validation and returns 404 for unknown routes', async () => {
   const h = createHarness();
   for (const path of ['/harbor/suggest', '/harbor/graph/audit', '/harbor/graph/witness-pack']) {
+    const res = await h.fetcher(jsonPost(`https://index.example${path}`, { query: 'test' }));
+    assert.equal(res.status, 400, `expected 400 validation error for wired route ${path}`);
+  }
+  for (const path of ['/harbor/graph/unimplemented', '/harbor/unknown-route']) {
     const res = await h.fetcher(jsonPost(`https://index.example${path}`, { query: 'test' }));
     assert.equal(res.status, 404, `expected 404 for unimplemented ${path}`);
   }
