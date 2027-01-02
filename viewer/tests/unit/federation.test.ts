@@ -731,7 +731,10 @@ test('cold-start cross-catalog /api/search, MCP, NodeLocalCatalogService, and pu
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), '*');
     assert.equal(preflight.headers.get('Access-Control-Allow-Methods'), 'GET, POST, OPTIONS');
-    assert.equal(preflight.headers.get('Access-Control-Allow-Headers'), 'Content-Type');
+    assert.equal(
+      preflight.headers.get('Access-Control-Allow-Headers'),
+      'Content-Type, Accept, Mcp-Session-Id',
+    );
     assert.equal(preflight.headers.get('Access-Control-Max-Age'), '600');
     const wrapped = withPublicCorsHeaders(new Response('{"ok":true}', { status: 200 }));
     assert.equal(wrapped.headers.get('Access-Control-Allow-Origin'), '*');

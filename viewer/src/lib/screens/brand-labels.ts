@@ -5,20 +5,14 @@ import type { ViewerDisplayOverrides } from '../theme';
  * Zero catalog names, table names, or deployment hosts live in source code;
  * operators supply mappings via `DDK_VIEWER_THEME_JSON` (`display`).
  */
-export function displayCatalogLabel(
-  label: string,
-  display?: ViewerDisplayOverrides,
-): string {
+export function displayCatalogLabel(label: string, display?: ViewerDisplayOverrides): string {
   const map = display?.legacyLabels;
   if (!map) return label;
   const key = label.trim().toLowerCase();
   return Object.hasOwn(map, key) ? map[key]! : label;
 }
 
-export function displayPublicDataUrl(
-  url: string,
-  display?: ViewerDisplayOverrides,
-): string {
+export function displayPublicDataUrl(url: string, display?: ViewerDisplayOverrides): string {
   const rewrites = display?.hostRewrites;
   if (!rewrites) return url;
   for (const [legacy, target] of Object.entries(rewrites)) {
@@ -33,10 +27,7 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export function displayCitationText(
-  text: string,
-  display?: ViewerDisplayOverrides,
-): string {
+export function displayCitationText(text: string, display?: ViewerDisplayOverrides): string {
   if (!display) return text;
   let next = text;
   const citationName = display.citationName?.trim();

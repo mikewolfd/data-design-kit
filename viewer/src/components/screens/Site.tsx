@@ -15,13 +15,7 @@ export function SiteLogo({ site }: { site: Website | undefined }) {
   );
 }
 
-export function SiteSays({
-  site,
-  display,
-}: {
-  site: Website;
-  display?: ViewerDisplayOverrides;
-}) {
+export function SiteSays({ site, display }: { site: Website; display?: ViewerDisplayOverrides }) {
   const shown = { ...site, url: displayPublicDataUrl(site.url, display) };
   return (
     <>
@@ -45,13 +39,7 @@ export function SiteSays({
   );
 }
 
-export function Site({
-  site,
-  display,
-}: {
-  site: Website;
-  display?: ViewerDisplayOverrides;
-}) {
+export function Site({ site, display }: { site: Website; display?: ViewerDisplayOverrides }) {
   return (
     <div className="site">
       <SiteLogo site={site} />
