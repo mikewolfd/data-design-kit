@@ -288,6 +288,8 @@ def test_html_markup_stripped_while_math_comparisons_preserved():
         ("NULL", [None, "NULL"], [42], "42"),
         ("<p>  </p>", [], ["PK-7"], "PK-7"),
         (None, [], ["A", 2], "A"),
+        (None, [], ["NULL"], ""),
+        ("NULL", ["NULL"], ["NULL", "NULL"], ""),
     ],
 )
 def test_null_blank_and_sentinel_title_fall_back_safely(raw_title, identifiers, key, expected):
@@ -298,7 +300,28 @@ def test_null_blank_and_sentinel_title_fall_back_safely(raw_title, identifiers, 
         row[f"k{i}"] = val
     rec = row_search._search_row_record(row, spec)
     assert rec.title == expected
-    assert rec.title != "NULL" and rec.title != ""
+    assert rec.title != "NULL"
     doc, _ = row_search._document(row, {"title": "name", "text": ["body"], "identifiers": ["ids"]},
                                   [f"k{i}" for i in range(len(key))])
     assert json.loads(doc)[1] == expected
+
+
+def test_strip_html_linear_time_and_adversarial_edge_cases():
+    import time
+
+    assert row_search._strip_html("<p>ok</p><script>var secret = 1;") == "ok"
+    assert row_search._strip_html("<p title='<!--'>visible</p><!-- comment -->") == "visible"
+    assert row_search._strip_html("<p data-flag>text</p>") == "text"
+    assert row_search._strip_html("foo <b disabled class='x'>bar</b>") == "foo bar"
+    assert row_search._strip_html("Section 5 < 10 and > 2") == "Section 5 < 10 and > 2"
+    assert row_search._strip_html("a < b and c > d") == "a < b and c > d"
+    assert row_search._strip_html("AT&T &amp; Co") == "AT&T &amp; Co"
+    assert row_search._strip_html("ok <!-- unclosed comment") == "ok"
+    assert row_search._strip_html("<p>ok</p><script>bad</style>still bad</script>after") == "ok after"
+
+    for payload in ("<script>" * 2000, "<style>" * 2000, "<!--" * 2000 + "<p>x</p>"):
+        t0 = time.perf_counter()
+        result = row_search._strip_html(payload)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert result == ""
+        assert elapsed_ms < 250.0, f"Slow HTML stripping ({elapsed_ms:.1f} ms) on {payload[:24]!r}"

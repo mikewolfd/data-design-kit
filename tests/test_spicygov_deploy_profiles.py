@@ -328,9 +328,18 @@ def test_wave1c_kwb7_schema_hazard_fixes_across_profiles() -> None:
         assert crs["group_by"] == "report_id", name
         assert "topics" not in crs["text"], name
 
+    mart_datasets = {
+        "mart-2-mail-rejection-lost-votes",
+        "mart-3-list-maintenance-policy",
+        "mart-4-polling-access-voter-exp",
+    }
+    excluded_micro_grain = {"verified-voting-2024", "timeseries", "dim-vcu-jurisdiction"}
     for name in ("eavs-clc-index-profile.json", "federation.json", "federation.se2.json"):
         prof = _load(DEPLOY_DIR / name)
-        ec_rs = next(r for r in prof["rowSearch"] if r["catalog"] == "eavs-clc")["tables"]
-        for tbl in ec_rs:
-            if tbl["dataset"].startswith(("mart-2", "mart-3", "mart-4")):
-                assert tbl.get("excludeFromSuperIndex") is True, f"{name}: {tbl['dataset']}"
+        ec_rs = {t["dataset"]: t for t in next(r for r in prof["rowSearch"] if r["catalog"] == "eavs-clc")["tables"]}
+        ec_ek = {t["dataset"]: t for t in next(r for r in prof["exactKeyIndex"] if r["catalog"] == "eavs-clc")["tables"]}
+        assert mart_datasets.isdisjoint(ec_rs), f"{name}: mart-2..4 leaked into eavs-clc rowSearch"
+        assert mart_datasets <= set(ec_ek), f"{name}: mart-2..4 missing from eavs-clc exactKeyIndex"
+        for ds in excluded_micro_grain:
+            assert ds in ec_rs, f"{name}: missing {ds} in eavs-clc rowSearch"
+            assert ec_rs[ds].get("excludeFromSuperIndex") is True, f"{name}: {ds} must excludeFromSuperIndex"

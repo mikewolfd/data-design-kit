@@ -13,6 +13,7 @@ from dataclasses import replace
 from decimal import Decimal
 import datetime
 import html
+from html.parser import HTMLParser
 from importlib import import_module
 from pathlib import Path
 import re
@@ -81,21 +82,14 @@ FORMAT = "ddk-row-search-v1"
 _LONGEST = 8_000
 _SAFE_INTEGER = 2**53 - 1
 _WORD = re.compile(r"[^\W_]+")
-_HTML_TAG_NAMES = (
-    r"p|br|div|span|a|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|h[1-6]|"
-    r"em|strong|b|i|u|s|sup|sub|small|blockquote|pre|code|hr|"
-    r"section|article|header|footer|nav|aside|main|figure|figcaption|"
-    r"dl|dt|dd|img|font|center|label|button|script|style"
-)
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_HTML_SKIP_ELEMENT_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
-_HTML_ATTR = r"""[a-zA-Z_:][\w:.-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?"""
-_HTML_ATTR_WITH_VALUE = r"""[a-zA-Z_:][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)"""
-_HTML_TAG_RE = re.compile(
-    rf"</?(?:{_HTML_TAG_NAMES})\s*/?>|"
-    rf"<(?:{_HTML_TAG_NAMES})\s+(?:{_HTML_ATTR_WITH_VALUE})(?:\s+{_HTML_ATTR})*\s*/?>",
-    re.IGNORECASE,
-)
+_HTML_KNOWN_TAGS = frozenset({
+    "p", "br", "div", "span", "a", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
+    "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "em", "strong", "b", "i", "u",
+    "s", "sup", "sub", "small", "blockquote", "pre", "code", "hr", "section", "article",
+    "header", "footer", "nav", "aside", "main", "figure", "figcaption", "dl", "dt", "dd",
+    "img", "font", "center", "label", "button", "script", "style",
+})
+_HTML_SKIP_TAGS = frozenset({"script", "style"})
 
 Pack = Callable[[list[str], Path], None]
 
@@ -149,21 +143,85 @@ def _text(value: Any) -> str:
     return " ".join(_values(value)) if isinstance(value, list) else _scalar_text(value)
 
 
+class _HtmlStripper(HTMLParser):
+    """Single-pass linear HTML stripper that ignores unknown tags and drops script/style/comment bodies."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.skip_tag: str | None = None
+        self.stripped = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if self.skip_tag is not None:
+            return
+        if low in _HTML_KNOWN_TAGS:
+            self.stripped = True
+            self.parts.append(" ")
+            if low in _HTML_SKIP_TAGS:
+                self.skip_tag = low
+        else:
+            self.parts.append(self.get_starttag_text() or "")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if self.skip_tag is not None:
+            return
+        if low in _HTML_KNOWN_TAGS:
+            self.stripped = True
+            self.parts.append(" ")
+        else:
+            self.parts.append(self.get_starttag_text() or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        low = tag.lower()
+        if self.skip_tag is not None:
+            if low == self.skip_tag:
+                self.skip_tag = None
+            return
+        if low in _HTML_KNOWN_TAGS:
+            self.stripped = True
+            self.parts.append(" ")
+        else:
+            self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if self.skip_tag is None:
+            self.parts.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        self.stripped = True
+        if self.skip_tag is None:
+            self.parts.append(" ")
+
+    def handle_decl(self, decl: str) -> None:
+        if self.skip_tag is None:
+            self.parts.append(f"<!{decl}>")
+
+    def unknown_decl(self, data: str) -> None:
+        if self.skip_tag is None:
+            self.parts.append(f"<![{data}]>")
+
+    def handle_pi(self, data: str) -> None:
+        if self.skip_tag is None:
+            self.parts.append(f"<?{data}>")
+
+
 def _strip_html(text: str) -> str:
-    """Strip HTML tags/comments and unescape entities when markup is present, leaving math comparisons intact."""
-    if not text:
+    """Strip HTML tags/comments via a single-pass parser when markup is present, leaving math/text intact."""
+    if not text or ("<" not in text and "&lt;" not in text.lower()):
         return text
-    has_angle = "<" in text and ">" in text
-    has_escaped = "&lt;" in text.lower() and "&gt;" in text.lower()
-    if not (has_angle or has_escaped):
-        return text
-    candidate = html.unescape(text)
-    if _HTML_COMMENT_RE.search(candidate) or _HTML_TAG_RE.search(candidate):
-        cleaned = _HTML_COMMENT_RE.sub(" ", candidate)
-        cleaned = _HTML_SKIP_ELEMENT_RE.sub(" ", cleaned)
-        cleaned = _HTML_TAG_RE.sub(" ", cleaned)
-        return " ".join(cleaned.split())
-    return " ".join(candidate.split()) if has_escaped else text
+    candidate = html.unescape(text) if "&" in text else text
+    parser = _HtmlStripper()
+    parser.feed(candidate)
+    tail = parser.rawdata
+    if tail:
+        if tail.startswith("<!--"):
+            parser.stripped = True
+        elif parser.skip_tag is None:
+            parser.parts.append(tail)
+    return " ".join("".join(parser.parts).split()) if parser.stripped else text
 
 
 def _fallback_title(keys: Sequence[str | int], identifiers: Sequence[str]) -> str:
@@ -171,7 +229,8 @@ def _fallback_title(keys: Sequence[str | int], identifiers: Sequence[str]) -> st
     for candidate in (*identifiers, *(_scalar_text(k) for k in keys)):
         if candidate and candidate != "NULL":
             return candidate
-    return ":".join(str(k) for k in keys if str(k))
+    parts = [text for k in keys if (text := _scalar_text(k)) and text != "NULL"]
+    return ":".join(parts)
 
 
 def _search_content(

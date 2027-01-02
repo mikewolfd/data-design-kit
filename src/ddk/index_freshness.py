@@ -42,7 +42,7 @@ FRESHNESS_STATUSES = ("fresh", "older_index", "catalog_mismatch", "unknown", "un
 STALE_STATUSES = frozenset({"older_index", "catalog_mismatch"})
 DEGRADED_STATUSES = frozenset({"unknown", "unreachable"})
 _ROW_SEARCH_UNKNOWN_REASONS = frozenset({"invalid_table_metadata", "invalid_column_metadata"})
-_ROW_SEARCH_SHARD_VOLATILE_KEYS = frozenset({"index", "shardId", "rows", "long", "source", "shards"})
+_ROW_SEARCH_SHARD_VOLATILE_KEYS = frozenset({"index", "shardId", "rows", "long"})
 DEFAULT_SUPER_INDEX_ALIAS = "all-titles"
 
 
@@ -569,7 +569,7 @@ def _collapse_sharded_search_entries(matches: Sequence[Mapping[str, Any]]) -> Ma
         digests: set[str] = set()
         for entry in matches:
             digest = entry.get("index")
-            if not isinstance(digest, str) or not digest or digest in digests:
+            if not _is_hex64(digest) or digest in digests:
                 return None
             digests.add(digest)
     return first
@@ -904,9 +904,46 @@ def _collect_super_index_specs(
     return specs
 
 
+def _extract_super_index_containers(caps_doc: Mapping[str, Any]) -> list[tuple[str, bool, Any, bool, Any]]:
+    """Extract every present superIndex metadata container without mixing fields across containers."""
+    containers: list[tuple[str, bool, Any, bool, Any]] = []
+    if "releaseDigest" in caps_doc or "memberCatalogShas" in caps_doc:
+        containers.append((
+            "top_level",
+            "releaseDigest" in caps_doc,
+            caps_doc.get("releaseDigest"),
+            "memberCatalogShas" in caps_doc,
+            caps_doc.get("memberCatalogShas"),
+        ))
+    super_obj = caps_doc.get("superIndex")
+    if isinstance(super_obj, Mapping):
+        containers.append((
+            "superIndex",
+            "releaseDigest" in super_obj,
+            super_obj.get("releaseDigest"),
+            "memberCatalogShas" in super_obj,
+            super_obj.get("memberCatalogShas"),
+        ))
+    planes = caps_doc.get("planes")
+    planes_super = planes.get("superIndex") if isinstance(planes, Mapping) else None
+    if isinstance(planes_super, Mapping) and ("releaseDigest" in planes_super or "memberCatalogShas" in planes_super):
+        containers.append((
+            "planes.superIndex",
+            "releaseDigest" in planes_super,
+            planes_super.get("releaseDigest"),
+            "memberCatalogShas" in planes_super,
+            planes_super.get("memberCatalogShas"),
+        ))
+    return containers
+
+
 def _has_super_index_metadata(caps_doc: Mapping[str, Any]) -> bool:
-    return isinstance(caps_doc.get("superIndex"), Mapping) or (
-        "releaseDigest" in caps_doc and "memberCatalogShas" in caps_doc
+    planes = caps_doc.get("planes")
+    planes_super = planes.get("superIndex") if isinstance(planes, Mapping) else None
+    return (
+        isinstance(caps_doc.get("superIndex"), Mapping)
+        or (isinstance(planes_super, Mapping) and ("releaseDigest" in planes_super or "memberCatalogShas" in planes_super))
+        or ("releaseDigest" in caps_doc and "memberCatalogShas" in caps_doc)
     )
 
 
@@ -919,24 +956,35 @@ def _compare_super_index_offer(
     expected_members: Sequence[str],
     get_catalog_state: Callable[[str], CatalogPointerState | None],
 ) -> OfferFreshness:
-    nested = caps_doc.get("superIndex") if isinstance(caps_doc.get("superIndex"), Mapping) else None
-    release_digest = (
-        nested.get("releaseDigest")
-        if nested is not None and "releaseDigest" in nested
-        else caps_doc.get("releaseDigest")
-    )
-    member_shas = (
-        nested.get("memberCatalogShas")
-        if nested is not None and "memberCatalogShas" in nested
-        else caps_doc.get("memberCatalogShas")
-    )
-    if not _is_hex64(release_digest):
-        reason = "missing_release_digest" if release_digest is None else "invalid_release_digest"
+    containers = _extract_super_index_containers(caps_doc)
+    if not containers:
+        return _offer_result(
+            catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
+            status="unknown", reason="missing_release_digest", caps_doc=caps_doc,
+            issues=(f"{alias}: missing_release_digest",),
+        )
+    if len(containers) > 1:
+        _, ref_has_d, ref_d, ref_has_m, ref_m = containers[0]
+        for _, has_d, d_val, has_m, m_val in containers[1:]:
+            if (
+                has_d != ref_has_d
+                or has_m != ref_has_m
+                or not _exact_json_equal(d_val, ref_d)
+                or not _exact_json_equal(m_val, ref_m)
+            ):
+                return _offer_result(
+                    catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
+                    status="unknown", reason="conflicting_super_index_metadata", caps_doc=caps_doc,
+                    issues=(f"{alias}: conflicting_super_index_metadata",),
+                )
+    _, has_digest, release_digest, has_members, member_shas = containers[0]
+    if not has_digest or not _is_hex64(release_digest):
+        reason = "missing_release_digest" if (not has_digest or release_digest is None) else "invalid_release_digest"
         return _offer_result(
             catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
             status="unknown", reason=reason, caps_doc=caps_doc, issues=(f"{alias}: {reason}",),
         )
-    if not isinstance(member_shas, Mapping) or not member_shas:
+    if not has_members or not isinstance(member_shas, Mapping) or not member_shas:
         return _offer_result(
             catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
             status="unknown", reason="missing_member_catalog_shas", caps_doc=caps_doc,

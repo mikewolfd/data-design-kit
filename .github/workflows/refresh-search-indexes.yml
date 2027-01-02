@@ -173,14 +173,33 @@ jobs:
               wanted = all_catalogs
 
           selected_all = set(wanted) == set(all_catalogs)
+          wanted_set = set(wanted)
+          super_members_by_alias = {}
+          raw_super = profile.get("superIndex")
+          super_entries = [raw_super] if isinstance(raw_super, dict) else (raw_super if isinstance(raw_super, list) else [])
+          for entry in super_entries:
+              if not isinstance(entry, dict):
+                  continue
+              s_alias = entry.get("catalog") if isinstance(entry.get("catalog"), str) and entry.get("catalog") else "all-titles"
+              raw_members = entry.get("catalogs")
+              super_members_by_alias[s_alias] = (
+                  set(raw_members)
+                  if isinstance(raw_members, list) and all(isinstance(m, str) for m in raw_members)
+                  else set(all_catalogs)
+              )
+
+          def offer_selected(offer: dict) -> bool:
+              if offer.get("catalog") in wanted_set:
+                  return True
+              if offer.get("plane") == "superIndex":
+                  members = super_members_by_alias.get(str(offer.get("catalog") or ""), set(all_catalogs))
+                  return selected_all or bool(members & wanted_set)
+              return False
+
           degraded = [
               f"{offer.get('catalog')}/{offer.get('plane')}: {offer.get('status')} ({offer.get('reason')})"
               for offer in report.get("offers", [])
-              if offer.get("status") in ("unreachable", "unknown")
-              and (
-                  offer.get("catalog") in wanted
-                  or (offer.get("plane") == "superIndex" and selected_all)
-              )
+              if offer.get("status") in ("unreachable", "unknown") and offer_selected(offer)
           ]
           if degraded and not force:
               raise SystemExit(
@@ -302,8 +321,11 @@ jobs:
           import sys
           import tempfile
           from pathlib import Path
-          from urllib.parse import urljoin, urlsplit
+          from urllib.parse import urlsplit
           import urllib.request
+
+          from ddk.documents import CodedError
+          from ddk.federation import _validated_search_routing_pin
 
           ENCODED_TRAVERSAL_RE = re.compile(r"%(?:2e|2f|5c|00)", re.IGNORECASE)
           HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -377,11 +399,14 @@ jobs:
           expected_lock_sha = None
           expected_cat_sha = None
           search_routing_pin = None
+          manifest_sha_by_rel = {}
 
           if isinstance(current_url, str) and current_url:
               require_https_url(current_url)
               ptr_doc = json.loads(fetch_bytes(current_url).decode("utf-8"))
-              if not isinstance(ptr_doc, dict) or ptr_doc.get("schema_version") != POINTER_SCHEMA:
+              if not isinstance(ptr_doc, dict):
+                  raise SystemExit(f"Invalid current.json pointer object for {cat_name}")
+              if ptr_doc.get("schema_version") != POINTER_SCHEMA:
                   raise SystemExit(f"Unsupported pointer schema_version for {cat_name}: {ptr_doc.get('schema_version')!r}")
               rm_ref = ptr_doc.get("release_manifest")
               if not isinstance(rm_ref, dict) or not is_hex64(rm_ref.get("sha256")):
@@ -416,22 +441,26 @@ jobs:
                   raise SystemExit(f"catalog.lock.json and catalog.ddk.json sit in different directories for {cat_name}")
               expected_lock_sha = lock_art["sha256"]
               expected_cat_sha = cat_art["sha256"]
+              base_prefix = urlsplit(base_url).path.lstrip("/") + "/"
+              for art in by_name.values():
+                  art_key = art.get("remote_key")
+                  if isinstance(art_key, str) and art_key.startswith(base_prefix) and is_hex64(art.get("sha256")):
+                      manifest_sha_by_rel[art_key[len(base_prefix):]] = art["sha256"]
               routing_art = by_name.get("search-routing.json")
               if routing_art is not None:
                   routing_url = safe_same_origin_url(current_url, routing_art.get("remote_key", ""))
-                  expected_routing_url = urljoin(cat_url, "search-routing.json")
-                  if (
-                      routing_url != expected_routing_url
-                      or not is_hex64(routing_art.get("sha256"))
-                      or type(routing_art.get("size")) is not int
-                      or routing_art["size"] <= 0
-                  ):
-                      raise SystemExit(f"Invalid search-routing.json pin in release manifest for {cat_name}")
-                  search_routing_pin = {
-                      "url": routing_url,
-                      "sha256": routing_art["sha256"],
-                      "size": routing_art["size"],
-                  }
+                  try:
+                      search_routing_pin = _validated_search_routing_pin(
+                          {
+                              "url": routing_url,
+                              "sha256": routing_art.get("sha256"),
+                              "size": routing_art.get("size"),
+                          },
+                          {"url": cat_url, "current": current_url},
+                          cat_name,
+                      )
+                  except (CodedError, ValueError) as exc:
+                      raise SystemExit(f"Invalid search-routing.json pin in release manifest for {cat_name}: {exc}") from exc
           else:
               cat_url = require_https_url(entry["url"])
               if not cat_url.endswith("/catalog.ddk.json"):
@@ -454,17 +483,26 @@ jobs:
           if not isinstance(output_set, list) or not output_set:
               raise SystemExit(f"catalog.lock.json for {cat_name} lacks urn:ddk:catalog:output-set entries")
 
-          downloaded = []
+          downloaded = ["catalog.lock.json"]
           for item in output_set:
-              rel = safe_rel_path(item.get("path", "") if isinstance(item, dict) else "")
+              if not isinstance(item, dict):
+                  raise SystemExit(f"Invalid output-set entry for {cat_name}: {item!r}")
+              rel = safe_rel_path(item.get("path", ""))
+              if rel == "catalog.lock.json":
+                  continue
               target = (dest / rel).resolve()
               if not target.is_relative_to(dest):
                   raise SystemExit(f"Output-set path escapes staging root: {rel!r}")
+              item_sha = item.get("sha256")
+              manifest_sha = manifest_sha_by_rel.get(rel)
+              if item_sha is not None and manifest_sha is not None and item_sha != manifest_sha:
+                  raise SystemExit(f"Output-set sha256 disagrees with release manifest for {cat_name}/{rel}")
+              expected_item_sha = item_sha if item_sha is not None else manifest_sha
+              if not is_hex64(expected_item_sha):
+                  raise SystemExit(f"Output-set artifact missing valid sha256 pin for {cat_name}/{rel}")
               raw_item = fetch_bytes(f"{base_url}/{rel}")
-              item_sha = item.get("sha256") if isinstance(item, dict) else None
-              if item_sha is not None:
-                  if not is_hex64(item_sha) or sha256(raw_item).hexdigest() != item_sha:
-                      raise SystemExit(f"Output-set artifact sha256 mismatch for {cat_name}/{rel}")
+              if sha256(raw_item).hexdigest() != expected_item_sha:
+                  raise SystemExit(f"Output-set artifact sha256 mismatch for {cat_name}/{rel}")
               target.parent.mkdir(parents=True, exist_ok=True)
               target.write_bytes(raw_item)
               downloaded.append(rel)

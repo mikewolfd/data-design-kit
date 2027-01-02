@@ -826,13 +826,16 @@ def test_sharded_row_search_entries_accepted_only_when_metadata_identical():
     routes_idx, _ = _wire_routes(cat, caps_indexed)
     assert next(o for o in check_index_freshness(_profile(), fetch=_mock_fetch(routes_idx)).offers if o.plane == "rowSearch").status == "fresh"
 
-    # Planted negative controls: any conflicting metadata or duplicate shard identity fails closed.
+    # Planted negative controls: any conflicting metadata, non-hex index, or duplicate shard identity fails closed.
     bad_variants = [
         [dict(vessel_entry), {**vessel_entry, "versionId": "urn:example:v:vessels:2"}],
         [dict(vessel_entry), {**vessel_entry, "live": True}],
         [dict(vessel_entry), {**vessel_entry, "columns": ["vessel_id", "name"]}],
+        [{**vessel_entry, "source": "s1"}, {**vessel_entry, "source": "s2"}],
+        [{**vessel_entry, "shards": [{"shardId": 0}]}, {**vessel_entry, "shards": [{"shardId": 1}]}],
         [{**vessel_entry, "shardId": 0, "index": "a" * 64}, {**vessel_entry, "shardId": 0, "index": "b" * 64}],
         [{**vessel_entry, "shardId": 0, "index": "a" * 64}, {**vessel_entry, "shardId": 1, "index": "a" * 64}],
+        [{**vessel_entry, "shardId": 0, "index": "not-hex"}, {**vessel_entry, "shardId": 1, "index": "b" * 64}],
     ]
     for bad_shards in bad_variants:
         caps_bad = _capabilities_doc(cat_sha)
@@ -857,21 +860,75 @@ def test_super_index_drift_checks_fresh_stale_and_missing_metadata():
     release_digest = "d" * 64
     base_routes, _ = _wire_routes(cat, _capabilities_doc(cat_sha))
 
-    for shape in ("nested", "top_level"):
+    for shape in ("nested", "top_level", "planes"):
         prof = _profile()
         prof["superIndex"] = {"url": f"{WORKER}/all-titles", "catalogs": ["harbor"]}
         super_caps = (
             {"superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": cat_sha}}}
             if shape == "nested"
-            else {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": cat_sha}}
+            else (
+                {"planes": {"superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": cat_sha}}}}
+                if shape == "planes"
+                else {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": cat_sha}}
+            )
         )
         routes = {**base_routes, f"{WORKER}/all-titles/capabilities?tables=1": _bytes(super_caps)}
         report = check_index_freshness(prof, fetch=_mock_fetch(routes))
         sup = next(o for o in report.offers if o.plane == "superIndex")
-        assert sup.status == "fresh"
+        assert sup.status == "fresh", shape
         assert sup.release_digest == release_digest
         assert "super-index current" in format_freshness_markdown(report)
         assert exit_code_for_report(report, fail_on_stale=True, strict=True) == 0
+
+    # Conflicting or split-container superIndex metadata fails closed with unknown (never mixes containers).
+    conflict_cases = [
+        {
+            "releaseDigest": release_digest,
+            "superIndex": {"memberCatalogShas": {"harbor": cat_sha}},
+        },
+        {
+            "superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": cat_sha}},
+            "planes": {"superIndex": {"releaseDigest": "e" * 64, "memberCatalogShas": {"harbor": cat_sha}}},
+        },
+        {
+            "releaseDigest": release_digest,
+            "memberCatalogShas": {"harbor": cat_sha},
+            "planes": {"superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": "1" * 64}}},
+        },
+    ]
+    prof_conflict = _profile()
+    prof_conflict["superIndex"] = {"url": f"{WORKER}/all-titles", "catalogs": ["harbor"]}
+    for conflict_caps in conflict_cases:
+        c_report = check_index_freshness(
+            prof_conflict,
+            fetch=_mock_fetch({**base_routes, f"{WORKER}/all-titles/capabilities?tables=1": _bytes(conflict_caps)}),
+        )
+        c_sup = next(o for o in c_report.offers if o.plane == "superIndex")
+        assert c_sup.status == "unknown"
+        assert c_sup.reason == "conflicting_super_index_metadata"
+        assert exit_code_for_report(c_report, fail_on_stale=False, strict=True) == 1
+
+    # Matching duplicate containers stay fresh.
+    agree_caps = {
+        "releaseDigest": release_digest,
+        "memberCatalogShas": {"harbor": cat_sha},
+        "superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": cat_sha}},
+        "planes": {"superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": cat_sha}}},
+    }
+    agree_report = check_index_freshness(
+        prof_conflict,
+        fetch=_mock_fetch({**base_routes, f"{WORKER}/all-titles/capabilities?tables=1": _bytes(agree_caps)}),
+    )
+    assert next(o for o in agree_report.offers if o.plane == "superIndex").status == "fresh"
+
+    # Embedded planes.superIndex inside catalog /capabilities?tables=1 is detected automatically.
+    planes_emb_caps = {
+        **_capabilities_doc(cat_sha),
+        "planes": {"superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": "3" * 64}}},
+    }
+    planes_emb_routes, _ = _wire_routes(cat, planes_emb_caps)
+    planes_emb_sup = [o for o in check_index_freshness(_profile(), fetch=_mock_fetch(planes_emb_routes)).offers if o.plane == "superIndex"]
+    assert len(planes_emb_sup) == 1 and planes_emb_sup[0].status == "older_index"
 
     # Stale member SHA -> older_index with exact mismatch issue.
     prof_list = _profile()
@@ -1039,7 +1096,7 @@ def test_refresh_workflow_plan_and_live_pointer_staging(tmp_path: Path):
     )
     assert force_plan.returncode == 0 and 'stale_catalogs=["harbor"]' in gh_out.read_text(encoding="utf-8")
 
-    # Degraded superIndex fails closed when selected_raw=all.
+    # Degraded superIndex fails closed when selected_raw=all OR when a selected catalog is a member.
     gh_out.write_text("", encoding="utf-8")
     degraded_super = tmp_path / "deg_super.json"
     degraded_super.write_text(json_dumps({
@@ -1052,6 +1109,22 @@ def test_refresh_workflow_plan_and_live_pointer_staging(tmp_path: Path):
         [sys.executable, "-c", plan_src, str(internal_prof), str(degraded_super), "all", "false", sha40],
         env={**os.environ, "GITHUB_OUTPUT": str(gh_out)}, text=True, capture_output=True,
     ).returncode != 0
+
+    member_prof = tmp_path / "member_super.json"
+    member_doc = _profile(worker_url="https://row-search.internal/harbor")
+    member_doc["catalogs"]["other"] = {"title": "Other", "current": f"{BASE}/other/current.json"}
+    member_doc["superIndex"] = {"url": "https://row-search.internal/all-titles", "catalogs": ["harbor"]}
+    member_prof.write_text(json_dumps(member_doc), encoding="utf-8")
+    assert subprocess.run(
+        [sys.executable, "-c", plan_src, str(member_prof), str(degraded_super), "harbor", "false", sha40],
+        env={**os.environ, "GITHUB_OUTPUT": str(gh_out)}, text=True, capture_output=True,
+    ).returncode != 0
+    gh_out.write_text("", encoding="utf-8")
+    unrelated_plan = subprocess.run(
+        [sys.executable, "-c", plan_src, str(member_prof), str(degraded_super), "other", "false", sha40],
+        env={**os.environ, "GITHUB_OUTPUT": str(gh_out)}, text=True, capture_output=True,
+    )
+    assert unrelated_plan.returncode == 0 and "stale_count=0" in gh_out.read_text(encoding="utf-8")
 
     # Stale superIndex warns without entering per-catalog matrix; stale harbor is queued.
     gh_out.write_text("", encoding="utf-8")
@@ -1102,12 +1175,14 @@ def test_refresh_workflow_plan_and_live_pointer_staging(tmp_path: Path):
             sys.argv = old_argv
 
     cat_v2 = _bytes(_catalog_doc(vessel_version="urn:example:v:vessels:2"))
+    extra_v2 = b'{"ok": true}'
     routing_v2 = b'{"routes": []}'
     lock_v2 = _bytes({
         "extensions": {
             "urn:ddk:catalog:output-set": [
+                {"path": "catalog.lock.json", "sha256": "f" * 64},
                 {"path": "catalog.ddk.json", "sha256": sha256(cat_v2).hexdigest()},
-                {"path": "nested/extra.json"},
+                {"path": "nested/extra.json", "sha256": sha256(extra_v2).hexdigest()},
             ],
         },
     })
@@ -1190,8 +1265,10 @@ def test_refresh_workflow_plan_and_live_pointer_staging(tmp_path: Path):
     )
     assert "searchRouting" not in json.loads(resolved_noroute.read_text(encoding="utf-8"))["catalogs"]["harbor"]
 
-    # Planted negative controls: tampered manifest, lock, catalog, path traversal, and non-https URL fail closed.
+    # Planted negative controls: non-object pointer, unpinned output-set artifact, oversized search-routing,
+    # tampered manifest/lock/catalog, path traversal, and non-https URL fail closed.
     bad_cases = [
+        ("ptr_list", {**routes_v2, f"{BASE}/harbor/current.json": b"[]"}),
         ("rm", {**routes_v2, f"{BASE}/{rel_dir}/release.manifest.json": b"{}"}),
         ("lock", {**routes_v2, f"{BASE}/{rel_dir}/catalog.lock.json": b"{}"}),
         ("cat", {**routes_v2, f"{BASE}/{rel_dir}/catalog.ddk.json": b"{}"}),
@@ -1199,6 +1276,58 @@ def test_refresh_workflow_plan_and_live_pointer_staging(tmp_path: Path):
     for label, bad_routes in bad_cases:
         with pytest.raises(SystemExit):
             run_staging(pinned_profile, bad_routes, tmp_path / f"stage_bad_{label}", tmp_path / f"res_bad_{label}.json")
+
+    unpinned_lock = _bytes({"extensions": {"urn:ddk:catalog:output-set": [{"path": "nested/extra.json"}]}})
+    unpinned_rm = _bytes({
+        "release_id": "r2",
+        "catalog_artifacts": [
+            {"name": "catalog.lock.json", "remote_key": f"{rel_dir}/catalog.lock.json", "sha256": sha256(unpinned_lock).hexdigest()},
+            {"name": "catalog.ddk.json", "remote_key": f"{rel_dir}/catalog.ddk.json", "sha256": sha256(cat_v2).hexdigest()},
+        ],
+    })
+    unpinned_ptr = _bytes({
+        "schema_version": "ddk-remote-pointer-v1",
+        "release_id": "r2",
+        "release_manifest": {"remote_key": f"{rel_dir}/release.manifest.json", "sha256": sha256(unpinned_rm).hexdigest()},
+    })
+    with pytest.raises(SystemExit):
+        run_staging(
+            pinned_profile,
+            {
+                **routes_v2,
+                f"{BASE}/harbor/current.json": unpinned_ptr,
+                f"{BASE}/{rel_dir}/release.manifest.json": unpinned_rm,
+                f"{BASE}/{rel_dir}/catalog.lock.json": unpinned_lock,
+            },
+            tmp_path / "stage_bad_unpinned",
+            tmp_path / "res_bad_unpinned.json",
+        )
+
+    oversized_rm = _bytes({
+        "release_id": "r2",
+        "catalog_artifacts": [
+            {"name": "catalog.lock.json", "remote_key": f"{rel_dir}/catalog.lock.json", "sha256": sha256(lock_v2).hexdigest()},
+            {"name": "catalog.ddk.json", "remote_key": f"{rel_dir}/catalog.ddk.json", "sha256": sha256(cat_v2).hexdigest()},
+            {
+                "name": "search-routing.json",
+                "remote_key": f"{rel_dir}/search-routing.json",
+                "sha256": sha256(routing_v2).hexdigest(),
+                "size": 512 * 1024,
+            },
+        ],
+    })
+    oversized_ptr = _bytes({
+        "schema_version": "ddk-remote-pointer-v1",
+        "release_id": "r2",
+        "release_manifest": {"remote_key": f"{rel_dir}/release.manifest.json", "sha256": sha256(oversized_rm).hexdigest()},
+    })
+    with pytest.raises(SystemExit):
+        run_staging(
+            pinned_profile,
+            {**routes_v2, f"{BASE}/harbor/current.json": oversized_ptr, f"{BASE}/{rel_dir}/release.manifest.json": oversized_rm},
+            tmp_path / "stage_bad_routing_size",
+            tmp_path / "res_bad_routing_size.json",
+        )
 
     traversal_lock = _bytes({"extensions": {"urn:ddk:catalog:output-set": [{"path": "../escape.json"}]}})
     traversal_rm = _bytes({
