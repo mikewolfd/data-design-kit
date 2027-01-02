@@ -1,0 +1,135 @@
+name: Publish Federation Profile
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Path to the reviewed federation profile JSON to publish
+        required: false
+        default: deploy/spicygov/federation.json
+        type: string
+      publish:
+        description: Select and publish the candidate federation release to public R2
+        required: false
+        default: false
+        type: boolean
+      drop_missing_offers:
+        description: Drop unpublished optional offers (matching refresh_published_federation)
+        required: false
+        default: true
+        type: boolean
+      allow_removed_joins:
+        description: Optional comma- or newline-separated reviewed join URNs allowed to be removed in this cutover
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-federation-profile
+  cancel-in-progress: false
+
+jobs:
+  publish-federation:
+    name: Rehearse and publish declarative federation profile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          filter: blob:none
+
+      - uses: astral-sh/setup-uv@d0d8abe699bfb85fec6de9f7adb5ae17292296ff # v6
+        with:
+          enable-cache: true
+          python-version: '3.12'
+
+      - name: Install DDK with S3/R2 storage extra
+        run: uv sync --frozen --extra s3
+
+      - name: Verify required R2 secrets and endpoint before publish
+        if: inputs.publish == true
+        env:
+          HAS_KEY: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          HAS_SECRET: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          ENDPOINT: ${{ vars.R2_ENDPOINT_URL }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_KEY" != "true" || "$HAS_SECRET" != "true" || -z "$ENDPOINT" ]]; then
+            echo "::error::Missing R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, or vars.R2_ENDPOINT_URL."
+            exit 1
+          fi
+
+      - name: Rehearse or publish federation profile against live member catalogs
+        env:
+          PYTHONUNBUFFERED: '1'
+          PROFILE_PATH: ${{ inputs.profile || 'deploy/spicygov/federation.json' }}
+          PUBLISH: ${{ inputs.publish }}
+          DROP_MISSING_OFFERS: ${{ inputs.drop_missing_offers }}
+          ALLOW_REMOVED_JOINS: ${{ inputs.allow_removed_joins }}
+          R2_BUCKET: ${{ vars.DDK_FEDERATION_BUCKET || 'spicy-regs' }}
+          R2_ENDPOINT_URL: ${{ vars.R2_ENDPOINT_URL }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          unset SPICYGOV_RAW_ROOT R2_ALLOW_SHRINK R2_MIN_SIZE_RATIO
+          OUT_DIR="$RUNNER_TEMP/federation"
+          uv run --no-sync python - "$OUT_DIR" <<'PY' | tee "$RUNNER_TEMP/selection.json"
+          import json
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          from ddk.federation_refresh import refresh_federation
+          from ddk.platform import R2S3StorageAdapter
+
+          out_dir = Path(sys.argv[1])
+          profile_path = Path(os.environ["PROFILE_PATH"])
+          profile = json.loads(profile_path.read_text(encoding="utf-8"))
+          publish = os.environ.get("PUBLISH") == "true"
+          drop_missing = os.environ.get("DROP_MISSING_OFFERS", "true") == "true"
+          raw_removed = os.environ.get("ALLOW_REMOVED_JOINS", "").strip()
+          allow_removed: set[str] | None = None
+          if raw_removed:
+              if raw_removed.startswith("["):
+                  allow_removed = {str(item).strip() for item in json.loads(raw_removed) if str(item).strip()}
+              else:
+                  allow_removed = {item.strip() for item in re.split(r"[\s,]+", raw_removed) if item.strip()}
+
+          storage = None
+          if publish:
+              storage = R2S3StorageAdapter(
+                  bucket=os.environ["R2_BUCKET"],
+                  endpoint_url=os.environ["R2_ENDPOINT_URL"],
+                  access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+                  secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+              )
+
+          receipt = refresh_federation(
+              profile,
+              out_dir,
+              storage=storage,
+              allow_removed_joins=allow_removed,
+              drop_missing_offers=drop_missing,
+          )
+          summary = {k: v for k, v in receipt.items() if k != "records"}
+          print(json.dumps(summary, sort_keys=True))
+          PY
+          jq -r '"### Federation Profile Publish\n- Status: `\(.status)`\n- Release: `\(.release)`\n- Prior: `\(.prior)`\n- Verified joins: **\(.joins)**"' \
+            "$RUNNER_TEMP/selection.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload federation receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: federation-profile-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/selection.json
+            ${{ runner.temp }}/federation/checks.json
+            ${{ runner.temp }}/federation/resolved.json
+          if-no-files-found: ignore
+          retention-days: 14

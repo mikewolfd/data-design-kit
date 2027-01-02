@@ -381,8 +381,6 @@ def _build_synthetic_six_catalog_peers(
                             ("irs-990-funder-filings-summary", "funder_ein", "irs-eo-bmf", "ein"),
                         "urn:eavs-clc:relationship:purcell-litigation-cases-to-spicygov-scdb-cases-source-case-id":
                             ("purcell-litigation-cases", "source_case_id", "scdb-cases", "case_id"),
-                        "urn:eavs-clc:relationship:dim-state-to-spicygov-cisa-dotgov-domains-state-abbr":
-                            ("dim-state", "State_Abbr", "cisa-dotgov-domains", "state"),
                         "urn:eavs-clc:relationship:dim-state-to-spicygov-openstates-people-state-abbr":
                             ("dim-state", "State_Abbr", "openstates-people", "state_code"),
                     }
@@ -400,8 +398,8 @@ def _build_synthetic_six_catalog_peers(
                         add_import_rel(owner, peer, iri, "agency-projection", "source_value", "agency-stats", "agency_code")
 
     for rel_id, src_ds, src_col, dst_ds, dst_col in (
-        ("urn:refspec:rel:agency-projection:org:local:agency-registry-organizations",
-         "agency-projection", "org", "agency-registry-organizations", "resource_iri"),
+        ("urn:refspec:rel:agency-projection:fr_resource:local:agency-registry-organizations",
+         "agency-projection", "fr_resource", "agency-registry-organizations", "resource_iri"),
         ("urn:refspec:rel:agency-registry-organizations:resource_iri:local:agency-anchors",
          "agency-registry-organizations", "resource_iri", "agency-anchors", "resource_iri"),
     ):
@@ -487,7 +485,7 @@ def test_live_profile_preserves_v1_spicyentities_and_adds_verified_dd5kt6_edges(
     assert len(v1_se_rels) == 13
     assert len(live["federatedImports"]["refspec"]["spicyentities"]) == 1
     assert len(live["federatedImports"]["spicygov"]["spicyentities"]) == 9
-    assert len(live["federatedImports"]["eavs-clc"]["spicygov"]) == 5
+    assert len(live["federatedImports"]["eavs-clc"]["spicygov"]) == 4
     assert len(live["federatedImports"]["eavs-clc"]["spicyentities"]) == 2
 
 

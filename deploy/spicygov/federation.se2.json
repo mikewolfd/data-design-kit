@@ -1510,7 +1510,7 @@
         "direction": "reverse"
       },
       {
-        "id": "urn:refspec:rel:agency-projection:org:local:agency-registry-organizations",
+        "id": "urn:refspec:rel:agency-projection:fr_resource:local:agency-registry-organizations",
         "direction": "forward"
       },
       {
@@ -1561,7 +1561,6 @@
         "urn:eavs-clc:relationship:irs-990-election-grants-2021-2025-to-spicygov-irs-eo-bmf-funder-ein",
         "urn:eavs-clc:relationship:irs-990-funder-filings-summary-to-spicygov-irs-eo-bmf-funder-ein",
         "urn:eavs-clc:relationship:purcell-litigation-cases-to-spicygov-scdb-cases-source-case-id",
-        "urn:eavs-clc:relationship:dim-state-to-spicygov-cisa-dotgov-domains-state-abbr",
         "urn:eavs-clc:relationship:dim-state-to-spicygov-openstates-people-state-abbr"
       ],
       "spicyentities": [

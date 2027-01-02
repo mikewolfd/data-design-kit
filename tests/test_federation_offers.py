@@ -211,7 +211,7 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
     expected_counts = {
         "congressional-tech": (4, 6, 27),
         "eavs-clc": (12, 13, 186),
-        "refspec": (3, 6, 23),
+        "refspec": (3, 6, 21),
         "spicyentities": (2, 2, 20),
         "spicygov": (18, 8, 64),
         "spicyregs": (8, 4, 11),
