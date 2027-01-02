@@ -743,10 +743,22 @@ test('/api/passages/section and /api/passages support fulltext + cited_reference
     },
   });
 
-  // isValidPassagesBody accepts mode + cited_reference (including empty query) and rejects invalid variants.
+  // isValidPassagesBody accepts mode + cited_reference / fulltext bm25Passages (including empty query) and rejects invalid variants.
   assert.equal(
     isValidPassagesBody({ query: '', mode: 'fulltext', filters: { cited_reference: ['usc:42:1983'] } }),
     true,
+  );
+  assert.equal(
+    isValidPassagesBody({ query: '', mode: 'fulltext', bm25Passages: [{ passageId: 1, score: 2.5 }] }),
+    true,
+  );
+  assert.equal(
+    isValidPassagesBody({ query: 'rights', mode: 'fulltext', queryVector: [1, 0] }),
+    false,
+  );
+  assert.equal(
+    isValidPassagesBody({ query: 'rights', filters: { cited_reference: ['usc:42\n1983'] } }),
+    false,
   );
   assert.equal(isValidPassagesBody({ query: 'rights', mode: 'hybrid' }), true);
   assert.equal(isValidPassagesBody({ query: 'rights', mode: 'semantic' }), false);

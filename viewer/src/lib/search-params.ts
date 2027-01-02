@@ -546,11 +546,18 @@ export function isValidPassagesBody(value: unknown): value is Record<string, unk
       citedRefFilter.length > 0 &&
       citedRefFilter.every((item) => typeof item === 'string' && item.trim().length > 0),
   );
+  const hasFulltextBm25 = value.mode === 'fulltext' && Array.isArray(value.bm25Passages);
   if (
     typeof value.query !== 'string' ||
-    (!value.query.trim() && !hasCitedRefFilter) ||
+    (!value.query.trim() && !hasCitedRefFilter && !hasFulltextBm25) ||
     value.query.length > PASSAGE_LIMITS.maxQuery ||
     CONTROL_CHAR_RE.test(value.query)
+  )
+    return false;
+  if (
+    value.mode === 'fulltext' &&
+    ((hasOwn(value, 'queryVector') && value.queryVector !== undefined) ||
+      (hasOwn(value, 'queryVectorSpace') && value.queryVectorSpace !== undefined))
   )
     return false;
   if (value.limit !== undefined && value.topK !== undefined) return false;
@@ -615,15 +622,22 @@ function isValidFilterMap(value: unknown): value is Record<string, string[]> {
   if (!isPlainRecord(value)) return false;
   const entries = Object.entries(value);
   if (entries.length > 32) return false;
-  return entries.every(
-    ([key, items]) =>
-      key.length > 0 &&
-      !FORBIDDEN_KEYS.has(key) &&
-      !CONTROL_CHAR_RE.test(key) &&
-      Array.isArray(items) &&
-      items.length <= 64 &&
-      items.every((item) => typeof item === 'string'),
-  );
+  for (const [key, items] of entries) {
+    if (
+      key.length === 0 ||
+      FORBIDDEN_KEYS.has(key) ||
+      CONTROL_CHAR_RE.test(key) ||
+      !Array.isArray(items) ||
+      items.length > 64
+    ) {
+      return false;
+    }
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (typeof item !== 'string' || CONTROL_CHAR_RE.test(item)) return false;
+    }
+  }
+  return true;
 }
 
 /**
