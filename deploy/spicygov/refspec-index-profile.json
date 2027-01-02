@@ -633,7 +633,7 @@
                 "namespace",
                 "value"
               ],
-              "keyEncoding": "colon",
+              "keyEncoding": "at",
               "cardinality": "one-to-many"
             },
             {
