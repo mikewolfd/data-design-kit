@@ -710,6 +710,111 @@ export async function runTitlesCoordinatorSearch<TExact = unknown, TLex = unknow
   };
 }
 
+export type DenseShardScorerInput = {
+  vector: readonly number[] | Float32Array;
+  topK: number;
+  releaseDigest?: string;
+};
+
+export type DenseShardScorerResult = {
+  hits: Array<{ docId: number; score: number; visibility_rank: number }>;
+  shardsContacted: number;
+  shardsSucceeded: number;
+  degraded: boolean;
+  allShardsFailed: boolean;
+  denseUnavailable: boolean;
+  releaseDigest?: string;
+};
+
+/**
+ * Builds the `denseShardScorer` DI callback consumed by `fast-search`'s
+ * `searchTitleSemanticPlane` so all `all-titles` queries keep full lexical+dense RRF,
+ * `cards.fstx` hydration, AST/citation rules, `collapseGroups`, and filters while replacing
+ * R2 `clusters_00.bin` Range GETs with parallel `TITLES_SHARD_0..15` Worker RPCs.
+ */
+export function createTitlesDenseShardScorer(
+  env: TitlesShardEnvMap,
+  deps: Pick<TitlesCoordinatorDeps, 'loadRevocationState' | 'loadHotTip' | 'now'> = {},
+): ((input: DenseShardScorerInput) => Promise<DenseShardScorerResult>) | undefined {
+  const discovered = discoverTitlesShardBindings(env);
+  if (discovered.bindings.length === 0) return undefined;
+  const timeoutMs = resolveTitlesShardTimeoutMs(env.TITLES_SHARD_TIMEOUT_MS, undefined);
+
+  return async ({ vector, topK, releaseDigest }: DenseShardScorerInput) => {
+    const safeTopK =
+      Number.isSafeInteger(topK) && topK >= 1
+        ? Math.min(MAX_TITLES_SHARD_TOP_K, topK)
+        : DEFAULT_TITLES_SHARD_TOP_K;
+    const expectedReleaseDigest =
+      typeof releaseDigest === 'string' && RELEASE_DIGEST_RE.test(releaseDigest)
+        ? releaseDigest
+        : undefined;
+    const controller = new AbortController();
+    const fanout = await fanoutTitlesShards({
+      bindings: discovered.bindings,
+      vector,
+      querySpace: 'raw',
+      topK: safeTopK,
+      ...(expectedReleaseDigest ? { expectedReleaseDigest } : {}),
+      timeoutMs,
+      signal: controller.signal,
+    });
+    const allShardsFailed = fanout.shardsContacted > 0 && fanout.shardsSucceeded === 0;
+    const rawHits = fanout.hits;
+    let finalHits: Array<{ docId: number; score: number; visibility_rank: number }>;
+    let hotTipDegraded = false;
+    if (deps.loadRevocationState) {
+      const baseDocs: DeltaRingDoc<TitlesShardHit>[] = rawHits.map((hit) => ({
+        docId: String(hit.docId),
+        nodeId: hit.docId,
+        score: hit.score,
+        visibility_rank: 0,
+        payload: hit,
+      }));
+      try {
+        const merged = await mergeDeltaRing(
+          baseDocs,
+          {
+            loadRevocationState: deps.loadRevocationState,
+            ...(deps.loadHotTip ? { loadHotTip: deps.loadHotTip } : {}),
+            ...(deps.now ? { now: deps.now } : {}),
+          },
+          { limit: safeTopK },
+        );
+        hotTipDegraded = merged.diagnostics.hotTipDegraded;
+        finalHits = merged.docs
+          .filter((d) => typeof d.nodeId === 'number' && Number.isSafeInteger(d.nodeId))
+          .map((d) => ({ docId: d.nodeId!, score: d.score, visibility_rank: d.visibility_rank }));
+      } catch (err) {
+        if (err instanceof RevocationStateUnavailableError) {
+          throw Object.assign(new Error(err.message), {
+            status: 503,
+            code: 'revocation_unavailable',
+          });
+        }
+        throw err;
+      }
+    } else {
+      finalHits = rawHits.slice(0, safeTopK).map((hit) => ({
+        docId: hit.docId,
+        score: hit.score,
+        visibility_rank: 0,
+      }));
+    }
+    const degraded =
+      fanout.degradedShards.length > 0 || allShardsFailed || hotTipDegraded || !discovered.complete;
+    return {
+      hits: finalHits,
+      shardsContacted: fanout.shardsContacted,
+      shardsSucceeded: fanout.shardsSucceeded,
+      degraded,
+      allShardsFailed,
+      denseUnavailable: allShardsFailed,
+      ...(fanout.releaseDigest ? { releaseDigest: fanout.releaseDigest } : {}),
+    };
+  };
+}
+
 function combineCallerAndWave0Signal(
   caller: AbortSignal,
   wave: AbortSignal,

@@ -59,7 +59,10 @@ import {
   type VpackContainerBinding,
 } from './container-accelerator';
 import {
+  createTitlesDenseShardScorer,
   runTitlesCoordinatorSearch,
+  type DenseShardScorerInput,
+  type DenseShardScorerResult,
   type TitlesCoordinatorDeps,
   type TitlesCoordinatorInput,
   type TitlesCoordinatorResult,
@@ -193,6 +196,7 @@ export interface SearchGraphWorkerContext {
   subrequestBudget: SubrequestBudget;
   catalogRegistry?: Record<string, CatalogRegistryEntry>;
   catalogRootPrefix?: string;
+  denseShardScorer?: (input: DenseShardScorerInput) => Promise<DenseShardScorerResult>;
 }
 
 export interface SearchGraphWorkerOptions {
@@ -2343,7 +2347,14 @@ export function searchGraphEntrypoints(
           schema_version: 'ddk-search-graph-v2',
           catalog: name,
           capabilities: ['hybrid'],
-          planes: { ...raw.planes, superIndex: { ...raw.planes.superIndex, prefix } },
+          planes: {
+            ...raw.planes,
+            superIndex: {
+              ...raw.planes.superIndex,
+              prefix,
+              ...(digest ? { releaseDigest: digest } : {}),
+            },
+          },
         };
       }
       if (
@@ -2551,7 +2562,7 @@ export function searchGraphEntrypoints(
         isUnfilteredInterpretedHybrid &&
         requestedTopK <= MAX_TITLES_COORD_TOP_K &&
         workerCtx.env.TITLES_SHARD_ENABLED === 'true' &&
-        (Boolean(workerOptions.titlesCoordinator) || Boolean(workerCtx.env.TITLES_SHARD_0));
+        (Boolean(workerOptions.titlesCoordinator) || Boolean(workerOptions.hydrateTitleHits));
       if (useTitlesShards) {
         const coordinator = workerOptions.titlesCoordinator ?? runTitlesCoordinatorSearch;
         const queryText = String(searchV2Body.query ?? '');
@@ -2633,12 +2644,43 @@ export function searchGraphEntrypoints(
       const accel = await maybeAccelerate(searchV2Body);
       if (accel.response) return accel.response;
       if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
-        const v2Result = await engine.searchV2(bucket, manifest, searchV2Body, workerCtx);
+        let usedEngineDenseShards = false;
+        let searchCtx = workerCtx;
+        if (
+          name === 'all-titles' &&
+          workerCtx.env.TITLES_SHARD_ENABLED === 'true' &&
+          Boolean(workerCtx.env.TITLES_SHARD_0)
+        ) {
+          const kvDeps = buildTitlesCoordinatorDeps(
+            workerCtx.env,
+            String(searchV2Body.query ?? ''),
+          );
+          const baseScorer = createTitlesDenseShardScorer(workerCtx.env as TitlesShardEnvMap, {
+            ...(kvDeps.loadRevocationState
+              ? { loadRevocationState: kvDeps.loadRevocationState }
+              : {}),
+            ...(kvDeps.loadHotTip ? { loadHotTip: kvDeps.loadHotTip } : {}),
+          });
+          if (baseScorer) {
+            searchCtx = {
+              ...workerCtx,
+              denseShardScorer: async (input) => {
+                const res = await baseScorer(input);
+                if (!res.allShardsFailed && !res.denseUnavailable) usedEngineDenseShards = true;
+                return res;
+              },
+            };
+          }
+        }
+        const v2Result = await engine.searchV2(bucket, manifest, searchV2Body, searchCtx);
         if (isNonPublicAudience(v2Result, MANIFEST_AUDIENCE_MAX_DEPTH)) {
           if (observe) observe.errorCode = 'disclosure_refused';
           return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
         }
-        return replyWithVisibility(v2Result, parsedBody, accel.fallbackHeaders);
+        const extraHeaders = usedEngineDenseShards
+          ? { ...(accel.fallbackHeaders ?? {}), 'x-row-search-accelerator': 'titles-shards' }
+          : accel.fallbackHeaders;
+        return replyWithVisibility(v2Result, parsedBody, extraHeaders);
       }
       const sparseOnly =
         (parsedBody.mode === undefined || parsedBody.mode === 'sparse') &&

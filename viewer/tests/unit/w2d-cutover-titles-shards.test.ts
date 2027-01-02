@@ -1258,3 +1258,84 @@ for qi in (0, 17, 42, 73, 111):
     }
   },
 );
+
+test('serve.ts wires denseShardScorer onto engine.searchV2 for all-titles and emits x-row-search-accelerator: titles-shards', async () => {
+  const digest = '0add3b61ff9a5b9cb802f27535d1b8029b310a20ae30e68c5fd5946be7684d89';
+  const manifest = {
+    schemaVersion: 'fs-all-titles-superindex-v1',
+    audienceScope: 'public',
+    releaseDigest: digest,
+    planes: { superIndex: { audienceScope: 'public' } },
+  };
+  const shard0 = createTitlesShardWorker({
+    shardBytes: buildShard({
+      shardId: 0,
+      numShards: 1,
+      dim: 256,
+      docIds: [42],
+      releaseDigestHex: digest,
+    }),
+    scorer: (_shard, _q, topK) => [{ docId: 42, score: 0.91 }].slice(0, topK),
+  });
+  let seenSuperDigest: unknown;
+  let scorerHits = 0;
+  const worker = searchGraphWorker({
+    async searchV2(_bucket, m, _req, ctx) {
+      seenSuperDigest = m.planes?.superIndex?.releaseDigest;
+      assert.equal(typeof ctx.denseShardScorer, 'function');
+      const res = await ctx.denseShardScorer!({
+        vector: Float32Array.from({ length: 256 }, (_, i) => (i === 0 ? 1 : 0)),
+        topK: 4,
+        releaseDigest: String(seenSuperDigest),
+      });
+      scorerHits = res.hits.length;
+      return {
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'all-titles',
+        tables: [],
+        rows: [
+          {
+            catalog: 'harbor',
+            dataset: 'vessels',
+            key: ['42'],
+            pk: { id: '42' },
+            title: 'Hydrated Card 42',
+            score: res.hits[0]!.score,
+            visibility_rank: 0,
+          },
+        ],
+        more: false,
+        unread: false,
+        degraded: res.degraded,
+      };
+    },
+  });
+  const bucket: Bucket = {
+    async get(key) {
+      if (key === 'all-titles/current.json') {
+        return { json: async () => manifest };
+      }
+      return null;
+    },
+  };
+  const res = await worker.fetch(
+    new Request('https://row-search.internal/all-titles/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: 'vessels', mode: 'hybrid', limit: 5 }),
+    }),
+    {
+      ROW_SEARCH_BUCKET: bucket,
+      TITLES_SHARD_ENABLED: 'true',
+      TITLES_SHARD_COUNT: '1',
+      TITLES_SHARD_0: { fetch: (req) => shard0.fetch(req as Request, {}) },
+    },
+    {},
+  );
+  assert.equal(res.status, 200);
+  assert.equal(seenSuperDigest, digest);
+  assert.equal(scorerHits, 1);
+  assert.equal(res.headers.get('x-row-search-accelerator'), 'titles-shards');
+  const body = (await res.json()) as { rows: Array<{ title: string }> };
+  assert.equal(body.rows[0]?.title, 'Hydrated Card 42');
+});
