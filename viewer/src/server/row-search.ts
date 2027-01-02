@@ -2796,7 +2796,20 @@ export class RowSearch implements SearchEnginePort {
     const base = this.targetUrl(snapshot);
     const pin = snapshot.identity?.catalogSha256;
     if (!base || !pin || !SHA256_HEX_RE.test(pin)) return;
-    const reply = await this.readCapabilitiesTables(base, signal, full);
+    let reply: { searchTables: unknown[]; passageTables: string[] } | undefined;
+    try {
+      reply = await this.readCapabilitiesTables(base, signal, full);
+    } catch (error) {
+      signal?.throwIfAborted();
+      // 403 disclosure_refused must fail closed. A 409 means the per-catalog search worker
+      // lags behind the live release pin; keep the verified full snapshot with no per-catalog
+      // table offer so wholly disclosed public datasets still validate against `full` while
+      // partial datasets fail closed.
+      if (isHttpErrorLike(error) && error.status === 409) {
+        return { ...full, rowSearchTables: undefined };
+      }
+      throw error;
+    }
     const rowSearchTables = reply?.searchTables.filter(isTable).filter((table) => {
       if (table.live !== false || !isCurrent(full, table)) return false;
       const shown = shownTable(full, table);

@@ -3,6 +3,8 @@ import { loadCrossCatalogSnapshots } from '../../server/cross-catalog';
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import {
+  hasRefusedVisibilityRankFilter,
+  hasRefusedVisibilityRankQueryParam,
   isNonPublicAudience,
   isNonPublicRequestScope,
   isValidSearchFields,
@@ -176,7 +178,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     let telemetryCatalog = 'unknown';
     let telemetryMode = 'sparse';
     try {
-    if (isNonPublicRequestScope(request, url)) {
+    if (isNonPublicRequestScope(request, url) || hasRefusedVisibilityRankQueryParam(url)) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
@@ -410,7 +412,16 @@ export const POST: APIRoute = ({ request, locals }) =>
     let telemetryCatalog = 'unknown';
     let telemetryMode = 'sparse';
     try {
-    if (isNonPublicRequestScope(request)) {
+    let parsedUrl: URL | undefined;
+    try {
+      parsedUrl = new URL(request.url);
+    } catch {
+      parsedUrl = undefined;
+    }
+    if (
+      isNonPublicRequestScope(request, parsedUrl) ||
+      (parsedUrl && hasRefusedVisibilityRankQueryParam(parsedUrl))
+    ) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
@@ -421,7 +432,7 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (!isObject(rawPayload)) {
       fail('invalid_search_request', 'Search request body must be a JSON object.', 400);
     }
-    if (isNonPublicAudience(rawPayload)) {
+    if (isNonPublicAudience(rawPayload) || hasRefusedVisibilityRankFilter(rawPayload)) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
