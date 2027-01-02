@@ -1,7 +1,7 @@
 /**
  * Wave 1A-ddk Worker hardening tests:
  * - subrequests=2000 ceiling & shard CachedR2Meta routing + budget accounting
- * - CachedR2Meta <= 2 MiB boundary
+ * - CachedR2Meta <= 4 MiB boundary
  * - direct Worker visibility_rank == 0 fail-closed enforcement across all routes
  * - route-scoped 512 KiB hodge-cut JSON body limit on serve.ts and /api/graph
  * - block-graph hodge-cut bridge + executionCtx forwarding
@@ -599,7 +599,7 @@ test('hodge-cut allows 512 KiB payloads on serve.ts and /api/graph while keeping
   }
 });
 
-test('subrequests=2000 ceiling, shard CachedR2Meta caching & budget accounting, 2 MiB meta limit, and AI_RERANK_MODEL pin', async () => {
+test('subrequests=2000 ceiling, shard CachedR2Meta caching & budget accounting, 4 MiB meta limit, and AI_RERANK_MODEL pin', async () => {
   assert.equal(MAX_ALLOWED_SUBREQUESTS, 2000);
   const dummyBucket: Bucket = { get: async () => null };
   assert.deepEqual(
@@ -625,12 +625,12 @@ test('subrequests=2000 ceiling, shard CachedR2Meta caching & budget accounting, 
   assert.deepEqual(shardCfg.cache, { enabled: true, cross_version_cache: true });
   assert.equal(shardCfg.exports.CachedR2Meta.cache.enabled, true);
 
-  // CachedR2Meta caches <= 2 MiB and sends no-store at 2 MiB + 1.
-  const exact2MiB = 2 * 1024 * 1024;
+  // CachedR2Meta caches <= 4 MiB (covering live 2.36 MiB sparse_hi.meta.bin) and sends no-store at 4 MiB + 1.
+  const exact4MiB = 4 * 1024 * 1024;
   const metaHandler = createCachedR2MetaHandler();
   const sizeBucket: Bucket = {
     async get(key: string) {
-      const size = key.endsWith('ok.bin') ? exact2MiB : exact2MiB + 1;
+      const size = key.endsWith('ok.bin') ? exact4MiB : exact4MiB + 1;
       const bytes = new Uint8Array(size);
       return {
         size,

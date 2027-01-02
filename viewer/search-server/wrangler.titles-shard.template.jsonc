@@ -10,9 +10,8 @@
   //   - Everett-PCA (4,3,2,1) (16x): 10.362 MiB raw / 8.634 MiB gzip (+1.366 MiB margin)
   //
   // Replace template placeholders before deploying shard N (0..15):
-  //   __SHARD_MAIN__   -> Wave 2D-cutover titles-shard Worker entrypoint that exports
-  //                       CachedR2Meta and uses the lifted MAX_SHARD_SUBREQUESTS = 2000
-  //                       from Wave 1A-ddk
+  //   __SHARD_MAIN__   -> titles-shard-worker.ts (exports CachedR2Meta and uses the lifted
+  //                       MAX_SHARD_SUBREQUESTS = 2000 from Wave 1A-ddk)
   //   __SHARD_ID__     -> zero-padded or integer shard index in 0..15
   //   __SHARD_CODEC__  -> "osq_2b" | "everett_4221" | "everett_4321"
   //   __RELEASE_TAG__  -> immutable content-addressed release identifier

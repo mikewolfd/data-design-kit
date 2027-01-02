@@ -59,6 +59,13 @@ import {
   type VpackContainerBinding,
 } from './container-accelerator';
 import {
+  runTitlesCoordinatorSearch,
+  type TitlesCoordinatorInput,
+  type TitlesCoordinatorResult,
+  type TitlesShardBinding,
+  type TitlesShardEnvMap,
+} from './titles-coordinator';
+import {
   emitStructuredDegraded,
   emitStructuredError,
   isWasmError,
@@ -123,6 +130,30 @@ export type Env = {
   VPACK_CONTAINER_ENABLED?: string;
   /** Optional per-request timeout for `VPACK_CONTAINER` in milliseconds (clamped to `[50, 5000]`; defaults to `200`). */
   VPACK_CONTAINER_TIMEOUT_MS?: string;
+  /** Optional feature flag routing `all-titles` hybrid queries to dedicated shard Workers. */
+  TITLES_SHARD_ENABLED?: string;
+  /** Expected number of dedicated `TITLES_SHARD_0..N-1` bindings (1..32, default 16). */
+  TITLES_SHARD_COUNT?: string;
+  /** Per-shard timeout for `TITLES_SHARD_0..N-1` fanout in milliseconds (clamped to `[25, 5000]`; default `250`). */
+  TITLES_SHARD_TIMEOUT_MS?: string;
+  /** Optional KV namespace for Tier-C `< 5 s` hot-tip / 0-day revocation snapshots. */
+  TITLES_DELTA_KV?: { get(key: string, type?: string): Promise<unknown> };
+  TITLES_SHARD_0?: TitlesShardBinding;
+  TITLES_SHARD_1?: TitlesShardBinding;
+  TITLES_SHARD_2?: TitlesShardBinding;
+  TITLES_SHARD_3?: TitlesShardBinding;
+  TITLES_SHARD_4?: TitlesShardBinding;
+  TITLES_SHARD_5?: TitlesShardBinding;
+  TITLES_SHARD_6?: TitlesShardBinding;
+  TITLES_SHARD_7?: TitlesShardBinding;
+  TITLES_SHARD_8?: TitlesShardBinding;
+  TITLES_SHARD_9?: TitlesShardBinding;
+  TITLES_SHARD_10?: TitlesShardBinding;
+  TITLES_SHARD_11?: TitlesShardBinding;
+  TITLES_SHARD_12?: TitlesShardBinding;
+  TITLES_SHARD_13?: TitlesShardBinding;
+  TITLES_SHARD_14?: TitlesShardBinding;
+  TITLES_SHARD_15?: TitlesShardBinding;
   /** Optional shard ID -> Service Binding name mapping object expected by shard fanout transports. */
   SHARD_BINDINGS?: Record<string, string>;
   /** Optional JSON string form of `SHARD_BINDINGS` (parsed into a null-prototype object). */
@@ -161,6 +192,8 @@ export interface SearchGraphWorkerOptions {
     catalogRegistry?: Record<string, CatalogRegistryEntry>;
     catalogRootPrefix?: string;
   }) => Engine | SearchGraphWorkerEngine;
+  /** Optional DI override for the dedicated 16-shard `all-titles` coordinator path. */
+  titlesCoordinator?: (input: TitlesCoordinatorInput) => Promise<TitlesCoordinatorResult>;
 }
 
 export interface SearchGraphWorkerEngine {
@@ -273,7 +306,7 @@ const INTERNAL_CACHE_ORIGIN = 'https://row-search.internal';
 const R2_META_CACHE_PREFIX = '/__r2meta/v1/';
 const R2_META_CACHE_PATH_RE = /^\/__r2meta\/v1\/([^/]+)$/;
 const R2_META_CACHE_CONTROL = 'public, max-age=31536000, immutable';
-const MAX_R2_META_CACHE_BYTES = 2 * 1024 * 1024;
+const MAX_R2_META_CACHE_BYTES = 4 * 1024 * 1024;
 const QUERY_CACHE_SCHEMA_VERSION = 'v1';
 const QUERY_CACHE_PREFIX = `/__query/${QUERY_CACHE_SCHEMA_VERSION}/`;
 const QUERY_CACHE_PATH_RE = /^\/__query\/v1\/([a-f0-9]{64})$/;
@@ -556,7 +589,7 @@ export async function fetchCachedR2MetaObject(
   return syntheticR2Object(res);
 }
 
-/** Pure `CachedR2Meta` entrypoint handler caching whole immutable `<= 2 MiB` R2 objects. */
+/** Pure `CachedR2Meta` entrypoint handler caching whole immutable `<= 4 MiB` R2 objects. */
 export function createCachedR2MetaHandler() {
   return async (request: Request, env: Env): Promise<Response> => {
     let url: URL;
@@ -2405,6 +2438,87 @@ export function searchGraphEntrypoints(
         { ...parsedBody, matching: parsedBody.matching ?? 'all' },
         visGuarded,
       );
+      const page = typeof searchV2Body.page === 'number' ? searchV2Body.page : 1;
+      const limit = typeof searchV2Body.limit === 'number' ? searchV2Body.limit : 20;
+      const isHybridTitlesQuery =
+        searchV2Body.mode === 'hybrid' || searchV2Body.queryVector !== undefined;
+      const useTitlesShards =
+        name === 'all-titles' &&
+        isHybridTitlesQuery &&
+        page * limit <= 256 &&
+        workerCtx.env.TITLES_SHARD_ENABLED === 'true' &&
+        (Boolean(workerOptions.titlesCoordinator) || Boolean(workerCtx.env.TITLES_SHARD_0));
+      if (useTitlesShards) {
+        const coordinator = workerOptions.titlesCoordinator ?? runTitlesCoordinatorSearch;
+        const topK = Math.min(256, Math.max(1, page * limit));
+        const coordResult = await coordinator({
+          query: String(searchV2Body.query ?? ''),
+          queryVector: Array.isArray(searchV2Body.queryVector)
+            ? (searchV2Body.queryVector as number[])
+            : undefined,
+          topK,
+          releaseDigest:
+            manifest.schema_version === 'ddk-search-graph-v2' &&
+            typeof manifest.releaseDigest === 'string'
+              ? manifest.releaseDigest
+              : undefined,
+          env: workerCtx.env as TitlesShardEnvMap,
+        });
+        if (coordResult.kind === 'error') {
+          if (observe) observe.errorCode = coordResult.code;
+          return say(
+            { problem: coordResult.status === 400 ? 'question' : 'broken', code: coordResult.code },
+            coordResult.status,
+          );
+        }
+        if (coordResult.kind === 'exact_short_circuit') {
+          return replyWithVisibility(
+            {
+              schema_version: 'ddk-search-graph-v2',
+              catalog: manifest.catalog,
+              tables: [],
+              rows: [coordResult.exact],
+              more: false,
+              unread: false,
+              degraded: false,
+              shortCircuited: true,
+              wave0: coordResult.wave0,
+            },
+            parsedBody,
+            { 'x-row-search-accelerator': 'titles-shards' },
+          );
+        }
+        if (!coordResult.allShardsFailed) {
+          const offset = (page - 1) * limit;
+          const pageDocs = coordResult.hits.slice(offset, offset + limit);
+          return replyWithVisibility(
+            {
+              schema_version: 'ddk-search-graph-v2',
+              catalog: manifest.catalog,
+              tables: [],
+              rows: pageDocs.map((doc) => ({
+                dataset: 'all-titles',
+                key: [doc.docId],
+                title: '',
+                score: doc.score,
+                visibility_rank: doc.visibility_rank,
+                source: doc.source,
+              })),
+              more: coordResult.hits.length > offset + limit,
+              unread: false,
+              degraded: coordResult.degraded,
+              shardsContacted: coordResult.shardsContacted,
+              shardsSucceeded: coordResult.shardsSucceeded,
+              degradedShards: coordResult.degradedShards,
+              vectorSource: coordResult.vectorSource,
+              wave0: coordResult.wave0,
+              ...(coordResult.deltaRing ? { deltaRing: coordResult.deltaRing } : {}),
+            },
+            parsedBody,
+            { 'x-row-search-accelerator': 'titles-shards' },
+          );
+        }
+      }
       const accel = await maybeAccelerate(searchV2Body);
       if (accel.response) return accel.response;
       if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
