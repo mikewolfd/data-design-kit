@@ -292,7 +292,7 @@ export function PassageSearchPanel({
             type="text"
             className="pick"
             value={dataset}
-            placeholder="e.g. federal-register"
+            placeholder="e.g. agency-notices"
             onChange={(event) => setDataset(event.target.value)}
           />
         </label>
