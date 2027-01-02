@@ -651,7 +651,7 @@ def test_graph_only_bridge_requires_disclosed_endpoints_and_never_coerces_sql_ke
 
 
 def test_public_profile_omits_graph_only_links_for_stripped_internal_graph_index(federation):
-    from ddk.federation import _public_offers
+    from ddk.federation import _public_offers, require_public_endpoints
 
     profile, peers, _ = federation
     link_id = "urn:test:graph-only-internal-bridge"
@@ -689,6 +689,22 @@ def test_public_profile_omits_graph_only_links_for_stripped_internal_graph_index
     sanitized = _public_offers(mixed)
     assert sanitized["graphIndex"] == []
     assert all(r["id"] != link_id for r in sanitized["relationships"])
+    with pytest.raises(CodedError, match="Private endpoint"):
+        require_public_endpoints({"graphIndex": [], "relationships": [graph_only_link]})
+
+    # Positive control: a public (non-.internal) graphIndex offer retains its graphIndexOnly bridge.
+    public_graph_offer = {**internal_graph_offer, "url": "https://graph.example.org/works"}
+    public_doc = {
+        **profile,
+        "graphIndex": [public_graph_offer],
+        "relationships": [*profile.get("relationships", []), graph_only_link],
+    }
+    assert any(r["id"] == link_id for r in _public_offers(public_doc)["relationships"])
+    require_public_endpoints(public_doc)
+
+    # Malformed non-list graphIndex / edgeTypes fails closed cleanly without raising raw TypeError.
+    with pytest.raises(CodedError, match="Private endpoint"):
+        require_public_endpoints({"graphIndex": "not-a-list", "relationships": [graph_only_link]})
 
     files = build_federation(mixed, peers, drop_missing_offers=True)
     pub_profile_path = next(name for name in files if name.endswith("/profile.json"))
@@ -697,3 +713,35 @@ def test_public_profile_omits_graph_only_links_for_stripped_internal_graph_index
     # Published profile.json must round-trip cleanly through build_federation (refresh_published_federation path).
     rebuilt = build_federation({**pub_profile, "catalogs": profile["catalogs"]}, peers, drop_missing_offers=True)
     assert rebuilt[pub_profile_path] == files[pub_profile_path]
+
+
+def test_refresh_federation_drop_missing_offers_validation_and_behavior(federation, tmp_path):
+    from ddk.federation_publish import publish_federation
+    from ddk.federation_refresh import refresh_federation as _refresh_federation
+    from ddk.publication import ExpectedPointer
+    from range_fixture import serve
+
+    profile, peers, store = federation
+
+    def fetch(url):
+        assert url.startswith(BASE)
+        return store.get_bytes(url.removeprefix(BASE))
+
+    publish_federation(profile, peers, storage=store, expected_pointer=ExpectedPointer.absent(), read_public=fetch)
+    with_missing_offer = {
+        **profile,
+        "title": "With optional offer",
+        "feeds": [{"catalog": "works", "origin": "https://reader.example",
+                   "tables": [{"dataset": "nonexistent", "location": "https://files.example/missing.parquet"}]}],
+    }
+    with serve(fetch) as files:
+        with pytest.raises(CodedError, match="Unpublished feeds"):
+            _refresh_federation(with_missing_offer, tmp_path / "strict", fetch=fetch, public_files=files,
+                                drop_missing_offers=False)
+        with pytest.raises(CodedError, match="drop_missing_offers must be a boolean"):
+            _refresh_federation(with_missing_offer, tmp_path / "bad-type", fetch=fetch, public_files=files,
+                                drop_missing_offers="false")  # type: ignore[arg-type]
+        checked = _refresh_federation(with_missing_offer, tmp_path / "dropped", fetch=fetch, public_files=files,
+                                      drop_missing_offers=True)
+    assert checked["status"] == "checked"
+    assert any(item.startswith("feeds:") for item in checked.get("leftOut", []))

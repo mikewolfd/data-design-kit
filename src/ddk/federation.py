@@ -582,26 +582,29 @@ def _public_offers(document: Mapping[str, Any]) -> dict[str, Any]:
             visible.append(offer)
         public[field] = visible
     if "relationships" in document and isinstance(document["relationships"], list):
-        visible_graph_edges = {
-            (offer.get("catalog"), edge.get("id"))
-            for offer in public.get("graphIndex", ())
-            if isinstance(offer, Mapping)
-            for edge in offer.get("edgeTypes", ())
-            if isinstance(edge, Mapping) and edge.get("origin") == "federation"
-        }
-        public["relationships"] = [
-            link
-            for link in document["relationships"]
-            if not (
-                isinstance(link, Mapping)
-                and link.get("graphIndexOnly") is True
-                and (
-                    link["source"].get("catalog") if isinstance(link.get("source"), Mapping) else None,
-                    link.get("id"),
-                )
-                not in visible_graph_edges
-            )
-        ]
+        graph_index = public.get("graphIndex", ())
+        visible_graph_edges: set[tuple[str, str]] = set()
+        if isinstance(graph_index, list):
+            for offer in graph_index:
+                if not isinstance(offer, Mapping):
+                    continue
+                offer_cat = offer.get("catalog")
+                edge_types = offer.get("edgeTypes", ())
+                if not isinstance(offer_cat, str) or not isinstance(edge_types, list):
+                    continue
+                for edge in edge_types:
+                    if isinstance(edge, Mapping) and edge.get("origin") == "federation" and isinstance(edge.get("id"), str):
+                        visible_graph_edges.add((offer_cat, edge["id"]))
+        kept_relationships = []
+        for link in document["relationships"]:
+            if isinstance(link, Mapping) and link.get("graphIndexOnly") is True:
+                src = link.get("source")
+                src_cat = src.get("catalog") if isinstance(src, Mapping) else None
+                link_id = link.get("id")
+                if not (isinstance(src_cat, str) and isinstance(link_id, str) and (src_cat, link_id) in visible_graph_edges):
+                    continue
+            kept_relationships.append(link)
+        public["relationships"] = kept_relationships
     return public
 
 
@@ -655,6 +658,7 @@ def build_federation(
     A pick, combined view, feed or row search whose table is gone stops the build, unless `drop_missing_offers` leaves it out.
     """
     try:
+        _require(isinstance(drop_missing_offers, bool), "drop_missing_offers must be a boolean")
         return _build(
             profile,
             peers,

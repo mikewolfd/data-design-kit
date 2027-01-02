@@ -80,9 +80,9 @@ jobs:
           DROP_MISSING_OFFERS: ${{ inputs.drop_missing_offers }}
           ALLOW_REMOVED_JOINS: ${{ inputs.allow_removed_joins }}
           R2_BUCKET: ${{ vars.DDK_FEDERATION_BUCKET || 'spicy-regs' }}
-          R2_ENDPOINT_URL: ${{ vars.R2_ENDPOINT_URL }}
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT_URL: ${{ inputs.publish && vars.R2_ENDPOINT_URL || '' }}
+          R2_ACCESS_KEY_ID: ${{ inputs.publish && secrets.R2_ACCESS_KEY_ID || '' }}
+          R2_SECRET_ACCESS_KEY: ${{ inputs.publish && secrets.R2_SECRET_ACCESS_KEY || '' }}
         run: |
           set -euo pipefail
           unset SPICYGOV_RAW_ROOT R2_ALLOW_SHRINK R2_MIN_SIZE_RATIO

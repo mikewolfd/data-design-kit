@@ -326,6 +326,7 @@ def refresh_federation(
 ) -> dict[str, Any]:
     """Dry run unless an explicit storage adapter is supplied. Only refresh an existing selection."""
     try:
+        _require(isinstance(drop_missing_offers, bool), "drop_missing_offers must be a boolean")
         loaded_prior_checks = _load_prior_checks(prior_checks)
         return _refresh(profile, output, fetch, storage, public_files, allow_removed_joins,
                         prior_checks=loaded_prior_checks, drop_missing_offers=drop_missing_offers)
