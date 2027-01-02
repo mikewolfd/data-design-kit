@@ -20,7 +20,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timezone
 from decimal import Decimal
-from hashlib import file_digest, md5, sha256
+from hashlib import md5, sha256
 import http.client
 import io
 import ipaddress
@@ -49,7 +49,7 @@ from .catalog_delivery import CatalogArtifacts, FrozenCatalogArtifact, FrozenCat
 from .catalog_descriptions import LAYERS
 from .catalog_managed_jobs import managed_job_publication_inputs
 from .catalog_review import release_values, review_before_publishing, shared_values
-from .documents import CodedError, json_dumps, parse_json, read_json
+from .documents import CodedError, file_sha256 as _file_sha256, json_dumps, parse_json, read_json
 from .locks import verify_remote_release_lock_pin, write_json_atomic
 
 
@@ -304,11 +304,6 @@ def _no_redirect_http_head(
             reason = getattr(exc, "reason", exc)
             raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed: {reason}") from exc
     raise CatalogError("CATALOG-REMOTE-IO", f"Anonymous HTTP HEAD {clean_url} failed")
-
-
-def _file_sha256(path: Path) -> str:
-    with path.open("rb") as fh:
-        return file_digest(fh, "sha256").hexdigest()
 
 
 def _verify_local_file_digests(

@@ -33,7 +33,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from .catalog_access import DEFAULT_HTTP_USER_AGENT, CatalogError, _is_nested_arrow_type
-from .documents import DocumentError, ResourceLimit, parse_json
+from .documents import DocumentError, ResourceLimit, file_sha256 as file_sha256, parse_json
 
 
 DEFAULT_HASH_CHUNK_BYTES = 1024 * 1024
@@ -249,7 +249,8 @@ class RemoteHttpResponse:
         if callable(close_gen):
             try:
                 close_gen()
-            except Exception:
+            except (OSError, RuntimeError, ValueError):
+                # Best-effort teardown of caller-supplied stream/generator.
                 pass
         if self.close_fn is not None:
             self.close_fn()
@@ -436,15 +437,6 @@ def canonical_json_sha256(doc: Mapping[str, Any]) -> str:
     """Return canonical formatted JSON SHA-256 hex digest for a contract or metadata dict."""
     payload = json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def file_sha256(path: Path, *, chunk_size: int = DEFAULT_HASH_CHUNK_BYTES) -> str:
-    """Return lowercase SHA-256 hex digest of a local file via chunked streaming reads."""
-    sha = hashlib.sha256()
-    with path.open("rb") as fh:
-        while chunk := fh.read(chunk_size):
-            sha.update(chunk)
-    return sha.hexdigest()
 
 
 def stream_hash_file(
@@ -1563,7 +1555,8 @@ class StdlibHttpTransport:
                 closed = True
                 try:
                     conn.close()
-                except Exception:
+                except (OSError, http.client.HTTPException):
+                    # Best-effort socket teardown after response or transport error.
                     pass
 
         try:

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from functools import lru_cache
-from hashlib import sha256
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
@@ -229,6 +229,22 @@ def json_dumps(value: Any, *, sort_keys: bool = True, compact: bool = False, ind
         )
     except TypeError:
         return _json_dumps_decimal(value, sort_keys=sort_keys, compact=compact)
+
+
+DEFAULT_FILE_HASH_CHUNK_BYTES = 1024 * 1024
+
+
+def file_sha256(path: Path | str, *, chunk_size: int = DEFAULT_FILE_HASH_CHUNK_BYTES) -> str:
+    """Return lowercase SHA-256 hex digest of a local file via streaming reads."""
+    if chunk_size <= 0:
+        raise CodedError("DOC-HASH-CHUNK", "File hash chunk_size must be positive.")
+    with Path(path).open("rb") as stream:
+        if chunk_size == DEFAULT_FILE_HASH_CHUNK_BYTES:
+            return file_digest(stream, "sha256").hexdigest()
+        digest = sha256()
+        while chunk := stream.read(chunk_size):
+            digest.update(chunk)
+        return digest.hexdigest()
 
 
 @dataclass(frozen=True)

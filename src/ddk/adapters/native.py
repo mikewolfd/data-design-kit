@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from hashlib import file_digest, sha256
+from hashlib import sha256
 import json
 import os
 import math
@@ -19,12 +19,14 @@ import threading
 from time import monotonic
 from typing import Any, IO
 
-from ddk.documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json
-
-
-def file_sha256(path: Path | str) -> str:
-    with Path(path).open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
+from ddk.documents import (
+    CodedError,
+    DocumentError,
+    ResourceLimit,
+    file_sha256 as file_sha256,
+    json_dumps,
+    parse_json,
+)
 
 
 def write_json(path: Path | str, value: Any) -> dict[str, Any]:

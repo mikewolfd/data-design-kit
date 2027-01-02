@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .documents import CodedError, DocumentError, ResourceLimit, json_dumps, parse_json
+from .documents import CodedError, DocumentError, ResourceLimit, file_sha256, json_dumps, parse_json
 from .index_policy import (
     CONDUIT_MODES,
     DEFAULT_CONDUIT_MODE,
@@ -1098,13 +1098,6 @@ def _strip_sha256_prefix(raw: Any) -> str | None:
     return val if _HEX64.fullmatch(val) else None
 
 
-def _file_sha256_hex(path: Path) -> str:
-    from hashlib import file_digest
-
-    with path.open("rb") as stream:
-        return file_digest(stream, "sha256").hexdigest()
-
-
 def _assert_public_audience(obj: Mapping[str, Any], label: str) -> None:
     for key in _AUDIENCE_SCOPE_KEYS:
         if key in obj and obj[key] is not None:
@@ -1160,7 +1153,7 @@ def _verify_block_asset_entry(
         _require(size < max_bytes, f"Block shard {label} is {size} B >= cap {max_bytes} B.")
     expected_sha = _strip_sha256_prefix(asset.get("sha256"))
     _require(expected_sha is not None, f"Block shard {label}.sha256 is missing or invalid.")
-    actual_sha = _file_sha256_hex(path)
+    actual_sha = file_sha256(path)
     _require(
         actual_sha == expected_sha,
         f"Block shard {label} SHA-256 mismatch: expected {expected_sha}, got {actual_sha}.",
