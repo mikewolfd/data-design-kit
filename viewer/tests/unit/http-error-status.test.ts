@@ -17,13 +17,19 @@ test('withApi preserves explicit 409 catalog_mismatch and 403 disclosure_refused
     fail('catalog_mismatch', 'Catalog digest mismatch.', 409);
   });
   assert.equal(mismatch.status, 409);
-  assert.equal(((await mismatch.json()) as { error: { code: string } }).error.code, 'catalog_mismatch');
+  assert.equal(
+    ((await mismatch.json()) as { error: { code: string } }).error.code,
+    'catalog_mismatch',
+  );
 
   const refused = await withApi(async () => {
     fail('disclosure_refused', 'Withheld.', 403);
   });
   assert.equal(refused.status, 403);
-  assert.equal(((await refused.json()) as { error: { code: string } }).error.code, 'disclosure_refused');
+  assert.equal(
+    ((await refused.json()) as { error: { code: string } }).error.code,
+    'disclosure_refused',
+  );
 });
 
 test('withApi preserves 400 invalid_json on SyntaxError', async () => {

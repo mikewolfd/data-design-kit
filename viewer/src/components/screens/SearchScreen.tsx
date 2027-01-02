@@ -72,7 +72,17 @@ function sharedStart(title: string, others: string[]): number {
   return longest >= 60 ? longest : 0;
 }
 
-function Found({ match, query, others, display }: { match: Match; query: string; others: string[]; display?: ViewerDisplayOverrides }) {
+function Found({
+  match,
+  query,
+  others,
+  display,
+}: {
+  match: Match;
+  query: string;
+  others: string[];
+  display?: ViewerDisplayOverrides;
+}) {
   const entry = match.entry as Entry;
   const shownPublisher = displayCatalogLabel(entry.publisher, display);
   const made = madeBy(entry);
@@ -165,14 +175,28 @@ function Found({ match, query, others, display }: { match: Match; query: string;
   );
 }
 
-function List({ matches, query, display }: { matches: Match[]; query: string; display?: ViewerDisplayOverrides }) {
+function List({
+  matches,
+  query,
+  display,
+}: {
+  matches: Match[];
+  query: string;
+  display?: ViewerDisplayOverrides;
+}) {
   const [shown, setShown] = useState(page);
   const others = matches.map((item) => item.entry.title);
   return (
     <>
       <ol style={{ borderTop: 'var(--line-begin)', marginTop: 16 }}>
         {matches.slice(0, shown).map((match) => (
-          <Found key={match.entry.id} match={match} query={query} others={others} display={display} />
+          <Found
+            key={match.entry.id}
+            match={match}
+            query={query}
+            others={others}
+            display={display}
+          />
         ))}
       </ol>
       {matches.length > shown && (
@@ -561,7 +585,12 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
         <section style={{ marginTop: 24 }}>
           <h2 style={{ fontSize: 'var(--size-record)' }}>The closest tables</h2>
           <p className="quiet read">{closestSays[close.by]}</p>
-          <List key={`close|${query}|${only}|${rowsOnly}`} matches={close.matches} query={query} display={display} />
+          <List
+            key={`close|${query}|${only}|${rowsOnly}`}
+            matches={close.matches}
+            query={query}
+            display={display}
+          />
         </section>
       )}
       {main.length > 0 && (
@@ -578,7 +607,12 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
             Each has a column for the state. We have not checked which of them have rows for {state}
             .
           </p>
-          <List key={`state|${query}|${only}|${rowsOnly}`} matches={inState} query={query} display={display} />
+          <List
+            key={`state|${query}|${only}|${rowsOnly}`}
+            matches={inState}
+            query={query}
+            display={display}
+          />
         </section>
       )}
       {inTitles.length > 0 && (
@@ -594,7 +628,12 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
             {behind.length} of the {offered.length} {behind.length === 1 ? 'shows' : 'show'} how
             other data was collected or matched
           </summary>
-          <List key={`behind|${query}|${only}|${rowsOnly}`} matches={behind} query={query} display={display} />
+          <List
+            key={`behind|${query}|${only}|${rowsOnly}`}
+            matches={behind}
+            query={query}
+            display={display}
+          />
         </details>
       )}
       {linking.length > 0 && (
@@ -606,17 +645,32 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
             Each row only says that one thing goes with another. The Connections page of a table
             shows what they link.
           </p>
-          <List key={`linking|${query}|${only}|${rowsOnly}`} matches={linking} query={query} display={display} />
+          <List
+            key={`linking|${query}|${only}|${rowsOnly}`}
+            matches={linking}
+            query={query}
+            display={display}
+          />
         </details>
       )}
       {older.length > 0 &&
         (main.length === 0 ? (
-          <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} display={display} />
+          <List
+            key={`old|${query}|${only}|${rowsOnly}`}
+            matches={older}
+            query={query}
+            display={display}
+          />
         ) : (
           <details className="more" style={{ marginTop: 24 }}>
             <summary>{count(older.length, 'earlier or supporting table')}</summary>
             <p className="quiet read">The publisher lists these, but not as its main data.</p>
-            <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} display={display} />
+            <List
+              key={`old|${query}|${only}|${rowsOnly}`}
+              matches={older}
+              query={query}
+              display={display}
+            />
           </details>
         ))}
       {query && !looking && (

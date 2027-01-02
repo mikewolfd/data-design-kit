@@ -85,7 +85,8 @@ export function waysToUse(
     : fallbackFileUrls.length > 0
       ? fallbackFileUrls
       : [];
-  const format = uniformDownloadFormat ?? (fallbackFileUrls.length > 0 ? formats.parquet : undefined);
+  const format =
+    uniformDownloadFormat ?? (fallbackFileUrls.length > 0 ? formats.parquet : undefined);
   const names = starters(view.columns);
   const quoted = (list: string[]) => list.map((name) => `"${name}"`).join(', ');
   /* An address goes inside quotes in three languages, so one that holds a quote is left for the reader. */

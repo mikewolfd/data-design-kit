@@ -53,7 +53,10 @@ test('brand-labels and theme display overrides rewrite labels, citations, and or
     'Agency. Dataset. From Atlas Portal. https://atlas.example/part_a.parquet',
   );
   assert.throws(
-    () => parseViewerTheme({ display: { hostRewrites: { 'http://bad.example': 'https://ok.example' } } }),
+    () =>
+      parseViewerTheme({
+        display: { hostRewrites: { 'http://bad.example': 'https://ok.example' } },
+      }),
     /bare https origins/,
   );
 });
@@ -82,10 +85,7 @@ test('waysToUse emits Python, R, and SQL for multi-file and view.files-backed da
     columns: [{ name: 'brand_name', label: 'Brand name', type: 'string' }],
     downloads: [],
     files: {
-      urls: [
-        'https://legacy.example/part-0.parquet',
-        'https://legacy.example/part-1.parquet',
-      ],
+      urls: ['https://legacy.example/part-0.parquet', 'https://legacy.example/part-1.parquet'],
       resource: 'res-1',
     },
     citationNote: 'Catalog citation',
@@ -114,21 +114,23 @@ test('window coverage counts as stated (no Not filled in contradiction) and inte
   const snapshot = {
     id: 'sample-cat',
     title: 'Sample Catalog',
-    catalog: { project: { id: 'sample-cat' }, datasets: [], sources: [], releases: [], selections: [] },
-  } as unknown as CatalogSnapshot;
-  const facts = factsOf(
-    snapshot,
-    { id: 'd1', alias: 'sample', title: 'Sample' } as never,
-    {
-      version: {
-        id: 'v1',
-        coverage: [{ kind: 'window', bounds: { field: 'year', min: '2020', max: '2024' } }],
-      } as never,
-      metadata: [],
-      live: false,
-      note: [],
+    catalog: {
+      project: { id: 'sample-cat' },
+      datasets: [],
+      sources: [],
+      releases: [],
+      selections: [],
     },
-  );
+  } as unknown as CatalogSnapshot;
+  const facts = factsOf(snapshot, { id: 'd1', alias: 'sample', title: 'Sample' } as never, {
+    version: {
+      id: 'v1',
+      coverage: [{ kind: 'window', bounds: { field: 'year', min: '2020', max: '2024' } }],
+    } as never,
+    metadata: [],
+    live: false,
+    note: [],
+  });
   assert.equal(facts.covers.stated, true);
   assert.match(facts.covers.lines[0]!.title, /2020 to 2024/);
 
@@ -142,7 +144,9 @@ test('window coverage counts as stated (no Not filled in contradiction) and inte
 
 test('sheetFile avoids dangling trailing conjunctions and RowsFront reports shown vs read rows', () => {
   assert.equal(
-    sheetFile('Medicare Part D Drug Spending and Utilization by Manufacturer and Brand Name Key Figures'),
+    sheetFile(
+      'Medicare Part D Drug Spending and Utilization by Manufacturer and Brand Name Key Figures',
+    ),
     'medicare-part-d-drug-spending-and-utilization-by-manufacturer-and-brand-name.csv',
   );
   assert.doesNotMatch(

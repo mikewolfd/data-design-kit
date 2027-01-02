@@ -36,11 +36,7 @@ import { filesOf } from './open-files';
 import { forComputers, openingOf, sortWords } from './plainly';
 import { rowTotal } from './size';
 import { factsOf, originalOf, versionDate, type FactLine, type TableFacts } from './facts';
-import {
-  displayCatalogLabel,
-  displayCitationText,
-  displayPublicDataUrl,
-} from './brand-labels';
+import { displayCatalogLabel, displayCitationText, displayPublicDataUrl } from './brand-labels';
 import type { ViewerDisplayOverrides } from '../theme';
 
 export type Asked = {
