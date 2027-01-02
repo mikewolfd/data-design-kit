@@ -50,10 +50,11 @@ jobs:
         run: uv sync --frozen --extra all
 
       - name: Restore prior federation check cache (speeds up incremental probes)
+        continue-on-error: true
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/prior-checks
-          key: federation-checks-${{ inputs.profile || 'deploy/spicygov/federation.json' }}-${{ github.run_id }}
+          key: federation-checks-${{ inputs.profile || 'deploy/spicygov/federation.json' }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             federation-checks-${{ inputs.profile || 'deploy/spicygov/federation.json' }}-
 
@@ -71,6 +72,7 @@ jobs:
           fi
 
       - name: Rehearse or publish federation profile against live member catalogs
+        id: federation
         env:
           PYTHONUNBUFFERED: '1'
           PROFILE_PATH: ${{ inputs.profile || 'deploy/spicygov/federation.json' }}
@@ -131,19 +133,23 @@ jobs:
           summary = {k: v for k, v in receipt.items() if k != "records"}
           print(json.dumps(summary, sort_keys=True))
           PY
-          if [[ -f "$OUT_DIR/checks.json" ]]; then
+          if [[ -f "$OUT_DIR/checks.json" ]] && jq -e '.status != "unchanged" and (.records.linkChecks | type == "object")' "$OUT_DIR/checks.json" >/dev/null; then
             mkdir -p "$RUNNER_TEMP/prior-checks"
             cp "$OUT_DIR/checks.json" "$PRIOR_CHECKS_FILE"
+            echo "save_cache=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "save_cache=false" >> "$GITHUB_OUTPUT"
           fi
           jq -r '"### Federation Profile Publish\n- Status: `\(.status)`\n- Release: `\(.release)`\n- Prior: `\(.prior)`\n- Verified joins: **\(.joins)** (reused: \(.reusedCount // 0), probed: \(.probedCount // 0))"' \
             "$RUNNER_TEMP/selection.json" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Save federation check cache for incremental reuse
-        if: success()
+        if: success() && steps.federation.outputs.save_cache == 'true'
+        continue-on-error: true
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ runner.temp }}/prior-checks
-          key: federation-checks-${{ inputs.profile || 'deploy/spicygov/federation.json' }}-${{ github.run_id }}
+          key: federation-checks-${{ inputs.profile || 'deploy/spicygov/federation.json' }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Upload federation receipts
         if: always()
