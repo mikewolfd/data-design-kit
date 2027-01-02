@@ -651,8 +651,11 @@ test('a deploy keeps what the search server needs', () => {
   assert.deepEqual(config.vars, {
     ENABLE_PAGE_CACHE: 'false',
     MANIFEST_TTL_MS: '30000',
-    MAX_SUBREQUESTS: '120',
-    MAX_FANOUT_SUBREQUESTS: '250',
+    MAX_SUBREQUESTS: '400',
+    MAX_FANOUT_SUBREQUESTS: '1200',
+    TITLES_SHARD_ENABLED: 'false',
+    TITLES_SHARD_COUNT: '16',
+    TITLES_SHARD_TIMEOUT_MS: '250',
     ENABLE_AI_RERANK: 'false',
     AI_RERANK_MODEL: '@cf/baai/bge-reranker-base',
     VPACK_CONTAINER_ENABLED: 'true',

@@ -105,7 +105,30 @@ def test_osq2b_from_ivf_packs_16_balanced_shards_preserving_ids_and_fastscan_cod
     assert manifest["numShards"] == 16
     assert manifest["totalRows"] == 160
     assert manifest["codec"] == "osq_2b_fastscan"
+    assert PACKER.DEFAULT_FWHT_SEED == 2026
     assert len(manifest["shards"]) == 16
+
+    # Verify --release-digest override pins exact 64-hex digest.
+    pinned_digest = "c" * 64
+    pinned_dir = tmp_path / "out_pinned"
+    assert (
+        PACKER.main(
+            [
+                "--mode",
+                "osq2b-from-ivf",
+                "--ivf-dir",
+                str(ivf_dir),
+                "--out-dir",
+                str(pinned_dir),
+                "--release-digest",
+                pinned_digest,
+            ]
+        )
+        == 0
+    )
+    pinned_manifest = json.loads((pinned_dir / "shards_manifest.json").read_text(encoding="utf-8"))
+    assert pinned_manifest["releaseDigest"] == pinned_digest
+    assert PACKER.parse_shard_binary((pinned_dir / "shard_00.bin").read_bytes())["releaseDigestHex"] == pinned_digest
 
     recovered_ids: list[int] = []
     recovered_codes: list[np.ndarray] = []
@@ -180,27 +203,36 @@ def test_everett_modes_pack_centered_pca_shards_with_zero_mu_and_crc_integrity(
     assert manifest["muTilde"] == 0
     assert (out_dir / "pca_basis.npy").is_file()
     basis = np.load(out_dir / "pca_basis.npy")
-    # Orthonormal PCA eigenvectors (no lambda^{1/2} scaling).
-    assert np.allclose(basis.T @ basis, np.eye(256), atol=1e-4)
+    # Orthonormal PCA eigenvectors quantized to FP16 for exact on-shard decode (no lambda^{1/2} scaling).
+    assert np.allclose(basis.T @ basis, np.eye(256), atol=1e-2)
+    svals = np.linalg.svd(basis, compute_uv=False)
+    assert np.allclose(svals, 1.0, atol=1e-2)
 
     code_bytes = sum((64 * b) // 8 for b in bits)
     meta_bytes = 5 * 2
+    basis_f16_bytes = 256 * 256 * 2
     seen_ids: list[int] = []
     for entry in manifest["shards"]:
         blob = (out_dir / entry["file"]).read_bytes()
         parsed = PACKER.parse_shard_binary(blob)
         assert parsed["meta"]["mu"] == 0
+        assert parsed["meta"]["pcaBasisOffset"] == 0
+        assert parsed["meta"]["pcaBasisF16Bytes"] == basis_f16_bytes
+        assert hashlib.sha256(parsed["payload"][:basis_f16_bytes]).hexdigest() == parsed["meta"]["pcaBasisSha256"]
         assert [b["bits"] for b in parsed["meta"]["bands"]] == list(bits)
-        assert len(parsed["payload"]) == parsed["numRows"] * (code_bytes + meta_bytes)
+        assert len(parsed["payload"]) == basis_f16_bytes + parsed["numRows"] * (code_bytes + meta_bytes)
         seen_ids.extend(parsed["docIds"].tolist())
         if entry["shardId"] == 0:
             # Row 5 lives in shard 0 (rows 0..5).
-            meta_arr = np.frombuffer(parsed["payload"][parsed["numRows"] * code_bytes :], dtype="<f2").reshape(parsed["numRows"], 5)
+            meta_arr = np.frombuffer(
+                parsed["payload"][basis_f16_bytes + parsed["numRows"] * code_bytes :],
+                dtype="<f2",
+            ).reshape(parsed["numRows"], 5)
             assert float(meta_arr[5, 4]) == 16.0
     assert seen_ids == doc_ids.tolist()
 
 
-def test_negative_controls_fail_closed(tmp_path: Path) -> None:
+def test_negative_controls_fail_closed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     ivf_dir = tmp_path / "ivf_ok"
     _write_synthetic_compact_ivf(ivf_dir, total_docs=32, dim=256)
 
@@ -239,18 +271,40 @@ def test_negative_controls_fail_closed(tmp_path: Path) -> None:
         == 1
     )
 
-    # mu_tilde != 0 refused -> exit 1
+    # mu_tilde != 0 refused -> exit 1 with valid (NaN-free) vectors file and explicit stderr reason.
+    good_vecs = np.ones((16, 256), dtype=np.float32)
+    good_path = tmp_path / "good.npy"
+    np.save(good_path, good_vecs)
+    capsys.readouterr()
     assert (
         PACKER.main(
             [
                 "--mode",
                 "everett-4221",
                 "--vectors",
-                str(bad_path),
+                str(good_path),
                 "--out-dir",
                 str(tmp_path / "out_mu"),
                 "--mu-tilde",
                 "1.0",
+            ]
+        )
+        == 1
+    )
+    assert "mu-tilde" in capsys.readouterr().err
+
+    # invalid --release-digest refused -> exit 1
+    assert (
+        PACKER.main(
+            [
+                "--mode",
+                "osq2b-from-ivf",
+                "--ivf-dir",
+                str(ivf_dir),
+                "--out-dir",
+                str(tmp_path / "out_bad_digest"),
+                "--release-digest",
+                "not-hex",
             ]
         )
         == 1

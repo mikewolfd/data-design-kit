@@ -9,11 +9,13 @@
  * - `deploy-titles-shards.mjs` (arg parsing, placeholder enforcement, manifest SHA/scope guards)
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { RevocationStateUnavailableError } from '../../search-server/delta-ring';
 import {
   createCachedR2MetaHandler,
@@ -33,6 +35,7 @@ import {
   createWasmTitlesShardScorer,
   expectedShardPayloadBytes,
   MAX_TITLES_SHARD_REQUEST_BYTES,
+  normalizeQueryVectorF32,
   parseTitlesShardBinary,
   TITLES_SHARD_CODEC_EVERETT_4221,
   TITLES_SHARD_CODEC_EVERETT_4321,
@@ -43,8 +46,10 @@ import {
   TITLES_SHARD_SCORE_PATH,
   type TitlesShardCodecId,
   type TitlesShardMeta,
+  type TitlesShardWasmModule,
 } from '../../search-server/titles-shard-serve';
 import {
+  checkHealth,
   loadAndValidateManifest,
   parseArgs as parseDeployArgs,
   renderShardConfig,
@@ -252,6 +257,7 @@ test('createTitlesShardWorker enforces 403-before-413/400, 409 digest mismatch, 
   // 403 strictly before 413 payload_too_large and strictly before scoring.
   const bigBody = {
     queryVector: unitVec(8),
+    querySpace: 'rotated',
     pad: 'x'.repeat(MAX_TITLES_SHARD_REQUEST_BYTES + 100),
   };
   const refusedHeader = await worker.fetch(
@@ -275,25 +281,62 @@ test('createTitlesShardWorker enforces 403-before-413/400, 409 digest mismatch, 
 
   // 409 on releaseDigest mismatch.
   const mismatch = await worker.fetch(
-    scorePost({ queryVector: unitVec(8), releaseDigest: DIGEST_B }),
+    scorePost({ queryVector: unitVec(8), querySpace: 'rotated', releaseDigest: DIGEST_B }),
     {},
   );
   assert.equal(mismatch.status, 409);
 
-  // 400 on zero vector, wrong dim, non-finite entry, bad topK.
+  // 400 on zero vector, float32 overflow (1e200), float32 underflow (1e-100), wrong dim, bad topK, bad querySpace.
+  assert.equal(normalizeQueryVectorF32([1e200, 1, 0, 0, 0, 0, 0, 0], 8), null);
+  assert.equal(normalizeQueryVectorF32([1e-100, 0, 0, 0, 0, 0, 0, 0], 8), null);
   assert.equal(
-    (await worker.fetch(scorePost({ queryVector: new Array(8).fill(0) }), {})).status,
+    (
+      await worker.fetch(
+        scorePost({ queryVector: [1e200, 0, 0, 0, 0, 0, 0, 0], querySpace: 'rotated' }),
+        {},
+      )
+    ).status,
     400,
   );
-  assert.equal((await worker.fetch(scorePost({ queryVector: unitVec(4) }), {})).status, 400);
   assert.equal(
-    (await worker.fetch(scorePost({ queryVector: unitVec(8), topK: 257 }), {})).status,
+    (
+      await worker.fetch(
+        scorePost({ queryVector: [1e-100, 0, 0, 0, 0, 0, 0, 0], querySpace: 'rotated' }),
+        {},
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (
+      await worker.fetch(
+        scorePost({ queryVector: new Array(8).fill(0), querySpace: 'rotated' }),
+        {},
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await worker.fetch(scorePost({ queryVector: unitVec(4), querySpace: 'rotated' }), {})).status,
+    400,
+  );
+  assert.equal(
+    (
+      await worker.fetch(
+        scorePost({ queryVector: unitVec(8), querySpace: 'rotated', topK: 257 }),
+        {},
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await worker.fetch(scorePost({ queryVector: unitVec(8), querySpace: 'bogus' }), {})).status,
     400,
   );
 
   // Happy path: dedup keeps max score, ties break docId ASC, NaN & negative docIds stripped.
   const ok = await worker.fetch(
-    scorePost({ queryVector: unitVec(8), topK: 3, releaseDigest: DIGEST_A }),
+    scorePost({ queryVector: unitVec(8), querySpace: 'rotated', topK: 3, releaseDigest: DIGEST_A }),
     {},
   );
   assert.equal(ok.status, 200);
@@ -330,7 +373,7 @@ test('createTitlesShardWorker enforces 403-before-413/400, 409 digest mismatch, 
   );
 });
 
-test('createWasmTitlesShardScorer dispatches OSQ-2b FastScan (with free) and Everett-PCA cleanly', () => {
+test('createWasmTitlesShardScorer dispatches OSQ-2b FastScan (with free) and Everett-PCA cleanly', async () => {
   let freed = 0;
   let seenOsqArgs: unknown[] = [];
   let seenEverettRows = 0;
@@ -387,6 +430,78 @@ test('createWasmTitlesShardScorer dispatches OSQ-2b FastScan (with free) and Eve
     { docId: 3, score: Math.fround(0.9) },
     { docId: 20, score: Math.fround(0.9) },
   ]);
+
+  // P2-6: duplicate docIds inside an Everett shard keep highest score without shrinking unique Top-K.
+  const dupScorer = createWasmTitlesShardScorer({
+    Osq2bFastScanScorer: class {
+      isBadQuery() {
+        return false;
+      }
+      scoreBlocksWithIds() {}
+      finishInto() {
+        return 0;
+      }
+      free() {}
+    },
+    scoreEverettPcaRows(_q, _qc, _c, _m, _n, _d, _bd, _bb, outScores) {
+      outScores[0] = 0.9;
+      outScores[1] = 0.95;
+      outScores[2] = 0.4;
+    },
+  });
+  const dupEvShard = parseTitlesShardBinary(
+    buildShard({ codecId: TITLES_SHARD_CODEC_EVERETT_4221, dim: 256, docIds: [7, 7, 9] }),
+  );
+  assert.deepEqual(dupScorer(dupEvShard, Float32Array.from(unitVec(256)), 2), [
+    { docId: 7, score: Math.fround(0.95) },
+    { docId: 9, score: Math.fround(0.4) },
+  ]);
+
+  // P0-1: rotated querySpace on Everett requires matching pcaBasisSha256 (400 missing, 409 mismatch).
+  const evWithBasis = buildShard({
+    codecId: TITLES_SHARD_CODEC_EVERETT_4221,
+    dim: 256,
+    docIds: [1],
+    meta: {
+      audienceScope: 'public',
+      bands: [
+        { width: 64, bits: 4 },
+        { width: 64, bits: 2 },
+        { width: 64, bits: 2 },
+        { width: 64, bits: 1 },
+      ],
+      mu: 0,
+      qConst: 0.5,
+      pcaBasisOffset: 0,
+      pcaBasisF16Bytes: 256 * 256 * 2,
+      pcaBasisSha256: DIGEST_A,
+    },
+    payloadOverride: new Uint8Array(256 * 256 * 2 + 82),
+  });
+  const evWorker = createTitlesShardWorker({ shardBytes: evWithBasis, scorer: () => [] });
+  assert.equal(
+    (await evWorker.fetch(scorePost({ queryVector: unitVec(256), querySpace: 'rotated' }), {}))
+      .status,
+    400,
+  );
+  assert.equal(
+    (
+      await evWorker.fetch(
+        scorePost({ queryVector: unitVec(256), querySpace: 'rotated', pcaBasisSha256: DIGEST_B }),
+        {},
+      )
+    ).status,
+    409,
+  );
+  assert.equal(
+    (
+      await evWorker.fetch(
+        scorePost({ queryVector: unitVec(256), querySpace: 'rotated', pcaBasisSha256: DIGEST_A }),
+        {},
+      )
+    ).status,
+    200,
+  );
 });
 
 test('titles-coordinator fans out across 16 shards in parallel, handles exact short-circuit, degradation, digest mismatch, and fail-closed delta-ring', async () => {
@@ -546,6 +661,115 @@ test('titles-coordinator fans out across 16 shards in parallel, handles exact sh
     assert.equal(revFail.status, 503);
     assert.equal(revFail.code, 'revocation_unavailable');
   }
+
+  // P1-1: revoked / statutory_takedown / visibility_rank != 0 exact match CANNOT short-circuit.
+  for (const revCase of [
+    { exact: { docId: 'EX-1', title: 'Taken Down' }, snap: { statutoryTakedowns: ['EX-1'] } },
+    { exact: { docId: 'EX-2', nodeId: 77, title: 'Node Revoked' }, snap: { revokedNodes: [77] } },
+    { exact: { docId: 'EX-3', visibility_rank: 1, title: 'Hidden' }, snap: {} },
+  ]) {
+    const blocked = await runTitlesCoordinatorSearch({
+      query: 'PL 117-58',
+      queryVector: unitVec(8),
+      topK: 2,
+      env: fullEnv,
+      deps: {
+        exactResolve: async () => ({ matched: true, pinned: true, result: revCase.exact }),
+        loadRevocationState: async () => revCase.snap,
+      },
+    });
+    assert.equal(
+      blocked.kind,
+      'hybrid',
+      `revoked exact match must not short-circuit: ${revCase.exact.docId}`,
+    );
+  }
+  const exactRevErr = await runTitlesCoordinatorSearch({
+    query: 'PL 117-58',
+    queryVector: unitVec(8),
+    env: fullEnv,
+    deps: {
+      exactResolve: async () => ({ matched: true, pinned: true, result: { docId: 'EX-9' } }),
+      loadRevocationState: async () => {
+        throw new RevocationStateUnavailableError('rev_down');
+      },
+    },
+  });
+  assert.equal(exactRevErr.kind, 'error');
+  if (exactRevErr.kind === 'error') assert.equal(exactRevErr.status, 503);
+
+  // P1-2: strict majority digest wins when shard_0 is stale and shards 1..15 are fresh; 8-vs-8 tie fails closed.
+  const majorityEnv = makeEnv16(async (shardId) =>
+    Response.json({
+      schema: TITLES_SHARD_RESPONSE_SCHEMA,
+      version: 1,
+      shardId,
+      releaseDigest: shardId === 0 ? DIGEST_B : DIGEST_A,
+      codec: 'osq_2b_fastscan',
+      rowsScanned: 10,
+      topK: 4,
+      hits: [{ docId: shardId + 1, score: shardId === 0 ? 9.0 : 0.5 }],
+      elapsedMs: 1,
+    }),
+  );
+  const majority = await runTitlesCoordinatorSearch({
+    query: 'water',
+    queryVector: unitVec(8),
+    topK: 4,
+    env: majorityEnv,
+  });
+  assert.equal(majority.kind, 'hybrid');
+  if (majority.kind === 'hybrid') {
+    assert.equal(majority.releaseDigest, DIGEST_A);
+    assert.equal(majority.shardsSucceeded, 15);
+    assert.equal(majority.degraded, true);
+    assert.deepEqual(majority.degradedShards, [{ shardId: 0, reason: 'release_digest_mismatch' }]);
+    assert.ok(!majority.hits.some((h) => h.docId === '1'));
+  }
+  const tieEnv = makeEnv16(async (shardId) =>
+    Response.json({
+      schema: TITLES_SHARD_RESPONSE_SCHEMA,
+      version: 1,
+      shardId,
+      releaseDigest: shardId < 8 ? DIGEST_A : DIGEST_B,
+      codec: 'osq_2b_fastscan',
+      rowsScanned: 10,
+      topK: 4,
+      hits: [{ docId: shardId + 1, score: 0.5 }],
+      elapsedMs: 1,
+    }),
+  );
+  const tie = await runTitlesCoordinatorSearch({
+    query: 'water',
+    queryVector: unitVec(8),
+    topK: 4,
+    env: tieEnv,
+  });
+  assert.equal(tie.kind, 'hybrid');
+  if (tie.kind === 'hybrid') {
+    assert.equal(tie.shardsSucceeded, 0);
+    assert.equal(tie.allShardsFailed, true);
+    assert.equal(tie.denseUnavailable, true);
+    assert.equal(tie.degraded, true);
+    assert.equal(tie.hits.length, 0);
+  }
+
+  // P0-2: vectorSource === 'none' marks denseUnavailable + degraded so CachedQuery never caches empty 200.
+  const noVec = await runTitlesCoordinatorSearch({
+    query: 'water',
+    topK: 4,
+    env: fullEnv,
+    deps: {
+      spqvLookup: async () => null,
+      encodeQuery: async () => null,
+    },
+  });
+  assert.equal(noVec.kind, 'hybrid');
+  if (noVec.kind === 'hybrid') {
+    assert.equal(noVec.vectorSource, 'none');
+    assert.equal(noVec.denseUnavailable, true);
+    assert.equal(noVec.degraded, true);
+  }
 });
 
 test('serve.ts caches 2.36 MiB sparse_hi.meta.bin in CachedR2Meta and routes all-titles hybrid via TITLES_SHARD_ENABLED', async () => {
@@ -620,6 +844,13 @@ test('serve.ts caches 2.36 MiB sparse_hi.meta.bin in CachedR2Meta and routes all
               visibility_rank: 0,
               source: 'base',
             },
+            {
+              docId: '43',
+              nodeId: 43,
+              score: 0.77,
+              visibility_rank: 0,
+              source: 'base',
+            },
           ],
           lexical: undefined,
           releaseDigest: DIGEST_A,
@@ -629,6 +860,7 @@ test('serve.ts caches 2.36 MiB sparse_hi.meta.bin in CachedR2Meta and routes all
           shardsSucceeded: 16,
           degradedShards: [],
           allShardsFailed: false,
+          denseUnavailable: false,
           vectorSource: 'spqv',
           wave0: {
             startedAtMs: 0,
@@ -647,19 +879,28 @@ test('serve.ts caches 2.36 MiB sparse_hi.meta.bin in CachedR2Meta and routes all
           },
         };
       },
+      hydrateTitleHits: async (hits) =>
+        hits.map((h) => ({
+          catalog: 'harbor',
+          dataset: 'vessels',
+          key: [h.docId],
+          title: `Vessel ${h.docId}`,
+          score: h.score,
+          visibility_rank: h.visibility_rank,
+        })),
     },
   );
   const baseEnv: Env = { ROW_SEARCH_BUCKET: bucket };
-  const makeReq = (mode: 'hybrid' | 'sparse') =>
+  const makeReq = (body: Record<string, unknown>) =>
     new Request('https://rows.example/all-titles/search', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ query: 'budget', mode }),
+      body: JSON.stringify(body),
     });
 
   // Flag off -> legacy searchV2.
   const offRes = await worker.fetch(
-    makeReq('hybrid'),
+    makeReq({ query: 'budget', mode: 'hybrid' }),
     { ...baseEnv, TITLES_SHARD_ENABLED: 'false' },
     {},
   );
@@ -667,32 +908,129 @@ test('serve.ts caches 2.36 MiB sparse_hi.meta.bin in CachedR2Meta and routes all
   assert.equal(coordCalls, 0);
   assert.equal(legacyCalls, 1);
 
-  // Flag on + sparse -> legacy searchV2.
-  const sparseRes = await worker.fetch(
-    makeReq('sparse'),
-    { ...baseEnv, TITLES_SHARD_ENABLED: 'true' },
-    {},
-  );
-  assert.equal(sparseRes.status, 200);
+  // Flag on + sparse or filtered or non-interpreted -> legacy searchV2.
+  for (const body of [
+    { query: 'budget', mode: 'sparse' },
+    { query: 'budget', mode: 'hybrid', filters: { agency: ['EPA'] } },
+    { query: 'budget', mode: 'hybrid', dataset: 'vessels' },
+    { query: 'budget', mode: 'hybrid', searchMode: 'literal' },
+  ]) {
+    const r = await worker.fetch(makeReq(body), { ...baseEnv, TITLES_SHARD_ENABLED: 'true' }, {});
+    assert.equal(r.status, 200);
+  }
   assert.equal(coordCalls, 0);
-  assert.equal(legacyCalls, 2);
+  assert.equal(legacyCalls, 5);
 
-  // Flag on + hybrid -> titles-coordinator fast path.
+  // Flag on + unfiltered interpreted hybrid -> titles-coordinator fast path with limit+1 `more` detection!
   const onRes = await worker.fetch(
-    makeReq('hybrid'),
+    makeReq({ query: 'budget', mode: 'hybrid', limit: 1 }),
     { ...baseEnv, TITLES_SHARD_ENABLED: 'true' },
     {},
   );
   assert.equal(onRes.status, 200);
   assert.equal(onRes.headers.get('x-row-search-accelerator'), 'titles-shards');
   const onJson = (await onRes.json()) as {
-    rows: Array<{ key: string[] }>;
+    rows: Array<{ catalog: string; dataset: string; key: string[]; title: string }>;
+    more: boolean;
     shardsSucceeded: number;
   };
   assert.equal(coordCalls, 1);
-  assert.equal(legacyCalls, 2);
+  assert.equal(legacyCalls, 5);
   assert.equal(onJson.shardsSucceeded, 16);
+  assert.equal(onJson.more, true);
   assert.deepEqual(onJson.rows[0]?.key, ['42']);
+  assert.equal(onJson.rows[0]?.title, 'Vessel 42');
+
+  // Unhydrated coordinator hits (no hydrateTitleHits and no embedded title card) fall through to engine.searchV2.
+  let fallbackLegacy = 0;
+  const unhydratedWorker = searchGraphWorker(
+    {
+      capabilities: ['hybrid', 'sparse'],
+      searchV2: async () => {
+        fallbackLegacy += 1;
+        return {
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'all-titles',
+          tables: [],
+          rows: [],
+          more: false,
+          unread: false,
+        };
+      },
+    },
+    {
+      titlesCoordinator: async () => ({
+        kind: 'hybrid',
+        hits: [{ docId: '1', nodeId: 1, score: 0.9, visibility_rank: 0, source: 'base' }],
+        lexical: undefined,
+        releaseDigest: DIGEST_A,
+        degraded: false,
+        shortCircuited: false,
+        shardsContacted: 16,
+        shardsSucceeded: 16,
+        degradedShards: [],
+        allShardsFailed: false,
+        denseUnavailable: false,
+        vectorSource: 'spqv',
+        wave0: {
+          startedAtMs: 0,
+          completedAtMs: 1,
+          maxConcurrency: 6,
+          peakConcurrency: 1,
+          shortCircuited: false,
+          denseTrigger: 'spqv',
+          branches: {
+            exact: { status: 'skipped', startedAtMs: null, settledAtMs: null },
+            spqv: { status: 'hit', startedAtMs: 0, settledAtMs: 1 },
+            encoder: { status: 'skipped', startedAtMs: null, settledAtMs: null },
+            lexical: { status: 'skipped', startedAtMs: null, settledAtMs: null },
+            dense: { status: 'ok', startedAtMs: 1, settledAtMs: 1 },
+          },
+        },
+      }),
+    },
+  );
+  const fbRes = await unhydratedWorker.fetch(
+    makeReq({ query: 'budget', mode: 'hybrid' }),
+    { ...baseEnv, TITLES_SHARD_ENABLED: 'true' },
+    {},
+  );
+  assert.equal(fbRes.status, 200);
+  assert.equal(fallbackLegacy, 1);
+
+  // P2-4: CachedQuery key diverges when TITLES_SHARD_ENABLED flips.
+  const { searchGraphEntrypoints } = await import('../../search-server/serve');
+  const ep = searchGraphEntrypoints({
+    capabilities: ['hybrid', 'sparse'],
+    searchV2: async () => ({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'all-titles',
+      tables: [],
+      rows: [],
+      more: false,
+      unread: false,
+    }),
+  });
+  const cacheUrls: string[] = [];
+  for (const flag of ['false', 'true']) {
+    const envFlag: Env = { ROW_SEARCH_BUCKET: bucket, TITLES_SHARD_ENABLED: flag };
+    await ep.fetch(makeReq({ query: 'budget', mode: 'hybrid' }), envFlag, {
+      exports: {
+        CachedQuery: ({ props }: { props: unknown }) => ({
+          async fetch(req: Request) {
+            cacheUrls.push(req.url);
+            return ep.cachedQueryFetch(req, envFlag, { props });
+          },
+        }),
+      },
+    });
+  }
+  assert.equal(cacheUrls.length, 2);
+  assert.notEqual(
+    cacheUrls[0],
+    cacheUrls[1],
+    'TITLES_SHARD_ENABLED must partition CachedQuery key',
+  );
 });
 
 test('deploy-titles-shards CLI validates args, templates, SHA-256 digests, symlinks, and public scope', () => {
@@ -762,7 +1100,161 @@ test('deploy-titles-shards CLI validates args, templates, SHA-256 digests, symli
     symlinkSync(join(dir, 'shard_00.bin'), join(dir, 'link.bin'));
     writeManifest({ shards: [{ shardId: 0, file: 'link.bin', sha256: sha }] });
     assert.throws(() => loadAndValidateManifest(manifestPath, dir), /no symlinks/);
+
+    // P2-3: duplicate shardId rejected.
+    writeManifest({
+      shards: [
+        { shardId: 0, file: 'shard_00.bin', sha256: sha },
+        { shardId: 0, file: 'shard_00.bin', sha256: sha },
+      ],
+    });
+    assert.throws(() => loadAndValidateManifest(manifestPath, dir), /duplicate shardId/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('deploy-titles-shards checkHealth validates shardId and releaseDigest strictly', async (t) => {
+  const originalFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+  globalThis.fetch = async () => Response.json({ ok: true, shardId: 3, releaseDigest: DIGEST_A });
+  assert.equal((await checkHealth('https://example.invalid/health', 'ua', 3, DIGEST_A)).ok, true);
+  assert.equal((await checkHealth('https://example.invalid/health', 'ua', 4, DIGEST_A)).ok, false);
+  assert.equal((await checkHealth('https://example.invalid/health', 'ua', 3, DIGEST_B)).ok, false);
+});
+
+const STAGED_WASM_DIR =
+  process.env.VPACK_WASM_DIR ??
+  resolve(
+    import.meta.dirname,
+    '../../search-server/.engine/vendor/cloudflare-worker/vpack-wasm-pkg',
+  );
+const REPO_ROOT = resolve(import.meta.dirname, '../../..');
+
+test(
+  'P0-1 real vpack_wasm recall: raw unrotated queries hit Top-1 and Top-5 recall >= 0.8 on packed osq_2b and everett_4221 shards',
+  {
+    skip:
+      !existsSync(join(STAGED_WASM_DIR, 'vpack_wasm_bg.wasm')) || !process.env.FAST_SEARCH_SRC
+        ? 'Set VPACK_WASM_DIR and FAST_SEARCH_SRC to run real-WASM cross-language recall parity.'
+        : undefined,
+  },
+  async () => {
+    const wasmPkg = (await import(
+      pathToFileURL(join(STAGED_WASM_DIR, 'vpack_wasm.js')).href
+    )) as TitlesShardWasmModule & { initSync(m: { module: BufferSource }): unknown };
+    wasmPkg.initSync({ module: readFileSync(join(STAGED_WASM_DIR, 'vpack_wasm_bg.wasm')) });
+    const realScorer = createWasmTitlesShardScorer(wasmPkg);
+
+    const tmp = mkdtempSync(join(tmpdir(), 'w2d-real-recall-'));
+    try {
+      const pyBin = process.env.W2D_PYTHON ?? 'python3';
+      const pyScript = `
+import hashlib, json, struct, sys
+from pathlib import Path
+import numpy as np
+sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, 'scripts'))})
+import pack_titles_16shards as P
+sys.path.insert(0, ${JSON.stringify(process.env.FAST_SEARCH_SRC!)})
+from fast_search.codecs.common import fwht128x2
+from fast_search.codecs.osq import encode_osq_2b, unpack_osq_2b_fastscan_blocks
+
+out = Path(${JSON.stringify(tmp)})
+rng = np.random.default_rng(2026)
+n, d = 128, 256
+vecs = rng.normal(size=(n, d)).astype(np.float32)
+vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+# Plant realistic Top-5 semantic neighborhoods around the 5 queried anchors so ranks 2..5 are not white-noise ties.
+for qi in (0, 17, 42, 73, 111):
+    for offset, alpha in ((1, 0.88), (2, 0.78), (3, 0.68), (4, 0.58)):
+        noise = rng.normal(size=(d,)).astype(np.float32)
+        noise -= float(np.dot(noise, vecs[qi])) * vecs[qi]
+        noise /= np.linalg.norm(noise)
+        neighbor = alpha * vecs[qi] + np.sqrt(1.0 - alpha * alpha) * noise
+        vecs[qi + offset] = neighbor / np.linalg.norm(neighbor)
+np.save(out / "vecs.npy", vecs)
+
+P.pack_everett_from_vectors(
+    vectors_path=out / "vecs.npy",
+    doc_ids_path=None,
+    out_dir=out / "ev",
+    codec_id=P.CODEC_EVERETT_4221,
+    num_shards=1,
+    max_gzip_bytes=10_000_000,
+    partition="balanced",
+)
+
+blocks, sb = encode_osq_2b(fwht128x2(vecs, seed=2026))
+q = unpack_osq_2b_fastscan_blocks(blocks, n).reshape(-1, 32)
+pairs = q[:, :16] | (q[:, 16:] << 2)
+packed = (pairs[:, ::2] | (pairs[:, 1::2] << 4)).reshape(n, d // 4)
+rows = np.column_stack((packed, sb.view(np.uint8)))
+doc_ids = np.arange(n, dtype="<u4")
+ivf = out / "ivf"
+ivf.mkdir()
+cbytes = rows.tobytes() + doc_ids.tobytes()
+(ivf / "clusters_00.bin").write_bytes(cbytes)
+sizes_bytes = np.array([n], dtype="<u4").tobytes()
+hdr = json.dumps({"sections": {"list_sizes_u32": {"offset": 0, "nbytes": len(sizes_bytes)}}}).encode()
+pad = (64 - ((16 + len(hdr)) % 64)) % 64
+off = 16 + len(hdr) + pad
+hdr = json.dumps({"sections": {"list_sizes_u32": {"offset": off, "nbytes": len(sizes_bytes)}}}).encode()
+pad = (64 - ((16 + len(hdr)) % 64)) % 64
+cent = b"FSNVIVF1" + struct.pack("<Q", len(hdr)) + hdr + (b"\\x00" * pad) + sizes_bytes
+(ivf / "centroids.bin").write_bytes(cent)
+csha = hashlib.sha256(cbytes).hexdigest()
+(ivf / "manifest.json").write_text(json.dumps({
+    "magic": "FSNVIVF1", "schemaVersion": "1", "audienceScope": "public",
+    "dim": d, "nlist": 1, "numDocs": n, "fwhtSeed": 2026,
+    "files": {
+        "centroids.bin": {"size": len(cent), "sha256": hashlib.sha256(cent).hexdigest()},
+        "clusters.bin": {"size": len(cbytes), "sha256": csha},
+    },
+    "clusterShards": [{"key": "clusters_00.bin", "clusterStart": 0, "clusterEnd": 1, "size": len(cbytes), "sha256": csha}],
+}))
+P.pack_osq2b_from_ivf(ivf_dir=ivf, out_dir=out / "osq", num_shards=1, max_gzip_bytes=10_000_000, partition="balanced")
+
+queries = []
+for qi in (0, 17, 42, 73, 111):
+    qv = vecs[qi] + 0.05 * rng.normal(size=(d,)).astype(np.float32)
+    qv /= np.linalg.norm(qv)
+    sims = vecs @ qv
+    top5 = np.argsort(-sims)[:5].tolist()
+    queries.append({"q": qv.tolist(), "top5": top5})
+(out / "queries.json").write_text(json.dumps(queries))
+`;
+      execFileSync(pyBin, ['-c', pyScript], { stdio: 'inherit' });
+
+      const queries = JSON.parse(readFileSync(join(tmp, 'queries.json'), 'utf8')) as Array<{
+        q: number[];
+        top5: number[];
+      }>;
+
+      for (const label of ['osq', 'ev'] as const) {
+        const shardBytes = readFileSync(join(tmp, label, 'shard_00.bin'));
+        const worker = createTitlesShardWorker({ shardBytes, scorer: realScorer });
+        let top1Hits = 0;
+        let recallSum = 0;
+        for (const item of queries) {
+          // Send RAW unrotated queryVector (default querySpace: 'raw')!
+          const res = await worker.fetch(scorePost({ queryVector: item.q, topK: 5 }), {});
+          assert.equal(res.status, 200, `${label} score failed`);
+          const body = (await res.json()) as { hits: Array<{ docId: number; score: number }> };
+          const gotIds = body.hits.map((h) => h.docId);
+          if (gotIds[0] === item.top5[0]) top1Hits += 1;
+          const overlap = gotIds.filter((id) => item.top5.includes(id)).length;
+          recallSum += overlap / 5;
+        }
+        assert.equal(top1Hits, queries.length, `${label} expected exact Top-1 on all raw queries`);
+        assert.ok(
+          recallSum / queries.length >= 0.8,
+          `${label} Top-5 recall ${recallSum / queries.length} < 0.8`,
+        );
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);

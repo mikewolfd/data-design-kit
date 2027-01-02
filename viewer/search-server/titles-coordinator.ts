@@ -30,6 +30,7 @@ import {
   TITLES_SHARD_RESPONSE_SCHEMA,
   TITLES_SHARD_SCORE_PATH,
   type TitlesShardHit,
+  type QueryVectorSpace,
 } from './titles-shard-serve';
 
 export const DEFAULT_TITLES_SHARD_COUNT = 16;
@@ -94,6 +95,8 @@ export type TitlesCoordinatorDeps<TExact = unknown, TLex = unknown> = {
 export type TitlesCoordinatorInput<TExact = unknown, TLex = unknown> = {
   query: string;
   queryVector?: readonly number[] | Float32Array;
+  querySpace?: QueryVectorSpace;
+  pcaBasisSha256?: string;
   expectedDim?: number;
   topK?: number;
   qConst?: number;
@@ -117,6 +120,7 @@ export type TitlesCoordinatorResult<TExact = unknown, TLex = unknown> =
       shardsSucceeded: 0;
       degradedShards: DegradedShardRecord[];
       allShardsFailed: false;
+      denseUnavailable: false;
       vectorSource: 'none';
       wave0: Wave0Diagnostics;
     }
@@ -141,6 +145,7 @@ export type TitlesCoordinatorResult<TExact = unknown, TLex = unknown> =
       shardsSucceeded: number;
       degradedShards: DegradedShardRecord[];
       allShardsFailed: boolean;
+      denseUnavailable: boolean;
       vectorSource: 'spqv' | 'encoder' | 'none';
       wave0: Wave0Diagnostics;
       deltaRing?: DeltaRingDiagnostics;
@@ -277,17 +282,31 @@ function mergeHitsTopK(hits: readonly TitlesShardHit[], topK: number): TitlesSha
 async function fanoutTitlesShards(params: {
   bindings: ReadonlyArray<{ shardId: number; binding: TitlesShardBinding }>;
   vector: readonly number[] | Float32Array;
+  querySpace?: QueryVectorSpace;
+  pcaBasisSha256?: string;
   topK: number;
   qConst?: number;
   expectedReleaseDigest?: string;
   timeoutMs: number;
   signal: AbortSignal;
 }): Promise<ShardFanoutOutput> {
-  const { bindings, vector, topK, qConst, expectedReleaseDigest, timeoutMs, signal } = params;
+  const {
+    bindings,
+    vector,
+    querySpace,
+    pcaBasisSha256,
+    topK,
+    qConst,
+    expectedReleaseDigest,
+    timeoutMs,
+    signal,
+  } = params;
   const payload = JSON.stringify({
     schema: 'fast-search/titles-shard-request',
     version: TITLES_SHARD_PROTOCOL_VERSION,
     queryVector: Array.from(vector),
+    querySpace: querySpace ?? 'raw',
+    ...(pcaBasisSha256 !== undefined ? { pcaBasisSha256 } : {}),
     topK,
     ...(qConst !== undefined ? { qConst } : {}),
     ...(expectedReleaseDigest !== undefined ? { releaseDigest: expectedReleaseDigest } : {}),
@@ -366,9 +385,7 @@ async function fanoutTitlesShards(params: {
   );
 
   const degradedShards: DegradedShardRecord[] = [];
-  const allHits: TitlesShardHit[] = [];
-  let agreedDigest = expectedReleaseDigest;
-  let shardsSucceeded = 0;
+  const validByDigest = new Map<string, Array<{ shardId: number; hits: TitlesShardHit[] }>>();
 
   for (const outcome of settled) {
     if (outcome.status === 'rejected') {
@@ -384,15 +401,44 @@ async function fanoutTitlesShards(params: {
       });
       continue;
     }
-    if (agreedDigest === undefined) {
-      agreedDigest = item.releaseDigest;
-    } else if (item.releaseDigest !== agreedDigest) {
-      // Never silently mix hits from two different release digests.
+    if (expectedReleaseDigest !== undefined && item.releaseDigest !== expectedReleaseDigest) {
       degradedShards.push({ shardId: item.shardId, reason: 'release_digest_mismatch' });
       continue;
     }
-    shardsSucceeded += 1;
-    for (const hit of item.hits) allHits.push(hit);
+    let group = validByDigest.get(item.releaseDigest);
+    if (!group) {
+      group = [];
+      validByDigest.set(item.releaseDigest, group);
+    }
+    group.push({ shardId: item.shardId, hits: item.hits });
+  }
+
+  let agreedDigest: string | undefined = expectedReleaseDigest;
+  let winningReason: 'release_digest_mismatch' | 'release_digest_tie' = 'release_digest_mismatch';
+  if (agreedDigest === undefined && validByDigest.size > 0) {
+    // Select the strict majority digest when unpinned so one stale shard cannot poison fresh siblings.
+    const ranked = [...validByDigest.entries()].sort((a, b) => b[1].length - a[1].length);
+    if (ranked.length >= 2 && ranked[0]![1].length === ranked[1]![1].length) {
+      agreedDigest = undefined;
+      winningReason = 'release_digest_tie';
+    } else {
+      agreedDigest = ranked[0]![0];
+    }
+  }
+
+  const allHits: TitlesShardHit[] = [];
+  let shardsSucceeded = 0;
+  for (const [digest, group] of validByDigest.entries()) {
+    if (agreedDigest !== undefined && digest === agreedDigest) {
+      shardsSucceeded += group.length;
+      for (const entry of group) {
+        for (const hit of entry.hits) allHits.push(hit);
+      }
+    } else {
+      for (const entry of group) {
+        degradedShards.push({ shardId: entry.shardId, reason: winningReason });
+      }
+    }
   }
 
   return {
@@ -449,9 +495,74 @@ export async function runTitlesCoordinatorSearch<TExact = unknown, TLex = unknow
       ? input.queryVector
       : undefined;
 
+  let exactRevocationError: RevocationStateUnavailableError | undefined;
+  const guardedExactResolve =
+    deps.exactResolve && deps.loadRevocationState
+      ? async (ctx: Wave0Context): Promise<ExactResolveOutcome<TExact> | null> => {
+          const outcome = await deps.exactResolve!(ctx);
+          if (!outcome || !outcome.matched || !outcome.pinned) return outcome;
+          const rec: Record<string, unknown> = isPlainRecord(outcome.result) ? outcome.result : {};
+          const rawDocId =
+            typeof rec.docId === 'string' && rec.docId.length > 0
+              ? rec.docId
+              : typeof rec.docId === 'number' && Number.isSafeInteger(rec.docId)
+                ? String(rec.docId)
+                : Array.isArray(rec.key) && rec.key.length > 0
+                  ? rec.key.map(String).join(':')
+                  : `exact:${input.query}`;
+          const rawNodeId =
+            typeof rec.nodeId === 'number' && Number.isSafeInteger(rec.nodeId) && rec.nodeId >= 0
+              ? rec.nodeId
+              : typeof rec.docId === 'number' && Number.isSafeInteger(rec.docId) && rec.docId >= 0
+                ? rec.docId
+                : undefined;
+          const visRank = Object.hasOwn(rec, 'visibility_rank')
+            ? (rec.visibility_rank as number)
+            : rawNodeId !== undefined && deps.resolveVisibilityRank
+              ? deps.resolveVisibilityRank(rawNodeId)
+              : 0;
+          try {
+            const checked = await mergeDeltaRing<TExact>(
+              [
+                {
+                  docId: rawDocId,
+                  ...(rawNodeId !== undefined ? { nodeId: rawNodeId } : {}),
+                  score: 1,
+                  visibility_rank: visRank,
+                  ...(Object.hasOwn(rec, 'statutory_takedown')
+                    ? { statutory_takedown: rec.statutory_takedown as boolean }
+                    : {}),
+                  ...(Object.hasOwn(rec, 'revoked') ? { revoked: rec.revoked as boolean } : {}),
+                  payload: outcome.result,
+                },
+              ],
+              {
+                loadRevocationState: deps.loadRevocationState!,
+                now: deps.now,
+              },
+              {
+                limit: 1,
+                ...(input.maxTipAgeMs !== undefined ? { maxTipAgeMs: input.maxTipAgeMs } : {}),
+                signal: ctx.signal,
+              },
+            );
+            const surviving = checked.docs.find(
+              (doc) => doc.source === 'base' && doc.docId === rawDocId,
+            );
+            return surviving ? outcome : { matched: false };
+          } catch (err) {
+            if (err instanceof RevocationStateUnavailableError) {
+              exactRevocationError = err;
+              return { matched: false };
+            }
+            throw err;
+          }
+        }
+      : deps.exactResolve;
+
   const wave0 = await runSpeculativeWave0<TExact, TLex, ShardFanoutOutput>(
     {
-      exactResolve: deps.exactResolve,
+      exactResolve: guardedExactResolve,
       spqvLookup: callerVector
         ? async () => ({ vector: callerVector, key: 'caller_vector' })
         : deps.spqvLookup,
@@ -465,6 +576,8 @@ export async function runTitlesCoordinatorSearch<TExact = unknown, TLex = unknow
           return await fanoutTitlesShards({
             bindings: discovered.bindings,
             vector,
+            querySpace: input.querySpace,
+            pcaBasisSha256: input.pcaBasisSha256,
             topK,
             qConst: input.qConst,
             expectedReleaseDigest: input.releaseDigest,
@@ -483,6 +596,15 @@ export async function runTitlesCoordinatorSearch<TExact = unknown, TLex = unknow
     },
   );
 
+  if (exactRevocationError) {
+    return {
+      kind: 'error',
+      status: 503,
+      code: 'revocation_unavailable',
+      message: exactRevocationError.message,
+    };
+  }
+
   if (wave0.kind === 'exact_short_circuit') {
     return {
       kind: 'exact_short_circuit',
@@ -493,6 +615,7 @@ export async function runTitlesCoordinatorSearch<TExact = unknown, TLex = unknow
       shardsSucceeded: 0,
       degradedShards: [],
       allShardsFailed: false,
+      denseUnavailable: false,
       vectorSource: 'none',
       wave0: wave0.diagnostics,
     };
@@ -506,6 +629,11 @@ export async function runTitlesCoordinatorSearch<TExact = unknown, TLex = unknow
   const shardsContacted = dense?.shardsContacted ?? 0;
   const shardsSucceeded = dense?.shardsSucceeded ?? 0;
   const allShardsFailed = shardsContacted > 0 && shardsSucceeded === 0;
+  const denseUnavailable =
+    wave0.vectorSource === 'none' ||
+    wave0.diagnostics.branches.encoder.status === 'error' ||
+    wave0.diagnostics.branches.dense.status === 'error' ||
+    allShardsFailed;
   const rawBaseHits = dense?.hits ?? [];
 
   let finalDocs: MergedDeltaRingDoc<TitlesShardHit>[];
@@ -560,6 +688,7 @@ export async function runTitlesCoordinatorSearch<TExact = unknown, TLex = unknow
   const degraded =
     degradedShards.length > 0 ||
     allShardsFailed ||
+    denseUnavailable ||
     Boolean(deltaRingDiag?.hotTipDegraded) ||
     !discovered.complete;
 
@@ -574,6 +703,7 @@ export async function runTitlesCoordinatorSearch<TExact = unknown, TLex = unknow
     shardsSucceeded,
     degradedShards,
     allShardsFailed,
+    denseUnavailable,
     vectorSource: wave0.vectorSource,
     wave0: wave0.diagnostics,
     ...(deltaRingDiag !== undefined ? { deltaRing: deltaRingDiag } : {}),

@@ -44,7 +44,8 @@ CODEC_NAMES: dict[int, str] = {
 DEFAULT_NUM_SHARDS = 16
 MAX_NUM_SHARDS = 32
 DEFAULT_MAX_GZIP_BYTES = 9_500_000
-DEFAULT_FWHT_SEED = 0x51A7_E9C3
+DEFAULT_FWHT_SEED = 2026
+HEX64_RE_CHARS = frozenset("0123456789abcdef")
 EVERETT_SENTINEL_BIAS_F16 = np.float16(16.0)
 OSQ2B_SENTINEL_BIAS_F16 = np.float16(16.0)
 
@@ -470,6 +471,15 @@ def _load_compact_ivf_osq2b(ivf_dir: Path) -> tuple[np.ndarray, np.ndarray, np.n
     return all_codes, all_sb, all_doc_ids, {"dim": dim, "releaseDigest": digest_hex, "meta": meta_base}
 
 
+def _validate_release_digest(raw: str | None) -> str | None:
+    if raw is None:
+        return None
+    val = raw.strip().lower()
+    if len(val) != 64 or any(ch not in HEX64_RE_CHARS for ch in val):
+        raise ValueError("--release-digest must be a 64-character hex SHA-256 string")
+    return val
+
+
 def pack_osq2b_from_ivf(
     *,
     ivf_dir: Path,
@@ -477,6 +487,7 @@ def pack_osq2b_from_ivf(
     num_shards: int,
     max_gzip_bytes: int,
     partition: str,
+    release_digest_override: str | None = None,
 ) -> dict[str, Any]:
     """Partition compact `FSNVIVF1` `osq_2b` cluster rows into `num_shards` `FSTSHD01` files."""
     codes, sb, doc_ids, info = _load_compact_ivf_osq2b(ivf_dir)
@@ -484,7 +495,7 @@ def pack_osq2b_from_ivf(
     dim = int(info["dim"])
     if np.any(doc_ids > 0x7FFFFFFF):
         raise ValueError("OSQ-2b FastScan docIds must fit non-negative signed i32 (<= 0x7fffffff)")
-    digest_hex = str(info["releaseDigest"])
+    digest_hex = release_digest_override or str(info["releaseDigest"])
     digest_bytes = bytes.fromhex(digest_hex)
 
     if partition == "round-robin":
@@ -608,6 +619,7 @@ def pack_everett_from_vectors(
     num_shards: int,
     max_gzip_bytes: int,
     partition: str,
+    release_digest_override: str | None = None,
 ) -> dict[str, Any]:
     """Fit centered PCA (`mu_tilde=0`, no `lambda^{1/2}`) and pack `(4,2,2,1)` or `(4,3,2,1)` shards."""
     raw_vecs = np.load(vectors_path, mmap_mode="r")
@@ -633,17 +645,21 @@ def pack_everett_from_vectors(
     band_bits = (4, 2, 2, 1) if codec_id == CODEC_EVERETT_4221 else (4, 3, 2, 1)
     band_dims = (dim // 4,) * 4
     basis = _fit_centered_pca_basis(x_unit)
+    # Round to FP16 before embedding and encoding so on-shard FP16 decode matches offline encoding identically.
+    basis_f16 = np.ascontiguousarray(basis, dtype="<f2")
+    basis_f16_bytes = basis_f16.tobytes()
+    basis_f32_eff = basis_f16.astype(np.float32)
+    basis_sha = hashlib.sha256(basis_f16_bytes).hexdigest()
 
     out_dir.mkdir(parents=True, exist_ok=True)
     basis_path = out_dir / "pca_basis.npy"
-    np.save(basis_path, basis)
-    basis_sha = _sha256_file(basis_path)
-    digest_hex = hashlib.sha256(
+    np.save(basis_path, basis_f32_eff)
+    digest_hex = release_digest_override or hashlib.sha256(
         f"{CODEC_NAMES[codec_id]}:{total}:{dim}:{basis_sha}:{_sha256_file(vectors_path)}".encode("utf-8")
     ).hexdigest()
     digest_bytes = bytes.fromhex(digest_hex)
 
-    codes, meta_f16 = _encode_everett_rows(x_unit, basis, band_dims, band_bits, zero_mask)
+    codes, meta_f16 = _encode_everett_rows(x_unit, basis_f32_eff, band_dims, band_bits, zero_mask)
     if partition == "round-robin":
         index_groups = [np.arange(s, total, num_shards) for s in range(num_shards)]
     else:
@@ -654,13 +670,16 @@ def pack_everett_from_vectors(
         "bands": [{"width": w, "bits": b} for w, b in zip(band_dims, band_bits)],
         "mu": 0,
         "qConst": 0.5,
+        "pcaBasisOffset": 0,
+        "pcaBasisF16Bytes": len(basis_f16_bytes),
         "pcaBasisSha256": basis_sha,
     }
     blobs: list[tuple[int, int, bytes]] = []
     for shard_id, idxs in enumerate(index_groups):
         n_rows = int(idxs.shape[0])
         payload = (
-            np.ascontiguousarray(codes[idxs], dtype=np.uint8).tobytes()
+            basis_f16_bytes
+            + np.ascontiguousarray(codes[idxs], dtype=np.uint8).tobytes()
             + np.ascontiguousarray(meta_f16[idxs], dtype="<f2").tobytes()
         )
         blob = pack_shard_binary(
@@ -688,6 +707,7 @@ def pack_everett_from_vectors(
         extra_manifest={
             "partition": partition,
             "pcaBasisFile": "pca_basis.npy",
+            "pcaBasisF16Bytes": len(basis_f16_bytes),
             "pcaBasisSha256": basis_sha,
             "muTilde": 0,
         },
@@ -709,6 +729,12 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-gzip-bytes", type=int, default=DEFAULT_MAX_GZIP_BYTES)
     parser.add_argument("--mu-tilde", type=float, default=0.0, help="Must be 0 for Everett modes")
     parser.add_argument(
+        "--release-digest",
+        type=str,
+        default=None,
+        help="Optional 64-hex SHA-256 releaseDigest pin (overrides derived digest)",
+    )
+    parser.add_argument(
         "--partition",
         choices=("balanced", "round-robin"),
         default="balanced",
@@ -729,6 +755,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
+        release_digest_override = _validate_release_digest(args.release_digest)
         if args.mode == "osq2b-from-ivf":
             if args.ivf_dir is None:
                 raise ValueError("--ivf-dir is required for osq2b-from-ivf")
@@ -738,6 +765,7 @@ def main(argv: list[str] | None = None) -> int:
                 num_shards=args.num_shards,
                 max_gzip_bytes=args.max_gzip_bytes,
                 partition=args.partition,
+                release_digest_override=release_digest_override,
             )
         else:
             if args.vectors is None:
@@ -751,6 +779,7 @@ def main(argv: list[str] | None = None) -> int:
                 num_shards=args.num_shards,
                 max_gzip_bytes=args.max_gzip_bytes,
                 partition=args.partition,
+                release_digest_override=release_digest_override,
             )
     except Exception as exc:  # noqa: BLE001
         print(f"pack_titles_16shards error: {exc}", file=sys.stderr)

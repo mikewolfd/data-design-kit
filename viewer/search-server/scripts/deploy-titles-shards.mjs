@@ -168,7 +168,13 @@ export function loadAndValidateManifest(manifestPath, shardDir) {
     if (actualSha !== entry.sha256) {
       throw new Error(`SHA-256 mismatch for ${file}: expected ${entry.sha256}, got ${actualSha}`);
     }
-    byId.set(Number(entry.shardId), { ...entry, fullPath });
+    const shardId = Number(entry.shardId);
+    if (!Number.isSafeInteger(shardId) || shardId < 0 || byId.has(shardId)) {
+      throw new Error(
+        `Invalid or duplicate shardId in shards_manifest.json: ${String(entry.shardId)}`,
+      );
+    }
+    byId.set(shardId, { ...entry, fullPath });
   }
   return { manifest, codecTag, byId };
 }
@@ -206,6 +212,7 @@ function measureDirGzipBytes(dir) {
 function stageShardBundle({
   stageDir,
   shardEntry,
+  numShards,
   wasmDir,
   templateText,
   codecTag,
@@ -247,6 +254,7 @@ function stageShardBundle({
   const configText = renderShardConfig(templateText, {
     __SHARD_MAIN__: 'entry.ts',
     __SHARD_ID__: String(shardEntry.shardId),
+    __SHARD_COUNT__: String(numShards),
     __SHARD_CODEC__: codecTag,
     __RELEASE_TAG__: releaseTag,
   });
@@ -268,13 +276,18 @@ async function runBounded(items, concurrency, fn) {
   return results;
 }
 
-async function checkHealth(url, userAgent) {
+export async function checkHealth(url, userAgent, expectedShardId, expectedReleaseDigest) {
   const res = await fetch(url, {
     method: 'GET',
     headers: { Accept: 'application/json', 'User-Agent': userAgent },
   });
   const body = await res.json().catch(() => null);
-  return { ok: res.ok && body?.ok === true, status: res.status, body };
+  const ok =
+    res.ok &&
+    body?.ok === true &&
+    body.shardId === expectedShardId &&
+    body.releaseDigest === expectedReleaseDigest;
+  return { ok, status: res.status, body };
 }
 
 function printHelp() {
@@ -321,6 +334,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   const shardDir = opts.shardDir ?? dirname(opts.manifest);
   const { manifest, codecTag, byId } = loadAndValidateManifest(opts.manifest, shardDir);
+  assertRegularFile(opts.template, 'template');
   const templateText = readFileSync(opts.template, 'utf8');
   const selectedIds = opts.shards ?? [...byId.keys()].sort((a, b) => a - b);
   for (const id of selectedIds) {
@@ -338,6 +352,7 @@ export async function main(argv = process.argv.slice(2)) {
       stageShardBundle({
         stageDir,
         shardEntry,
+        numShards: Number(manifest.numShards),
         wasmDir: opts.wasmDir,
         templateText,
         codecTag,
@@ -364,7 +379,7 @@ export async function main(argv = process.argv.slice(2)) {
         deployed = true;
         if (opts.healthUrlTemplate) {
           const url = opts.healthUrlTemplate.replaceAll('{id}', String(shardId));
-          health = await checkHealth(url, opts.userAgent);
+          health = await checkHealth(url, opts.userAgent, shardId, manifest.releaseDigest);
           if (!health.ok) {
             throw new Error(`Shard ${shardId} /health failed (HTTP ${health.status})`);
           }

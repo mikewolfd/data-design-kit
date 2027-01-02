@@ -11,7 +11,6 @@ import {
   isNonPublicAudience,
   isNonPublicRequestScope,
 } from '../src/lib/search-params';
-import { isValidQueryVector } from './speculative-wave0';
 
 export const TITLES_SHARD_MAGIC = 'FSTSHD01';
 export const TITLES_SHARD_HEADER_BYTES = 96;
@@ -30,6 +29,7 @@ export const DEFAULT_TITLES_SHARD_TOP_K = 64;
 export const MAX_TITLES_SHARD_TOP_K = 256;
 export const MAX_TITLES_SHARD_COUNT = 32;
 export const MAX_TITLES_SHARD_DOC_ID = 0x7fffffff;
+export const DEFAULT_FWHT_SEED = 2026;
 
 const RELEASE_DIGEST_RE = /^[a-f0-9]{64}$/;
 const HEADER_CRC_OFFSET = 76;
@@ -38,6 +38,13 @@ const DIGEST_OFFSET = 32;
 const DIGEST_BYTES = 32;
 const EVERETT_BAND_ALIGN = 64;
 const EVERETT_MAX_BANDS = 16;
+const FWHT_BLOCK_LEN = 128;
+const INV_SQRT_128 = Math.fround(1 / Math.sqrt(128));
+const M32 = 0xffffffffn;
+const M64 = (1n << 64n) - 1n;
+const M128 = (1n << 128n) - 1n;
+const PCG128_MULT = 0x2360ed051fc65da44385df649fccf645n;
+const MAX_SIGN_CACHE_ENTRIES = 16;
 
 export type TitlesShardCodecId =
   | typeof TITLES_SHARD_CODEC_OSQ2B
@@ -58,9 +65,14 @@ export type TitlesShardMeta = {
   mu?: number;
   qConst?: number;
   fwhtSeed?: number;
+  pcaBasisOffset?: number;
+  pcaBasisF16Bytes?: number;
+  pcaBasisSha256?: string;
   cluster_count?: number;
   [key: string]: unknown;
 };
+
+export type QueryVectorSpace = 'raw' | 'rotated';
 
 export type ParsedTitlesShard = {
   magic: typeof TITLES_SHARD_MAGIC;
@@ -216,7 +228,250 @@ export function expectedShardPayloadBytes(
   const bands = resolveEverettBands(codecId, dim, meta);
   const codeBytesPerDoc = bands.reduce((acc, b) => acc + (b.width * b.bits) / 8, 0);
   const metaBytesPerDoc = (bands.length + 1) * 2;
-  return numRows * (codeBytesPerDoc + metaBytesPerDoc);
+  let basisBytes = 0;
+  if (meta.pcaBasisF16Bytes !== undefined || meta.pcaBasisOffset !== undefined) {
+    const expectedBasisBytes = dim * dim * 2;
+    if (meta.pcaBasisOffset !== 0 || meta.pcaBasisF16Bytes !== expectedBasisBytes) {
+      throw new Error(
+        `Invalid FSTSHD01 Everett PCA basis layout: offset=${String(meta.pcaBasisOffset)}, bytes=${String(meta.pcaBasisF16Bytes)} (expected offset=0, bytes=${expectedBasisBytes}).`,
+      );
+    }
+    if (
+      meta.pcaBasisSha256 !== undefined &&
+      (typeof meta.pcaBasisSha256 !== 'string' || !RELEASE_DIGEST_RE.test(meta.pcaBasisSha256))
+    ) {
+      throw new Error('Invalid FSTSHD01 meta.pcaBasisSha256 digest.');
+    }
+    basisBytes = expectedBasisBytes;
+  }
+  return basisBytes + numRows * (codeBytesPerDoc + metaBytesPerDoc);
+}
+
+// Bit-exact port of numpy `default_rng(seed)` PCG64 + `vpack_core::fwht::NumpyPcg64`.
+function seedSequenceWords(seed: bigint): [bigint, bigint, bigint, bigint] {
+  const entropy = seed <= M32 ? [Number(seed)] : [Number(seed & M32), Number(seed >> 32n)];
+  let hashConst = 0x43b0d7e5;
+  const hashmix = (value: number) => {
+    let v = (value ^ hashConst) >>> 0;
+    hashConst = Math.imul(hashConst, 0x931e8875) >>> 0;
+    v = Math.imul(v, hashConst) >>> 0;
+    return (v ^ (v >>> 16)) >>> 0;
+  };
+  const mix = (x: number, y: number) => {
+    const r = (Math.imul(0xca01f9dd, x) - Math.imul(0x4973f715, y)) >>> 0;
+    return (r ^ (r >>> 16)) >>> 0;
+  };
+  const pool = [0, 1, 2, 3].map((i) => hashmix(i < entropy.length ? entropy[i]! : 0));
+  for (let src = 0; src < 4; src += 1) {
+    for (let dst = 0; dst < 4; dst += 1) {
+      if (src !== dst) pool[dst] = mix(pool[dst]!, hashmix(pool[src]!));
+    }
+  }
+  let genConst = 0x8b51f9dd;
+  const out: number[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    let val = (pool[i % 4]! ^ genConst) >>> 0;
+    genConst = Math.imul(genConst, 0x58f38ded) >>> 0;
+    val = Math.imul(val, genConst) >>> 0;
+    out.push((val ^ (val >>> 16)) >>> 0);
+  }
+  const w = (lo: number, hi: number) => BigInt(lo) | (BigInt(hi) << 32n);
+  return [w(out[0]!, out[1]!), w(out[2]!, out[3]!), w(out[4]!, out[5]!), w(out[6]!, out[7]!)];
+}
+
+class NumpyPcg64 {
+  private state: bigint;
+  private readonly inc: bigint;
+  private hasU32 = false;
+  private u32 = 0;
+
+  constructor(seed: number) {
+    const [a, b, c, d] = seedSequenceWords(BigInt(seed));
+    this.inc = ((((c << 64n) | d) << 1n) | 1n) & M128;
+    this.state = 0n;
+    this.step();
+    this.state = (this.state + ((a << 64n) | b)) & M128;
+    this.step();
+  }
+
+  private step(): void {
+    this.state = (this.state * PCG128_MULT + this.inc) & M128;
+  }
+
+  private nextU64(): bigint {
+    this.step();
+    const x = ((this.state >> 64n) ^ (this.state & M64)) & M64;
+    const rot = this.state >> 122n;
+    return ((x >> rot) | (x << ((64n - rot) & 63n))) & M64;
+  }
+
+  private nextU32(): number {
+    if (this.hasU32) {
+      this.hasU32 = false;
+      return this.u32;
+    }
+    const next = this.nextU64();
+    this.hasU32 = true;
+    this.u32 = Number(next >> 32n);
+    return Number(next & M32);
+  }
+
+  rademacher(len: number): Float32Array {
+    const out = new Float32Array(len);
+    for (let i = 0; i < len; i += 1) out[i] = this.nextU32() >>> 31 ? 1 : -1;
+    return out;
+  }
+}
+
+const FWHT_SIGN_CACHE = new Map<string, readonly [Float32Array, Float32Array]>();
+
+/** Generates deterministic NumPy PCG64 `(r1, r2)` Rademacher signs for `fwht128x2`. */
+export function makeFwhtSigns(
+  dim: number,
+  seed: number = DEFAULT_FWHT_SEED,
+): readonly [Float32Array, Float32Array] {
+  const key = `${dim}:${seed}`;
+  let pair = FWHT_SIGN_CACHE.get(key);
+  if (!pair) {
+    const rng = new NumpyPcg64(seed);
+    pair = [rng.rademacher(dim), rng.rademacher(dim)] as const;
+    if (FWHT_SIGN_CACHE.size >= MAX_SIGN_CACHE_ENTRIES) {
+      const oldest = FWHT_SIGN_CACHE.keys().next().value;
+      if (oldest !== undefined) FWHT_SIGN_CACHE.delete(oldest);
+    }
+    FWHT_SIGN_CACHE.set(key, pair);
+  }
+  return pair;
+}
+
+function fwhtBlock128(buf: Float32Array, start: number): void {
+  for (let h = 1; h < FWHT_BLOCK_LEN; h <<= 1) {
+    for (let i = start; i < start + FWHT_BLOCK_LEN; i += h << 1) {
+      for (let j = i; j < i + h; j += 1) {
+        const u = buf[j]!;
+        const w = buf[j + h]!;
+        buf[j] = u + w;
+        buf[j + h] = u - w;
+      }
+    }
+  }
+}
+
+/** Exact 2-pass block-128 randomized orthogonal FWHT matching `fast_search.codecs.common.fwht128x2`. */
+export function fwht128x2(
+  input: Float32Array,
+  dim: number,
+  r1: Float32Array,
+  r2: Float32Array,
+): Float32Array {
+  if (dim <= 0 || dim % FWHT_BLOCK_LEN !== 0) {
+    throw new Error(`fwht128x2 requires dim > 0 divisible by ${FWHT_BLOCK_LEN}, got ${dim}`);
+  }
+  const nBlk = dim / FWHT_BLOCK_LEN;
+  const tmp = new Float32Array(dim);
+  for (let i = 0; i < dim; i += 1) tmp[i] = input[i]! * r1[i]!;
+  for (let b = 0; b < nBlk; b += 1) {
+    fwhtBlock128(tmp, b * FWHT_BLOCK_LEN);
+    for (let i = b * FWHT_BLOCK_LEN; i < (b + 1) * FWHT_BLOCK_LEN; i += 1) {
+      tmp[i] = tmp[i]! * INV_SQRT_128;
+    }
+  }
+  const out = new Float32Array(dim);
+  for (let j = 0; j < FWHT_BLOCK_LEN; j += 1) {
+    for (let k = 0; k < nBlk; k += 1) {
+      out[j * nBlk + k] = tmp[k * FWHT_BLOCK_LEN + j]! * r2[j * nBlk + k]!;
+    }
+  }
+  for (let b = 0; b < nBlk; b += 1) {
+    fwhtBlock128(out, b * FWHT_BLOCK_LEN);
+    for (let i = b * FWHT_BLOCK_LEN; i < (b + 1) * FWHT_BLOCK_LEN; i += 1) {
+      out[i] = out[i]! * INV_SQRT_128;
+    }
+  }
+  return out;
+}
+
+/** Validates finiteness/non-underflow in IEEE float32 and L2-normalizes to a unit `Float32Array`. */
+export function normalizeQueryVectorF32(vector: unknown, expectedDim: number): Float32Array | null {
+  if (!(vector instanceof Float32Array) && !Array.isArray(vector)) return null;
+  if (vector.length !== expectedDim || expectedDim <= 0) return null;
+  const f32 = new Float32Array(expectedDim);
+  let maxAbs = 0;
+  for (let i = 0; i < expectedDim; i += 1) {
+    const raw = vector[i];
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+    const rounded = Math.fround(raw);
+    if (!Number.isFinite(rounded)) return null;
+    f32[i] = rounded;
+    const abs = Math.abs(rounded);
+    if (abs > maxAbs) maxAbs = abs;
+  }
+  if (maxAbs <= 0 || !Number.isFinite(maxAbs)) return null;
+  let scaledSumSq = 0;
+  for (let i = 0; i < expectedDim; i += 1) {
+    const s = f32[i]! / maxAbs;
+    scaledSumSq += s * s;
+  }
+  const scaledNorm = Math.sqrt(scaledSumSq);
+  if (!Number.isFinite(scaledNorm) || scaledNorm <= 0) return null;
+  const norm = maxAbs * scaledNorm;
+  if (!Number.isFinite(norm) || norm <= 0) return null;
+  for (let i = 0; i < expectedDim; i += 1) {
+    const v = Math.fround(f32[i]! / norm);
+    if (!Number.isFinite(v)) return null;
+    f32[i] = v;
+  }
+  return f32;
+}
+
+function f16BitsToF32(bits: number): number {
+  const sign = (bits & 0x8000) !== 0 ? -1 : 1;
+  const exp = (bits >>> 10) & 0x1f;
+  const frac = bits & 0x03ff;
+  if (exp === 0) {
+    return frac === 0 ? sign * 0 : sign * Math.pow(2, -14) * (frac / 1024);
+  }
+  if (exp === 0x1f) {
+    return frac === 0 ? sign * Infinity : Number.NaN;
+  }
+  return sign * Math.pow(2, exp - 15) * (1 + frac / 1024);
+}
+
+const DECODED_PCA_BASIS_CACHE = new WeakMap<ParsedTitlesShard, Float32Array>();
+
+function getEmbeddedPcaBasisF32(shard: ParsedTitlesShard): Float32Array | null {
+  const cached = DECODED_PCA_BASIS_CACHE.get(shard);
+  if (cached) return cached;
+  const expectedBytes = shard.dim * shard.dim * 2;
+  if (shard.meta.pcaBasisOffset !== 0 || shard.meta.pcaBasisF16Bytes !== expectedBytes) {
+    return null;
+  }
+  if (shard.payload.byteLength < expectedBytes) return null;
+  const view = new DataView(shard.payload.buffer, shard.payload.byteOffset, expectedBytes);
+  const out = new Float32Array(shard.dim * shard.dim);
+  for (let i = 0; i < out.length; i += 1) {
+    const val = f16BitsToF32(view.getUint16(i * 2, true));
+    if (!Number.isFinite(val)) return null;
+    out[i] = val;
+  }
+  DECODED_PCA_BASIS_CACHE.set(shard, out);
+  return out;
+}
+
+function rotateByRowMajorBasis(
+  qUnit: Float32Array,
+  basis: Float32Array,
+  dim: number,
+): Float32Array {
+  const out = new Float32Array(dim);
+  for (let j = 0; j < dim; j += 1) {
+    let acc = 0;
+    for (let i = 0; i < dim; i += 1) {
+      acc += qUnit[i]! * basis[i * dim + j]!;
+    }
+    out[j] = Math.fround(acc);
+  }
+  return out;
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -468,7 +723,18 @@ export type TitlesShardWasmModule = {
 };
 
 function selectTopKHits(docIds: Uint32Array, scores: Float32Array, topK: number): TitlesShardHit[] {
-  const k = Math.min(topK, docIds.length);
+  // Deduplicate docIds first (keeping highest finite score) so duplicates never shrink unique Top-K.
+  const bestByDocId = new Map<number, number>();
+  for (let idx = 0; idx < docIds.length; idx += 1) {
+    const score = scores[idx]!;
+    if (!Number.isFinite(score)) continue;
+    const docId = docIds[idx]!;
+    const prev = bestByDocId.get(docId);
+    if (prev === undefined || score > prev) {
+      bestByDocId.set(docId, score);
+    }
+  }
+  const k = Math.min(topK, bestByDocId.size);
   if (k <= 0) return [];
   // Bounded min-heap ordered by worst `(score DESC, docId ASC)` at index 0.
   const heap: TitlesShardHit[] = [];
@@ -503,10 +769,8 @@ function selectTopKHits(docIds: Uint32Array, scores: Float32Array, topK: number)
     }
   };
 
-  for (let idx = 0; idx < docIds.length; idx += 1) {
-    const score = scores[idx]!;
-    if (!Number.isFinite(score)) continue;
-    const cand: TitlesShardHit = { docId: docIds[idx]!, score };
+  for (const [docId, score] of bestByDocId.entries()) {
+    const cand: TitlesShardHit = { docId, score };
     if (heap.length < k) {
       heap.push(cand);
       siftUp(heap.length - 1);
@@ -583,9 +847,13 @@ export function createWasmTitlesShardScorer(wasm: TitlesShardWasmModule): Titles
     const bands = resolveEverettBands(shard.codecId, shard.dim, shard.meta);
     const bandDims = Uint32Array.from(bands, (b) => b.width);
     const bandBits = Uint8Array.from(bands, (b) => b.bits);
+    const pcaOff =
+      shard.meta.pcaBasisOffset === 0 && typeof shard.meta.pcaBasisF16Bytes === 'number'
+        ? shard.meta.pcaBasisF16Bytes
+        : 0;
     const codeBytesPerDoc = bands.reduce((acc, b) => acc + (b.width * b.bits) / 8, 0);
-    const codesEnd = shard.numRows * codeBytesPerDoc;
-    const codes = shard.payload.subarray(0, codesEnd);
+    const codesEnd = pcaOff + shard.numRows * codeBytesPerDoc;
+    const codes = shard.payload.subarray(pcaOff, codesEnd);
     const metaF16Le = shard.payload.subarray(codesEnd);
     const outScores = new Float32Array(shard.numRows);
     wasm.scoreEverettPcaRows(
@@ -691,8 +959,28 @@ export function createTitlesShardWorker(deps: TitlesShardWorkerDeps) {
         return jsonNoStore({ problem: 'unsupported', code: 'scorer_unavailable' }, 501);
       }
 
-      if (!isValidQueryVector(body.queryVector, shard.dim)) {
+      const queryUnit = normalizeQueryVectorF32(body.queryVector, shard.dim);
+      if (!queryUnit) {
         return jsonNoStore({ problem: 'question', code: 'invalid_query_vector' }, 400);
+      }
+
+      const querySpace: QueryVectorSpace =
+        body.querySpace === undefined
+          ? 'raw'
+          : body.querySpace === 'raw' || body.querySpace === 'rotated'
+            ? body.querySpace
+            : ('' as QueryVectorSpace);
+      if (!querySpace) {
+        return jsonNoStore({ problem: 'question', code: 'invalid_query_space' }, 400);
+      }
+
+      if (body.pcaBasisSha256 !== undefined) {
+        if (
+          typeof body.pcaBasisSha256 !== 'string' ||
+          !RELEASE_DIGEST_RE.test(body.pcaBasisSha256)
+        ) {
+          return jsonNoStore({ problem: 'question', code: 'invalid_pca_basis_sha256' }, 400);
+        }
       }
 
       let topK = DEFAULT_TITLES_SHARD_TOP_K;
@@ -733,16 +1021,42 @@ export function createTitlesShardWorker(deps: TitlesShardWorkerDeps) {
         }
       }
 
-      const queryF32 = new Float32Array(shard.dim);
-      for (let i = 0; i < shard.dim; i += 1) {
-        queryF32[i] = body.queryVector[i]!;
+      let queryRot: Float32Array;
+      if (querySpace === 'rotated') {
+        if (shard.codecId !== TITLES_SHARD_CODEC_OSQ2B) {
+          if (typeof body.pcaBasisSha256 !== 'string') {
+            return jsonNoStore({ problem: 'question', code: 'missing_pca_basis_sha256' }, 400);
+          }
+          if (body.pcaBasisSha256 !== shard.meta.pcaBasisSha256) {
+            return jsonNoStore({ problem: 'question', code: 'pca_basis_mismatch' }, 409);
+          }
+        }
+        queryRot = queryUnit;
+      } else if (shard.codecId === TITLES_SHARD_CODEC_OSQ2B) {
+        if (shard.dim % FWHT_BLOCK_LEN !== 0) {
+          return jsonNoStore({ problem: 'question', code: 'invalid_query_space' }, 400);
+        }
+        const seed =
+          typeof shard.meta.fwhtSeed === 'number' &&
+          Number.isSafeInteger(shard.meta.fwhtSeed) &&
+          shard.meta.fwhtSeed >= 0
+            ? shard.meta.fwhtSeed
+            : DEFAULT_FWHT_SEED;
+        const [r1, r2] = makeFwhtSigns(shard.dim, seed);
+        queryRot = fwht128x2(queryUnit, shard.dim, r1, r2);
+      } else {
+        const basis = getEmbeddedPcaBasisF32(shard);
+        if (!basis) {
+          return jsonNoStore({ problem: 'broken', code: 'missing_pca_basis' }, 500);
+        }
+        queryRot = rotateByRowMajorBasis(queryUnit, basis, shard.dim);
       }
 
       const startedMs = now();
       try {
         const rawHits = await deps.scorer(
           shard,
-          queryF32,
+          queryRot,
           topK,
           qConst !== undefined ? { qConst } : undefined,
         );

@@ -13,6 +13,7 @@
   //   __SHARD_MAIN__   -> titles-shard-worker.ts (exports CachedR2Meta and uses the lifted
   //                       MAX_SHARD_SUBREQUESTS = 2000 from Wave 1A-ddk)
   //   __SHARD_ID__     -> zero-padded or integer shard index in 0..15
+  //   __SHARD_COUNT__  -> shard count from shards_manifest.json (e.g. 16)
   //   __SHARD_CODEC__  -> "osq_2b" | "everett_4221" | "everett_4321"
   //   __RELEASE_TAG__  -> immutable content-addressed release identifier
   //
@@ -54,7 +55,7 @@
   ],
   "vars": {
     "TITLES_SHARD_ID": "__SHARD_ID__",
-    "TITLES_SHARD_COUNT": "16",
+    "TITLES_SHARD_COUNT": "__SHARD_COUNT__",
     "TITLES_SHARD_CODEC": "__SHARD_CODEC__",
     "TITLES_RELEASE_TAG": "__RELEASE_TAG__",
     "ENABLE_PAGE_CACHE": "false",
