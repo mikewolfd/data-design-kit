@@ -237,6 +237,27 @@ test('retry a transient remote object failure, but send the pointer only once', 
   assert.equal(attempts.length, 3);
 });
 
+test('retry transient wrangler fetch failed network blips on immutable objects, never on current.json', async () => {
+  const blip = Object.assign(new Error('Command failed'), {
+    stderr: '▲ [WARNING] A fetch request failed, likely due to a connectivity issue.\n✘ [ERROR] fetch failed',
+  });
+  let calls = 0;
+  const put = wranglerPut('bucket', 'sea', true, async () => {
+    calls += 1;
+    if (calls === 1) throw blip;
+  });
+  await put('table/data.bin', 'data.bin');
+  assert.equal(calls, 2);
+
+  let pointerCalls = 0;
+  const putPointer = wranglerPut('bucket', 'sea', true, async () => {
+    pointerCalls += 1;
+    throw blip;
+  });
+  await assert.rejects(putPointer('current.json', 'pointer.json'), /Command failed/);
+  assert.equal(pointerCalls, 1);
+});
+
 test('v2 upload includes 64-hex passages and search shard dirs while failing closed on malformed entries', () => {
   const searchDir = digest('a');
   const passagesDir = digest('b');
