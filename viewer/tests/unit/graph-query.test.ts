@@ -2665,6 +2665,10 @@ test('the block adapter derives legacy capabilities, isolates catalog keys and d
   assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, [
     'graph_paths',
     ...analyticsCases.map(({ cap }) => cap),
+    'graph_rpq',
+    'graph_macro',
+    'graph_audit',
+    'graph_witness_pack',
     'graph_hodge_cut',
   ]);
   for (const name of ['harbor', 'cove', 'harbor']) {

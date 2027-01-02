@@ -11,7 +11,23 @@ export type RecencyOptions = {
   beta?: number;
   halfLifeDays?: number;
   recencyPolicy?: 'none' | 'hyperbolic';
+  collapseGroups?: boolean;
 };
+
+const CROSS_TABLE_MIRROR_FAMILIES: Readonly<Record<string, string>> = {
+  congress_bills: 'mirror:congress_bills',
+  bills: 'mirror:congress_bills',
+  cfr_parts: 'mirror:cfr_reference',
+  atlas_concepts: 'mirror:cfr_reference',
+  court_courts: 'mirror:courts',
+  courtlistener_courts: 'mirror:courts',
+  federal_register: 'mirror:federal_register',
+  federal_register_documents: 'mirror:federal_register',
+};
+
+function mirrorFamilyOf(dataset: string): string | undefined {
+  return CROSS_TABLE_MIRROR_FAMILIES[normalizeDatasetAlias(dataset)];
+}
 
 const DATE_OR_TIMESTAMP =
   /^(\d{4}-\d{2}-\d{2})(?:[T ]((?:[01]\d|2[0-3]):[0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
@@ -86,6 +102,8 @@ type Candidate<T> = {
   normalizedTitle: string;
   urnKey: string | undefined;
   localKey: string | undefined;
+  mirrorKey: string | undefined;
+  mirrorFamily: string | undefined;
   canonicalKey: string | undefined;
   rank?: CalibratedRank;
   rawScore: number | undefined;
@@ -155,12 +173,30 @@ export function normalizeTitleKey(title: unknown): string {
 function identityKeys(
   item: unknown,
   fallbackCatalogId?: string,
-): { urnKey: string | undefined; localKey: string | undefined } {
+  collapseGroups = false,
+): {
+  urnKey: string | undefined;
+  localKey: string | undefined;
+  mirrorKey: string | undefined;
+  mirrorFamily: string | undefined;
+} {
   if (!isRecord(item) || !isRecord(item.locator)) {
-    return { urnKey: undefined, localKey: undefined };
+    return {
+      urnKey: undefined,
+      localKey: undefined,
+      mirrorKey: undefined,
+      mirrorFamily: undefined,
+    };
   }
   const pk = canonicalPrimaryKey(item.locator.primaryKey);
-  if (!pk) return { urnKey: undefined, localKey: undefined };
+  if (!pk) {
+    return {
+      urnKey: undefined,
+      localKey: undefined,
+      mirrorKey: undefined,
+      mirrorFamily: undefined,
+    };
+  }
   const datasetId =
     typeof item.locator.datasetId === 'string' ? item.locator.datasetId.trim().toLowerCase() : '';
   const urnKey = datasetId ? JSON.stringify(['urn', datasetId, pk]) : undefined;
@@ -174,7 +210,10 @@ function identityKeys(
     rawCatalogId && rawDataset
       ? JSON.stringify(['local', rawCatalogId.toLowerCase(), rawDataset, pk])
       : undefined;
-  return { urnKey, localKey };
+  const mirrorFamily = rawDataset ? mirrorFamilyOf(rawDataset) : undefined;
+  const mirrorKey =
+    collapseGroups && mirrorFamily ? JSON.stringify(['mirror', mirrorFamily, pk]) : undefined;
+  return { urnKey, localKey, mirrorKey, mirrorFamily };
 }
 
 /**
@@ -260,7 +299,11 @@ function makeCandidate<T>(
   const catalogId = locatorField(item, 'catalogId') ?? group.catalogId ?? `source:${sourceIndex}`;
   const dataset = (locatorField(item, 'dataset') ?? '').toLowerCase();
   const title = isRecord(item) ? item.title : undefined;
-  const { urnKey, localKey } = identityKeys(item, catalogId);
+  const { urnKey, localKey, mirrorKey, mirrorFamily } = identityKeys(
+    item,
+    catalogId,
+    options.collapseGroups === true,
+  );
   const rank = isRecord(item) && isCalibratedRank(item.rank) ? item.rank : undefined;
   const exact = rank ? rank.score > 0 && rank.tier === 0 && rank.plane === 'exact' : legacyPin;
   const boost =
@@ -277,7 +320,9 @@ function makeCandidate<T>(
     normalizedTitle: normalizeTitleKey(title),
     urnKey,
     localKey,
-    canonicalKey: urnKey ?? localKey,
+    mirrorKey,
+    mirrorFamily,
+    canonicalKey: mirrorKey ?? urnKey ?? localKey,
     rank,
     boost,
     rawScore: finiteScore(item),
@@ -349,7 +394,7 @@ function deduplicateByIdentity<T>(
   }
   const first = new Map<string, number>();
   candidates.forEach((candidate, i) => {
-    for (const key of [candidate.urnKey, candidate.localKey]) {
+    for (const key of [candidate.urnKey, candidate.localKey, candidate.mirrorKey]) {
       if (!key) continue;
       const previous = first.get(key);
       if (previous === undefined) first.set(key, i);
@@ -384,9 +429,12 @@ function roundRobin<T>(lists: T[][]): T[] {
   return out;
 }
 
-function groupTitleKey(c: Candidate<unknown>): string | undefined {
+function groupTitleKey(c: Candidate<unknown>, collapseGroups = false): string | undefined {
   if (!c.normalizedTitle || tierOf(c) === 0 || (isRecord(c.item) && Number(c.item.groupId) > 0))
     return undefined;
+  if (collapseGroups && c.mirrorFamily) {
+    return JSON.stringify([tierOf(c), c.mirrorFamily, c.normalizedTitle]);
+  }
   return JSON.stringify([tierOf(c), c.catalogId, c.dataset, c.normalizedTitle]);
 }
 
@@ -523,7 +571,7 @@ export function mergeCrossCatalogResults<T = unknown>(
     for (const list of byCatalog.values()) {
       const titleCounts = new Map<string, number>();
       const tagged = list.map((c, order) => {
-        const key = groupTitleKey(c);
+        const key = groupTitleKey(c, options.collapseGroups === true);
         const occ = key ? (titleCounts.get(key) ?? 0) : 0;
         if (key) titleCounts.set(key, occ + 1);
         return { c, occ, order };
@@ -555,7 +603,7 @@ export function mergeCrossCatalogResults<T = unknown>(
       rankInCatalog: 0,
       finalScore: baseScore,
     };
-    const key = groupTitleKey(c);
+    const key = groupTitleKey(c, options.collapseGroups === true);
     if (key) {
       const group = titleGroups.get(key);
       if (group) group.push(entry);

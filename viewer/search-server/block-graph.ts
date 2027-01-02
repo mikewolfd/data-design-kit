@@ -1,4 +1,4 @@
-import { graphAnalytics } from '../src/lib/graph-analytics';
+import { graphAnalytics, resolveGraphEngineMethod } from '../src/lib/graph-analytics';
 import type { Engine, SearchGraphWorkerEngine } from './serve';
 
 type Handler = {
@@ -20,7 +20,8 @@ export function withBlockGraph(
     (engine.capabilities && !engine.capabilities.includes('graph_paths'))
   )
     return engine;
-  if (blockGraphAnalytics.every(({ method }) => engine[method])) return engine;
+  if (blockGraphAnalytics.every(({ method }) => resolveGraphEngineMethod(engine, method)))
+    return engine;
   let handler: Handler | undefined;
   const capabilities = engine.capabilities && new Set(engine.capabilities);
   const adapted: SearchGraphWorkerEngine = {
@@ -31,7 +32,7 @@ export function withBlockGraph(
     },
   };
   for (const { method, capability, path } of blockGraphAnalytics) {
-    if (engine[method]) continue;
+    if (resolveGraphEngineMethod(engine, method)) continue;
     const query: GraphQuery = async (bucket, manifest, body, context) => {
       const graph = manifest.schema_version === 'ddk-search-graph-v2' && manifest.planes.graph;
       const isHodgeCut = capability === 'graph_hodge_cut';

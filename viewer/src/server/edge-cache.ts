@@ -4,7 +4,12 @@
  * Dependency tier: Worker / Web-standard runtime only (zero Node or third-party imports).
  */
 import { isObject } from '../domain/exact';
-import { isNonPublicAudience, isNonPublicRequestScope } from '../lib/search-params';
+import {
+  isNonPublicAudience,
+  isNonPublicRequestScope,
+  isValidCoverageCandorMeta,
+  sanitizeRule23Firewall,
+} from '../lib/search-params';
 import { readLegacyLocalsEnv } from './container';
 import { isPublicAudience, json, jsonText } from './http';
 import type { SearchSnapshot } from './ports';
@@ -91,7 +96,9 @@ function observeResultFlags(value: Record<string, unknown>): {
     ? value.results.length === 0
     : Array.isArray(value.rows)
       ? value.rows.length === 0
-      : false;
+      : Array.isArray(value.suggestions)
+        ? value.suggestions.length === 0
+        : false;
   return { degraded, zeroHits };
 }
 
@@ -259,6 +266,23 @@ export function isCacheablePayload(value: unknown): boolean {
   }
   if (value.truncated === true) return false;
   if (value.relatedStatus !== undefined) return false;
+  if (
+    value.blocked_excluded_count !== undefined &&
+    (typeof value.blocked_excluded_count !== 'number' ||
+      !Number.isSafeInteger(value.blocked_excluded_count) ||
+      value.blocked_excluded_count < 0)
+  ) {
+    return false;
+  }
+  if (
+    value.rule23Firewall !== undefined &&
+    sanitizeRule23Firewall(value.rule23Firewall) === undefined
+  ) {
+    return false;
+  }
+  if (value.coverageCandor !== undefined && !isValidCoverageCandorMeta(value.coverageCandor)) {
+    return false;
+  }
   return true;
 }
 

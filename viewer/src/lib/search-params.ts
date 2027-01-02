@@ -7,8 +7,207 @@
 export const SEARCH_QUERY_BYTES_CAP = 32_768;
 export const MAX_SEARCH_FIELD_SOURCES = 128;
 export const MAX_SEARCH_FIELD_TEXT_COLS = 64;
+export const WORKER_SUGGEST_MAX_QUERY_CHARS = 128;
+export const WORKER_SUGGEST_MAX_LIMIT = 32;
+export const WORKER_REGEX_MAX_CHARS = 128;
+export const FACET_MIN_CELL_COUNT_MIN = 1;
+export const FACET_MIN_CELL_COUNT_MAX = 10_000;
+export const MAX_DATE_INTERVAL_FIELDS = 4;
+export const MAX_NUMERIC_HISTOGRAM_FIELDS = 4;
+export const MAX_NUMERIC_HISTOGRAM_BINS = 64;
+export const COMPACT_GRAPH_RESPONSE_BYTES = 64 * 1024;
 
-export const SEARCH_MODES = ['interpreted', 'literal', 'identifier'] as const;
+export const TYPO_MODES = ['suggest', 'off', 'rewrite'] as const;
+export type TypoMode = (typeof TYPO_MODES)[number];
+const TYPO_MODE_SET: ReadonlySet<string> = new Set(TYPO_MODES);
+
+export function isValidTypoMode(value: unknown): value is TypoMode {
+  return typeof value === 'string' && TYPO_MODE_SET.has(value);
+}
+
+export const DATE_INTERVALS = ['year', 'quarter', 'month', 'week', 'day'] as const;
+export type DateInterval = (typeof DATE_INTERVALS)[number];
+const DATE_INTERVAL_SET: ReadonlySet<string> = new Set(DATE_INTERVALS);
+
+export const COVERAGE_NOTICE_CODES = [
+  'blocked_courts',
+  'oira_exempt',
+  'sampled_hcris',
+  'subreg_cms_oig_gap',
+  'k11_suppressed',
+  'campaign_finance_notice',
+] as const;
+export type CoverageNoticeCode = (typeof COVERAGE_NOTICE_CODES)[number];
+const COVERAGE_NOTICE_CODE_SET: ReadonlySet<string> = new Set(COVERAGE_NOTICE_CODES);
+
+export type SuggestRequestInput = {
+  catalogId?: string;
+  catalogIds?: string[] | 'all';
+  dataset?: string;
+  q: string;
+  limit?: number;
+  collections?: string[] | 'all';
+  audienceScope?: 'public';
+  audience_scope?: 'public';
+};
+
+export type SuggestTerm = {
+  term: string;
+  df: number;
+  termId?: number;
+};
+
+export type DidYouMeanReplacement = {
+  from: string;
+  to: string;
+  editDistance: number;
+  df: number;
+};
+
+export type DidYouMeanSuggestion = {
+  suggestedQuery: string;
+  replacements: DidYouMeanReplacement[];
+};
+
+export type SuggestCollectionMeta = {
+  prefixAvailable: boolean;
+  vocabSorted: boolean;
+  suggestSource: 'sorted_vocab' | 'unsorted_vocab' | 'unavailable';
+};
+
+export type SuggestResponse = {
+  schema_version: 'ddk-search-graph-v2';
+  catalog: string;
+  suggestions: SuggestTerm[];
+  prefixAvailable: boolean;
+  vocabSorted: boolean;
+  suggestSource: 'sorted_vocab' | 'unsorted_vocab' | 'unavailable';
+  didYouMean?: DidYouMeanSuggestion | null;
+  degraded?: boolean;
+  degradedReason?: string;
+  collections?: Record<string, SuggestCollectionMeta>;
+};
+
+export type DateHistogramBucket = { key: string; count: number };
+export type DateHistogram = {
+  field: string;
+  interval: DateInterval;
+  missingCount: number;
+  buckets: DateHistogramBucket[];
+};
+
+export type NumericHistogramBucket = { min: number; max: number; count: number };
+export type NumericHistogram = {
+  field: string;
+  missingCount: number;
+  buckets: NumericHistogramBucket[];
+};
+
+export type NumericHistogramSpec = {
+  bins?: number;
+  min?: number;
+  max?: number;
+};
+
+export type FacetResponseV3 = {
+  schema_version: string;
+  catalog: string;
+  dataset: string;
+  totalMatching?: number;
+  facets: Record<string, Array<{ value: string; count: number }>>;
+  facetStats?: Record<
+    string,
+    { presentCount?: number; missingCount?: number; valuesComplete?: boolean }
+  >;
+  minCellCount?: number;
+  suppressedCells?: number;
+  dateHistograms?: Record<string, DateHistogram>;
+  numericHistograms?: Record<string, NumericHistogram>;
+  queryConditioned?: boolean;
+  matchedDocIds?: number;
+  matchedComplete?: boolean;
+  unavailableShards?: number;
+};
+
+export type DisplayProvenance = {
+  tier: 'ASSERTED' | 'DERIVED' | 'HYPOTHESIS_SIGNAL';
+  badgeLabel: string;
+  label: string;
+  showInDefaultCitizenUi: boolean;
+  publishableAsFact: boolean;
+  caveat: string;
+  hypothesisBleedCount: number;
+  calibratedFdr?: boolean;
+  scoringMode?: string;
+};
+
+export type CoverageNotice = {
+  code: CoverageNoticeCode;
+  label: string;
+  detail: string;
+  affectedDatasets?: string[];
+  excludedCount?: number;
+  statutoryCitation?: string;
+};
+
+export type Rule23FirewallState = {
+  mode: 'official_only' | 'campaign_opt_in';
+  excludedBundles?: string[];
+  statutoryNotice?: string;
+};
+
+export type CoverageCandorMeta = {
+  blocked_excluded_count?: number;
+  rule23Firewall?: Rule23FirewallState;
+  notices?: CoverageNotice[];
+};
+
+export type PassageCitation = {
+  title?: string;
+  sourceUrl?: string;
+  pageNumber?: number;
+  pageCount?: number;
+  pageAnchorUrl?: string;
+  charStart?: number;
+  charEnd?: number;
+  section?: string;
+  snippet?: string;
+  sourceSha256?: string;
+};
+
+export type PassageDocHit = {
+  docId: number;
+  score: number;
+  dataset?: string;
+  passageId?: number;
+  pageNumber?: number;
+  pageCount?: number;
+  pageAnchorUrl?: string;
+  citations: PassageCitation | null;
+  provenance?: DisplayProvenance;
+};
+
+export type PassagesSearchResponse = {
+  catalog: string;
+  dataset?: string;
+  docs: PassageDocHit[];
+  passages: Array<{
+    docId: number;
+    score: number;
+    record: {
+      parentDocId: number;
+      fieldId: number;
+      charStart: number;
+      charEnd: number;
+      pageNumber?: number;
+      pageCount?: number;
+    } | null;
+  }>;
+  coverageCandor?: CoverageCandorMeta;
+  telemetry?: Record<string, unknown>;
+};
+
+export const SEARCH_MODES = ['interpreted', 'literal', 'identifier', 'regex'] as const;
 export type SearchMode = (typeof SEARCH_MODES)[number];
 const SEARCH_MODE_SET: ReadonlySet<string> = new Set(SEARCH_MODES);
 
@@ -34,8 +233,24 @@ export const PASSAGE_REQUEST_FIELDS: ReadonlySet<string> = new Set([
   'nprobe',
   'bm25Passages',
   'tokenIds',
+  'filters',
   'audienceScope',
   'audience_scope',
+]);
+
+export const WORKER_SUGGEST_REQUEST_FIELDS: ReadonlySet<string> = new Set([
+  'dataset',
+  'q',
+  'limit',
+  'collections',
+  'audienceScope',
+  'audience_scope',
+]);
+
+export const SUGGEST_REQUEST_FIELDS: ReadonlySet<string> = new Set([
+  'catalogId',
+  'catalogIds',
+  ...WORKER_SUGGEST_REQUEST_FIELDS,
 ]);
 
 export type QueryVectorSpaceObject = {
@@ -115,6 +330,54 @@ export function isNonPublicAudience(value: unknown, maxDepth = 8): boolean {
     }
     for (const key of Object.keys(rec)) {
       const child = rec[key];
+      if (child !== null && typeof child === 'object' && walk(child, depth + 1)) return true;
+    }
+    return false;
+  };
+  return walk(value, 0);
+}
+
+const VISIBILITY_RANK_KEY = 'visibility_rank';
+const isVisibleZeroRankValue = (value: unknown): boolean => Object.is(value, 0) || value === '0';
+
+/** Returns true if any `visibility_rank` URL query parameter carries a value other than `'0'`. */
+export function hasRefusedVisibilityRankQueryParam(url: URL): boolean {
+  for (const [key, value] of url.searchParams.entries()) {
+    if (key.toLowerCase() === VISIBILITY_RANK_KEY && value !== '0') return true;
+  }
+  return false;
+}
+
+/**
+ * Recursively detects any own `visibility_rank` filter/field specifying a value other than `0` or `"0"`
+ * (including empty arrays, `null`, booleans, whitespace-padded strings, or depth > `maxDepth`).
+ */
+export function hasRefusedVisibilityRankFilter(value: unknown, maxDepth = 8): boolean {
+  const seen = new WeakSet<object>();
+  const walk = (node: unknown, depth: number): boolean => {
+    if (node === null || typeof node !== 'object') return false;
+    if (depth > maxDepth) return true;
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (item !== null && typeof item === 'object' && walk(item, depth + 1)) return true;
+      }
+      return false;
+    }
+    const rec = node as Record<string, unknown>;
+    for (const key of Object.keys(rec)) {
+      const child = rec[key];
+      if (key.toLowerCase() === VISIBILITY_RANK_KEY) {
+        if (Array.isArray(child)) {
+          if (child.length === 0 || child.some((item) => !isVisibleZeroRankValue(item))) {
+            return true;
+          }
+        } else if (!isVisibleZeroRankValue(child)) {
+          return true;
+        }
+        continue;
+      }
       if (child !== null && typeof child === 'object' && walk(child, depth + 1)) return true;
     }
     return false;
@@ -319,7 +582,398 @@ export function isValidPassagesBody(value: unknown): value is Record<string, unk
         return false;
     }
   }
+  if (value.filters !== undefined && !isValidFilterMap(value.filters)) return false;
   return validateQueryVectorPair(value).ok;
+}
+
+const SOFT_CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const NUMERIC_HISTOGRAM_KEYS = new Set(['bins', 'min', 'max']);
+
+function sanitizeShortText(value: unknown, maxChars: number): string | undefined {
+  if (typeof value !== 'string' || SOFT_CONTROL_CHAR_RE.test(value)) return undefined;
+  const cleaned = value
+    .replace(/[\t\n\r]+/g, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
+  if (!cleaned || Array.from(cleaned).length > maxChars) return undefined;
+  return cleaned;
+}
+
+function isValidFilterMap(value: unknown): value is Record<string, string[]> {
+  if (!isPlainRecord(value)) return false;
+  const entries = Object.entries(value);
+  if (entries.length > 32) return false;
+  return entries.every(
+    ([key, items]) =>
+      key.length > 0 &&
+      !FORBIDDEN_KEYS.has(key) &&
+      !CONTROL_CHAR_RE.test(key) &&
+      Array.isArray(items) &&
+      items.length <= 64 &&
+      items.every((item) => typeof item === 'string'),
+  );
+}
+
+/**
+ * Validates bounded Cox-safe regular expressions (1..128 chars, zero control chars,
+ * zero backreferences, zero lookarounds, and valid syntax).
+ */
+export function isValidSafeRegex(value: unknown): value is string {
+  if (
+    typeof value !== 'string' ||
+    value.length < 1 ||
+    value.length > WORKER_REGEX_MAX_CHARS ||
+    CONTROL_CHAR_RE.test(value)
+  ) {
+    return false;
+  }
+  let inClass = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i]!;
+    if (ch === '\\') {
+      const next = value[i + 1];
+      if (next === undefined) return false;
+      if (!inClass && ((next >= '1' && next <= '9') || next === 'k')) return false;
+      i += 1;
+      continue;
+    }
+    if (ch === '[') {
+      inClass = true;
+      continue;
+    }
+    if (ch === ']' && inClass) {
+      inClass = false;
+      continue;
+    }
+    if (!inClass && ch === '(' && value[i + 1] === '?') {
+      const look = value[i + 2];
+      const look2 = value[i + 3];
+      if (look === '=' || look === '!' || (look === '<' && (look2 === '=' || look2 === '!'))) {
+        return false;
+      }
+    }
+  }
+  try {
+    new RegExp(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Validates a `/suggest` request body for either the Worker (`allowCatalogScope: false`) or Viewer API. */
+export function isValidSuggestBody(
+  value: unknown,
+  options: { allowCatalogScope?: boolean } = {},
+): value is Record<string, unknown> {
+  if (!isPlainRecord(value)) return false;
+  const allowed = options.allowCatalogScope
+    ? SUGGEST_REQUEST_FIELDS
+    : WORKER_SUGGEST_REQUEST_FIELDS;
+  if (Object.keys(value).some((key) => !allowed.has(key))) return false;
+  if (
+    typeof value.q !== 'string' ||
+    !value.q.trim() ||
+    Array.from(value.q).length > WORKER_SUGGEST_MAX_QUERY_CHARS ||
+    CONTROL_CHAR_RE.test(value.q)
+  ) {
+    return false;
+  }
+  if (
+    value.limit !== undefined &&
+    (typeof value.limit !== 'number' ||
+      !Number.isSafeInteger(value.limit) ||
+      value.limit < 1 ||
+      value.limit > WORKER_SUGGEST_MAX_LIMIT)
+  ) {
+    return false;
+  }
+  if (
+    value.dataset !== undefined &&
+    (typeof value.dataset !== 'string' ||
+      !value.dataset.trim() ||
+      CONTROL_CHAR_RE.test(value.dataset))
+  ) {
+    return false;
+  }
+  if (value.collections !== undefined) {
+    if (value.collections !== 'all') {
+      if (
+        !Array.isArray(value.collections) ||
+        value.collections.length < 1 ||
+        value.collections.length > 64 ||
+        !value.collections.every(
+          (item) =>
+            typeof item === 'string' && item.trim().length > 0 && !CONTROL_CHAR_RE.test(item),
+        )
+      ) {
+        return false;
+      }
+    }
+  }
+  if (options.allowCatalogScope) {
+    const hasId = value.catalogId !== undefined;
+    const hasIds = value.catalogIds !== undefined;
+    if (hasId && hasIds) return false;
+    if (hasId && (typeof value.catalogId !== 'string' || !value.catalogId.trim())) return false;
+    if (hasIds && value.catalogIds !== 'all') {
+      if (
+        !Array.isArray(value.catalogIds) ||
+        value.catalogIds.length < 1 ||
+        value.catalogIds.length > 64 ||
+        !value.catalogIds.every((item) => typeof item === 'string' && item.trim().length > 0)
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+export function isValidMinCellCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= FACET_MIN_CELL_COUNT_MIN &&
+    value <= FACET_MIN_CELL_COUNT_MAX
+  );
+}
+
+export function isValidDateIntervals(value: unknown): value is Record<string, DateInterval> {
+  if (!isPlainRecord(value)) return false;
+  const entries = Object.entries(value);
+  if (entries.length > MAX_DATE_INTERVAL_FIELDS) return false;
+  return entries.every(
+    ([field, interval]) =>
+      field.trim().length > 0 &&
+      !FORBIDDEN_KEYS.has(field) &&
+      !CONTROL_CHAR_RE.test(field) &&
+      typeof interval === 'string' &&
+      DATE_INTERVAL_SET.has(interval),
+  );
+}
+
+export function isValidNumericHistograms(
+  value: unknown,
+): value is Record<string, NumericHistogramSpec> {
+  if (!isPlainRecord(value)) return false;
+  const entries = Object.entries(value);
+  if (entries.length > MAX_NUMERIC_HISTOGRAM_FIELDS) return false;
+  for (const [field, spec] of entries) {
+    if (
+      field.trim().length === 0 ||
+      FORBIDDEN_KEYS.has(field) ||
+      CONTROL_CHAR_RE.test(field) ||
+      !isPlainRecord(spec)
+    ) {
+      return false;
+    }
+    if (Object.keys(spec).some((key) => !NUMERIC_HISTOGRAM_KEYS.has(key))) return false;
+    if (
+      spec.bins !== undefined &&
+      (typeof spec.bins !== 'number' ||
+        !Number.isSafeInteger(spec.bins) ||
+        spec.bins < 1 ||
+        spec.bins > MAX_NUMERIC_HISTOGRAM_BINS)
+    ) {
+      return false;
+    }
+    if (spec.min !== undefined && (typeof spec.min !== 'number' || !Number.isFinite(spec.min))) {
+      return false;
+    }
+    if (spec.max !== undefined && (typeof spec.max !== 'number' || !Number.isFinite(spec.max))) {
+      return false;
+    }
+    if (typeof spec.min === 'number' && typeof spec.max === 'number' && spec.min > spec.max) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Unwraps `{ $number }` exact floats inside `numericHistograms[field].{min,max}` produced by `http.ts::body()`. */
+export function normalizeNumericHistogramFloats(
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!hasOwn(record, 'numericHistograms') || !isPlainRecord(record.numericHistograms)) {
+    return record;
+  }
+  const nextHistograms: Record<string, unknown> = {};
+  let changed = false;
+  for (const [field, spec] of Object.entries(record.numericHistograms)) {
+    if (!isPlainRecord(spec)) {
+      nextHistograms[field] = spec;
+      continue;
+    }
+    const hasMin = hasOwn(spec, 'min');
+    const hasMax = hasOwn(spec, 'max');
+    if (!hasMin && !hasMax) {
+      nextHistograms[field] = spec;
+      continue;
+    }
+    changed = true;
+    nextHistograms[field] = {
+      ...spec,
+      ...(hasMin ? { min: exactNumberToJs(spec.min) } : {}),
+      ...(hasMax ? { max: exactNumberToJs(spec.max) } : {}),
+    };
+  }
+  return changed ? { ...record, numericHistograms: nextHistograms } : record;
+}
+
+/** Validates and sanitizes an optional `didYouMean` suggestion payload from the search Worker. */
+export function sanitizeDidYouMean(
+  raw: unknown,
+  maxQueryChars = 300,
+): DidYouMeanSuggestion | null | undefined {
+  if (raw === null) return null;
+  if (!isPlainRecord(raw)) return undefined;
+  const suggestedQuery = sanitizeShortText(raw.suggestedQuery, maxQueryChars);
+  if (suggestedQuery === undefined || !Array.isArray(raw.replacements)) return undefined;
+  if (raw.replacements.length > 16) return undefined;
+  const replacements: DidYouMeanReplacement[] = [];
+  for (const item of raw.replacements) {
+    if (!isPlainRecord(item)) return undefined;
+    const from = sanitizeShortText(item.from, WORKER_SUGGEST_MAX_QUERY_CHARS);
+    const to = sanitizeShortText(item.to, WORKER_SUGGEST_MAX_QUERY_CHARS);
+    const editDistance = item.editDistance;
+    const df = item.df;
+    if (
+      from === undefined ||
+      to === undefined ||
+      typeof editDistance !== 'number' ||
+      !Number.isSafeInteger(editDistance) ||
+      editDistance < 1 ||
+      editDistance > 2 ||
+      typeof df !== 'number' ||
+      !Number.isSafeInteger(df) ||
+      df < 0
+    ) {
+      return undefined;
+    }
+    replacements.push({ from, to, editDistance, df });
+  }
+  return { suggestedQuery, replacements };
+}
+
+const isNonNegSafeInt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+function sanitizeStringArray(
+  value: unknown,
+  maxItems: number,
+  maxLen: number,
+): string[] | undefined {
+  if (!Array.isArray(value) || value.length > maxItems) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    const clean = sanitizeShortText(item, maxLen);
+    if (clean === undefined) return undefined;
+    out.push(clean);
+  }
+  return out;
+}
+
+export function sanitizeRule23Firewall(raw: unknown): Rule23FirewallState | undefined {
+  if (!isPlainRecord(raw) || isNonPublicAudience(raw)) return undefined;
+  if (raw.mode !== 'official_only' && raw.mode !== 'campaign_opt_in') return undefined;
+  const out: Rule23FirewallState = { mode: raw.mode };
+  if (raw.excludedBundles !== undefined) {
+    const bundles = sanitizeStringArray(raw.excludedBundles, 16, 64);
+    if (!bundles) return undefined;
+    out.excludedBundles = bundles;
+  }
+  if (raw.statutoryNotice !== undefined) {
+    const notice = sanitizeShortText(raw.statutoryNotice, 256);
+    if (!notice) return undefined;
+    out.statutoryNotice = notice;
+  }
+  return out;
+}
+
+export function sanitizeCoverageNotice(raw: unknown): CoverageNotice | undefined {
+  if (!isPlainRecord(raw) || isNonPublicAudience(raw)) return undefined;
+  if (typeof raw.code !== 'string' || !COVERAGE_NOTICE_CODE_SET.has(raw.code)) return undefined;
+  const label = sanitizeShortText(raw.label, 160);
+  const detail = sanitizeShortText(raw.detail, 512);
+  if (!label || !detail) return undefined;
+  const out: CoverageNotice = {
+    code: raw.code as CoverageNoticeCode,
+    label,
+    detail,
+  };
+  if (raw.affectedDatasets !== undefined) {
+    const ds = sanitizeStringArray(raw.affectedDatasets, 32, 128);
+    if (!ds) return undefined;
+    out.affectedDatasets = ds;
+  }
+  if (raw.excludedCount !== undefined) {
+    if (!isNonNegSafeInt(raw.excludedCount)) return undefined;
+    out.excludedCount = raw.excludedCount;
+  }
+  if (raw.statutoryCitation !== undefined) {
+    const citation = sanitizeShortText(raw.statutoryCitation, 160);
+    if (!citation) return undefined;
+    out.statutoryCitation = citation;
+  }
+  return out;
+}
+
+export function sanitizeCoverageCandor(raw: unknown): CoverageCandorMeta | undefined {
+  if (!isPlainRecord(raw) || isNonPublicAudience(raw)) return undefined;
+  const out: CoverageCandorMeta = {};
+  if (raw.blocked_excluded_count !== undefined) {
+    if (!isNonNegSafeInt(raw.blocked_excluded_count)) return undefined;
+    out.blocked_excluded_count = raw.blocked_excluded_count;
+  }
+  if (raw.rule23Firewall !== undefined) {
+    const fw = sanitizeRule23Firewall(raw.rule23Firewall);
+    if (!fw) return undefined;
+    out.rule23Firewall = fw;
+  }
+  if (raw.notices !== undefined) {
+    if (!Array.isArray(raw.notices) || raw.notices.length > 16) return undefined;
+    const notices: CoverageNotice[] = [];
+    for (const item of raw.notices) {
+      const clean = sanitizeCoverageNotice(item);
+      if (!clean) return undefined;
+      notices.push(clean);
+    }
+    out.notices = notices;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function isValidCoverageCandorMeta(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  const allowedKeys = new Set(['blocked_excluded_count', 'rule23Firewall', 'notices']);
+  if (Object.keys(value).some((k) => !allowedKeys.has(k))) return false;
+  return sanitizeCoverageCandor(value) !== undefined;
+}
+
+/** Validates and extracts optional candor metadata fields from a Worker or API response payload. */
+export function extractCoverageCandorResponseFields(raw: Record<string, unknown>): {
+  blocked_excluded_count?: number;
+  rule23Firewall?: Rule23FirewallState;
+  coverageCandor?: CoverageCandorMeta;
+} {
+  const out: {
+    blocked_excluded_count?: number;
+    rule23Firewall?: Rule23FirewallState;
+    coverageCandor?: CoverageCandorMeta;
+  } = {};
+  if (isNonNegSafeInt(raw.blocked_excluded_count)) {
+    out.blocked_excluded_count = raw.blocked_excluded_count;
+  }
+  if (raw.rule23Firewall !== undefined) {
+    const fw = sanitizeRule23Firewall(raw.rule23Firewall);
+    if (fw) out.rule23Firewall = fw;
+  }
+  if (raw.coverageCandor !== undefined) {
+    const candor = sanitizeCoverageCandor(raw.coverageCandor);
+    if (candor) out.coverageCandor = candor;
+  }
+  return out;
 }
 
 /** Checks that a JSON-serializable payload fits within `maxBytes` UTF-8 bytes (default 32 KiB). */
@@ -376,6 +1030,8 @@ export function validSearchOptions(value: {
   groupCollapseStage?: unknown;
   useSuperIndex?: unknown;
   mode?: unknown;
+  typoMode?: unknown;
+  regex?: unknown;
 }): boolean {
   return (
     (value.mode === undefined || value.mode === 'sparse' || value.mode === 'hybrid') &&
@@ -383,6 +1039,8 @@ export function validSearchOptions(value: {
     (value.useSuperIndex === undefined || typeof value.useSuperIndex === 'boolean') &&
     (value.groupCollapseStage === undefined ||
       value.groupCollapseStage === 'edition_collapse' ||
-      value.groupCollapseStage === 'window_rollup')
+      value.groupCollapseStage === 'window_rollup') &&
+    (value.typoMode === undefined || isValidTypoMode(value.typoMode)) &&
+    (value.regex === undefined || isValidSafeRegex(value.regex))
   );
 }

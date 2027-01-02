@@ -1,5 +1,11 @@
 /** Which rows answer a search, best first. The index is made by `src/ddk/row_search.py`, which splits words the same way. */
 import { HODGE_CUT_REQUEST_BYTES } from '../src/lib/graph-analytics';
+import {
+  COMPACT_GRAPH_RESPONSE_BYTES,
+  WORKER_REGEX_MAX_CHARS,
+  WORKER_SUGGEST_MAX_LIMIT,
+  WORKER_SUGGEST_MAX_QUERY_CHARS,
+} from '../src/lib/search-params';
 
 export type RowVectorSpace = {
   vectorSpaceId: string;
@@ -139,8 +145,7 @@ export function isDateKind(value: unknown): value is DateKind {
 
 const CARD_EXCERPT_ALNUM_RE = /[\p{L}\p{N}]/gu;
 const CARD_EXCERPT_HAS_LETTER_RE = /\p{L}/u;
-const CARD_EXCERPT_EDGE_PUNCT_RE =
-  /^[(\[{'"`«»“”‘’.,;:!?\s-]+|[)\]}'"`«»“”‘’.,;:!?\s-]+$/gu;
+const CARD_EXCERPT_EDGE_PUNCT_RE = /^[(\[{'"`«»“”‘’.,;:!?\s-]+|[)\]}'"`«»“”‘’.,;:!?\s-]+$/gu;
 const CARD_EXCERPT_PLACEHOLDER_RE = /^(?:none|null|n\/a|tbd|unknown|placeholder)$/i;
 
 /** Returns true when sanitized excerpt/snippet text is too short, placeholder-only, or (unless allowed) letterless. */
@@ -170,7 +175,10 @@ export function isValidSnippetSpan(span: unknown, textLength: number): span is [
 /** Validates an optional single-line card field, failing closed on non-string, control-char, or oversized values. */
 export function sanitizeCardText(value: unknown, maxChars: number): string | undefined {
   if (typeof value !== 'string' || CARD_CONTROL_CHAR_RE.test(value)) return undefined;
-  const cleaned = value.replace(/[\t\n\r]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  const cleaned = value
+    .replace(/[\t\n\r]+/g, ' ')
+    .replace(/ {2,}/g, ' ')
+    .trim();
   if (!cleaned || Array.from(cleaned).length > maxChars) return undefined;
   return cleaned;
 }
@@ -294,7 +302,12 @@ export function sanitizeWireRowCardFields<T extends Record<string, unknown>>(row
     } else if (key === 'agency') {
       const val = sanitizeCardText(raw, SEARCH_CARD_LIMITS.agency);
       if (val !== raw) set(key, val);
-    } else if (key === 'date' || key === 'publication_date' || key === 'updatedAt' || key === 'asOfDate') {
+    } else if (
+      key === 'date' ||
+      key === 'publication_date' ||
+      key === 'updatedAt' ||
+      key === 'asOfDate'
+    ) {
       const val = sanitizeCardDate(raw);
       if (val !== raw) set(key, val);
     } else if (key === 'dateKind') {
@@ -371,6 +384,10 @@ export const limits = {
   questionBytes: 32_768,
   /** Route-scoped JSON body cap for caller-supplied `hodge-cut` edge graphs. */
   hodgeCutBytes: HODGE_CUT_REQUEST_BYTES,
+  suggestQuery: WORKER_SUGGEST_MAX_QUERY_CHARS,
+  suggestLimit: WORKER_SUGGEST_MAX_LIMIT,
+  regexMaxChars: WORKER_REGEX_MAX_CHARS,
+  compactGraphBytes: COMPACT_GRAPH_RESPONSE_BYTES,
   answerBytes: 512 * 1024,
   manifestTtlMs: 30_000,
   /** Subrequest budget for single-table operations (Workers Paid default). */
