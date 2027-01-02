@@ -35,9 +35,23 @@
   "services": [
     { "binding": "SHARD_WORKERS", "service": "ddk-row-search-shard" },
     { "binding": "QUERY_ENCODER", "service": "ddk-query-encoder" },
-    { "binding": "VPACK_CONTAINER", "service": "ddk-vpack-container" }
-    // Uncomment after `deploy-titles-shards.mjs --deploy` publishes ddk-titles-shard-0..15:
-    // { "binding": "TITLES_SHARD_0", "service": "ddk-titles-shard-0" }, ... TITLES_SHARD_15
+    { "binding": "VPACK_CONTAINER", "service": "ddk-vpack-container" },
+    { "binding": "TITLES_SHARD_0", "service": "ddk-titles-shard-0" },
+    { "binding": "TITLES_SHARD_1", "service": "ddk-titles-shard-1" },
+    { "binding": "TITLES_SHARD_2", "service": "ddk-titles-shard-2" },
+    { "binding": "TITLES_SHARD_3", "service": "ddk-titles-shard-3" },
+    { "binding": "TITLES_SHARD_4", "service": "ddk-titles-shard-4" },
+    { "binding": "TITLES_SHARD_5", "service": "ddk-titles-shard-5" },
+    { "binding": "TITLES_SHARD_6", "service": "ddk-titles-shard-6" },
+    { "binding": "TITLES_SHARD_7", "service": "ddk-titles-shard-7" },
+    { "binding": "TITLES_SHARD_8", "service": "ddk-titles-shard-8" },
+    { "binding": "TITLES_SHARD_9", "service": "ddk-titles-shard-9" },
+    { "binding": "TITLES_SHARD_10", "service": "ddk-titles-shard-10" },
+    { "binding": "TITLES_SHARD_11", "service": "ddk-titles-shard-11" },
+    { "binding": "TITLES_SHARD_12", "service": "ddk-titles-shard-12" },
+    { "binding": "TITLES_SHARD_13", "service": "ddk-titles-shard-13" },
+    { "binding": "TITLES_SHARD_14", "service": "ddk-titles-shard-14" },
+    { "binding": "TITLES_SHARD_15", "service": "ddk-titles-shard-15" }
   ],
   "analytics_engine_datasets": [
     { "binding": "SEARCH_ANALYTICS", "dataset": "ddk_search_metrics" }
@@ -53,12 +67,12 @@
     // File reads for one table, and the total after which a search over every table starts no further one.
     "MAX_SUBREQUESTS": "400",
     "MAX_FANOUT_SUBREQUESTS": "1200",
-    "TITLES_SHARD_ENABLED": "false",
+    "TITLES_SHARD_ENABLED": "true",
     "TITLES_SHARD_COUNT": "16",
     "TITLES_SHARD_TIMEOUT_MS": "800",
     "ENABLE_AI_RERANK": "false",
     "AI_RERANK_MODEL": "@cf/baai/bge-reranker-base",
-    "VPACK_CONTAINER_ENABLED": "true",
+    "VPACK_CONTAINER_ENABLED": "false",
     // Warm ENAM container hits complete in 130-250 ms; 900 ms avoids aborting into 2-4 s R2 fallbacks while staying strictly bounded.
     "VPACK_CONTAINER_TIMEOUT_MS": "900",
     "VERIFY_ETAGS": "true",

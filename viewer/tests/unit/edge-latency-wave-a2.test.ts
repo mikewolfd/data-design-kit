@@ -144,9 +144,10 @@ test('row search binds the private shard and encoder services and leaves its all
   });
   assert.equal(config('').vars.MAX_SUBREQUESTS, '400');
   assert.equal(config('').vars.MAX_FANOUT_SUBREQUESTS, '1200');
-  assert.equal(config('').vars.TITLES_SHARD_ENABLED, 'false');
+  assert.equal(config('').vars.TITLES_SHARD_ENABLED, 'true');
   assert.equal(config('').vars.TITLES_SHARD_COUNT, '16');
   assert.equal(config('').vars.TITLES_SHARD_TIMEOUT_MS, '800');
+  assert.equal(config('').vars.VPACK_CONTAINER_ENABLED, 'false');
   assert.equal(config('').vars.ENABLE_AI_RERANK, 'false');
   assert.equal(config('').vars.AI_RERANK_MODEL, '@cf/baai/bge-reranker-base');
   for (const folder of ['', 'query-encoder/', 'query-server/']) {
@@ -160,6 +161,10 @@ test('row search binds the private shard and encoder services and leaves its all
     { binding: 'SHARD_WORKERS', service: shard.name },
     { binding: 'QUERY_ENCODER', service: 'ddk-query-encoder' },
     { binding: 'VPACK_CONTAINER', service: 'ddk-vpack-container' },
+    ...Array.from({ length: 16 }, (_, i) => ({
+      binding: `TITLES_SHARD_${i}`,
+      service: `ddk-titles-shard-${i}`,
+    })),
   ]);
 });
 
