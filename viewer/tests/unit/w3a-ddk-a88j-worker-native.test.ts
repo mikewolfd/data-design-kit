@@ -202,7 +202,8 @@ test('searchSuperIndex projects facets/metadata fail-closed, preserves structure
   const json = await res.json();
   assert.equal(seenSuperPayload?.mode, 'sparse');
   assert.equal(seenSuperPayload?.searchMode, 'identifier');
-  assert.equal(seenSuperPayload?.identifier, 'EPA-HQ-OLEM-2019-0341');
+  assert.equal(seenSuperPayload?.query, 'EPA-HQ-OLEM-2019-0341');
+  assert.equal(seenSuperPayload?.identifier, undefined);
   assert.equal(json.exactMatch, true);
   assert.equal(json.results.length, 1);
   const card = json.results[0];

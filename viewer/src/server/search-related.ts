@@ -819,7 +819,7 @@ export async function expandSearchRelated(
 
   const seen = new Set<string>();
   for (const hit of answer.results as unknown[]) {
-    const ids = identityKeys(hit);
+    const ids = identityKeys(hit, undefined, false);
     if (ids.urnKey) seen.add(ids.urnKey);
     if (ids.localKey) seen.add(ids.localKey);
     for (const key of ids.aliasKeys) seen.add(key);
@@ -835,7 +835,7 @@ export async function expandSearchRelated(
     }
     if (outcome.value.incomplete) anyIncomplete = true;
     for (const { item, rawKey } of outcome.value.projected) {
-      const ids = identityKeys(item, item.locator.catalogId);
+      const ids = identityKeys(item, item.locator.catalogId, false);
       const extKey = item.locator.datasetId ? undefined : positionalExternalDedupKey(item, rawKey);
       if (
         (ids.urnKey && seen.has(ids.urnKey)) ||

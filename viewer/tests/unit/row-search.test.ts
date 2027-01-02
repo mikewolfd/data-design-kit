@@ -1018,7 +1018,7 @@ test('one public title index resolves named keys against the active snapshots an
   };
   const rows = [
     card,
-    { ...card, catalog: 'lake', title: 'Ferry' },
+    { ...card, catalog: 'lake', title: 'Ferry', pk: { id: 8 }, key: ['8'] },
     ...[
       { catalog: 'absent' },
       { dataset: 'absent' },
@@ -3378,7 +3378,7 @@ test('ddk-a88j: searchSuperIndex handles punctuated/spaced identifiers, >20-hit 
   assert.equal(page1.hasMore, true);
   assert.equal(page1.exactMatch, true);
   assert.equal(sentPayloads[0]?.query, 'EPA-HQ-OLEM-2019-0341');
-  assert.equal(sentPayloads[0]?.identifier, 'EPA-HQ-OLEM-2019-0341');
+  assert.equal(sentPayloads[0]?.identifier, undefined);
   assert.equal(sentPayloads[0]?.mode, 'sparse');
   assert.equal(sentPayloads[0]?.searchMode, 'identifier');
   assert.equal(sentPayloads[0]?.useSuperIndex, true);
@@ -3413,7 +3413,7 @@ test('ddk-a88j: searchSuperIndex handles punctuated/spaced identifiers, >20-hit 
   );
   assert.equal((spacedExplicit.results as unknown[]).length, 10);
   assert.equal(sentPayloads[2]?.query, 'Public Law 117-58 bridges');
-  assert.equal(sentPayloads[2]?.identifier, 'Public Law 117-58');
+  assert.equal(sentPayloads[2]?.identifier, undefined);
 
   const spacedImplicit = await engine.searchAll(
     {
@@ -3523,4 +3523,46 @@ test('ddk-a88j: searchSuperIndex handles punctuated/spaced identifiers, >20-hit 
     ),
     { code: 'search_unavailable', status: 503 },
   );
+  forceOverflow = false;
+
+  // Malformed hybrid, queryVector/queryVectorSpace, and incompatible searchMode fail closed 400.
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        hybrid: { model: '', exact: 'yes' } as never,
+      },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        queryVector: [0.1, 0.2],
+        queryVectorSpace: 'sp1',
+      },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  for (const badMode of ['interpreted', 'literal'] as const) {
+    await assert.rejects(
+      engine.searchAll(
+        {
+          catalogIds: 'all',
+          useSuperIndex: true,
+          identifier: 'EPA-HQ-OLEM-2019-0341',
+          searchMode: badMode,
+        },
+        { snapshots: [docketSnap] },
+      ),
+      { code: 'invalid_search_request', status: 400 },
+    );
+  }
 });

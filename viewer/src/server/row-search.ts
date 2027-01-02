@@ -521,6 +521,28 @@ function translateSuperIndexIdentifierRequest(
   if (!qvCheck.ok) {
     fail('invalid_search_request', qvCheck.message);
   }
+  if (request.hybrid !== undefined) {
+    if (
+      !isObject(request.hybrid) ||
+      typeof request.hybrid.model !== 'string' ||
+      !request.hybrid.model.trim() ||
+      typeof request.hybrid.exact !== 'boolean'
+    ) {
+      fail('invalid_search_request', 'hybrid must specify a non-empty model and boolean exact.');
+    }
+  }
+  if (qvCheck.hasQueryVector || request.queryVectorSpace !== undefined) {
+    fail(
+      'invalid_search_request',
+      'Identifier search uses sparse mode and does not accept queryVector or queryVectorSpace.',
+    );
+  }
+  if (request.searchMode === 'interpreted' || request.searchMode === 'literal') {
+    fail(
+      'invalid_search_request',
+      'identifier cannot be combined with searchMode "interpreted" or "literal".',
+    );
+  }
   if (request.regex !== undefined || request.searchMode === 'regex') {
     fail('search_not_supported', 'This catalog does not support regex search.', 501);
   }
@@ -554,11 +576,11 @@ function translateSuperIndexIdentifierRequest(
     fail('invalid_search_request', `Search for 1 to ${limits.query} characters.`);
   }
   const requestedLimit = limit;
+  // Omit wire `identifier` because v2 validation rejects combining `identifier` with non-empty `query`.
   const payload = {
     query,
     mode: 'sparse' as const,
     matching,
-    identifier,
     searchMode: 'identifier' as const,
     ...(request.typoMode !== undefined ? { typoMode: request.typoMode } : {}),
     ...(datasetAlias ? { dataset: datasetAlias } : {}),
@@ -2693,10 +2715,8 @@ export class RowSearch implements SearchEnginePort {
       results: finalResults,
       page,
       limit,
-      hasMore:
-        answer.more === true ||
-        merged.results.length > limit ||
-        (answer.unread === true && finalResults.length > 0),
+      // Single-page best-effort dedup preserves exact limit/page passthrough.
+      hasMore: answer.more === true || (answer.unread === true && finalResults.length > 0),
       ...(superExactMatch !== undefined ? { exactMatch: superExactMatch } : {}),
       ...(superDidYouMean !== undefined ? { didYouMean: superDidYouMean } : {}),
       ...extractCoverageCandorResponseFields(answer),

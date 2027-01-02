@@ -152,11 +152,11 @@ const TYPED_SINGLE_KEY_ALIASES: Readonly<
   filing_uuid: normalizeTypedScalar,
 };
 
-const CFR_TITLE_RE = /^\d{1,3}$/;
+const CFR_TITLE_RE = /^0*(?:[1-9]|[1-4]\d|50)$/;
 const CFR_PART_RE = /^\d{1,4}[a-z]?$/;
 const CFR_RESOURCE_PATTERNS: readonly RegExp[] = [
   /^(?:urn:[^:]+:)*cfr:(?:title[-_:]?)?(\d{1,3}):(?:part[-_:]?)?(\d{1,4}[a-z]?)$/i,
-  /\/cfr\/(?:title[-_/]?)?(\d{1,3})\/(?:part[-_/]?)?(\d{1,4}[a-z]?)\/?$/i,
+  /^https?:\/\/[^/]+\/cfr\/(?:title[-_/]?)?(\d{1,3})\/(?:part[-_/]?)?(\d{1,4}[a-z]?)\/?$/i,
   /^(\d{1,3})[\s-]+c\.?f\.?r\.?[\s-]+(?:part[\s-]+)?(\d{1,4}[a-z]?)$/i,
   /^(?:cfr[-_:]?part|cfr[-_:]?title)[-_:](\d{1,3})[-_:](?:part[-_:]?)?(\d{1,4}[a-z]?)$/i,
 ];
@@ -169,7 +169,7 @@ function parseCfrPartPair(rawTitle: unknown, rawPart: unknown): [string, string]
   }
   const titleNum = Number(titleStr);
   const partLeading = Number(/^\d+/.exec(partStr)![0]);
-  if (titleNum < 1 || partLeading < 1) return undefined;
+  if (titleNum < 1 || titleNum > 50 || partLeading < 1) return undefined;
   return [String(titleNum), partStr.replace(/^0+(?=\d)/, '')];
 }
 
@@ -187,9 +187,12 @@ function parseCfrPartResource(raw: unknown): [string, string] | undefined {
 /**
  * Derives a domain-typed canonical mirror identity strictly from explicit, non-generic primary-key
  * schemas (never generic `{ id }`, `{ key }`, `{ uuid }`, or publisher/table names).
+ * Edition-collapsing 2-key aliases (`{ document_number, publication_date }`, `{ rin, agenda_edition }`)
+ * are enabled strictly when `collapseGroups === true`.
  */
 function typedMirrorIdentity(
   pk: unknown,
+  collapseGroups = false,
 ): { family: string; aliasKey: string } | undefined {
   if (!isRecord(pk)) return undefined;
   const rawKeys = Object.keys(pk);
@@ -220,7 +223,11 @@ function typedMirrorIdentity(
     for (const rawKey of rawKeys) {
       normalizedEntries.set(normalizePkKey(rawKey), pk[rawKey]);
     }
-    if (normalizedEntries.has('document_number') && normalizedEntries.has('publication_date')) {
+    if (
+      collapseGroups &&
+      normalizedEntries.has('document_number') &&
+      normalizedEntries.has('publication_date')
+    ) {
       const docNum = normalizeTypedScalar(normalizedEntries.get('document_number'));
       if (!docNum) return undefined;
       return {
@@ -228,7 +235,7 @@ function typedMirrorIdentity(
         aliasKey: JSON.stringify(['alias', 'document_number', docNum]),
       };
     }
-    if (normalizedEntries.has('rin') && normalizedEntries.has('agenda_edition')) {
+    if (collapseGroups && normalizedEntries.has('rin') && normalizedEntries.has('agenda_edition')) {
       const rinVal = normalizeTypedScalar(normalizedEntries.get('rin'));
       if (!rinVal) return undefined;
       return {
@@ -266,10 +273,11 @@ export function canonicalMirrorFamily(
   dataset: string | undefined,
   mirrorFamilies?: Readonly<Record<string, string>>,
   pk?: unknown,
+  collapseGroups = false,
 ): string | undefined {
   const explicit = dataset ? mirrorFamilyOf(dataset, mirrorFamilies) : undefined;
   if (explicit) return explicit;
-  return typedMirrorIdentity(pk)?.family;
+  return typedMirrorIdentity(pk, collapseGroups)?.family;
 }
 
 function stableKeyValue(value: unknown): unknown {
@@ -362,7 +370,7 @@ export function identityKeys(
       ? JSON.stringify(['local', rawCatalogId.toLowerCase(), rawDataset, pk])
       : undefined;
   const explicitFamily = rawDataset ? mirrorFamilyOf(rawDataset, mirrorFamilies) : undefined;
-  const typed = typedMirrorIdentity(item.locator.primaryKey);
+  const typed = typedMirrorIdentity(item.locator.primaryKey, collapseGroups);
   const mirrorFamily = explicitFamily ?? typed?.family;
   const aliasKeys: string[] = [];
   if (typed) aliasKeys.push(typed.aliasKey);
@@ -836,8 +844,8 @@ export function mergeCrossCatalogResults<T = unknown>(
 
 /**
  * Deduplicates a single globally ranked list (e.g., `all-titles` super-index results) by
- * same-catalog `localKey` and canonical mirror `aliasKeys` without round-robin reordering
- * or per-catalog decay. Preserves Tier-0 pinned exact matches strictly ahead of body rows.
+ * `urnKey`, same-catalog `localKey`, and canonical mirror `aliasKeys` without round-robin
+ * reordering or per-catalog decay. Preserves Tier-0 pinned exact matches strictly ahead of body rows.
  */
 export function deduplicateCanonicalMirrors<T = unknown>(
   items: readonly T[],
@@ -849,13 +857,22 @@ export function deduplicateCanonicalMirrors<T = unknown>(
   if (items.length === 0) {
     return { results: [], exactCount: 0, deduplicatedCount: 0 };
   }
+  const scoreOf = (c: Candidate<T>): number | undefined => (c.rank ? c.rank.effectiveScore : c.rawScore);
   const candidates = items.map((item, index) => {
-    const isExact = options.isExact ? options.isExact(item) : false;
-    const candidate = makeCandidate(item, 0, { results: items }, isExact, {
+    const pinned = options.isExact ? options.isExact(item) : false;
+    const base = makeCandidate(item, 0, { results: items }, pinned, {
       collapseGroups: options.collapseGroups,
       mirrorFamilies: options.mirrorFamilies,
       recencyPolicy: 'none',
     });
+    const candidate: Candidate<T> = pinned
+      ? {
+          ...base,
+          idTier: base.idTier || pinned,
+          exact: base.exact || pinned,
+          ...(base.rank ? { rank: { ...base.rank, tier: 0, plane: 'exact' } } : {}),
+        }
+      : base;
     return { candidate, index };
   });
   const parent = candidates.map((_, i) => i);
@@ -868,7 +885,7 @@ export function deduplicateCanonicalMirrors<T = unknown>(
   }
   const first = new Map<string, number>();
   candidates.forEach(({ candidate }, i) => {
-    for (const key of [candidate.localKey, ...candidate.aliasKeys]) {
+    for (const key of [candidate.urnKey, candidate.localKey, ...candidate.aliasKeys]) {
       if (!key) continue;
       const previous = first.get(key);
       if (previous === undefined) first.set(key, i);
@@ -887,9 +904,9 @@ export function deduplicateCanonicalMirrors<T = unknown>(
     if (
       isBetterDuplicate(
         candidate,
-        candidate.rawScore,
+        scoreOf(candidate),
         incumbent.candidate,
-        incumbent.candidate.rawScore,
+        scoreOf(incumbent.candidate),
       )
     ) {
       winners.set(id, { candidate, index, earliest });
