@@ -1570,6 +1570,21 @@
           "rin"
         ]
       }
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-cra-disapproval-links-federal-register",
+      "source": {"catalog": "spicygov", "dataset": "cra-disapproval-links", "fields": ["target_fr_document_number"]},
+      "target": {"catalog": "spicygov", "dataset": "federal-register", "fields": ["document_number"]}
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-cra-disapproval-links-congress-bills",
+      "source": {"catalog": "spicygov", "dataset": "cra-disapproval-links", "fields": ["resolution_bill_id"]},
+      "target": {"catalog": "spicygov", "dataset": "congress-bills", "fields": ["bill_id"]}
+    },
+    {
+      "id": "urn:ddk:viewer:spicygov:spicygov-rule-current-posture-federal-register",
+      "source": {"catalog": "spicygov", "dataset": "rule-current-posture", "fields": ["fr_document_number"]},
+      "target": {"catalog": "spicygov", "dataset": "federal-register", "fields": ["document_number"]}
     }
   ],
   "example": {
