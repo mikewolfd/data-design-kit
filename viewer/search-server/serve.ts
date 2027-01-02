@@ -2751,10 +2751,66 @@ function handleWorkerError(
     if (meta?.observe) meta.observe.errorCode = 'disclosure_refused';
     return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
   }
+  const safeReadProp = (obj: unknown, key: string): unknown => {
+    if (!obj || typeof obj !== 'object') return undefined;
+    try {
+      return (obj as Record<string, unknown>)[key];
+    } catch {
+      return undefined;
+    }
+  };
+  const safeText = (value: unknown): string => {
+    if (typeof value === 'string') return value;
+    if (value instanceof Error) {
+      const rawName = safeReadProp(value, 'name');
+      const rawMsg = safeReadProp(value, 'message');
+      const name = typeof rawName === 'string' && rawName ? rawName : 'Error';
+      const msg = typeof rawMsg === 'string' ? rawMsg : '';
+      return msg ? `${name}: ${msg}` : name;
+    }
+    if (value && typeof value === 'object') {
+      const objMsg = safeReadProp(value, 'message');
+      if (typeof objMsg === 'string' && objMsg.trim() !== '') {
+        const objName = safeReadProp(value, 'name');
+        return typeof objName === 'string' && objName.trim() !== ''
+          ? `${objName.trim()}: ${objMsg}`
+          : objMsg;
+      }
+    }
+    try {
+      return String(value);
+    } catch {
+      return '[unprintable]';
+    }
+  };
+  const safeIsWasmError = (value: unknown): boolean => {
+    try {
+      return isWasmError(value);
+    } catch {
+      return false;
+    }
+  };
+  const cause = safeReadProp(error, 'cause');
+  const rawWireCode = safeReadProp(error, 'code');
+  const wireCode =
+    typeof rawWireCode === 'string' && rawWireCode.trim() !== '' ? rawWireCode.trim() : undefined;
+  const formatDiagnosticMessage = (err: unknown): string => {
+    const rawMsg = err instanceof Error ? safeReadProp(err, 'message') : undefined;
+    const base = typeof rawMsg === 'string' ? rawMsg : safeText(err);
+    const parts = [base];
+    if (wireCode) parts.push(`code=${wireCode}`);
+    if (cause !== undefined) {
+      const causeText = safeText(cause);
+      if (causeText && causeText !== base && causeText !== safeText(err)) {
+        parts.push(`cause=${causeText}`);
+      }
+    }
+    return parts.join(' | ');
+  };
   const mapped = problemFromError(error);
   if (mapped) {
     const status = problemStatus[mapped];
-    const wasmError = isWasmError(error);
+    const wasmError = safeIsWasmError(error) || safeIsWasmError(cause);
     if (meta?.observe) {
       meta.observe.errorCode = mapped;
       meta.observe.wasmError = wasmError;
@@ -2772,7 +2828,7 @@ function handleWorkerError(
         subrequests: meta?.subrequests ?? 0,
         durationMs: meta?.durationMs ?? 0,
         wasmError,
-        message: error instanceof Error ? error.message : String(error),
+        message: formatDiagnosticMessage(error),
       });
     }
     return problem(mapped);
@@ -2792,11 +2848,11 @@ function handleWorkerError(
       cacheStatus: meta?.cacheStatus ?? 'none',
       subrequests: meta?.subrequests ?? 0,
       durationMs: meta?.durationMs ?? 0,
-      message: error instanceof Error ? error.message : String(error),
+      message: formatDiagnosticMessage(error),
     });
     return problem('interrupted', 504);
   }
-  const wasmError = isWasmError(error);
+  const wasmError = safeIsWasmError(error) || safeIsWasmError(cause);
   const errorCode = wasmError ? 'wasm_trap' : 'worker_error';
   if (meta?.observe) {
     meta.observe.errorCode = errorCode;
@@ -2814,7 +2870,7 @@ function handleWorkerError(
     subrequests: meta?.subrequests ?? 0,
     durationMs: meta?.durationMs ?? 0,
     wasmError,
-    message: error instanceof Error ? error.message : String(error),
+    message: formatDiagnosticMessage(error),
   });
   return problem('broken', 503);
 }
