@@ -3,6 +3,8 @@ import type { Way } from '../../../style-guide/src/components/UseIt';
 import type { DatasetView } from './dataset-view';
 import { madeBy } from '../../../style-guide/src/data/made';
 import { datasetPrompt } from './assistant';
+import { displayPublicDataUrl } from './brand-labels';
+import type { ViewerDisplayOverrides } from '../theme';
 import { lineText, listOf } from './facts';
 import { screenHref } from './links';
 import { count, type Column } from './names';
@@ -35,7 +37,12 @@ const starters = (columns: Column[]) =>
     .filter((name) => /^[A-Za-z]\w{0,60}$/.test(name))
     .slice(0, 5);
 
-export function waysToUse(view: DatasetView, link: string): Way[] {
+export function waysToUse(
+  view: DatasetView,
+  link: string,
+  options?: { display?: ViewerDisplayOverrides },
+): Way[] {
+  const display = options?.display;
   const made = madeBy(view.made);
   const cautions = [
     ...(made.warn ? [`${made.says}.`] : []),
@@ -63,29 +70,66 @@ export function waysToUse(view: DatasetView, link: string): Way[] {
             : []),
         ].join('\n')}\n`
       : '');
-  const file = view.downloads.length === 1 ? view.downloads[0] : undefined;
-  const format = file && formatOf(file.says);
+  const downloadUrls = view.downloads.map((item) => displayPublicDataUrl(item.url, display));
+  const downloadFormats = view.downloads.map((item) => formatOf(item.says));
+  const uniformDownloadFormat =
+    downloadUrls.length > 0 &&
+    downloadFormats.every((item) => item !== undefined && item === downloadFormats[0])
+      ? downloadFormats[0]
+      : undefined;
+  const fallbackFileUrls = (view.files?.urls ?? []).map((url) =>
+    displayPublicDataUrl(url, display),
+  );
+  const urls = uniformDownloadFormat
+    ? downloadUrls
+    : fallbackFileUrls.length > 0
+      ? fallbackFileUrls
+      : [];
+  const format = uniformDownloadFormat ?? (fallbackFileUrls.length > 0 ? formats.parquet : undefined);
   const names = starters(view.columns);
   const quoted = (list: string[]) => list.map((name) => `"${name}"`).join(', ');
   /* An address goes inside quotes in three languages, so one that holds a quote is left for the reader. */
-  const safe = file && !/["'\\\n]/.test(file.url);
+  const safe = urls.length > 0 && urls.every((url) => !/["'\\\n]/.test(url));
+  const single = urls.length === 1;
+  const pyList = urls.map((url) => `    "${url}",`).join('\n');
+  const rList = urls.map((url) => `  "${url}",`).join('\n');
+  const sqlList = urls.map((url) => `  '${url}'`).join(',\n');
+  const pyRead = single
+    ? `data = pd.${format?.python}("${urls[0]}")`
+    : `urls = [\n${pyList}\n]\ndata = pd.concat([pd.${format?.python}(u) for u in urls], ignore_index=True)`;
+  const rRead = single
+    ? `data <- ${format?.r}("${urls[0]}")`
+    : `urls <- c(\n${rList.slice(0, -1)}\n)\ndata <- dplyr::bind_rows(lapply(urls, ${format?.r}))`;
+  const sqlSource = single
+    ? format?.sql(`'${urls[0]}'`)
+    : format === formats.csv
+      ? `read_csv([\n${sqlList}\n])`
+      : `read_parquet([\n${sqlList}\n])`;
+  const rPkg = format === formats.csv ? 'readr' : 'arrow';
+  const rSetup = single ? '' : 'library(dplyr)\n\n';
   const code: Way[] =
     format && safe
       ? [
           {
             name: 'Python',
-            says: 'Opens the file and shows its first rows. It needs pandas.',
-            text: `import pandas as pd\n\n${notes('#')}data = pd.${format.python}("${file.url}")\n\nprint(len(data), "rows")\nprint(data${names.length ? `[[${quoted(names)}]]` : ''}.head(10))`,
+            says: single
+              ? 'Opens the file and shows its first rows. It needs pandas.'
+              : `Reads all ${urls.length} files into one table and shows its first rows. It needs pandas.`,
+            text: `import pandas as pd\n\n${notes('#')}${pyRead}\n\nprint(len(data), "rows")\nprint(data${names.length ? `[[${quoted(names)}]]` : ''}.head(10))`,
           },
           {
             name: 'R',
-            says: `Opens the file and shows its first rows. It needs the ${format === formats.csv ? 'readr' : 'arrow'} package.`,
-            text: `${notes('#')}data <- ${format.r}("${file.url}")\n\nnrow(data)\nhead(data${names.length ? `[c(${quoted(names)})]` : ''}, 10)`,
+            says: single
+              ? `Opens the file and shows its first rows. It needs the ${rPkg} package.`
+              : `Reads all ${urls.length} files into one table and shows its first rows. It needs the ${rPkg} and dplyr packages.`,
+            text: `${rSetup}${notes('#')}${rRead}\n\nnrow(data)\nhead(data${names.length ? `[c(${quoted(names)})]` : ''}, 10)`,
           },
           {
             name: 'SQL',
-            says: 'Runs in DuckDB, which reads the file where it is.',
-            text: `${notes('--')}SELECT ${names.length ? names.map((name) => `"${name}"`).join(', ') : '*'}\nFROM ${format.sql(`'${file.url}'`)}\nLIMIT 10;`,
+            says: single
+              ? 'Runs in DuckDB, which reads the file where it is.'
+              : `Runs in DuckDB, reading all ${urls.length} files together.`,
+            text: `${notes('--')}SELECT ${names.length ? names.map((name) => `"${name}"`).join(', ') : '*'}\nFROM ${sqlSource}\nLIMIT 10;`,
           },
         ]
       : [];

@@ -9,8 +9,10 @@ import type { CatalogDataset } from '../domain/types';
 import { plainQuestions, questionsOf } from '../lib/screens/ask';
 import { guidesOf } from '../lib/screens/guides';
 import { placeOf, screenHref } from '../lib/screens/links';
+import { displayCatalogLabel } from '../lib/screens/brand-labels';
 import { choicesOf } from './changes';
 import { compactById, openCatalog, type Opened, type Trouble } from './screens';
+import { configuredViewerTheme } from './theme';
 
 export type DatasetPage = Opened & { dataset: CatalogDataset; view: DatasetView };
 
@@ -29,10 +31,11 @@ export async function datasetPage(locals: unknown, url: URL): Promise<DatasetPag
   const opened = await openCatalog(locals, catalog);
   if ('status' in opened) return opened;
   const dataset = findDataset(opened.snapshot, name);
+  const theme = await configuredViewerTheme(locals);
   if (!dataset)
     return {
       status: 404,
-      title: `${opened.snapshot.title} has no table by that name`,
+      title: `${displayCatalogLabel(opened.snapshot.title, theme.display)} has no table by that name`,
       says: 'It may have been renamed or removed.',
       again: false,
     };
@@ -41,7 +44,7 @@ export async function datasetPage(locals: unknown, url: URL): Promise<DatasetPag
     const value = get(key);
     if (value) asked[key] = value;
   }
-  const view = datasetView(opened.snapshot, dataset, asked, url.origin);
+  const view = datasetView(opened.snapshot, dataset, asked, url.origin, theme.display);
   if (view.joins) view.joins = await titledEnds(opened, view.joins);
   return { ...opened, dataset, view };
 }

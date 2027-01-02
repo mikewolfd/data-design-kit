@@ -28,12 +28,23 @@ export function wholeWords(total: string | undefined): { says: string; first?: t
   return { says: known > 1 ? `all ${count(known, 'row')}` : 'every row' };
 }
 
-const slug = (text: string, most: number) =>
-  text
+const DANGLING_SLUG_WORD_RE = /(?:-(?:a|an|and|by|for|from|in|of|on|or|the|to|via|with))+$/;
+
+const slug = (text: string, most: number) => {
+  const cleaned = text
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}]+/gu, '-')
-    .slice(0, most)
     .replace(/^-|-$/g, '');
+  const trimmed =
+    cleaned.length <= most
+      ? cleaned
+      : (() => {
+          const sliced = cleaned.slice(0, most);
+          const lastDash = sliced.lastIndexOf('-');
+          return (lastDash >= 16 ? sliced.slice(0, lastDash) : sliced).replace(/-$/g, '');
+        })();
+  return trimmed.replace(DANGLING_SLUG_WORD_RE, '').replace(/^-|-$/g, '');
+};
 
 /** Names a file by its table, its filter and, when rows are missing from it, how many it has. */
 export function sheetFile(
@@ -41,7 +52,7 @@ export function sheetFile(
   { filter = [], part }: { filter?: string[]; part?: string | undefined } = {},
 ): string {
   const name = [
-    slug(table, 60) || 'rows',
+    slug(table, 80) || 'rows',
     slug(filter.join(' '), 60),
     part ? slug(part, 60) : '',
   ].filter(Boolean);
