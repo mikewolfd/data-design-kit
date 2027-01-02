@@ -77,12 +77,12 @@ function recordSearchFailure(
   totalStart: number,
   error: unknown,
 ): void {
-  const status = isHttpErrorLike(error) ? error.status : error instanceof SyntaxError ? 400 : 409;
+  const status = isHttpErrorLike(error) ? error.status : error instanceof SyntaxError ? 400 : 502;
   const errorCode = isHttpErrorLike(error)
     ? error.code
     : error instanceof SyntaxError
       ? 'invalid_json'
-      : 'read_failed';
+      : 'internal_error';
   const wasmError = isWasmError(error);
   const durationMs = performance.now() - totalStart;
   recordWorkerMetric(analytics, {

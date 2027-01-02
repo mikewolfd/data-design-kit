@@ -138,9 +138,9 @@ export async function withApi(action: () => Promise<Response>): Promise<Response
       );
     return json(
       {
-        error: { code: 'read_failed', message: 'The registered catalog could not be read safely.' },
+        error: { code: 'internal_error', message: 'The request could not be completed right now.' },
       },
-      409,
+      502,
     );
   } finally {
     active--;
