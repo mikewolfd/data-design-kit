@@ -21,6 +21,7 @@ import {
 import { POST as apiGraphPost } from '../../src/pages/api/graph';
 import { handleMcpRequest, MCP_GRAPH_TOOLS, type McpDeps } from '../../src/pages/api/mcp';
 import { GraphQueryClient } from '../../src/server/graph-query';
+import { isCacheablePayload } from '../../src/server/edge-cache';
 import { ASSEMBLY } from '../../src/server/shared';
 import type { CatalogSnapshot } from '../../src/domain/types';
 
@@ -738,8 +739,29 @@ test('cold-review fixes P0-4, P1-6, P1-7: visibility filtering on all 4 graph ro
   assert.deepEqual(macroRes.supernodes, []);
   assert.deepEqual(macroRes.super_edges, []);
   assert.deepEqual(macroRes.stpgc, {});
-  assert.equal(macroRes.super_edges_total, undefined);
+  assert.equal(macroRes.super_edges_total, 0);
   assert.equal(macroRes.degraded, true);
+  // Worker-filtered degraded graph_macro passes publicGraphResult without 503 (even when super_edges_total is omitted)
+  const macroParsed = publicGraphResult('graph_macro', macroRes)!;
+  assert.equal(macroParsed.super_edges_total, 0);
+  assert.equal(macroParsed.degraded, true);
+  assert.equal(isCacheablePayload(macroParsed), false);
+  const { super_edges_total: _omittedTotal, ...macroNoTotal } = macroRes;
+  const macroOmittedParsed = publicGraphResult('graph_macro', macroNoTotal)!;
+  assert.equal(macroOmittedParsed.super_edges_total, 0);
+  assert.equal(macroOmittedParsed.degraded, true);
+  assert.equal(isCacheablePayload(macroOmittedParsed), false);
+  // All 4 public*Result sanitizers preserve upstream degraded: true so edge-cache refuses to cache.
+  for (const [cap, payload] of [
+    ['graph_rpq', { ...SAMPLE_RPQ_RES, degraded: true }],
+    ['graph_macro', { ...SAMPLE_MACRO_RES, degraded: true }],
+    ['graph_audit', { ...SAMPLE_AUDIT_RES, degraded: true }],
+    ['graph_witness_pack', { ...SAMPLE_WITNESS_RES, degraded: true }],
+  ] as const) {
+    const out = publicGraphResult(cap, payload)!;
+    assert.equal(out.degraded, true, `expected degraded: true preserved for ${cap}`);
+    assert.equal(isCacheablePayload(out), false, `expected uncacheable for degraded ${cap}`);
+  }
 
   const auditRes = await (
     await guardedWorker.fetch(

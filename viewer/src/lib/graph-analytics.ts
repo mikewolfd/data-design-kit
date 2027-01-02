@@ -736,7 +736,7 @@ function publicRpqResult(result: Record<string, unknown>): Record<string, unknow
       highestTier,
       witness,
       truncated: result.truncated,
-      ...(witnessDropped ? { degraded: true } : {}),
+      ...(witnessDropped || result.degraded === true ? { degraded: true } : {}),
       ...counts,
     },
     result,
@@ -782,7 +782,10 @@ function publicMacroResult(result: Record<string, unknown>): Record<string, unkn
     result.supernodes.length > 256 ||
     !Array.isArray(result.super_edges) ||
     result.super_edges.length > 200 ||
-    !isSafeNonNegInt(result.super_edges_total) ||
+    !(
+      isSafeNonNegInt(result.super_edges_total) ||
+      (result.degraded === true && result.super_edges_total === undefined)
+    ) ||
     !Array.isArray(result.global_predicate_pills) ||
     !Array.isArray(result.global_churn_pills)
   ) {
@@ -871,10 +874,13 @@ function publicMacroResult(result: Record<string, unknown>): Record<string, unkn
       stpgc: stpgcBlocked ? {} : rawStpgc,
       supernodes,
       super_edges,
-      super_edges_total: droppedEdge ? super_edges.length : result.super_edges_total,
+      super_edges_total:
+        droppedEdge || result.super_edges_total === undefined
+          ? super_edges.length
+          : result.super_edges_total,
       global_predicate_pills,
       global_churn_pills,
-      ...(droppedAny ? { degraded: true } : {}),
+      ...(droppedAny || result.degraded === true ? { degraded: true } : {}),
     },
     result,
   );
@@ -905,7 +911,7 @@ function publicAuditResult(result: Record<string, unknown>): Record<string, unkn
     ...(typeof result.truncated_reason === 'string' && !SOFT_CTRL_RE.test(result.truncated_reason)
       ? { truncated_reason: result.truncated_reason.slice(0, 128) }
       : {}),
-    ...(summaryDropped ? { degraded: true } : {}),
+    ...(summaryDropped || result.degraded === true ? { degraded: true } : {}),
     ...(isPlainObj(rawSummary) && !summaryBlocked ? { summary: rawSummary } : {}),
   };
   return fitCompactRecord(withCandor(out, result), (copy) => {
@@ -947,7 +953,7 @@ function publicWitnessPackResult(
       ? { withholdingGate: result.withholdingGate }
       : {}),
     items,
-    ...(droppedItem ? { degraded: true } : {}),
+    ...(droppedItem || result.degraded === true ? { degraded: true } : {}),
     ...(typeof result.truncated === 'boolean' ? { truncated: result.truncated } : {}),
     ...(typeof result.truncated_reason === 'string' && !SOFT_CTRL_RE.test(result.truncated_reason)
       ? { truncated_reason: result.truncated_reason.slice(0, 128) }

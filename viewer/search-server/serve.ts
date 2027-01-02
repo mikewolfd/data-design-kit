@@ -1479,7 +1479,11 @@ function filterVisibilityRankResult(
     delete next.totalCount;
     delete next.totalMatching;
     delete next.count;
-    delete next.super_edges_total;
+    if (Array.isArray(next.super_edges)) {
+      next.super_edges_total = next.super_edges.length;
+    } else {
+      delete next.super_edges_total;
+    }
     next.degraded = true;
     return { refused: false, value: next };
   }

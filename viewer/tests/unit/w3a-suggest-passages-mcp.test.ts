@@ -1157,6 +1157,13 @@ test('cold-review fixes P0-1, P0-2, P0-3, P1-5, P2-8, P2-9, P2-10, P2-11', async
     403,
   );
 
+  // Direct RowSearch.suggest port guard refuses non-'0' visibility_rank with 403 before validation or Worker calls.
+  await assert.rejects(
+    () => multiRs.suggest({ q: '', visibility_rank: ['1'] } as never, { snapshot: snapA }),
+    (err: { status?: number; code?: string }) =>
+      err?.status === 403 && err?.code === 'disclosure_refused',
+  );
+
   // MCP catalog_passages / catalog_facets / catalog_search 403 before 413/400.
   const mcpDeps: McpDeps = {
     store: {

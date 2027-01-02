@@ -23,6 +23,7 @@ import { isObject } from '../domain/exact';
 import { CATALOG_INDEX_OFFERS_EXT, isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
 import {
   extractCoverageCandorResponseFields,
+  hasRefusedVisibilityRankFilter,
   isNonPublicAudience,
   isValidDateIntervals,
   isValidMinCellCount,
@@ -1641,7 +1642,7 @@ export class RowSearch implements SearchEnginePort {
       fail('invalid_search_request', 'Suggest request body must be a JSON object.');
     }
     const record = request as unknown as Record<string, unknown>;
-    if (isNonPublicAudience(record)) {
+    if (isNonPublicAudience(record) || hasRefusedVisibilityRankFilter(record)) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
@@ -1873,7 +1874,7 @@ export class RowSearch implements SearchEnginePort {
       fail('invalid_search_request', 'Passages request body must be a JSON object.');
     }
     const record = request as unknown as Record<string, unknown>;
-    if (isNonPublicAudience(record)) {
+    if (isNonPublicAudience(record) || hasRefusedVisibilityRankFilter(record)) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
