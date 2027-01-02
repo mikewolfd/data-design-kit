@@ -1,10 +1,14 @@
 ---
 /* Shared things, longest first. Each opens to the datasets that carry it. */
 import { bestFirst, everydayThings, sharedThings, type Atlas } from '../../lib/screens/compact';
+import { displayCatalogLabel } from '../../lib/screens/brand-labels';
 import { datasetHref } from '../../lib/screens/links';
 import { count } from '../../lib/screens/names';
+import { configuredViewerTheme } from '../../server/theme';
 interface Props { atlas: Atlas; show: number; everyday?: boolean }
 const { atlas, show, everyday = false } = Astro.props;
+const theme = await configuredViewerTheme(Astro.locals);
+const display = theme.display;
 const shared = sharedThings(atlas);
 const things = (everyday ? everydayThings(shared) : shared).slice(0, show);
 const most = things[0]?.datasets.length ?? 1;
@@ -14,7 +18,10 @@ const upper = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
   {things.map((thing) => (
     <li><details>
       <summary class="thing"><span class="thing-name"><b>{upper(thing.name)}</b>{thing.whose && <small>{thing.whose}</small>}</span><i aria-hidden="true" style={`--w:${(thing.datasets.length / most) * 100}%`}></i><span>{count(thing.datasets.length, 'table')}</span></summary>
-      <ul class="web-list">{thing.datasets.map((id) => atlas.entries.get(id)!).sort(bestFirst).map((item) => <li><a href={datasetHref(item.id)}>{item.title}</a><span class="quiet small">, from {item.publisher}</span></li>)}</ul>
+      <ul class="web-list">{thing.datasets.map((id) => atlas.entries.get(id)!).sort(bestFirst).map((item) => {
+        const label = item.title.trim() || item.id;
+        return <li><a href={datasetHref(item.id)} aria-label={label}>{label}</a><span class="quiet small">, from {displayCatalogLabel(item.publisher, display)}</span></li>;
+      })}</ul>
     </details></li>
   ))}
 </ul>

@@ -1325,3 +1325,133 @@ test('cold-review fixes P0-1, P0-2, P0-3, P1-5, P2-8, P2-9, P2-10, P2-11', async
   assert.equal(mcpBloated.result.structuredContent.coldFusion, undefined);
   assert.equal(mcpBloated.result.structuredContent.sparse, undefined);
 });
+
+test('/api/suggest falls back gracefully to HTTP 200 catalog metadata prefix suggestions when upstream lacks suggest (501), without leaking withheld columns', async (t) => {
+  const prevAudience = process.env.DDK_VIEWER_AUDIENCE;
+  process.env.DDK_VIEWER_AUDIENCE = 'public';
+  t.after(() => {
+    if (prevAudience === undefined) delete process.env.DDK_VIEWER_AUDIENCE;
+    else process.env.DDK_VIEWER_AUDIENCE = prevAudience;
+    setTestPlatformContainer(undefined);
+  });
+
+  const makeCatalogSnap = (id: string, catalogId: string, alias: string, col: string) =>
+    ({
+      id,
+      title: id,
+      audience: 'public' as const,
+      rowSearchUrl: `https://rows.example/${id}`,
+      identity: { catalogSha256: SHA_A, lockSha256: SHA_B },
+      catalog: {
+        id: catalogId,
+        datasets: [
+          {
+            id: `urn:${alias}`,
+            alias,
+            versionId: 'v1',
+            keyColumns: ['id'],
+            disclosure: 'partial' as const,
+            disclosedColumns: ['id', col],
+            withheldColumns: ['medical_secret_ssn'],
+          },
+        ],
+      },
+      fullSnapshot: async () => {
+        throw new Error('unexpected fullSnapshot');
+      },
+    }) as unknown as SearchSnapshot;
+
+  const snapA = makeCatalogSnap('alpha', 'urn:alpha', 'medicare-part-d', 'medication_name');
+  const snapB = makeCatalogSnap('beta', 'urn:beta', 'medicaid-spending', 'medicare_code');
+
+  // Upstream worker advertises only sparse (no 'suggest' capability) -> RowSearch.suggest throws 501.
+  const noSuggestWorker = new RowSearch(noopEngine, {
+    fetch: async (url) => {
+      if (String(url).endsWith('/capabilities')) {
+        return Response.json(makeManifest(['sparse']));
+      }
+      return new Response('not implemented', { status: 501 });
+    },
+  });
+
+  setTestPlatformContainer({
+    catalogService: {
+      list: async () => ({
+        catalogs: [
+          { id: 'alpha', title: 'Alpha', audience: 'public' },
+          { id: 'beta', title: 'Beta', audience: 'public' },
+        ],
+      }),
+      snapshot: async (id: string) => (id === 'alpha' ? snapA : snapB),
+      searchSnapshot: async (id: string) => (id === 'alpha' ? snapA : snapB),
+    },
+    searchEngine: noopEngine,
+    rowSearch: noSuggestWorker,
+  } as never);
+
+  // Cross-catalog GET /api/suggest?q=Med&limit=8&catalogIds=all returns HTTP 200 (never 501).
+  const crossUrl = new URL('https://site.example/api/suggest?q=Med&limit=8&catalogIds=all');
+  const crossRes = await apiSuggestGet({
+    url: crossUrl,
+    request: new Request(crossUrl),
+    locals: {},
+  } as never);
+  assert.equal(crossRes.status, 200);
+  assert.equal(crossRes.headers.get('X-DDK-Cache'), 'BYPASS');
+  const crossJson = (await crossRes.json()) as {
+    catalog: string;
+    degraded: boolean;
+    fallback: string;
+    suggestSource: string;
+    suggestions: Array<{ term: string; df: number }>;
+    collections: Record<string, { suggestSource: string }>;
+  };
+  assert.equal(crossJson.catalog, 'all');
+  assert.equal(crossJson.degraded, true);
+  assert.equal(crossJson.fallback, 'catalog_metadata');
+  assert.equal(crossJson.suggestSource, 'unavailable');
+  assert.ok(crossJson.suggestions.some((s) => s.term === 'medicare' && s.df === 2));
+  assert.ok(crossJson.suggestions.some((s) => s.term === 'medicaid' && s.df === 1));
+  assert.ok(crossJson.suggestions.some((s) => s.term === 'medication' && s.df === 1));
+  // Planted negative control: withheld column tokens must NEVER appear in fallback suggestions.
+  assert.ok(!crossJson.suggestions.some((s) => s.term.includes('medical')));
+  assert.equal(crossJson.collections.alpha?.suggestSource, 'unavailable');
+  assert.equal(crossJson.collections.beta?.suggestSource, 'unavailable');
+
+  // Single-catalog GET /api/suggest also falls back to HTTP 200 cleanly when engine.suggest is absent.
+  setTestPlatformContainer({
+    catalogService: {
+      snapshot: async () => snapA,
+      searchSnapshot: async () => snapA,
+    },
+    searchEngine: noopEngine,
+    rowSearch: undefined,
+  } as never);
+  const singleUrl = new URL('https://site.example/api/suggest?catalogId=alpha&q=med&limit=5');
+  const singleRes = await apiSuggestGet({
+    url: singleUrl,
+    request: new Request(singleUrl),
+    locals: {},
+  } as never);
+  assert.equal(singleRes.status, 200);
+  const singleJson = (await singleRes.json()) as {
+    catalog: string;
+    fallback: string;
+    suggestions: Array<{ term: string; df: number }>;
+  };
+  assert.equal(singleJson.catalog, 'urn:alpha');
+  assert.equal(singleJson.fallback, 'catalog_metadata');
+  assert.ok(singleJson.suggestions.some((s) => s.term === 'medicare'));
+  assert.ok(!singleJson.suggestions.some((s) => s.term.includes('medical')));
+
+  // Security guard: visibility_rank=1 still fails closed with 403 even without suggest capability.
+  const refusedUrl = new URL(
+    'https://site.example/api/suggest?catalogId=alpha&q=med&visibility_rank=1',
+  );
+  const refusedRes = await apiSuggestGet({
+    url: refusedUrl,
+    request: new Request(refusedUrl),
+    locals: {},
+  } as never);
+  assert.equal(refusedRes.status, 403);
+});

@@ -228,7 +228,7 @@ function RelatedChips({ items }: { items: readonly RelatedChip[] }) {
     <ul className="hit-related" aria-label="Related records">
       {items.slice(0, 8).map((item, idx) => {
         const href = chipHref(item);
-        const label = item.title?.trim() || `${item.locator.dataset}`;
+        const label = item.title?.trim() || item.locator.dataset.trim() || 'Related record';
         const relation = item.relation?.trim();
         return (
           <li key={`${item.locator.catalogId}/${item.locator.dataset}/${idx}`}>
@@ -534,7 +534,7 @@ function List({
           {shownMore
             ? `At least ${count(shownHits.length, 'row')}`
             : count(shownHits.length, 'row')}{' '}
-          in <a href={href}>{title}</a>
+          in <a href={href}>{title.trim() || dataset || 'Dataset'}</a>
         </h2>
       </div>
       {dataset && query && (
@@ -608,9 +608,14 @@ function List({
                 excerpt && <p className="read hit-excerpt">{excerpt}</p>
               )}
               {source && (
-                <a className="small hit-source" href={source.href} rel="noopener noreferrer">
-                  {source.label}
-                </a>
+                <>
+                  {' '}
+                  <div className="hit-source-row">
+                    <a className="small hit-source" href={source.href} rel="noopener noreferrer">
+                      {source.label}
+                    </a>
+                  </div>
+                </>
               )}
               <RelatedChips items={anchorRelated} />
             </li>

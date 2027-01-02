@@ -64,3 +64,40 @@ test('operator theme reads only a bounded local JSON file and refuses malformed 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('theme links are absent by default, accept bounded https links, and reject unsafe schemes or invalid shapes', () => {
+  assert.equal(parseViewerTheme().links, undefined);
+  assert.equal(parseViewerTheme({ links: [] }).links, undefined);
+
+  const configured = parseViewerTheme({
+    links: [
+      { label: '  Portal Home  ', href: 'https://portal.example/' },
+      { label: 'Records', href: 'https://records.portal.example/search' },
+    ],
+  });
+  assert.deepEqual(configured.links, [
+    { label: 'Portal Home', href: 'https://portal.example/' },
+    { label: 'Records', href: 'https://records.portal.example/search' },
+  ]);
+
+  for (const invalid of [
+    { links: 'https://portal.example/' },
+    { links: [{ label: 'HTTP', href: 'http://portal.example/' }] },
+    { links: [{ label: 'JS', href: 'javascript:alert(1)' }] },
+    { links: [{ label: 'Data', href: 'data:text/html,hi' }] },
+    { links: [{ label: 'Relative', href: '/find' }] },
+    { links: [{ label: 'Creds', href: 'https://user:pass@portal.example/' }] },
+    { links: [{ label: '   ', href: 'https://portal.example/' }] },
+    { links: [{ label: 'x'.repeat(41), href: 'https://portal.example/' }] },
+    { links: [{ label: 'Control\nChar', href: 'https://portal.example/' }] },
+    { links: [{ label: 'Extra', href: 'https://portal.example/', target: '_blank' }] },
+    {
+      links: Array.from({ length: 9 }, (_, i) => ({
+        label: `Link ${i}`,
+        href: `https://l${i}.example/`,
+      })),
+    },
+  ]) {
+    assert.throws(() => parseViewerTheme(invalid), /Invalid viewer theme/);
+  }
+});

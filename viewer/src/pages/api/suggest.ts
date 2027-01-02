@@ -15,6 +15,7 @@ import {
   SEARCH_QUERY_BYTES_CAP,
   type SuggestRequestInput,
 } from '../../lib/search-params';
+import { buildCatalogSuggestFallback } from '../../server/suggest-fallback';
 import { resolveRequestContainer } from '../../server/container';
 import { loadCrossCatalogSnapshots } from '../../server/cross-catalog';
 import {
@@ -25,7 +26,10 @@ import {
 } from '../../server/edge-cache';
 import { body, withApi } from '../../server/http';
 import { prepareSearchSnapshot } from '../../server/search-routing';
-import { fail } from '../../server/shared';
+import { fail, isHttpErrorLike } from '../../server/shared';
+
+const isSuggestUnsupported = (error: unknown): boolean =>
+  isHttpErrorLike(error) && error.status === 501;
 
 const SUGGEST_GET_PARAMS = new Set([
   'catalogId',
@@ -143,13 +147,6 @@ async function handleSuggest(
       snapshots.some((snap) => snap.rowSearchUrl) && container.rowSearch
         ? container.rowSearch
         : container.searchEngine;
-    if (typeof engine.suggest !== 'function') {
-      fail(
-        'search_not_supported',
-        "This catalog's search engine does not support prefix suggestions.",
-        501,
-      );
-    }
     const suggestReq: SuggestRequestInput = {
       catalogIds,
       q: rawPayload.q as string,
@@ -159,6 +156,14 @@ async function handleSuggest(
         ? { collections: rawPayload.collections as string[] | 'all' }
         : {}),
     };
+    const fallback = () =>
+      buildCatalogSuggestFallback({
+        q: suggestReq.q,
+        ...(suggestReq.limit !== undefined ? { limit: suggestReq.limit } : {}),
+        ...(suggestReq.dataset !== undefined ? { dataset: suggestReq.dataset } : {}),
+        snapshots,
+        scope: 'cross',
+      });
     return await respondWithEdgeCache({
       origin,
       endpoint: '/api/suggest',
@@ -170,12 +175,19 @@ async function handleSuggest(
       locals,
       snapMs,
       totalStart,
-      run: () =>
-        engine.suggest!(suggestReq, {
-          snapshots,
-          audience: 'public',
-          signal: request.signal,
-        }),
+      run: async () => {
+        if (typeof engine.suggest !== 'function') return fallback();
+        try {
+          return await engine.suggest(suggestReq, {
+            snapshots,
+            audience: 'public',
+            signal: request.signal,
+          });
+        } catch (error) {
+          if (isSuggestUnsupported(error)) return fallback();
+          throw error;
+        }
+      },
     });
   }
 
@@ -188,13 +200,6 @@ async function handleSuggest(
   const snapMs = performance.now() - snapStart;
   const engine =
     snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
-  if (typeof engine.suggest !== 'function') {
-    fail(
-      'search_not_supported',
-      "This catalog's search engine does not support prefix suggestions.",
-      501,
-    );
-  }
   const suggestReq: SuggestRequestInput = {
     catalogId,
     q: rawPayload.q as string,
@@ -204,6 +209,14 @@ async function handleSuggest(
       ? { collections: rawPayload.collections as string[] | 'all' }
       : {}),
   };
+  const fallback = () =>
+    buildCatalogSuggestFallback({
+      q: suggestReq.q,
+      ...(suggestReq.limit !== undefined ? { limit: suggestReq.limit } : {}),
+      ...(suggestReq.dataset !== undefined ? { dataset: suggestReq.dataset } : {}),
+      snapshots: [snapshot],
+      scope: 'single',
+    });
   return await respondWithEdgeCache({
     origin,
     endpoint: '/api/suggest',
@@ -214,12 +227,19 @@ async function handleSuggest(
     locals,
     snapMs,
     totalStart,
-    run: () =>
-      engine.suggest!(suggestReq, {
-        snapshot,
-        audience: snapshot.audience,
-        signal: request.signal,
-      }),
+    run: async () => {
+      if (typeof engine.suggest !== 'function') return fallback();
+      try {
+        return await engine.suggest(suggestReq, {
+          snapshot,
+          audience: snapshot.audience,
+          signal: request.signal,
+        });
+      } catch (error) {
+        if (isSuggestUnsupported(error)) return fallback();
+        throw error;
+      }
+    },
   });
 }
 

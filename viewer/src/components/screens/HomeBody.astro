@@ -37,7 +37,10 @@ const a = (name: string) => `${/^[aeiou]/.test(name) ? 'an' : 'a'} ${name}`;
   <section class="wrap section">
     <div class="head"><h2>Start exploring the data yourself</h2><p class="quiet">These tables are a good place to start. Open one, or ask your AI about it</p></div>
     <ul class="rules begin asks">
-      {tables.map(({ id, title, holds, publisher, question }) => <li><div><a href={datasetHref(id)}>{title}</a><p>{holds}</p></div><div><p class="quiet">From {displayCatalogLabel(publisher, display)}</p><button type="button" class="link" data-explore-ai data-question={question} aria-label={`Explore with AI: ${title}`}>Explore with AI</button></div></li>)}
+      {tables.map(({ id, title, holds, publisher, question }) => {
+        const label = title.trim() || id;
+        return <li><div><a href={datasetHref(id)}>{label}</a><p>{holds}</p></div><div><p class="quiet">From {displayCatalogLabel(publisher, display)}</p><button type="button" class="link" data-explore-ai data-question={question} aria-label={`Explore with AI: ${label}`}>Explore with AI</button></div></li>;
+      })}
     </ul>
     <p style="margin-top:12px;display:flex;flex-wrap:wrap;gap:0 24px"><a class="link strong" href="/find">Find another table</a>{askCount > 0 && <a class="link strong" href="/ask">See {count(askCount, 'question')} the publishers wrote</a>}</p>
   </section>

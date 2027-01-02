@@ -45,7 +45,7 @@ const { columns, lines, rows } = drawMap([
           {column.items.map((item) => (
             <li class:list={['map-item', { 'map-this': column.kind === 'here', leads: item.leads && column.kind !== 'here' }]} style={`--y:${item.y}%`}>
               <div>
-                {item.href ? <a href={item.href} aria-label={item.more ? `${item.title} connected tables` : undefined}><span class="cut">{item.title}</span></a> : <b class={item.more ? 'quiet' : undefined}><span class="cut">{item.title}</span></b>}
+                {item.href ? <a href={item.href} aria-label={item.more ? `${item.title} connected tables` : item.title.trim() || 'Table'}><span class="cut">{item.title.trim() || 'Table'}</span></a> : <b class={item.more ? 'quiet' : undefined}><span class="cut">{item.title}</span></b>}
                 {item.says && <small class="cut">{item.says}</small>}
               </div>
             </li>

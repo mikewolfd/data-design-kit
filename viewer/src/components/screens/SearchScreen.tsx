@@ -90,24 +90,25 @@ function Found({
   const entry = match.entry as Entry;
   const shownPublisher = displayCatalogLabel(entry.publisher, display);
   const made = madeBy(entry);
-  const at = sharedStart(entry.title, others);
+  const rawTitle = entry.title.trim() || entry.id;
+  const at = sharedStart(rawTitle, others);
   const value = match.within && stateValue(match.within.state, match.within.column);
   const stateRows =
     entry.rows && value ? valueHref(entry.id, match.within!.column.column, value) : undefined;
   const title = at ? (
     <>
-      <span className="same">{entry.title.slice(0, at)}</span>
-      {entry.title.slice(at)}
+      <span className="same">{rawTitle.slice(0, at)}</span>
+      {rawTitle.slice(at)}
     </>
   ) : (
-    <Marked text={entry.title} query={query} />
+    <Marked text={rawTitle} query={query} />
   );
   /* Two tables can share a title, and then only the publisher tells them apart. */
   const twin = others.filter((title) => title === entry.title).length > 1;
   return (
     <li className="answer">
       <div>
-        <h2 className={entry.title.length > 160 ? 'title very' : 'title'}>
+        <h2 className={rawTitle.length > 160 ? 'title very' : 'title'}>
           <a href={datasetHref(entry.id)}>{title}</a>
           {twin && <span className="same"> from {shownPublisher}</span>}
         </h2>
@@ -493,7 +494,7 @@ export function SearchScreen({
           ))}
         </div>
       )}
-      {shelf?.website && <Site site={shelf.website} />}
+      {shelf?.website && <Site site={shelf.website} display={display} />}
       <CoverageCandorBanner
         {...(only ? { catalogId: only } : {})}
         datasets={activeDatasetAliases}
@@ -727,7 +728,10 @@ export function SearchScreen({
           <summary>Search inside document passages (#page=N anchors)</summary>
           <PassageSearchPanel
             catalogId={only || searchable[0]!.id}
-            catalogs={searchable.map(({ id, title }) => ({ id, title }))}
+            catalogs={searchable.map(({ id, title }) => ({
+              id,
+              title: displayCatalogLabel(title, display),
+            }))}
             initialQuery={query}
           />
         </details>

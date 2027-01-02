@@ -160,6 +160,7 @@ export function TypeaheadSuggest({
   const listboxId = useId();
   const cacheRef = useRef<OpfsInstantCache | null>(injectedCache ?? null);
   const abortRef = useRef<AbortController | null>(null);
+  const interactedRef = useRef(initialOpen);
   const [suggestions, setSuggestions] = useState<SuggestTerm[]>(initialSuggestions);
   const [open, setOpen] = useState(initialOpen);
   const [activeIndex, setActiveIndex] = useState(initialActiveIndex);
@@ -214,7 +215,7 @@ export function TypeaheadSuggest({
           setSuggestions(next);
           setLocalDidYouMean(res.value?.didYouMean ?? null);
           setCacheSource(res.source);
-          setOpen(next.length > 0);
+          setOpen(interactedRef.current && next.length > 0);
           setActiveIndex(-1);
         })
         .catch(() => {
@@ -253,8 +254,12 @@ export function TypeaheadSuggest({
           value={value}
           placeholder={placeholder}
           autoComplete="off"
-          onChange={(event) => onValueChange(event.target.value)}
+          onChange={(event) => {
+            interactedRef.current = true;
+            onValueChange(event.target.value);
+          }}
           onFocus={() => {
+            interactedRef.current = true;
             if (suggestions.length > 0 && !regexEnabled) setOpen(true);
           }}
           onBlur={() => {

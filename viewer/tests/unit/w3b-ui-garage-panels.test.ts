@@ -1,5 +1,7 @@
 /** SSR tests for Wave 3B UI Garage panels: Typeahead, Passages (#page=N), Histograms, and Graph Workbench. */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -307,4 +309,16 @@ test('GraphAnalyticsWorkbench renders all 7 tabs, RPQ witness tiers, macro HYPOT
   );
   assert.match(witnessHtml, /node,tier/);
   assert.match(witnessHtml, /Linked from records/);
+});
+
+test('ConnectionsScreen wraps GraphAnalyticsWorkbench inside a collapsed developer disclosure', () => {
+  const source = readFileSync(
+    join(process.cwd(), 'src/components/screens/ConnectionsScreen.astro'),
+    'utf8',
+  );
+  assert.match(
+    source,
+    /<details class="more">\s*<summary>Advanced graph diagnostics \(for developers\)<\/summary>[\s\S]*?<GraphAnalyticsWorkbench[\s\S]*?<\/details>/,
+  );
+  assert.doesNotMatch(source, /<details[^>]*\bopen\b[^>]*>\s*<summary>Advanced graph diagnostics/);
 });
