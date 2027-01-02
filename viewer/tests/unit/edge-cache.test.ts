@@ -430,6 +430,8 @@ test('request eligibility and write guards fail closed on every planted negative
     },
     { tableNotices: [{ catalogId: '', reason: 'federal-register:long_rows' }] },
     { tableNotices: [{ catalogId: 'spicygov', reason: '' }] },
+    { tableNotices: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows\nfake' }] },
+    { tableNotices: [{ catalogId: 'spicy\x00gov', reason: 'federal-register:long_rows' }] },
     { tableNotices: ['federal-register:long_rows'] },
     { tableNotices: 'spicygov:long_rows' },
     { skippedCatalogs: ['federal-register:long_rows'] },

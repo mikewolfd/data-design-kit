@@ -1804,16 +1804,47 @@ test('ddk-yp0g: visibility_rank == 0 enforced fail-closed across rowSearch, all-
     }
     if (s.endsWith('/graph/neighbors')) {
       return Response.json({
+        catalog: 'urn:sea',
         neighbors: [
           {
-            node: { dataset: 'entities', key: [10], label: 'Public Neighbor' },
-            edge: { id: 'urn:rel:a', direction: 'out' },
-            metadata: { visibility_rank: 0 },
+            edgeId: 'urn:rel:a',
+            direction: 'out',
+            target: {
+              dataset: 'entities',
+              key: [10],
+              label: 'Public Neighbor',
+              metadata: { visibility_rank: 0 },
+            },
           },
           {
-            node: { dataset: 'entities', key: [11], label: 'Hidden Neighbor' },
-            edge: { id: 'urn:rel:a', direction: 'out' },
-            metadata: { visibility_rank: 1 },
+            edgeId: 'urn:rel:a',
+            direction: 'out',
+            target: {
+              dataset: 'entities',
+              key: [11],
+              label: 'Hidden Neighbor',
+              metadata: { visibility_rank: 1 },
+            },
+          },
+          {
+            edgeId: 'urn:rel:a',
+            direction: 'out',
+            target: {
+              dataset: 'entities',
+              key: [12],
+              label: 'Unstamped Guarded Neighbor',
+            },
+          },
+          {
+            edgeId: 'urn:rel:ext',
+            direction: 'out',
+            target: {
+              dataset: 'ext-entities',
+              key: [13],
+              external: true,
+              externalCatalog: 'peer-cat',
+              metadata: { visibility_rank: 1 },
+            },
           },
         ],
       });
@@ -1847,19 +1878,37 @@ test('ddk-yp0g: visibility_rank == 0 enforced fail-closed across rowSearch, all-
     'https://titles.example/all-titles',
   );
 
-  // Single-catalog rowSearch injects visibility_rank=['0'] and post-filters non-zero/missing rows.
-  const single = await engine.search({ query: 'public', dataset: 'entities' }, { snapshot: snap });
+  // Single-catalog rowSearch injects visibility_rank=['0'], post-filters non-zero/missing rows,
+  // and keeps verified visibility_rank == 0 graph neighbors while dropping hidden/unstamped/external-hidden ones.
+  const single = await engine.search(
+    { query: 'public entity', dataset: 'entities' },
+    { snapshot: snap },
+  );
   assert.deepEqual(seenSearchFilters[0], { visibility_rank: ['0'] });
   assert.deepEqual(
     (single.results as Array<{ title: string }>).map((r) => r.title),
     ['Public Row'],
   );
+  assert.deepEqual(
+    (
+      single.related as Array<{ locator: { primaryKey: Record<string, unknown> } }> | undefined
+    )?.map((r) => r.locator.primaryKey),
+    [{ id: 10 }],
+  );
 
-  // Calling with visibility_rank=['1'] fails closed with 403 disclosure_refused.
+  // Calling with visibility_rank=['1'] fails closed with 403 disclosure_refused even on an unguarded snapshot.
   await assert.rejects(
     engine.search(
       { query: 'public', dataset: 'entities', filters: { visibility_rank: ['1'] } },
       { snapshot: snap },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+  const unguardedSnap = snapshot('plain', ['ships']);
+  await assert.rejects(
+    engine.search(
+      { query: 'swift', dataset: 'ships', filters: { visibility_rank: ['1'] } },
+      { snapshot: unguardedSnap },
     ),
     { code: 'disclosure_refused', status: 403 },
   );
@@ -1945,6 +1994,176 @@ test('ddk-yp0g: visibility_rank == 0 enforced fail-closed across rowSearch, all-
     (exactOut.results as Array<{ title: string }>).map((r) => r.title),
     ['Exact Public'],
   );
+
+  // When every neighbor is filtered out by visibility_rank == 0, `related` is omitted cleanly.
+  const hiddenOnlyEngine = new RowSearch(
+    none,
+    undefined,
+    async (url) => {
+      const s = String(url);
+      if (s.endsWith('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:sea',
+          capabilities: ['sparse', 'facets', 'graph_neighbors'],
+        });
+      }
+      if (s.endsWith('/graph/neighbors')) {
+        return Response.json({
+          catalog: 'urn:sea',
+          neighbors: [
+            {
+              edgeId: 'urn:rel:a',
+              direction: 'out',
+              target: { dataset: 'entities', key: [99], metadata: { visibility_rank: 1 } },
+            },
+          ],
+        });
+      }
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        tables: [
+          describe('entities', {
+            text: ['name'],
+            metadataFields: ['visibility_rank'],
+            suggestFilters: { visibility_rank: ['0'] },
+          } as Partial<RowTable>),
+        ],
+        rows: [
+          { dataset: 'entities', key: [1], title: 'Public Row', metadata: { visibility_rank: 0 } },
+        ],
+        more: false,
+        unread: false,
+      });
+    },
+    'https://index.example',
+  );
+  const noRelatedOut = await hiddenOnlyEngine.search(
+    { query: 'public entity', dataset: 'entities' },
+    { snapshot: snap },
+  );
+  assert.equal('related' in noRelatedOut, false);
+});
+
+test('ddk-yp0g P0-1: wholly disclosed RoutingSnapshot enforces excludeFromSuperIndex and visibility_rank == 0', async () => {
+  const identity = { catalogSha256: 'a'.repeat(64), lockSha256: 'b'.repeat(64) };
+  const full = snapshot('sea', ['campaign-filings', 'entities']);
+  full.identity = { ...identity, reportSha256: 'c'.repeat(64) };
+  full.definitions = {
+    'campaign-filings': {
+      properties: ['id', 'name', 'note'].map((name) => ({ name, logicalType: 'string' })),
+    },
+    entities: {
+      properties: ['id', 'name', 'note', 'visibility_rank'].map((name) => ({
+        name,
+        logicalType: name === 'visibility_rank' ? 'integer' : 'string',
+      })),
+    },
+  } as unknown as typeof full.definitions;
+  full.catalog.extensions = {
+    [ASSEMBLY]: {
+      disclosedDefinitionPaths: {
+        'campaign-filings': ['id', 'name', 'note'].map((field) => [{ field }]),
+        entities: ['id', 'name', 'note', 'visibility_rank'].map((field) => [{ field }]),
+      },
+    },
+    [CATALOG_INDEX_OFFERS_EXT]: {
+      rowSearch: {
+        url: 'https://index.example/sea',
+        tables: [
+          {
+            dataset: 'campaign-filings',
+            title: 'name',
+            text: ['name'],
+            excludeFromSuperIndex: true,
+          },
+          {
+            dataset: 'entities',
+            title: 'name',
+            text: ['name'],
+            metadataFields: ['visibility_rank'],
+            suggestFilters: { visibility_rank: ['0'] },
+          },
+        ],
+      },
+    },
+  };
+  let hydrations = 0;
+  const route = {
+    id: 'sea',
+    title: 'SEA',
+    audience: 'public' as const,
+    rowSearchUrl: 'https://index.example/sea',
+    identity,
+    catalog: {
+      id: 'urn:sea',
+      datasets: [
+        {
+          alias: 'campaign-filings',
+          id: 'urn:campaign-filings',
+          versionId: 'v1',
+          keyColumns: ['id'],
+          disclosedColumns: ['id', 'name', 'note'],
+          withheldColumns: [],
+          disclosure: 'disclosed' as const,
+        },
+        {
+          alias: 'entities',
+          id: 'urn:entities',
+          versionId: 'v1',
+          keyColumns: ['id'],
+          disclosedColumns: ['id', 'name', 'note', 'visibility_rank'],
+          withheldColumns: [],
+          disclosure: 'disclosed' as const,
+        },
+      ],
+    },
+    async fullSnapshot() {
+      hydrations++;
+      return full;
+    },
+  };
+  const engine = new RowSearch(
+    none,
+    undefined,
+    async () =>
+      Response.json({
+        catalog: 'all-titles',
+        tables: [],
+        rows: [
+          { catalog: 'sea', dataset: 'campaign-filings', pk: { id: 'c1' }, title: 'Excluded' },
+          {
+            catalog: 'sea',
+            dataset: 'entities',
+            pk: { id: 'e0' },
+            title: 'Public Entity',
+            metadata: { visibility_rank: 0 },
+          },
+          {
+            catalog: 'sea',
+            dataset: 'entities',
+            pk: { id: 'e1' },
+            title: 'Hidden Entity',
+            metadata: { visibility_rank: 1 },
+          },
+          { catalog: 'sea', dataset: 'entities', pk: { id: 'e2' }, title: 'Unstamped Entity' },
+        ],
+      }),
+    'https://index.example',
+    undefined,
+    'https://titles.example/all-titles',
+  );
+  const out = await engine.searchAll(
+    { query: 'entity', useSuperIndex: true },
+    { snapshots: [route] },
+  );
+  assert.equal(hydrations, 1);
+  assert.deepEqual(
+    (out.results as Array<{ title: string }>).map((r) => r.title),
+    ['Public Entity'],
+  );
+  assert.equal(out.degraded, true);
 });
 
 test('ddk-6h6j: searchAll propagates tableNotices separately from skippedCatalogs', async () => {

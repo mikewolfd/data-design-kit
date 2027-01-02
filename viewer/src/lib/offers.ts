@@ -50,13 +50,13 @@ export type RowSearchOffer = {
   url: string;
   schemaVersion?: string;
   capabilities?: string[];
-  tables?: RowSearchTableOffer[];
+  tables?: (RowSearchTableOffer & { excludeFromSuperIndex?: boolean })[];
 };
 /** Where exact secondary keys of one catalog can be resolved. */
 export type ExactKeyIndexOffer = {
   catalog: string;
   url: string;
-  tables: ExactKeyTableOffer[];
+  tables: (ExactKeyTableOffer & { suggestFilters?: Record<string, string[]> })[];
 };
 export type Offers = {
   views: CombinedView[];
@@ -264,7 +264,9 @@ function suggestFilters(raw: unknown): Record<string, string[]> | undefined {
   return out;
 }
 
-function rowSearchTable(raw: unknown): RowSearchTableOffer | undefined {
+function rowSearchTable(
+  raw: unknown,
+): (RowSearchTableOffer & { excludeFromSuperIndex?: boolean }) | undefined {
   const own = texts(raw, 'dataset');
   if (!own || !isObject(raw)) return undefined;
   const identifiers = raw.identifiers === undefined ? undefined : stringList(raw.identifiers);
@@ -285,7 +287,8 @@ function rowSearchTable(raw: unknown): RowSearchTableOffer | undefined {
     (raw.link !== undefined && !text(raw.link)) ||
     (raw.facets !== undefined && !facets) ||
     (raw.metadataFields !== undefined && !metadataFields) ||
-    (raw.suggestFilters !== undefined && !filters)
+    (raw.suggestFilters !== undefined && !filters) ||
+    (raw.excludeFromSuperIndex !== undefined && typeof raw.excludeFromSuperIndex !== 'boolean')
   )
     return undefined;
   return {
@@ -300,6 +303,9 @@ function rowSearchTable(raw: unknown): RowSearchTableOffer | undefined {
     ...(facets ? { facets } : {}),
     ...(metadataFields ? { metadataFields } : {}),
     ...(filters ? { suggestFilters: filters } : {}),
+    ...(raw.excludeFromSuperIndex !== undefined
+      ? { excludeFromSuperIndex: raw.excludeFromSuperIndex }
+      : {}),
   };
 }
 
@@ -312,7 +318,7 @@ function rowSearch(raw: unknown): RowSearchOffer | undefined {
     capabilities = stringList(raw.capabilities, 32);
     if (!capabilities || !capabilities.length) return undefined;
   }
-  let tables: RowSearchTableOffer[] = [];
+  let tables: (RowSearchTableOffer & { excludeFromSuperIndex?: boolean })[] = [];
   if (raw.tables !== undefined) {
     if (!Array.isArray(raw.tables) || raw.tables.length > maxTableEntries) return undefined;
     tables = listOf(raw.tables, rowSearchTable, maxTableEntries);
@@ -344,14 +350,18 @@ function exactKeyLookupIndex(raw: unknown): ExactKeyLookupIndexOffer | undefined
   };
 }
 
-function exactKeyTable(raw: unknown): ExactKeyTableOffer | undefined {
+function exactKeyTable(
+  raw: unknown,
+): (ExactKeyTableOffer & { suggestFilters?: Record<string, string[]> }) | undefined {
   const own = texts(raw, 'dataset');
   if (!own || !isObject(raw) || !Array.isArray(raw.lookupIndexes)) return undefined;
   if (raw.lookupIndexes.length > 32) return undefined;
   const lookupIndexes = listOf(raw.lookupIndexes, exactKeyLookupIndex, 32);
   if (!lookupIndexes.length || lookupIndexes.length !== raw.lookupIndexes.length) return undefined;
   const payloadFields = raw.payloadFields === undefined ? undefined : stringList(raw.payloadFields);
+  const filters = raw.suggestFilters === undefined ? undefined : suggestFilters(raw.suggestFilters);
   if (raw.payloadFields !== undefined && !payloadFields) return undefined;
+  if (raw.suggestFilters !== undefined && !filters) return undefined;
   if (raw.datasetId !== undefined && !text(raw.datasetId)) return undefined;
   if (raw.versionId !== undefined && !text(raw.versionId)) return undefined;
   if (raw.shardHashAlgorithm !== undefined && !text(raw.shardHashAlgorithm)) return undefined;
@@ -378,6 +388,7 @@ function exactKeyTable(raw: unknown): ExactKeyTableOffer | undefined {
     ...(raw.statusField !== undefined ? { statusField: raw.statusField as string } : {}),
     ...(raw.successorField !== undefined ? { successorField: raw.successorField as string } : {}),
     ...(payloadFields ? { payloadFields } : {}),
+    ...(filters ? { suggestFilters: filters } : {}),
   };
 }
 

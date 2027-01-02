@@ -648,3 +648,184 @@ def test_visibility_rank_zero_runtime_enforcement_across_all_planes(monkeypatch:
             files=_MemoryFiles(blobs),
         )
     assert bad_vis.value.code == "CATALOG-ROW-SEARCH"
+
+
+def test_review_regressions_p0_3_p1_4_p1_5_p2(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # P1-4: quarantined_table, unfiltered_blocked_table, and small_cell_panel apply to exactKeyIndex and graphIndex too.
+    prof = _base_profile()
+    schemas = _base_schemas()
+    schemas["alpha"]["ao10-gifts"] = {"id": "VARCHAR"}
+    schemas["alpha"]["opinion-tbl"] = {"id": "VARCHAR", "blocked": "BOOLEAN"}
+    schemas["alpha"]["panel-tbl"] = {"id": "VARCHAR"}
+    prof["exactKeyIndex"][0]["tables"].extend([
+        {"dataset": "ao10-gifts", "lookupIndexes": [{"name": "by_id", "fields": ["id"], "keyEncoding": "raw", "cardinality": "one-to-one"}]},
+        {"dataset": "opinion-tbl", "lookupIndexes": [{"name": "by_id", "fields": ["id"], "keyEncoding": "raw", "cardinality": "one-to-one"}]},
+        {"dataset": "panel-tbl", "lookupIndexes": [{"name": "by_id", "fields": ["id"], "keyEncoding": "raw", "cardinality": "one-to-one"}]},
+    ])
+    prof["graphIndex"][0]["nodeTables"].extend([
+        {"nodeIndex": 1, "external": False, "dataset": "ao10-gifts", "key": ["id"]},
+        {"nodeIndex": 2, "external": False, "dataset": "opinion-tbl", "key": ["id"]},
+        {"nodeIndex": 3, "external": False, "dataset": "panel-tbl", "key": ["id"]},
+    ])
+    rep = check_index_hygiene(
+        prof,
+        schemas=schemas,
+        dataset_metadata={"alpha": {"panel-tbl": {"minCellSize": 5}}},
+    )
+    ek_rules = {f.rule for f in rep.errors if f.pointer.startswith("/exactKeyIndex/")}
+    gr_rules = {f.rule for f in rep.errors if f.pointer.startswith("/graphIndex/")}
+    assert {"quarantined_table", "unfiltered_blocked_table", "small_cell_panel"} <= ek_rules
+    assert {"quarantined_table", "unfiltered_blocked_table", "small_cell_panel"} <= gr_rules
+
+    # P1-5a: exactKeyIndex-only visibility_rank guard catches missing rowSearch guard even with schemas omitted.
+    prof_ek_only = _base_profile()
+    prof_ek_only["exactKeyIndex"][0]["tables"][0]["suggestFilters"] = {"visibility_rank": ["0"]}
+    rep_ek_only = check_index_hygiene(prof_ek_only)
+    assert "visibility_rank_guard" in _rules(rep_ek_only)
+    # P1-5b: isolated guarded graphIndex nodeTable with no incident edgeTypes fails closed.
+    assert any(
+        f.rule == "visibility_rank_cross_plane" and f.pointer.startswith("/graphIndex/")
+        for f in rep_ek_only.errors
+    )
+
+    # P1-5c: non-mapping urn:ddk:catalog:index-hygiene fails closed (never passes silently).
+    proj_dir = tmp_path / "bad-ext"
+    proj_dir.mkdir()
+    (proj_dir / "docs.odcs.json").write_text(
+        json.dumps(
+            {
+                "apiVersion": "v3.2.0",
+                "kind": "DataContract",
+                "id": "urn:example:contract:docs",
+                "version": "1.0.0",
+                "schema": [{"name": "docs", "properties": [{"name": "doc_code", "logicalType": "string", "required": True}]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_proj = proj_dir / "ddk.project.json"
+    bad_proj.write_text(
+        json.dumps(
+            {
+                "specVersion": "0.1",
+                "kind": "project",
+                "id": "urn:example:project:bad-hygiene-ext",
+                "version": "1.0.0",
+                "artifacts": {"docs": {"kind": "dataset", "path": "docs.odcs.json", "object": "docs"}},
+                "requiredChecks": ["core.documents", "core.references", "core.datasets", "core.policies"],
+                "extensions": {INDEX_HYGIENE_EXT: ["not-an-object"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    bad_report = check_project(bad_proj)
+    assert bad_report["decision"] == "failed"
+    assert any(c["requirement"] == "DDK-CATALOG-005" and c["status"] == "failed" for c in bad_report["checks"])
+
+    # P2: JSONB classified as nested, unknown rejected, metadataFields scalar-only, extra when keys rejected, malformed graphIndex flagged.
+    assert classify_column_type("JSONB") == "nested"
+    assert classify_column_type({"logicalType": "string", "physicalType": "VARCHAR[]"}) == "scalar_list"
+    prof_p2 = _base_profile()
+    schemas_p2 = _base_schemas()
+    schemas_p2["alpha"]["docs"]["weird"] = "TOTALLY_CUSTOM_TYPE"
+    prof_p2["rowSearch"][0]["tables"][0]["metadataFields"] = ["tags", "weird"]
+    prof_p2["graphIndex"].append("not-a-mapping")  # type: ignore[arg-type]
+    rep_p2 = check_index_hygiene(prof_p2, schemas=schemas_p2)
+    assert sum(1 for f in rep_p2.errors if f.rule == "type_parity") == 2
+    assert any(f.rule == "graph_index_coverage" and f.pointer == "/graphIndex/1" for f in rep_p2.errors)
+    # Extra key in when clause must not satisfy visibility_rank==0 guard.
+    prof_when = _base_profile()
+    prof_when["rowSearch"][0]["tables"][0]["suggestFilters"] = {"visibility_rank": ["0"]}
+    prof_when["exactKeyIndex"][0]["tables"][0]["suggestFilters"] = {"visibility_rank": ["0"]}
+    prof_when["graphIndex"][0]["edgeTypes"] = [
+        {
+            "edgeTypeId": 0,
+            "id": "urn:rel:self",
+            "origin": "catalog",
+            "sourceNode": 0,
+            "targetNode": 0,
+            "sourceWhen": {"field": "visibility_rank", "equals": 0, "extra": True},
+            "targetWhen": {"field": "visibility_rank", "equals": 0},
+            "crossCatalogStub": False,
+        }
+    ]
+    assert "visibility_rank_cross_plane" in _rules(check_index_hygiene(prof_when, schemas=_base_schemas()))
+
+    # P0-3: guard originating ONLY from exactKeyIndex still enforces visibility_rank==0 on Plane 1 search AND stamps suggestFilters.
+    blobs = {
+        "entities": _parquet(
+            entity_id=["e0", "e1"],
+            canonical_name=["Public Co", "Hidden Co"],
+            visibility_rank=[0, 1],
+        ),
+    }
+
+    def fake_index(*_: Any) -> tuple[dict[str, Any], dict[str, Any], dict[tuple[str, str], Any]]:
+        digest = sha256(blobs["entities"]).hexdigest()
+        meta = {
+            "alias": "entities",
+            "location": "entities",
+            "sha256": digest,
+            "byteSize": len(blobs["entities"]),
+            "catalogSha256": "a" * 64,
+            "binding": {"datasetId": "urn:entities", "versionId": digest[:8]},
+        }
+        cols = dict.fromkeys(pq.read_schema(BytesIO(blobs["entities"])).names)
+        catalog = {
+            "id": "urn:alpha",
+            "datasets": [{"alias": "entities"}],
+            "identities": [{"dataset": "entities", "kind": "key", "scope": "dataset_version", "fields": [{"path": [{"field": "entity_id"}]}]}],
+            "relationships": [],
+        }
+        return {"alpha": catalog}, {"alpha": {"catalogSha256": "a" * 64}}, {("alpha", "entities"): (meta, cols)}
+
+    monkeypatch.setattr(row_search, "_catalog_index", fake_index)
+
+    class _CaptureSearch:
+        engine_id = "cap"
+        capabilities = ("sparse", "facets", "exact_resolve")
+
+        def __init__(self) -> None:
+            self.search_rows: list[Any] = []
+
+        def pack_table(self, spec: Any, rows: Any, output_dir: Path) -> dict[str, Any]:
+            self.search_rows = list(rows)
+            (output_dir / "manifest.json").write_text("{}")
+            return {"engine_id": self.engine_id, "manifest_file": "manifest.json", "files": ["manifest.json"], "rows": len(self.search_rows), "pinned_meta_bytes": 0, "total_bytes": 2}
+
+    cap = _CaptureSearch()
+    cross_profile = {
+        "catalogs": {"alpha": {}},
+        "rowSearch": [
+            {
+                "catalog": "alpha",
+                "url": "https://index.example/alpha",
+                "schemaVersion": V2_MANIFEST_SCHEMA,
+                "tables": [{"dataset": "entities", "title": "canonical_name", "text": ["canonical_name"]}],
+            }
+        ],
+        "exactKeyIndex": [
+            {
+                "catalog": "alpha",
+                "url": "https://index.example/alpha",
+                "tables": [
+                    {
+                        "dataset": "entities",
+                        "lookupIndexes": [{"name": "by_id", "fields": ["entity_id"], "keyEncoding": "raw", "cardinality": "one-to-one"}],
+                        "suggestFilters": {"visibility_rank": ["0"]},
+                    }
+                ],
+            }
+        ],
+    }
+    res_cross = row_search.build_catalog_indexes(
+        cross_profile,
+        {"alpha": tmp_path},
+        "alpha",
+        tmp_path / "idx-cross",
+        search_packer=cap,
+        files=_MemoryFiles(blobs),
+    )
+    assert [r.key for r in cap.search_rows] == [("e0",)]
+    assert res_cross["planes"]["search"][0]["suggestFilters"] == {"visibility_rank": ["0"]}
+

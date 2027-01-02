@@ -890,7 +890,7 @@ def _build_catalog_indexes(
 
     list_columns = _public_list_columns(catalog) if search_packer or graph_packer else {}
 
-    # Cross-plane visibility_rank == 0 guard registry collected across declared offers.
+    # Cross-plane visibility_rank == 0 guard registry collected across declared offers (all 3 planes).
     visibility_guard_datasets: set[str] = set()
     for raw_entry in (*raw_search_entries, *raw_exact_entries):
         for tcfg in raw_entry.get("tables") or ():
@@ -899,6 +899,22 @@ def _build_catalog_indexes(
             ds_alias = alias_map.get(tcfg["dataset"], tcfg["dataset"])
             if _visibility_rank_guard_required(tcfg.get("suggestFilters"), label=ds_alias):
                 visibility_guard_datasets.add(ds_alias)
+    for raw_graph in raw_graph_entries:
+        nodes_by_idx = {
+            n["nodeIndex"]: alias_map.get(n["dataset"], n["dataset"])
+            for n in (raw_graph.get("nodeTables") or ())
+            if isinstance(n, Mapping) and not n.get("external") and isinstance(n.get("nodeIndex"), int) and isinstance(n.get("dataset"), str)
+        }
+        for edge in raw_graph.get("edgeTypes") or ():
+            if not isinstance(edge, Mapping):
+                continue
+            for side_when, idx_key in (("sourceWhen", "sourceNode"), ("targetWhen", "targetNode")):
+                clause = edge.get(side_when)
+                clauses = clause.get("all", ()) if isinstance(clause, Mapping) and isinstance(clause.get("all"), list) else (clause,)
+                if any(isinstance(item, Mapping) and item.get("field") == "visibility_rank" for item in clauses):
+                    ds_alias = nodes_by_idx.get(edge.get(idx_key))
+                    if ds_alias:
+                        visibility_guard_datasets.add(ds_alias)
 
     # Plane 1: Search bundle tables (streaming row generator).
     if search_packer is not None:
@@ -948,10 +964,13 @@ def _build_catalog_indexes(
                 col: tuple(vals)
                 for col, vals in (table_cfg.get("suggestFilters") or {}).items()
             }
-            guard_vis = _visibility_rank_guard_required(suggest_filters, label=alias)
+            guard_vis = alias in visibility_guard_datasets or _visibility_rank_guard_required(
+                suggest_filters, label=alias,
+            )
             if guard_vis:
                 _require("visibility_rank" in public, f"{alias} requires public visibility_rank column for guard.")
                 visibility_guard_datasets.add(alias)
+                suggest_filters = {**suggest_filters, "visibility_rank": ("0",)}
             if "excludeFromSuperIndex" in table_cfg:
                 _require(type(table_cfg["excludeFromSuperIndex"]) is bool,
                          f"{alias} excludeFromSuperIndex must be a boolean.")
@@ -983,6 +1002,7 @@ def _build_catalog_indexes(
                 "datasetId": spec.dataset_id,
                 "versionId": spec.version_id,
                 "key": list(spec.key),
+                **({"suggestFilters": {col: list(vals) for col, vals in spec.suggest_filters.items()}} if guard_vis else {}),
                 **({"vectorSpace": dict(vec_space)} if vec_space is not None else {}),
                 "live": spec.live,
             }
@@ -1015,7 +1035,7 @@ def _build_catalog_indexes(
                     _alias: str = alias,
                     _spec: SearchTableSpec = spec,
                     _counters: dict[str, int] = counters,
-                    _guard_vis: bool = ("visibility_rank" in spec.suggest_filters),
+                    _guard_vis: bool = (alias in visibility_guard_datasets or "visibility_rank" in spec.suggest_filters),
                 ) -> Iterator[SearchRowRecord]:
                     for row in cache.rows(_src, _cols):
                         if _guard_vis and not _row_is_visibility_rank_zero(row):
@@ -1402,8 +1422,23 @@ def _build_catalog_indexes(
                 nt.dataset for nt in node_tables if not nt.external and nt.node_index in conduit_indices
             )
             graph_conduit_datasets = conduit_node_datasets
+            graph_edge_vis_guards = {
+                node_tables[es.source_node].dataset
+                for es in edge_specs
+                if "visibility_rank" in (
+                    *(item["field"] for item in (es.source_when["all"] if isinstance(es.source_when, Mapping) and "all" in es.source_when else (() if es.source_when is None else (es.source_when,)))),
+                )
+            } | {
+                node_tables[es.target_node].dataset
+                for es in edge_specs
+                if not node_tables[es.target_node].external and "visibility_rank" in (
+                    *(item["field"] for item in (es.target_when["all"] if isinstance(es.target_when, Mapping) and "all" in es.target_when else (() if es.target_when is None else (es.target_when,)))),
+                )
+            }
             graph_vis_guards = sorted(
-                nt.dataset for nt in node_tables if not nt.external and nt.dataset in visibility_guard_datasets
+                nt.dataset
+                for nt in node_tables
+                if not nt.external and (nt.dataset in visibility_guard_datasets or nt.dataset in graph_edge_vis_guards)
             )
             for ds in graph_vis_guards:
                 _require(

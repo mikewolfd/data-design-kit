@@ -548,6 +548,16 @@ function rawCatalogRowSearchTables(snapshot: SearchSnapshot): Record<string, unk
   return tables.filter((entry): entry is Record<string, unknown> => isObject(entry));
 }
 
+function rawCatalogExactKeyTables(snapshot: SearchSnapshot): Record<string, unknown>[] {
+  if ('fullSnapshot' in snapshot) return [];
+  const ext = isObject(snapshot.catalog.extensions)
+    ? snapshot.catalog.extensions[CATALOG_INDEX_OFFERS_EXT]
+    : undefined;
+  const ek = isObject(ext) && isObject(ext.exactKeyIndex) ? ext.exactKeyIndex : undefined;
+  const tables = ek && Array.isArray(ek.tables) ? ek.tables : [];
+  return tables.filter((entry): entry is Record<string, unknown> => isObject(entry));
+}
+
 function declaredTableOffer(snapshot: SearchSnapshot, datasetAlias: string): unknown {
   if ('fullSnapshot' in snapshot) return undefined;
   const offers = readCatalogIndexOffers(snapshot.catalog, snapshot.id);
@@ -563,18 +573,31 @@ function datasetRequiresVisibilityRankZero(
   declared?: unknown,
 ): boolean {
   if (hasVisibilityRankGuard(table) || hasVisibilityRankGuard(declared)) return true;
+  if ('fullSnapshot' in snapshot) {
+    const route = snapshot.catalog.datasets.find(
+      (d) => d.alias === datasetAlias || d.id === datasetAlias,
+    );
+    if (
+      route?.disclosedColumns?.includes(VISIBILITY_RANK_FIELD) ||
+      route?.withheldColumns?.includes(VISIBILITY_RANK_FIELD)
+    ) {
+      return true;
+    }
+    return false;
+  }
   if (hasVisibilityRankGuard(declaredTableOffer(snapshot, datasetAlias))) return true;
   if (
     hasVisibilityRankGuard(
       rawCatalogRowSearchTables(snapshot).find((entry) => entry.dataset === datasetAlias),
+    ) ||
+    hasVisibilityRankGuard(
+      rawCatalogExactKeyTables(snapshot).find((entry) => entry.dataset === datasetAlias),
     )
   ) {
     return true;
   }
-  if (!('fullSnapshot' in snapshot)) {
-    const props = snapshot.definitions?.[datasetAlias]?.properties;
-    if (props?.some((prop) => prop.name === VISIBILITY_RANK_FIELD)) return true;
-  }
+  const props = snapshot.definitions?.[datasetAlias]?.properties;
+  if (props?.some((prop) => prop.name === VISIBILITY_RANK_FIELD)) return true;
   return false;
 }
 
@@ -593,11 +616,12 @@ function rowPassesVisibilityRankZero(row: Record<string, unknown>, guarded: bool
 
 function assertAllowedVisibilityFilter(
   filters: Record<string, string[]> | undefined,
-  guarded: boolean,
+  _guarded?: boolean,
 ): void {
   if (!filters || !Object.hasOwn(filters, VISIBILITY_RANK_FIELD)) return;
   const vals = filters[VISIBILITY_RANK_FIELD];
-  if (guarded && (!Array.isArray(vals) || vals.length !== 1 || vals[0] !== '0')) {
+  // Always fail closed on non-0 visibility_rank queries, even when caller/route guard metadata is absent.
+  if (!Array.isArray(vals) || vals.length !== 1 || vals[0] !== '0') {
     fail('disclosure_refused', 'Only public visibility_rank 0 rows may be queried.', 403);
   }
 }
@@ -615,27 +639,22 @@ function isDatasetExcludedFromSuperIndex(
   declared?: unknown,
 ): boolean {
   if (isExcludedFromSuperIndex(table) || isExcludedFromSuperIndex(declared)) return true;
+  if ('fullSnapshot' in snapshot) {
+    const route = snapshot.catalog.datasets.find(
+      (d) => d.alias === datasetAlias || d.id === datasetAlias,
+    );
+    return isExcludedFromSuperIndex(route);
+  }
+  const offerMatch = readCatalogIndexOffers(snapshot.catalog, snapshot.id).rowSearch?.tables?.find(
+    (entry) => entry.dataset === datasetAlias,
+  );
+  if (isExcludedFromSuperIndex(offerMatch)) return true;
+  const metaOfferMatch = snapshot.rowSearchTables?.find((entry) => entry.dataset === datasetAlias);
+  if (isExcludedFromSuperIndex(metaOfferMatch)) return true;
   const rawMatch = rawCatalogRowSearchTables(snapshot).find(
     (entry) => entry.dataset === datasetAlias,
   );
   return isExcludedFromSuperIndex(rawMatch);
-}
-
-function filterGuardedRelated(
-  answer: Record<string, unknown>,
-  snapshots: readonly SearchSnapshot[],
-): Record<string, unknown> {
-  if (!Array.isArray(answer.related)) return answer;
-  const kept = answer.related.filter((item) => {
-    if (!isObject(item) || !isObject(item.locator)) return true;
-    const catId = item.locator.catalogId;
-    const ds = item.locator.dataset;
-    if (typeof catId !== 'string' || typeof ds !== 'string') return true;
-    const snap = snapshots.find((s) => s.id === catId || s.catalog.id === catId);
-    const guarded = snap ? datasetRequiresVisibilityRankZero(snap, ds) : false;
-    return rowPassesVisibilityRankZero(item, guarded);
-  });
-  return kept.length === answer.related.length ? answer : { ...answer, related: kept };
 }
 
 const isSearchTable = (value: unknown): value is RowTable =>
@@ -855,9 +874,10 @@ async function disclosedTitle(
     return;
 
   let whole = isWholeDisclosedDataset(snapshot, dataset, columns);
-  // A native bundle may omit tables. Resolve only partial hits against the same pinned release.
+  // A native bundle may omit tables. Hydrate RoutingSnapshots when tables are absent so
+  // excludeFromSuperIndex and visibility_rank guards on wholly disclosed datasets fail closed.
   let metadata: CatalogMetadata | undefined = 'fullSnapshot' in snapshot ? undefined : snapshot;
-  if (!table && !whole) {
+  if (!table && (!whole || 'fullSnapshot' in snapshot)) {
     metadata = await hydrate(snapshot);
     const metaDataset = metadata?.catalog.datasets.find(
       (d) => d.id === dataset.id && d.alias === dataset.alias,
@@ -1045,20 +1065,19 @@ export class RowSearch implements SearchEnginePort {
     return Boolean(url && this.capabilityCache.get(url)?.capabilities.has('graph_neighbors'));
   }
 
-  private async withRelated(
+  private withRelated(
     request: SereneDbSearchRequestInput,
     answer: Record<string, unknown>,
     snapshots: readonly SearchSnapshot[],
     signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
-    const expanded = await expandSearchRelated(request, answer, {
+    return expandSearchRelated(request, answer, {
       snapshots,
       reach: this.reach,
       hasGraphNeighborsCap: (snapshot) => this.hasGraphNeighborsCap(snapshot),
       resolveRowSearchUrl: (snapshot) => this.targetUrl(snapshot),
       signal,
     });
-    return filterGuardedRelated(expanded, snapshots);
   }
 
   private titleIndexUrl(snapshots: readonly SearchSnapshot[]): string | undefined {

@@ -104,7 +104,7 @@ _SCALAR_TYPE_TOKENS: frozenset[str] = frozenset({
     "utf8_view",
 })
 
-_NESTED_PREFIXES = ("struct", "map", "dict", "object", "record", "row", "json", "union", "tuple")
+_NESTED_PREFIXES = ("struct", "map", "dict", "object", "record", "row", "json", "jsonb", "union", "tuple")
 _LIST_WRAPPER_RE = re.compile(r"^(?:list|array|large_list|fixed_size_list)\s*[<(\[]\s*(.+)\s*[>)\]]$", re.IGNORECASE)
 _TYPE_PARAM_RE = re.compile(r"\s*\([^)]*\)\s*$")
 
@@ -287,8 +287,8 @@ def classify_column_type(spec: Any) -> ColumnKind:
                 phys = spec.get("physicalType")
                 if isinstance(phys, str):
                     phys_kind = _classify_type_string(phys)
-                    if phys_kind == "nested":
-                        return "nested"
+                    if phys_kind in {"nested", "scalar_list"}:
+                        return phys_kind
                 return "scalar"
         for key in ("physicalType", "type", "arrowType", "sqlType"):
             val = spec.get(key)
@@ -458,7 +458,7 @@ def _is_exact_zero_visibility_filter(value: Any) -> bool:
         if "all" in value and isinstance(value["all"], list):
             return any(_is_exact_zero_visibility_filter(item) for item in value["all"])
         return (
-            set(value) >= {"field", "equals"}
+            set(value) == {"field", "equals"}
             and value.get("field") == DEFAULT_VISIBILITY_FIELD
             and type(value.get("equals")) is int
             and value.get("equals") == 0
@@ -542,7 +542,7 @@ def _check_column_type(
         )
         return
     kind = classify_column_type(schema[column])
-    if kind == "nested" or (kind == "scalar_list" and not allow_scalar_list):
+    if kind in {"nested", "unknown"} or (kind == "scalar_list" and not allow_scalar_list):
         expected = "flat scalar or flat list" if allow_scalar_list else "flat scalar"
         findings.append(
             HygieneFinding(
@@ -600,19 +600,88 @@ def _check_small_cell_panel(
         )
 
 
-def _check_when_has_visibility_zero(clause: Any, field_name: str) -> bool:
-    if field_name == DEFAULT_VISIBILITY_FIELD:
-        return _is_exact_zero_visibility_filter(clause)
+def _check_privacy_and_panel_gates(
+    findings: list[HygieneFinding],
+    *,
+    catalog: str,
+    dataset: str,
+    table: Mapping[str, Any],
+    schema: Mapping[str, Any] | None,
+    meta: Mapping[str, Any],
+    policy: IndexHygienePolicy,
+    plane: str,
+    pointer: str,
+    edge_blocked_guard: bool = False,
+) -> None:
+    """Enforce quarantined/Ring-1/AO-10, blocked=FALSE, and small-cell k<11 gates across all planes."""
+    is_quarantined = (
+        dataset in policy.quarantined_datasets
+        or f"{catalog}/{dataset}" in policy.quarantined_datasets
+        or bool(DEFAULT_AO10_PATTERN.search(dataset))
+        or meta.get("quarantined") is True
+        or meta.get("privacyRing") == 1
+        or meta.get("ring") == 1
+        or meta.get("disclosure") == "withheld"
+        or meta.get("isRawAo10Child") is True
+    )
+    if is_quarantined:
+        findings.append(
+            HygieneFinding(
+                code=INDEX_HYGIENE_CODE,
+                rule="quarantined_table",
+                catalog=catalog,
+                dataset=dataset,
+                pointer=pointer,
+                message=f"Quarantined/Ring-1 table {catalog}/{dataset!r} is forbidden in {plane}.",
+            )
+        )
+
+    needs_blocked_filter = (
+        (isinstance(schema, Mapping) and "blocked" in schema)
+        or dataset in policy.blocked_filter_required_datasets
+        or f"{catalog}/{dataset}" in policy.blocked_filter_required_datasets
+        or meta.get("requiresBlockedFilter") is True
+    )
+    if needs_blocked_filter and not (_has_blocked_false_guard(table) or edge_blocked_guard):
+        findings.append(
+            HygieneFinding(
+                code=INDEX_HYGIENE_CODE,
+                rule="unfiltered_blocked_table",
+                catalog=catalog,
+                dataset=dataset,
+                pointer=pointer,
+                message=f"{catalog}/{dataset} exposes a 'blocked' flag and must enforce blocked=FALSE before entering {plane}.",
+            )
+        )
+
+    _check_small_cell_panel(
+        findings, catalog=catalog, dataset=dataset, table=table, meta=meta, policy=policy, pointer=pointer,
+    )
+
+
+def _check_when_has_field_equals(clause: Any, field_name: str, expected: Any) -> bool:
     if isinstance(clause, Mapping):
         if "all" in clause and isinstance(clause["all"], list):
-            return any(_check_when_has_visibility_zero(item, field_name) for item in clause["all"])
+            return any(_check_when_has_field_equals(item, field_name, expected) for item in clause["all"])
         return (
-            set(clause) >= {"field", "equals"}
+            set(clause) == {"field", "equals"}
             and clause.get("field") == field_name
-            and type(clause.get("equals")) is int
-            and clause.get("equals") == 0
+            and type(clause.get("equals")) is type(expected)
+            and clause.get("equals") == expected
         )
     return False
+
+
+def _when_references_field(clause: Any, field_name: str) -> bool:
+    if isinstance(clause, Mapping):
+        if "all" in clause and isinstance(clause["all"], list):
+            return any(_when_references_field(item, field_name) for item in clause["all"])
+        return clause.get("field") == field_name
+    return False
+
+
+def _check_when_has_visibility_zero(clause: Any, field_name: str) -> bool:
+    return _check_when_has_field_equals(clause, field_name, 0)
 
 
 def check_index_hygiene(
@@ -642,9 +711,25 @@ def check_index_hygiene(
     seen_graph_cats: dict[str, int] = {}
     for g_idx, entry in enumerate(graph_entries):
         if not isinstance(entry, Mapping):
+            findings.append(
+                HygieneFinding(
+                    code=INDEX_HYGIENE_CODE,
+                    rule="graph_index_coverage",
+                    pointer=f"/graphIndex/{g_idx}",
+                    message=f"graphIndex[{g_idx}] must be a JSON object.",
+                )
+            )
             continue
         cat = entry.get("catalog")
         if not isinstance(cat, str) or not cat:
+            findings.append(
+                HygieneFinding(
+                    code=INDEX_HYGIENE_CODE,
+                    rule="graph_index_coverage",
+                    pointer=f"/graphIndex/{g_idx}",
+                    message=f"graphIndex[{g_idx}] is missing a valid catalog name.",
+                )
+            )
             continue
         seen_graph_cats[cat] = seen_graph_cats.get(cat, 0) + 1
         if seen_graph_cats[cat] > 1:
@@ -678,7 +763,35 @@ def check_index_hygiene(
                     )
                 )
 
+    # Pre-collect guarded datasets across all 3 planes so cross-plane checks work regardless of plane ordering
+    # and even when schemas are omitted.
     guarded_datasets: set[tuple[str, str]] = set()
+    for plane_key, list_key in (("rowSearch", "tables"), ("exactKeyIndex", "tables"), ("graphIndex", "nodeTables")):
+        for entry in profile.get(plane_key) or ():
+            if not isinstance(entry, Mapping):
+                continue
+            cat = str(entry.get("catalog") or "")
+            cat_schemas = schema_map.get(cat)
+            nodes = entry.get(list_key) or ()
+            node_ds_by_idx: dict[int, str] = {}
+            for idx, table in enumerate(nodes):
+                if not isinstance(table, Mapping) or (plane_key == "graphIndex" and table.get("external") is True):
+                    continue
+                ds = str(table.get("dataset") or "")
+                ds_schema = cat_schemas.get(ds) if isinstance(cat_schemas, Mapping) else None
+                node_ds_by_idx[table.get("nodeIndex", idx)] = ds
+                if _is_table_required_visibility(cat, ds, table, ds_schema, active):
+                    guarded_datasets.add((cat, ds))
+            if plane_key == "graphIndex":
+                for edge in entry.get("edgeTypes") or ():
+                    if not isinstance(edge, Mapping):
+                        continue
+                    src_idx = edge.get("sourceNode")
+                    dst_idx = edge.get("targetNode")
+                    if src_idx in node_ds_by_idx and _when_references_field(edge.get("sourceWhen"), active.visibility_field):
+                        guarded_datasets.add((cat, node_ds_by_idx[src_idx]))
+                    if dst_idx in node_ds_by_idx and _when_references_field(edge.get("targetWhen"), active.visibility_field):
+                        guarded_datasets.add((cat, node_ds_by_idx[dst_idx]))
 
     # 2. rowSearch schema/type parity, noise/bare-integer/ingest-date checks, privacy/Rule XXIII/visibility gates.
     for rs_idx, rs_entry in enumerate(profile.get("rowSearch") or ()):
@@ -827,7 +940,7 @@ def check_index_hygiene(
                     if isinstance(col, str):
                         _check_column_type(
                             findings, catalog=cat, dataset=ds, column=col, role="rowSearch.metadataFields",
-                            schema=ds_schema, allow_scalar_list=True, pointer=f"{ptr}/metadataFields",
+                            schema=ds_schema, allow_scalar_list=False, pointer=f"{ptr}/metadataFields",
                         )
                 sfilters = table.get("suggestFilters")
                 if isinstance(sfilters, Mapping):
@@ -863,8 +976,8 @@ def check_index_hygiene(
                     )
                 )
 
-            # Visibility rank totality guard.
-            if _is_table_required_visibility(cat, ds, table, ds_schema, active):
+            # Visibility rank totality guard (including cross-plane declarations).
+            if (cat, ds) in guarded_datasets or _is_table_required_visibility(cat, ds, table, ds_schema, active):
                 guarded_datasets.add((cat, ds))
                 if not _has_exact_visibility_suggest_filter(table, active.visibility_field):
                     findings.append(
@@ -878,65 +991,33 @@ def check_index_hygiene(
                         )
                     )
 
-            # Quarantined / Ring-1 / raw AO-10 child tables.
-            is_quarantined = (
-                ds in active.quarantined_datasets
-                or f"{cat}/{ds}" in active.quarantined_datasets
-                or bool(DEFAULT_AO10_PATTERN.search(ds))
-                or ds_meta.get("quarantined") is True
-                or ds_meta.get("privacyRing") == 1
-                or ds_meta.get("ring") == 1
-                or ds_meta.get("disclosure") == "withheld"
-                or ds_meta.get("isRawAo10Child") is True
-            )
-            if is_quarantined:
-                findings.append(
-                    HygieneFinding(
-                        code=INDEX_HYGIENE_CODE,
-                        rule="quarantined_table",
-                        catalog=cat,
-                        dataset=ds,
-                        pointer=ptr,
-                        message=f"Quarantined/Ring-1 table {cat}/{ds!r} is forbidden in rowSearch.",
-                    )
-                )
-
-            # Unfiltered blocked=FALSE gate (schema-driven or policy-declared).
-            needs_blocked_filter = (
-                (isinstance(ds_schema, Mapping) and "blocked" in ds_schema)
-                or ds in active.blocked_filter_required_datasets
-                or f"{cat}/{ds}" in active.blocked_filter_required_datasets
-                or ds_meta.get("requiresBlockedFilter") is True
-            )
-            if needs_blocked_filter and not _has_blocked_false_guard(table):
-                findings.append(
-                    HygieneFinding(
-                        code=INDEX_HYGIENE_CODE,
-                        rule="unfiltered_blocked_table",
-                        catalog=cat,
-                        dataset=ds,
-                        pointer=ptr,
-                        message=f"{cat}/{ds} exposes a 'blocked' flag and must enforce blocked=FALSE before entering rowSearch.",
-                    )
-                )
-
-            # Small-cell k < 11 panel gate.
-            _check_small_cell_panel(
-                findings, catalog=cat, dataset=ds, table=table, meta=ds_meta, policy=active, pointer=ptr,
+            # Quarantined / Ring-1 / AO-10, unfiltered blocked=FALSE, and small-cell k<11 gates.
+            _check_privacy_and_panel_gates(
+                findings,
+                catalog=cat,
+                dataset=ds,
+                table=table,
+                schema=ds_schema,
+                meta=ds_meta,
+                policy=active,
+                plane="rowSearch",
+                pointer=ptr,
             )
 
-    # 3. exactKeyIndex schema/type parity and visibility cross-plane parity.
+    # 3. exactKeyIndex schema/type parity, privacy gates, and visibility cross-plane parity.
     for ek_idx, ek_entry in enumerate(profile.get("exactKeyIndex") or ()):
         if not isinstance(ek_entry, Mapping):
             continue
         cat = str(ek_entry.get("catalog") or "")
         cat_schemas = schema_map.get(cat)
+        cat_meta = meta_map.get(cat) or {}
         for t_idx, table in enumerate(ek_entry.get("tables") or ()):
             if not isinstance(table, Mapping):
                 continue
             ds = str(table.get("dataset") or "")
             ptr = f"/exactKeyIndex/{ek_idx}/tables/{t_idx}"
             ds_schema = cat_schemas.get(ds) if isinstance(cat_schemas, Mapping) else None
+            ds_meta = cat_meta.get(ds) if isinstance(cat_meta, Mapping) and isinstance(cat_meta.get(ds), Mapping) else {}
 
             if (cat_schemas is not None or require_schemas) and ds_schema is None:
                 findings.append(
@@ -999,20 +1080,52 @@ def check_index_hygiene(
                         )
                     )
 
-    # 4. graphIndex node schema/type parity and visibility cross-plane parity.
+            _check_privacy_and_panel_gates(
+                findings,
+                catalog=cat,
+                dataset=ds,
+                table=table,
+                schema=ds_schema,
+                meta=ds_meta,
+                policy=active,
+                plane="exactKeyIndex",
+                pointer=ptr,
+            )
+
+    # 4. graphIndex node schema/type parity, privacy gates, and visibility cross-plane parity.
     for g_idx, g_entry in enumerate(graph_entries):
         if not isinstance(g_entry, Mapping):
             continue
         cat = str(g_entry.get("catalog") or "")
         cat_schemas = schema_map.get(cat)
+        cat_meta = meta_map.get(cat) or {}
         node_tables = g_entry.get("nodeTables") or ()
+        edge_types = g_entry.get("edgeTypes") or ()
+        incident_node_indices: set[int] = set()
+        blocked_guarded_nodes: set[int] = set()
+        for edge in edge_types:
+            if not isinstance(edge, Mapping):
+                continue
+            s_idx = edge.get("sourceNode")
+            d_idx = edge.get("targetNode")
+            if type(s_idx) is int:
+                incident_node_indices.add(s_idx)
+                if _check_when_has_field_equals(edge.get("sourceWhen"), "blocked", False):
+                    blocked_guarded_nodes.add(s_idx)
+            if type(d_idx) is int:
+                incident_node_indices.add(d_idx)
+                if _check_when_has_field_equals(edge.get("targetWhen"), "blocked", False):
+                    blocked_guarded_nodes.add(d_idx)
+
         guarded_node_indices: dict[int, str] = {}
         for n_idx, node in enumerate(node_tables):
             if not isinstance(node, Mapping) or node.get("external") is True:
                 continue
             ds = str(node.get("dataset") or "")
             ptr = f"/graphIndex/{g_idx}/nodeTables/{n_idx}"
+            node_index = node.get("nodeIndex", n_idx)
             ds_schema = cat_schemas.get(ds) if isinstance(cat_schemas, Mapping) else None
+            ds_meta = cat_meta.get(ds) if isinstance(cat_meta, Mapping) and isinstance(cat_meta.get(ds), Mapping) else {}
             if (cat_schemas is not None or require_schemas) and ds_schema is None:
                 findings.append(
                     HygieneFinding(
@@ -1039,9 +1152,42 @@ def check_index_hygiene(
             if active.require_visibility_rank_cross_plane and (
                 (cat, ds) in guarded_datasets or _is_table_required_visibility(cat, ds, node, ds_schema, active)
             ):
-                guarded_node_indices[node.get("nodeIndex", n_idx)] = ds
+                guarded_node_indices[node_index] = ds
+                # Isolated guarded nodes with no incident edgeTypes must declare an explicit node-level guard.
+                has_node_guard = (
+                    _has_exact_visibility_suggest_filter(node, active.visibility_field)
+                    or _check_when_has_visibility_zero(node.get("visibilityFilter"), active.visibility_field)
+                    or _check_when_has_visibility_zero(node.get("filter"), active.visibility_field)
+                )
+                if node_index not in incident_node_indices and not has_node_guard:
+                    findings.append(
+                        HygieneFinding(
+                            code=INDEX_HYGIENE_CODE,
+                            rule="visibility_rank_cross_plane",
+                            catalog=cat,
+                            dataset=ds,
+                            pointer=ptr,
+                            message=(
+                                f"graphIndex nodeTable {cat}/{ds!r} has no incident edgeTypes and requires a "
+                                f"{active.visibility_field}==0 guard for cross-plane visibility parity."
+                            ),
+                        )
+                    )
 
-        for e_idx, edge in enumerate(g_entry.get("edgeTypes") or ()):
+            _check_privacy_and_panel_gates(
+                findings,
+                catalog=cat,
+                dataset=ds,
+                table=node,
+                schema=ds_schema,
+                meta=ds_meta,
+                policy=active,
+                plane="graphIndex",
+                pointer=ptr,
+                edge_blocked_guard=(node_index in incident_node_indices and node_index in blocked_guarded_nodes),
+            )
+
+        for e_idx, edge in enumerate(edge_types):
             if not isinstance(edge, Mapping):
                 continue
             src_idx = edge.get("sourceNode")
@@ -1166,13 +1312,41 @@ def check_project_index_hygiene(inventory: Any) -> tuple[bool, list[HygieneFindi
             continue
         checked = True
         cat_name = namespace or str(doc.value.get("id") or "project")
+        if raw_offers is not None and not isinstance(raw_offers, Mapping):
+            findings.append(
+                HygieneFinding(
+                    code=INDEX_HYGIENE_CODE,
+                    rule="policy",
+                    catalog=cat_name,
+                    pointer=f"/extensions/{INDEX_OFFERS_EXT}",
+                    message=f"{INDEX_OFFERS_EXT} must be a JSON object.",
+                )
+            )
+            continue
+        if raw_hygiene is not None and not isinstance(raw_hygiene, Mapping):
+            findings.append(
+                HygieneFinding(
+                    code=INDEX_HYGIENE_CODE,
+                    rule="policy",
+                    catalog=cat_name,
+                    pointer=f"/extensions/{INDEX_HYGIENE_EXT}",
+                    message=f"{INDEX_HYGIENE_EXT} must be a JSON object.",
+                )
+            )
+            continue
         profile: dict[str, Any] = {"catalogs": {cat_name: {}}}
+        schema_cats: set[str] = {cat_name}
         if isinstance(raw_offers, Mapping):
             for field in ("rowSearch", "exactKeyIndex", "graphIndex"):
                 entry = raw_offers.get(field)
                 if isinstance(entry, Mapping):
-                    profile[field] = [{**entry, "catalog": entry.get("catalog") or cat_name}]
+                    target_cat = entry.get("catalog") if isinstance(entry.get("catalog"), str) and entry.get("catalog") else cat_name
+                    schema_cats.add(target_cat)
+                    profile[field] = [{**entry, "catalog": target_cat}]
                 elif isinstance(entry, list):
+                    for item in entry:
+                        if isinstance(item, Mapping) and isinstance(item.get("catalog"), str) and item.get("catalog"):
+                            schema_cats.add(item["catalog"])
                     profile[field] = entry
         policy: IndexHygienePolicy | None = None
         if isinstance(raw_hygiene, Mapping):
@@ -1191,6 +1365,9 @@ def check_project_index_hygiene(inventory: Any) -> tuple[bool, list[HygieneFindi
                 profile["catalogs"] = raw_hygiene["catalogs"]
             for field in ("rowSearch", "exactKeyIndex", "graphIndex"):
                 if field not in profile and isinstance(raw_hygiene.get(field), list):
+                    for item in raw_hygiene[field]:
+                        if isinstance(item, Mapping) and isinstance(item.get("catalog"), str) and item.get("catalog"):
+                            schema_cats.add(item["catalog"])
                     profile[field] = raw_hygiene[field]
         if policy is None and isinstance(raw_offers, Mapping) and "graphIndex" not in raw_offers:
             # A single-catalog project extension declaring only rowSearch/exactKeyIndex does not imply a federation graph.
@@ -1198,8 +1375,8 @@ def check_project_index_hygiene(inventory: Any) -> tuple[bool, list[HygieneFindi
                 policy = IndexHygienePolicy(require_all_catalog_graph_index=False)
         report = check_index_hygiene(
             profile,
-            schemas={cat_name: ds_schemas},
-            dataset_metadata={cat_name: ds_meta},
+            schemas={name: ds_schemas for name in schema_cats},
+            dataset_metadata={name: ds_meta for name in schema_cats},
             policy=policy,
         )
         findings.extend(report.findings)

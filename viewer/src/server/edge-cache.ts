@@ -225,8 +225,10 @@ function isTableNotice(entry: unknown): boolean {
     isObject(entry) &&
     typeof entry.catalogId === 'string' &&
     entry.catalogId.trim().length > 0 &&
+    !/[\x00-\x1f\x7f]/.test(entry.catalogId) &&
     typeof entry.reason === 'string' &&
-    entry.reason.trim().length > 0
+    entry.reason.trim().length > 0 &&
+    !/[\x00-\x1f\x7f]/.test(entry.reason)
   );
 }
 
