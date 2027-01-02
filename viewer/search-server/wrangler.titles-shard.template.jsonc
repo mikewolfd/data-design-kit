@@ -1,0 +1,63 @@
+{
+  // Parameterized Cloudflare Worker template for `ddk-titles-shard-<N>` (`N = 0..15`).
+  //
+  // Stage-0 real-bytes upload dry-run (wrangler 4.166.0, real 24K all-titles entropy +
+  // vpack_wasm_bg.wasm 2.189 MiB) proved 8-shard osq_2b (187.5K rows) exceeds Cloudflare
+  // Paid's 10 MiB compressed limit (12.088 MiB gzip), whereas 16-shard layouts (93.75K rows)
+  // all fit cleanly under 10 MiB gzip:
+  //   - osq_2b (16x):               8.271 MiB raw / 6.462 MiB gzip (+3.538 MiB margin)
+  //   - Everett-PCA (4,2,2,1) (16x): 9.647 MiB raw / 7.902 MiB gzip (+2.098 MiB margin)
+  //   - Everett-PCA (4,3,2,1) (16x): 10.362 MiB raw / 8.634 MiB gzip (+1.366 MiB margin)
+  //
+  // Replace template placeholders before deploying shard N (0..15):
+  //   __SHARD_ID__     -> zero-padded or integer shard index in 0..15
+  //   __SHARD_CODEC__  -> "osq_2b" | "everett_4221" | "everett_4321"
+  //   __RELEASE_TAG__  -> immutable content-addressed release identifier
+  //
+  // NOTE: Deploy private shard Workers with workers_dev=false and reach them via
+  // Service Bindings from the gateway Worker. Do not commit resolved secrets or hostnames.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "ddk-titles-shard-__SHARD_ID__",
+  "main": "shard-worker.ts",
+  "keep_vars": true,
+  "compatibility_date": "2026-11-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "placement": { "region": "aws:us-east-1" },
+  "limits": { "cpu_ms": 5000, "subrequests": 2000 },
+  "upload_source_maps": true,
+  "workers_dev": false,
+  "preview_urls": false,
+  "cache": { "enabled": true, "cross_version_cache": true },
+  "exports": {
+    "default": { "type": "worker", "cache": { "enabled": false } },
+    "CachedR2Meta": { "type": "worker", "cache": { "enabled": true } },
+  },
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1,
+    },
+  },
+  "tail_consumers": [{ "service": "ddk-error-tail" }],
+  "r2_buckets": [{ "binding": "ROW_SEARCH_BUCKET", "bucket_name": "ddk-row-search" }],
+  "rules": [
+    { "type": "Data", "globs": ["**/*.bin"], "fallthrough": false },
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": false },
+  ],
+  "vars": {
+    "TITLES_SHARD_ID": "__SHARD_ID__",
+    "TITLES_SHARD_COUNT": "16",
+    "TITLES_SHARD_CODEC": "__SHARD_CODEC__",
+    "TITLES_RELEASE_TAG": "__RELEASE_TAG__",
+    "ENABLE_PAGE_CACHE": "false",
+    "MAX_SUBREQUESTS": "2000",
+    "VERIFY_ETAGS": "true",
+    "VERIFY_META_SHA256": "true",
+  },
+}
