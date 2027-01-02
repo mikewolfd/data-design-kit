@@ -33,7 +33,10 @@ import {
 } from '../../lib/screens/subjects';
 import { searchTitle } from '../../lib/screens/titles';
 import { closestSays } from '../../lib/screens/closest';
-import { hitsIn, RowHits, useRowHits } from './RowHits';
+import { CoverageCandorBanner } from './CoverageCandorBanner';
+import { PassageSearchPanel } from './PassageSearchPanel';
+import { hitsIn, RowHits, useRowHits, type Found as RowHitsFound } from './RowHits';
+import { TypeaheadSuggest } from './TypeaheadSuggest';
 import { useClosest } from './useClosest';
 import { usePeople } from './usePeople';
 import { useTitle } from './useTitle';
@@ -50,6 +53,7 @@ type Props = {
   start: string;
   only?: string | undefined;
   display?: ViewerDisplayOverrides;
+  regexCapable?: boolean;
 };
 type Answer = { entries: Entry[]; searchable: boolean; ends?: LinkEnds };
 const page = 10;
@@ -235,8 +239,17 @@ const Lookouts = ({ items }: { items: Lookout[] }) => (
 const withoutCopies = (list: Match[]) => list.filter(({ entry }) => !(entry as Entry).kept);
 
 /** Finished with nothing, and not finished, are two different answers. They never share a heading, a line or a button. */
-export function SearchScreen({ shelves, subjects, start, only: startOnly, display }: Props) {
+export function SearchScreen({
+  shelves,
+  subjects,
+  start,
+  only: startOnly,
+  display,
+  regexCapable = false,
+}: Props) {
   const [query, setQuery] = useState(start);
+  const [draftQuery, setDraftQuery] = useState(start);
+  const [regexEnabled, setRegexEnabled] = useState(false);
   const [only, setOnly] = useState(startOnly ?? '');
   const [rowsOnly, setRowsOnly] = useState(false);
   const [found, setFound] = useState<Record<string, Answer | 'failed'>>({});
@@ -273,7 +286,9 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
   useEffect(() => {
     const back = () => {
       const at = new URLSearchParams(location.search);
-      setQuery(at.get('q') ?? '');
+      const next = at.get('q') ?? '';
+      setQuery(next);
+      setDraftQuery(next);
       setOnly(at.get('catalog') ?? '');
     };
     addEventListener('popstate', back);
@@ -282,6 +297,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
 
   const go = (nextQuery: string, nextOnly = only) => {
     setQuery(nextQuery);
+    setDraftQuery(nextQuery);
     setOnly(nextOnly);
     const at = new URLSearchParams({
       ...(nextQuery ? { q: nextQuery } : {}),
@@ -401,8 +417,22 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
   const unread = answered
     .filter((shelf) => !(found[shelf.id] as Answer).searchable)
     .map((shelf) => displayCatalogLabel(shelf.title, display));
-  const { inside, look } = useRowHits(searchable, query);
+  const { inside, look } = useRowHits(searchable, query, { regexEnabled });
   const hits = hitsIn(inside);
+  const rowDidYouMean = Object.values(inside)
+    .flatMap((val) =>
+      typeof val === 'object' && val !== null ? [(val as RowHitsFound).didYouMean] : [],
+    )
+    .find((item) => Boolean(item?.suggestedQuery));
+  const activeDatasetAliases = useMemo(
+    () =>
+      query || only
+        ? (query ? [...main, ...inState, ...older] : matches).map(({ entry }) =>
+            entry.id.slice(entry.id.indexOf('/') + 1),
+          )
+        : [],
+    [inState, main, matches, older, only, query],
+  );
   /* The rows are part of the search, so nothing is ruled out until every search inside them has ended. */
   const inRows = (now: 'looking' | 'failed') =>
     searchable.some((shelf) => inside[shelf.id] === now);
@@ -422,21 +452,22 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
         className="find-form"
         onSubmit={(event) => {
           event.preventDefault();
-          go(String(new FormData(event.currentTarget).get('q') ?? '').trim());
+          go(draftQuery.trim());
         }}
       >
-        <label className="field">
-          <span className="sr">Find data</span>
-          <input
-            key={query}
-            id="find"
-            name="q"
-            type="search"
-            defaultValue={query}
-            placeholder={opening.example}
-            autoComplete="off"
-          />
-        </label>
+        <TypeaheadSuggest
+          id="find"
+          name="q"
+          {...(only ? { catalogId: only } : {})}
+          value={draftQuery}
+          placeholder={opening.example}
+          regexCapable={regexCapable}
+          regexEnabled={regexEnabled}
+          onRegexEnabledChange={setRegexEnabled}
+          onValueChange={setDraftQuery}
+          onSubmitQuery={(next) => go(next.trim())}
+          didYouMean={rowDidYouMean ?? null}
+        />
         <button type="submit" className="main">
           Find data
         </button>
@@ -463,6 +494,11 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
         </div>
       )}
       {shelf?.website && <Site site={shelf.website} />}
+      <CoverageCandorBanner
+        {...(only ? { catalogId: only } : {})}
+        datasets={activeDatasetAliases}
+        showRule23={Boolean(only)}
+      />
       {/* With nothing typed, nothing was searched for, so only a catalog that is late or silent is news. */}
       {(query || looks.some((look) => look.state !== 'done')) && (
         <Looked looks={looks} brief={shelves.length > 1} />
@@ -680,8 +716,21 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly, displa
           query={query}
           titles={titles}
           unread={unread}
+          showDidYouMean={false}
+          regexEnabled={regexEnabled}
           onLook={(id) => void look(id)}
+          onPickQuery={(next) => go(next)}
         />
+      )}
+      {searchable.length > 0 && (
+        <details className="more" style={{ marginTop: 28 }}>
+          <summary>Search inside document passages (#page=N anchors)</summary>
+          <PassageSearchPanel
+            catalogId={only || searchable[0]!.id}
+            catalogs={searchable.map(({ id, title }) => ({ id, title }))}
+            initialQuery={query}
+          />
+        </details>
       )}
     </>
   );

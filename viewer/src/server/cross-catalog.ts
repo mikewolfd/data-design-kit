@@ -46,16 +46,18 @@ export function isImplicitSuperIndexRequest(
   const identifier = typeof request.identifier === 'string' ? request.identifier.trim() : '';
   const asksForDates =
     isSet(request.date_from) || isSet(request.date_to) || isSet(request.date_field);
+  const modeOk = identifier
+    ? !request.searchMode || request.searchMode === 'identifier'
+    : !request.searchMode || request.searchMode === 'interpreted';
   return (
     request.useSuperIndex === undefined &&
     superIndexEnabled &&
     !request.dataset &&
-    !identifier &&
     !asksForDates &&
     !isSet(request.filters) &&
     !isSet(request.after) &&
     !isSet(request.search_fields) &&
-    (!request.searchMode || request.searchMode === 'interpreted')
+    modeOk
   );
 }
 

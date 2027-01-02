@@ -4,7 +4,12 @@
  * Dependency tier: Worker / Web-standard runtime only (zero Node or third-party imports).
  */
 import { isObject } from '../domain/exact';
-import { isNonPublicAudience, isNonPublicRequestScope } from '../lib/search-params';
+import {
+  isNonPublicAudience,
+  isNonPublicRequestScope,
+  isValidCoverageCandorMeta,
+  sanitizeRule23Firewall,
+} from '../lib/search-params';
 import { readLegacyLocalsEnv } from './container';
 import { isPublicAudience, json, jsonText } from './http';
 import type { SearchSnapshot } from './ports';
@@ -91,7 +96,9 @@ function observeResultFlags(value: Record<string, unknown>): {
     ? value.results.length === 0
     : Array.isArray(value.rows)
       ? value.rows.length === 0
-      : false;
+      : Array.isArray(value.suggestions)
+        ? value.suggestions.length === 0
+        : false;
   return { degraded, zeroHits };
 }
 
@@ -216,31 +223,37 @@ export async function buildEdgeCacheKey(options: {
   return `${origin}${CACHE_PATH_PREFIX}/${route}/${digest}`;
 }
 
-const DETERMINISTIC_LONG_ROWS_RE = /^[^\s:\x00-\x1f\x7f]+:long_rows$/;
-
 /**
- * Allows static `*:long_rows` notices emitted deterministically from the pinned index manifest
- * (`src/ddk/row_search.py` `long` row counter); every other skip reason fails closed.
+ * Allows informational `tableNotices` entries (e.g. deterministic `<dataset>:long_rows` tail truncation
+ * emitted from the pinned index manifest); malformed entries fail closed.
  */
-function isDeterministicLongRowsNotice(entry: unknown): boolean {
+function isTableNotice(entry: unknown): boolean {
   return (
     isObject(entry) &&
     typeof entry.catalogId === 'string' &&
     entry.catalogId.trim().length > 0 &&
+    !/[\x00-\x1f\x7f]/.test(entry.catalogId) &&
     typeof entry.reason === 'string' &&
-    DETERMINISTIC_LONG_ROWS_RE.test(entry.reason)
+    entry.reason.trim().length > 0 &&
+    !/[\x00-\x1f\x7f]/.test(entry.reason)
   );
 }
 
-/** Fail-closed write guard preventing degraded, partial, unread, truncated, or non-public answers from caching. */
+/** Fail-closed write guard preventing degraded, partial, unread, truncated, skipped, or non-public answers from caching. */
 export function isCacheablePayload(value: unknown): boolean {
   if (!isObject(value)) return false;
   if (isNonPublicAudience(value)) return false;
   if (value.degraded === true) return false;
   if (
     value.skippedCatalogs !== undefined &&
-    (!Array.isArray(value.skippedCatalogs) ||
-      value.skippedCatalogs.some((entry) => !isDeterministicLongRowsNotice(entry)))
+    (!Array.isArray(value.skippedCatalogs) || value.skippedCatalogs.length > 0)
+  ) {
+    return false;
+  }
+  if (
+    value.tableNotices !== undefined &&
+    (!Array.isArray(value.tableNotices) ||
+      value.tableNotices.some((entry) => !isTableNotice(entry)))
   ) {
     return false;
   }
@@ -253,6 +266,23 @@ export function isCacheablePayload(value: unknown): boolean {
   }
   if (value.truncated === true) return false;
   if (value.relatedStatus !== undefined) return false;
+  if (
+    value.blocked_excluded_count !== undefined &&
+    (typeof value.blocked_excluded_count !== 'number' ||
+      !Number.isSafeInteger(value.blocked_excluded_count) ||
+      value.blocked_excluded_count < 0)
+  ) {
+    return false;
+  }
+  if (
+    value.rule23Firewall !== undefined &&
+    sanitizeRule23Firewall(value.rule23Firewall) === undefined
+  ) {
+    return false;
+  }
+  if (value.coverageCandor !== undefined && !isValidCoverageCandorMeta(value.coverageCandor)) {
+    return false;
+  }
   return true;
 }
 

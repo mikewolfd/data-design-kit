@@ -2,6 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { request, RequestError } from '../../lib/client';
 import { columnWords, count } from '../../lib/screens/names';
 
+import type {
+  DateHistogram,
+  FacetResponseV3,
+  NumericHistogram,
+} from '../../lib/browser/wire-contracts';
+import { HistogramCharts } from './HistogramCharts';
+
 export type FacetBucket = { value: string; count: number };
 export type FacetStats = {
   presentCount?: number;
@@ -9,16 +16,9 @@ export type FacetStats = {
   valuesComplete?: boolean;
 };
 
-export type FacetResponse = {
-  catalog: string;
-  dataset: string;
-  totalMatching?: number;
-  facets: Record<string, FacetBucket[]>;
-  facetStats?: Record<string, FacetStats>;
-  queryConditioned?: boolean;
-  matchedDocIds?: number;
-  matchedComplete?: boolean;
-  unavailableShards?: number;
+export type FacetResponse = FacetResponseV3 & {
+  dateHistograms?: Record<string, DateHistogram>;
+  numericHistograms?: Record<string, NumericHistogram>;
 };
 
 export type FacetPanelState =
@@ -199,6 +199,16 @@ export function FacetPanelView({ state, filters, onOpen, onToggle, onClear, onRe
           </div>
         );
       })}
+      {answer && (
+        <HistogramCharts
+          {...(answer.dateHistograms ? { dateHistograms: answer.dateHistograms } : {})}
+          {...(answer.numericHistograms ? { numericHistograms: answer.numericHistograms } : {})}
+          {...(answer.minCellCount !== undefined ? { minCellCount: answer.minCellCount } : {})}
+          {...(answer.suppressedCells !== undefined
+            ? { suppressedCells: answer.suppressedCells }
+            : {})}
+        />
+      )}
       {summaryParts.length > 0 && (
         <p className="quiet small read" role="status" style={{ marginTop: 8 }}>
           {summaryParts.join(' ')}
@@ -220,11 +230,23 @@ type Props = {
   dataset: string;
   query: string;
   filters: Record<string, string[]>;
+  minCellCount?: number;
+  dateIntervals?: Record<string, 'year' | 'quarter' | 'month' | 'week' | 'day'>;
+  numericHistograms?: Record<string, { bins?: number; min?: number; max?: number }>;
   onFiltersChange: (next: Record<string, string[]>) => void;
 };
 
 /** Lazy query-conditioned facet filter panel wired to `POST /api/facets`. */
-export function RowFacets({ catalogId, dataset, query, filters, onFiltersChange }: Props) {
+export function RowFacets({
+  catalogId,
+  dataset,
+  query,
+  filters,
+  minCellCount,
+  dateIntervals,
+  numericHistograms,
+  onFiltersChange,
+}: Props) {
   const [state, setState] = useState<FacetPanelState>({ kind: 'idle' });
   const abortRef = useRef<AbortController | null>(null);
   const lastAnswerRef = useRef<FacetResponse | undefined>(undefined);
@@ -245,6 +267,11 @@ export function RowFacets({ catalogId, dataset, query, filters, onFiltersChange 
           limit: FACET_LIMIT,
           ...(query ? { query } : {}),
           ...(Object.keys(activeFilters).length > 0 ? { filters: activeFilters } : {}),
+          ...(minCellCount !== undefined ? { minCellCount } : {}),
+          ...(dateIntervals && Object.keys(dateIntervals).length > 0 ? { dateIntervals } : {}),
+          ...(numericHistograms && Object.keys(numericHistograms).length > 0
+            ? { numericHistograms }
+            : {}),
         };
         const answer = await request<FacetResponse>(
           '/api/facets',
@@ -286,7 +313,7 @@ export function RowFacets({ catalogId, dataset, query, filters, onFiltersChange 
         setState({ kind: 'failed', message: 'We couldn’t load field filters just now.' });
       }
     },
-    [catalogId, dataset, query],
+    [catalogId, dataset, dateIntervals, minCellCount, numericHistograms, query],
   );
 
   useEffect(() => {

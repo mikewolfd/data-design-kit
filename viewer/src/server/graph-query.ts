@@ -6,7 +6,7 @@ import {
   validAnalytics,
   type GraphCapability,
 } from '../lib/graph-analytics';
-import { isNonPublicAudience } from '../lib/search-params';
+import { extractCoverageCandorResponseFields, isNonPublicAudience } from '../lib/search-params';
 import { isObject } from '../domain/exact';
 import type {
   CatalogSnapshot,
@@ -411,7 +411,11 @@ export class ExactResolveClient implements ExactResolvePort {
 
     const allowedTables = new Map<
       string,
-      { table: ValidTable; disclosed: ReadonlySet<string> | undefined }
+      {
+        table: ValidTable;
+        rawTable: Record<string, unknown>;
+        disclosed: ReadonlySet<string> | undefined;
+      }
     >();
     const skippedTables: Array<{ dataset: string; reason: string }> = [];
     const safeTables: Record<string, unknown>[] = [];
@@ -516,7 +520,11 @@ export class ExactResolveClient implements ExactResolvePort {
             }
           : {}),
       };
-      allowedTables.set(rawTable.dataset, { table: tableRecord, disclosed: tableDisclosed });
+      allowedTables.set(rawTable.dataset, {
+        table: tableRecord,
+        rawTable,
+        disclosed: tableDisclosed,
+      });
       safeTables.push(tableRecord);
     }
 
@@ -525,7 +533,7 @@ export class ExactResolveClient implements ExactResolvePort {
       if (!isObject(rawMatch) || typeof rawMatch.dataset !== 'string') broken();
       const entry = allowedTables.get(rawMatch.dataset);
       if (!entry) continue;
-      const { table, disclosed: tableDisclosed } = entry;
+      const { table, rawTable, disclosed: tableDisclosed } = entry;
 
       const pk = rawMatch.primaryKey;
       if (pk !== null && pk !== undefined) {
@@ -537,6 +545,14 @@ export class ExactResolveClient implements ExactResolvePort {
       }
 
       const rawPayload = isObject(rawMatch.payload) ? rawMatch.payload : undefined;
+      const guardedVisibility = exactTableRequiresVisibilityRankZero(
+        snapshot,
+        rawMatch.dataset,
+        rawTable,
+      );
+      if (!exactMatchPassesVisibilityRankZero(rawMatch, rawPayload, guardedVisibility)) {
+        continue;
+      }
       const safePayload = rawPayload
         ? Object.fromEntries(
             Object.entries(rawPayload).filter(
@@ -596,6 +612,65 @@ export class ExactResolveClient implements ExactResolvePort {
       ...(skippedTables.length ? { skippedTables } : {}),
     };
   }
+}
+
+const VISIBILITY_RANK_FIELD = 'visibility_rank';
+
+function isVisibilityRankZero(value: unknown): boolean {
+  return value === 0 || value === '0';
+}
+
+function hasExactVisibilityGuard(table: unknown): boolean {
+  if (!isObject(table)) return false;
+  if (
+    isObject(table.suggestFilters) &&
+    Object.hasOwn(table.suggestFilters, VISIBILITY_RANK_FIELD)
+  ) {
+    return true;
+  }
+  for (const key of ['payloadFields', 'metadataFields', 'facets'] as const) {
+    const cols = table[key];
+    if (Array.isArray(cols) && cols.includes(VISIBILITY_RANK_FIELD)) return true;
+  }
+  return false;
+}
+
+function exactTableRequiresVisibilityRankZero(
+  snapshot: CatalogSnapshot,
+  datasetAlias: string,
+  rawTable: Record<string, unknown>,
+): boolean {
+  if (hasExactVisibilityGuard(rawTable)) return true;
+  const offers = readCatalogIndexOffers(snapshot.catalog, snapshot.id);
+  if (
+    hasExactVisibilityGuard(
+      offers.exactKeyIndex?.tables?.find((t) => t.dataset === datasetAlias),
+    ) ||
+    hasExactVisibilityGuard(offers.rowSearch?.tables?.find((t) => t.dataset === datasetAlias))
+  ) {
+    return true;
+  }
+  const props = snapshot.definitions?.[datasetAlias]?.properties;
+  return Boolean(props?.some((prop) => prop.name === VISIBILITY_RANK_FIELD));
+}
+
+function exactMatchPassesVisibilityRankZero(
+  rawMatch: Record<string, unknown>,
+  rawPayload: Record<string, unknown> | undefined,
+  guarded: boolean,
+): boolean {
+  const candidates: unknown[] = [];
+  if (Object.hasOwn(rawMatch, VISIBILITY_RANK_FIELD)) {
+    candidates.push(rawMatch[VISIBILITY_RANK_FIELD]);
+  }
+  if (rawPayload && Object.hasOwn(rawPayload, VISIBILITY_RANK_FIELD)) {
+    candidates.push(rawPayload[VISIBILITY_RANK_FIELD]);
+  }
+  if (isObject(rawMatch.metadata) && Object.hasOwn(rawMatch.metadata, VISIBILITY_RANK_FIELD)) {
+    candidates.push(rawMatch.metadata[VISIBILITY_RANK_FIELD]);
+  }
+  if (candidates.length === 0) return !guarded;
+  return candidates.every(isVisibilityRankZero);
 }
 
 /** Public hub labels or byte codes only. Never spread a worker node or its private fields. */
@@ -833,10 +908,14 @@ export class GraphQueryClient implements GraphQueryPort {
       )
     )
       fail('disclosure_refused', 'The complete graph is not disclosed for this query.', 403);
+    const requestBody =
+      capability === 'graph_hodge_cut' && body.mode === 'subgraph'
+        ? await this.buildHodgeSubgraphBody(body, { snapshot, audience, signal })
+        : analyticsBody(tool, body);
     const raw = await postWorkerJson(
       { service: this.service, fetchImpl: this.fetchImpl },
       base + '/graph/' + tool.path,
-      analyticsBody(tool, body),
+      requestBody,
       LIMITS.graphQueryMs,
       signal,
       pin,
@@ -847,6 +926,116 @@ export class GraphQueryClient implements GraphQueryPort {
     const result = publicGraphResult(capability, raw);
     if (!result) broken();
     return { catalog: snapshot.catalog.id, catalogSha256: pin, ...result };
+  }
+
+  private async buildHodgeSubgraphBody(
+    body: Record<string, unknown>,
+    options: { snapshot: CatalogSnapshot; audience?: string; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>> {
+    const MAX_NODES = 4096;
+    const MAX_EDGES = 32768;
+    const MAX_SUBGRAPH_EXPANSIONS = 32;
+    const SUBGRAPH_CONCURRENCY = 4;
+    const rawRefs = body.nodeRefs as GraphNodeRefInput[];
+    const maxHops = body.maxHops === 2 ? 2 : 1;
+    const edgeIds = Array.isArray(body.edgeIds) ? (body.edgeIds as string[]) : undefined;
+    const refKey = (ref: { dataset: string; key: readonly (string | number)[] }) =>
+      JSON.stringify([ref.dataset, ref.key]);
+    const nodeIndex = new Map<string, number>();
+    const frontier: Array<{ ref: GraphNodeRefInput; depth: number }> = [];
+    for (const rawRef of rawRefs) {
+      const checked = validateNodeRef(options.snapshot, rawRef, 'nodeRefs');
+      const k = refKey(checked);
+      if (!nodeIndex.has(k) && nodeIndex.size < MAX_NODES) {
+        nodeIndex.set(k, nodeIndex.size);
+        frontier.push({ ref: checked, depth: 0 });
+      }
+    }
+    const seenEdges = new Set<string>();
+    const directedEdges: Array<{
+      src: number;
+      dst: number;
+      weight_q16: number;
+      is_conflict: boolean;
+    }> = [];
+    let cursor = 0;
+    let expansions = 0;
+    while (
+      cursor < frontier.length &&
+      directedEdges.length < MAX_EDGES &&
+      expansions < MAX_SUBGRAPH_EXPANSIONS
+    ) {
+      options.signal?.throwIfAborted();
+      const batchSize = Math.min(
+        SUBGRAPH_CONCURRENCY,
+        MAX_SUBGRAPH_EXPANSIONS - expansions,
+        frontier.length - cursor,
+      );
+      const batch = frontier.slice(cursor, cursor + batchSize);
+      cursor += batchSize;
+      expansions += batchSize;
+      const results = await Promise.all(
+        batch.map(async (item) => ({
+          item,
+          res: await this.neighbors(
+            {
+              catalogId: options.snapshot.id,
+              node: item.ref,
+              direction: 'both',
+              ...(edgeIds ? { edgeIds } : {}),
+              limit: LIMITS.graphMaxNeighbors,
+            },
+            options,
+          ),
+        })),
+      );
+      options.signal?.throwIfAborted();
+      for (const { item, res } of results) {
+        const srcIdx = nodeIndex.get(refKey(item.ref))!;
+        const hops = Array.isArray(res.neighbors) ? res.neighbors : [];
+        for (const rawHop of hops) {
+          if (!isObject(rawHop) || !isObject(rawHop.target)) continue;
+          if (rawHop.target.external === true) continue;
+          const tDataset = typeof rawHop.target.dataset === 'string' ? rawHop.target.dataset : '';
+          const tKey = Array.isArray(rawHop.target.key)
+            ? (rawHop.target.key as (string | number)[])
+            : undefined;
+          if (!tDataset || !tKey || tKey.length === 0) continue;
+          const tk = refKey({ dataset: tDataset, key: tKey });
+          let dstIdx = nodeIndex.get(tk);
+          if (dstIdx === undefined) {
+            if (nodeIndex.size >= MAX_NODES) continue;
+            dstIdx = nodeIndex.size;
+            nodeIndex.set(tk, dstIdx);
+            if (item.depth + 1 < maxHops) {
+              frontier.push({ ref: { dataset: tDataset, key: tKey }, depth: item.depth + 1 });
+            }
+          }
+          const [u, v] = rawHop.direction === 'in' ? [dstIdx, srcIdx] : [srcIdx, dstIdx];
+          if (u === v) continue;
+          const edgeId = typeof rawHop.edgeId === 'string' ? rawHop.edgeId : '';
+          const isConflict = isObject(rawHop.edgeState) && rawHop.edgeState.conflict === true;
+          const dedupKey = `${edgeId}\0${u}\0${v}`;
+          if (seenEdges.has(dedupKey)) continue;
+          seenEdges.add(dedupKey);
+          const rawWeight =
+            typeof rawHop.weight === 'number' && Number.isFinite(rawHop.weight) && rawHop.weight > 0
+              ? rawHop.weight
+              : 1;
+          const weight_q16 = Math.max(1, Math.min(65535, Math.round(rawWeight * 256)));
+          directedEdges.push({ src: u, dst: v, weight_q16, is_conflict: isConflict });
+          if (directedEdges.length >= MAX_EDGES) break;
+        }
+        if (directedEdges.length >= MAX_EDGES) break;
+      }
+    }
+    return {
+      mode: 'directed',
+      nodes: nodeIndex.size,
+      edges: directedEdges,
+      method: body.method,
+      top_k: body.top_k,
+    };
   }
 
   async neighbors(
@@ -923,6 +1112,7 @@ export class GraphQueryClient implements GraphQueryPort {
       ...(raw.unread ? { note: moreLinksMayExist } : {}),
       nextCursor: typeof raw.nextCursor === 'string' ? raw.nextCursor : null,
       ...(filteredCount > 0 ? { filteredWithheld: filteredCount } : {}),
+      ...extractCoverageCandorResponseFields(raw),
       ...graphTelemetry(raw),
     };
   }
@@ -1050,6 +1240,7 @@ export class GraphQueryClient implements GraphQueryPort {
         ? { truncationReason: raw.truncationReason }
         : {}),
       ...(filteredCount > 0 ? { filteredWithheld: filteredCount } : {}),
+      ...extractCoverageCandorResponseFields(raw),
       ...graphTelemetry(raw),
     };
   }

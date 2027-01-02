@@ -841,3 +841,232 @@ test('tail worker ignores healthy traffic, deduplicates storms, redacts secrets,
     failing(failureEvents, { ALERT_WEBHOOK_URL: 'https://alerts.example/hook' }),
   );
 });
+
+test('search-server logs wrapped error.code and redacted cause without leaking into HTTP 503 body', async (t) => {
+  const errorLines: string[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => {
+    errorLines.push(args.map(String).join(' '));
+  });
+
+  const manifest = {
+    schema_version: 'ddk-search-graph-v2',
+    catalog: 'urn:harbor',
+    capabilities: ['sparse', 'passages'],
+    passages: 'harbor/passages/passage_manifest.json',
+    planes: {
+      search: [
+        {
+          dataset: 'vessels',
+          datasetId: 'urn:vessels',
+          versionId: 'v1',
+          key: ['id'],
+          title: 'name',
+          text: ['name'],
+          live: false,
+        },
+      ],
+    },
+  };
+  const bucket: Bucket = {
+    async get(key) {
+      if (key === 'harbor/current.json') return { json: async () => manifest };
+      return null;
+    },
+  };
+  const worker = searchGraphWorker({
+    async searchV2() {
+      return { rows: [], degraded: false, subrequests: 1 };
+    },
+    async searchPassages(_b, _m, req) {
+      if (req.query === 'wasm-trap') {
+        const err = new Error('Passage assets could not be read or scored.') as Error & {
+          status?: number;
+          code?: string;
+          problem?: string;
+          cause?: unknown;
+        };
+        err.status = 503;
+        err.code = 'search_unavailable';
+        err.problem = 'broken';
+        err.cause = new Error('RuntimeError: unreachable token=secret123');
+        throw err;
+      }
+      const err = new Error('Passage assets could not be read or scored.') as Error & {
+        status?: number;
+        code?: string;
+        problem?: string;
+        cause?: unknown;
+      };
+      err.status = 503;
+      err.code = 'search_unavailable';
+      err.problem = 'broken';
+      err.cause = new Error('Range GET exceeds in-flight buffer budget');
+      throw err;
+    },
+  });
+
+  const res1 = await worker.fetch(
+    new Request('https://row-search.internal/harbor/passages/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'normal-503' }),
+    }),
+    { ROW_SEARCH_BUCKET: bucket },
+    {},
+  );
+  assert.equal(res1.status, 503);
+  assert.deepEqual(await res1.json(), { problem: 'broken' });
+
+  const res2 = await worker.fetch(
+    new Request('https://row-search.internal/harbor/passages/search', {
+      method: 'POST',
+      body: JSON.stringify({ query: 'wasm-trap' }),
+    }),
+    { ROW_SEARCH_BUCKET: bucket },
+    {},
+  );
+  assert.equal(res2.status, 503);
+  assert.deepEqual(await res2.json(), { problem: 'broken' });
+
+  assert.equal(errorLines.length, 2);
+  const log1 = JSON.parse(errorLines[0]!);
+  assert.equal(log1.errorCode, 'broken');
+  assert.equal(log1.wasmError, false);
+  assert.match(log1.message, /code=search_unavailable/);
+  assert.match(log1.message, /in-flight buffer budget/);
+
+  const log2 = JSON.parse(errorLines[1]!);
+  assert.equal(log2.errorCode, 'wasm_trap');
+  assert.equal(log2.wasmError, true);
+  assert.match(log2.message, /code=search_unavailable/);
+  assert.equal(log2.message.includes('secret123'), false, 'secret in cause must be redacted');
+});
+
+test('handleWorkerError survives null-prototype, throwing getters/toString, plain-object causes, 504 budget, and unmapped fallback', async (t) => {
+  const errorLines: string[] = [];
+  t.mock.method(console, 'error', (...args: unknown[]) => {
+    errorLines.push(args.map(String).join(' '));
+  });
+
+  const manifest = {
+    schema_version: 'ddk-search-graph-v2',
+    catalog: 'urn:harbor',
+    capabilities: ['sparse', 'passages'],
+    passages: 'harbor/passages/passage_manifest.json',
+    planes: {
+      search: [
+        {
+          dataset: 'vessels',
+          datasetId: 'urn:vessels',
+          versionId: 'v1',
+          key: ['id'],
+          title: 'name',
+          text: ['name'],
+          live: false,
+        },
+      ],
+    },
+  };
+  const bucket: Bucket = {
+    async get(key) {
+      if (key === 'harbor/current.json') return { json: async () => manifest };
+      return null;
+    },
+  };
+  const worker = searchGraphWorker({
+    async searchV2() {
+      return { rows: [], degraded: false, subrequests: 1 };
+    },
+    async searchPassages(_b, _m, req) {
+      if (req.query === 'null-proto') {
+        const nullCause = Object.create(null);
+        const err = new Error('Passage assets could not be read or scored.') as Error & {
+          problem?: string;
+          code?: string;
+          cause?: unknown;
+        };
+        err.problem = 'broken';
+        err.code = 'search_unavailable';
+        err.cause = nullCause;
+        throw err;
+      }
+      if (req.query === 'throwing-cause') {
+        const badCause = {
+          [Symbol.toPrimitive]() {
+            throw new Error('primitive boom');
+          },
+          toString() {
+            throw new Error('toString boom');
+          },
+        };
+        const err = new Error('Unmapped boom') as Error & { cause?: unknown };
+        Object.defineProperty(err, 'code', {
+          get() {
+            throw new Error('getter boom');
+          },
+        });
+        err.cause = badCause;
+        throw err;
+      }
+      if (req.query === 'plain-wasm-cause') {
+        const err = new Error('Unmapped boom') as Error & { cause?: unknown };
+        err.cause = {
+          name: 'WasmFault',
+          message: 'RuntimeError: unreachable at /Users/alice/secret?token=abc',
+        };
+        throw err;
+      }
+      if (req.query === 'budget-504') {
+        const err = new Error('R2RangeTransport subrequest budget exhausted (45/45)') as Error & {
+          cause?: unknown;
+        };
+        err.cause = new Error('R2RangeTransport subrequest budget exhausted (45/45)');
+        throw err;
+      }
+      throw Object.create(null);
+    },
+  });
+
+  const post = (query: string) =>
+    worker.fetch(
+      new Request('https://row-search.internal/harbor/passages/search', {
+        method: 'POST',
+        body: JSON.stringify({ query }),
+      }),
+      { ROW_SEARCH_BUCKET: bucket },
+      {},
+    );
+
+  const rNull = await post('null-proto');
+  assert.equal(rNull.status, 503);
+  assert.deepEqual(await rNull.json(), { problem: 'broken' });
+
+  const rThrow = await post('throwing-cause');
+  assert.equal(rThrow.status, 503);
+  assert.deepEqual(await rThrow.json(), { problem: 'broken' });
+
+  const rPlain = await post('plain-wasm-cause');
+  assert.equal(rPlain.status, 503);
+  assert.deepEqual(await rPlain.json(), { problem: 'broken' });
+
+  const rBudget = await post('budget-504');
+  assert.equal(rBudget.status, 504);
+  assert.deepEqual(await rBudget.json(), { problem: 'interrupted' });
+
+  const rRawNull = await post('raw-null-proto');
+  assert.equal(rRawNull.status, 503);
+  assert.deepEqual(await rRawNull.json(), { problem: 'broken' });
+
+  assert.equal(errorLines.length, 5);
+  const [lNull, lThrow, lPlain, lBudget, lRawNull] = errorLines.map((line) => JSON.parse(line));
+  assert.match(lNull.message, /cause=\[unprintable\]/);
+  assert.match(lThrow.message, /cause=\[unprintable\]/);
+  assert.equal(lPlain.wasmError, true);
+  assert.equal(lPlain.errorCode, 'wasm_trap');
+  assert.match(lPlain.message, /cause=WasmFault: RuntimeError: unreachable/);
+  assert.equal(lPlain.message.includes('/Users/alice'), false, 'personal path must be redacted');
+  assert.equal(lPlain.message.includes('token=abc'), false, 'query token must be redacted');
+  assert.equal(lBudget.errorCode, 'subrequest_budget');
+  assert.equal(lBudget.message.includes('cause='), false, 'duplicate cause equal to base must be deduped');
+  assert.equal(lRawNull.errorCode, 'worker_error');
+  assert.equal(lRawNull.message, '[unprintable]');
+});

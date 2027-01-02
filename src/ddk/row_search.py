@@ -8,10 +8,12 @@ small one, and a new release rebuilds only the tables that changed.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal
 import datetime
+import html
+from html.parser import HTMLParser
 from importlib import import_module
 from pathlib import Path
 import re
@@ -80,6 +82,17 @@ FORMAT = "ddk-row-search-v1"
 _LONGEST = 8_000
 _SAFE_INTEGER = 2**53 - 1
 _WORD = re.compile(r"[^\W_]+")
+_RFC4122_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
+_HTML_KNOWN_TAGS = frozenset({
+    "p", "br", "div", "span", "a", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
+    "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "em", "strong", "b", "i", "u",
+    "s", "sup", "sub", "small", "blockquote", "pre", "code", "hr", "section", "article",
+    "header", "footer", "nav", "aside", "main", "figure", "figcaption", "dl", "dt", "dd",
+    "img", "font", "center", "label", "button", "script", "style",
+})
+_HTML_SKIP_TAGS = frozenset({"script", "style"})
 
 Pack = Callable[[list[str], Path], None]
 
@@ -97,6 +110,8 @@ def other_spellings(text: str) -> str:
     """Spellings a reader may type that differ from the text: no accents, and codes such as 106-hr-3244 in one piece."""
     found = {}
     for token in text.split():
+        if _RFC4122_UUID_RE.fullmatch(token.strip(".,;:()[]{}\"'")):
+            continue
         plain = _WORD.findall(_fold(token))
         if not token.isascii():
             found.update(dict.fromkeys(plain))
@@ -133,17 +148,110 @@ def _text(value: Any) -> str:
     return " ".join(_values(value)) if isinstance(value, list) else _scalar_text(value)
 
 
+class _HtmlStripper(HTMLParser):
+    """Single-pass linear HTML stripper that ignores unknown tags and drops script/style/comment bodies."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self.skip_tag: str | None = None
+        self.stripped = False
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if self.skip_tag is not None:
+            return
+        if low in _HTML_KNOWN_TAGS:
+            self.stripped = True
+            self.parts.append(" ")
+            if low in _HTML_SKIP_TAGS:
+                self.skip_tag = low
+        else:
+            self.parts.append(self.get_starttag_text() or "")
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        low = tag.lower()
+        if self.skip_tag is not None:
+            return
+        if low in _HTML_KNOWN_TAGS:
+            self.stripped = True
+            self.parts.append(" ")
+        else:
+            self.parts.append(self.get_starttag_text() or "")
+
+    def handle_endtag(self, tag: str) -> None:
+        low = tag.lower()
+        if self.skip_tag is not None:
+            if low == self.skip_tag:
+                self.skip_tag = None
+            return
+        if low in _HTML_KNOWN_TAGS:
+            self.stripped = True
+            self.parts.append(" ")
+        else:
+            self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data: str) -> None:
+        if self.skip_tag is None:
+            self.parts.append(data)
+
+    def handle_comment(self, data: str) -> None:
+        self.stripped = True
+        if self.skip_tag is None:
+            self.parts.append(" ")
+
+    def handle_decl(self, decl: str) -> None:
+        if self.skip_tag is None:
+            self.parts.append(f"<!{decl}>")
+
+    def unknown_decl(self, data: str) -> None:
+        if self.skip_tag is None:
+            self.parts.append(f"<![{data}]>")
+
+    def handle_pi(self, data: str) -> None:
+        if self.skip_tag is None:
+            self.parts.append(f"<?{data}>")
+
+
+def _strip_html(text: str) -> str:
+    """Strip HTML tags/comments via a single-pass parser when markup is present, leaving math/text intact."""
+    if not text or ("<" not in text and "&lt;" not in text.lower()):
+        return text
+    candidate = html.unescape(text) if "&" in text else text
+    parser = _HtmlStripper()
+    parser.feed(candidate)
+    tail = parser.rawdata
+    if tail:
+        if tail.startswith("<!--"):
+            parser.stripped = True
+        elif parser.skip_tag is None:
+            parser.parts.append(tail)
+    return " ".join("".join(parser.parts).split()) if parser.stripped else text
+
+
+def _fallback_title(keys: Sequence[str | int], identifiers: Sequence[str]) -> str:
+    """Choose the first non-empty, non-sentinel identifier or key when a row's title column is empty/NULL."""
+    for candidate in (*identifiers, *(_scalar_text(k) for k in keys)):
+        if candidate and candidate != "NULL":
+            return candidate
+    parts = [text for k in keys if (text := _scalar_text(k)) and text != "NULL"]
+    return ":".join(parts)
+
+
 def _search_content(
     row: Mapping[str, Any], keys: Iterable[str | int], title_column: str, text_columns: Iterable[str],
     identifier_columns: Iterable[str],
 ) -> tuple[str, str, str, tuple[str, ...], bool]:
-    title = _scalar_text(row[title_column])
-    body = " · ".join(filter(None, (_text(row[name]) for name in text_columns)))
+    keys_tuple = tuple(keys)
+    identifiers = tuple(dict.fromkeys(item for col in identifier_columns for item in _values(row[col])))
+    title = _strip_html(_scalar_text(row[title_column]))
+    if not title or title == "NULL":
+        title = _fallback_title(keys_tuple, identifiers)
+    body = " · ".join(filter(None, (_strip_html(_text(row[name])) for name in text_columns)))
     long = len(title) + len(body) > _LONGEST
     title = title[:_LONGEST]
     body = body[:_LONGEST - len(title)]
-    identifiers = tuple(dict.fromkeys(item for col in identifier_columns for item in _values(row[col])))
-    variants = other_spellings(" ".join([*map(str, keys), title, body, *identifiers]))
+    variants = other_spellings(" ".join([*map(str, keys_tuple), title, body, *identifiers]))
     spellings = " ".join(filter(None, [variants, *identifiers]))
     return title, body, spellings, identifiers, long
 
@@ -200,6 +308,37 @@ def load_engine(name: str) -> Pack:
     return pack
 
 
+def _visibility_rank_guard_required(suggest_filters: Mapping[str, Any] | None, *, label: str, code: str = "CATALOG-ROW-SEARCH") -> bool:
+    if not isinstance(suggest_filters, Mapping) or "visibility_rank" not in suggest_filters:
+        return False
+    vals = suggest_filters["visibility_rank"]
+    _require(
+        isinstance(vals, (list, tuple)) and list(vals) == ["0"],
+        f"{label} suggestFilters['visibility_rank'] must be exactly ['0'] (fail-closed).",
+        code,
+    )
+    return True
+
+
+def _row_is_visibility_rank_zero(row: Mapping[str, Any]) -> bool:
+    if "visibility_rank" not in row:
+        return False
+    val = row["visibility_rank"]
+    return (type(val) is int and val == 0) or val == "0"
+
+
+def select_super_index_tables(tables: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Return copies of row-search table entries eligible for ``all-titles`` (omitting ``excludeFromSuperIndex: true``)."""
+    kept: list[dict[str, Any]] = []
+    for table in tables:
+        _require(isinstance(table, Mapping), "Expected a table descriptor mapping.")
+        excl = table.get("excludeFromSuperIndex", False)
+        _require(type(excl) is bool, "excludeFromSuperIndex must be a boolean.")
+        if not excl:
+            kept.append(dict(table))
+    return kept
+
+
 def build_row_search(
     profile: dict[str, Any], peers: dict[str, Any], name: str, output: Path | str, *,
     pack: Pack, files: Any = None,
@@ -214,12 +353,16 @@ def build_row_search(
     _require(not missing, "; ".join(missing))
 
     files = files or PublicFiles()
-    tables, sources, wanted = [], {}, {}
+    tables, sources, wanted, guarded = [], {}, {}, set()
     for table in resolved[0]["tables"]:
         alias = table["dataset"]
         node, public = index[name, alias]
         key = _key_columns(catalogs[name], alias, public)
-        wanted[alias] = list(dict.fromkeys([*key, *searched_columns(table)]))
+        guard_vis = _visibility_rank_guard_required(table.get("suggestFilters"), label=alias)
+        if guard_vis:
+            _require("visibility_rank" in public, f"{alias} requires public visibility_rank column for guard.")
+            guarded.add(alias)
+        wanted[alias] = list(dict.fromkeys([*key, *searched_columns(table), *(["visibility_rank"] if guard_vis else [])]))
         sources[alias] = source_files(node, catalogs[name], wanted[alias])
         tables.append({**table, "datasetId": node["binding"]["datasetId"], "versionId": node["binding"]["versionId"],
                        "key": key, **({"live": True} if node.get("sourceMode") == "live_external" else {})})
@@ -232,6 +375,7 @@ def build_row_search(
     built = []
     for table in tables:
         alias = table["dataset"]
+        guard_vis = alias in guarded
         # The catalog's own digest changes with every release, so a table that stayed the same must not depend on it.
         files_read = {k: v for k, v in sources[alias].items() if k != "catalogSha256"}
         source = _sha(_bytes({"format": FORMAT, "spellings": 2, "table": table, "files": files_read}))
@@ -244,6 +388,8 @@ def build_row_search(
             cut = 0
             for _, path, fixed in _parts(files, sources[alias], Path(scratch), {}, alias, max_bytes):
                 for row in _rows(path, wanted[alias], fixed):
+                    if guard_vis and not _row_is_visibility_rank_zero(row):
+                        continue
                     _require(len(documents) < max_rows, f"{alias} has more than {max_rows} rows. "
                              "Leave it out, or raise --max-rows if this computer has the memory")
                     document, long = _document(row, table, table["key"])
@@ -465,6 +611,15 @@ def title_release(
              and manifest.get("audienceScope") == "public" and isinstance(plane, Mapping)
              and plane.get("audienceScope") == "public",
              "Expected a public all-titles bundle.", "DDK-INDEX-PUBLISH")
+    for table_list in (manifest.get("tables"), plane.get("tables")):
+        if isinstance(table_list, list):
+            for entry in table_list:
+                if isinstance(entry, Mapping) and "excludeFromSuperIndex" in entry:
+                    _require(
+                        type(entry["excludeFromSuperIndex"]) is bool and entry["excludeFromSuperIndex"] is False,
+                        f"all-titles bundle must omit excludeFromSuperIndex table {entry.get('dataset')!r}.",
+                        "DDK-INDEX-PUBLISH",
+                    )
     paths = sorted(folder.rglob("*"))
     _require(not any(p.is_symlink() for p in paths), "A title bundle cannot contain links.", "DDK-INDEX-PUBLISH")
     assets = [p for p in paths if p.is_file() and p != folder / "current.json"]
@@ -843,6 +998,32 @@ def _build_catalog_indexes(
 
     list_columns = _public_list_columns(catalog) if search_packer or graph_packer else {}
 
+    # Cross-plane visibility_rank == 0 guard registry collected across declared offers (all 3 planes).
+    visibility_guard_datasets: set[str] = set()
+    for raw_entry in (*raw_search_entries, *raw_exact_entries):
+        for tcfg in raw_entry.get("tables") or ():
+            if not isinstance(tcfg, Mapping) or not isinstance(tcfg.get("dataset"), str):
+                continue
+            ds_alias = alias_map.get(tcfg["dataset"], tcfg["dataset"])
+            if _visibility_rank_guard_required(tcfg.get("suggestFilters"), label=ds_alias):
+                visibility_guard_datasets.add(ds_alias)
+    for raw_graph in raw_graph_entries:
+        nodes_by_idx = {
+            n["nodeIndex"]: alias_map.get(n["dataset"], n["dataset"])
+            for n in (raw_graph.get("nodeTables") or ())
+            if isinstance(n, Mapping) and not n.get("external") and isinstance(n.get("nodeIndex"), int) and isinstance(n.get("dataset"), str)
+        }
+        for edge in raw_graph.get("edgeTypes") or ():
+            if not isinstance(edge, Mapping):
+                continue
+            for side_when, idx_key in (("sourceWhen", "sourceNode"), ("targetWhen", "targetNode")):
+                clause = edge.get(side_when)
+                clauses = clause.get("all", ()) if isinstance(clause, Mapping) and isinstance(clause.get("all"), list) else (clause,)
+                if any(isinstance(item, Mapping) and item.get("field") == "visibility_rank" for item in clauses):
+                    ds_alias = nodes_by_idx.get(edge.get(idx_key))
+                    if ds_alias:
+                        visibility_guard_datasets.add(ds_alias)
+
     # Plane 1: Search bundle tables (streaming row generator).
     if search_packer is not None:
         if raw_search_entries:
@@ -891,8 +1072,18 @@ def _build_catalog_indexes(
                 col: tuple(vals)
                 for col, vals in (table_cfg.get("suggestFilters") or {}).items()
             }
+            guard_vis = alias in visibility_guard_datasets or _visibility_rank_guard_required(
+                suggest_filters, label=alias,
+            )
+            if guard_vis:
+                _require("visibility_rank" in public, f"{alias} requires public visibility_rank column for guard.")
+                visibility_guard_datasets.add(alias)
+                suggest_filters = {**suggest_filters, "visibility_rank": ("0",)}
+            if "excludeFromSuperIndex" in table_cfg:
+                _require(type(table_cfg["excludeFromSuperIndex"]) is bool,
+                         f"{alias} excludeFromSuperIndex must be a boolean.")
             vec_space = (vector_spaces or {}).get(alias)
-            cols = list(dict.fromkeys([*key, *searched_columns(table_cfg)]))
+            cols = list(dict.fromkeys([*key, *searched_columns(table_cfg), *(["visibility_rank"] if guard_vis else [])]))
             wanted_search[alias] = cols
             sources_search[alias] = source_files(dict(node), catalog, cols)
             spec = SearchTableSpec(
@@ -919,6 +1110,7 @@ def _build_catalog_indexes(
                 "datasetId": spec.dataset_id,
                 "versionId": spec.version_id,
                 "key": list(spec.key),
+                **({"suggestFilters": {col: list(vals) for col, vals in spec.suggest_filters.items()}} if guard_vis else {}),
                 **({"vectorSpace": dict(vec_space)} if vec_space is not None else {}),
                 "live": spec.live,
             }
@@ -951,8 +1143,11 @@ def _build_catalog_indexes(
                     _alias: str = alias,
                     _spec: SearchTableSpec = spec,
                     _counters: dict[str, int] = counters,
+                    _guard_vis: bool = (alias in visibility_guard_datasets or "visibility_rank" in spec.suggest_filters),
                 ) -> Iterator[SearchRowRecord]:
                     for row in cache.rows(_src, _cols):
+                        if _guard_vis and not _row_is_visibility_rank_zero(row):
+                            continue
                         _require(_counters["rows"] < max_rows, f"{_alias} has more than {max_rows} rows.", "CATALOG-ROW-SEARCH")
                         rec = _search_row_record(row, _spec)
                         _counters["rows"] += 1
@@ -1030,12 +1225,22 @@ def _build_catalog_indexes(
             status_field = table_cfg.get("statusField")
             successor_field = table_cfg.get("successorField")
             payload_fields = tuple(table_cfg.get("payloadFields") or ())
+            guard_vis = alias in visibility_guard_datasets or _visibility_rank_guard_required(
+                table_cfg.get("suggestFilters"), label=alias, code="CATALOG-EXACT-KEY",
+            )
+            if guard_vis:
+                _require(
+                    "visibility_rank" in public,
+                    f"{alias} requires public visibility_rank column for exact-key guard.",
+                    "CATALOG-EXACT-KEY",
+                )
             cols = list(dict.fromkeys([
                 *pk,
                 *(col for lk in lookups for col in lk.fields),
                 *payload_fields,
                 *([status_field] if status_field else []),
                 *([successor_field] if successor_field else []),
+                *(["visibility_rank"] if guard_vis else []),
             ]))
             wanted_exact[alias] = cols
             sources_exact[alias] = source_files(dict(node), catalog, cols)
@@ -1072,6 +1277,7 @@ def _build_catalog_indexes(
                 "statusField": spec.status_field,
                 "successorField": spec.successor_field,
                 "payloadFields": list(spec.payload_fields),
+                **({"suggestFilters": {"visibility_rank": ["0"]}} if guard_vis else {}),
                 "live": spec.live,
             }
             specs_exact.append((entry_doc, spec))
@@ -1110,8 +1316,11 @@ def _build_catalog_indexes(
                         _alias: str = alias,
                         _spec: ExactKeyTableSpec = spec,
                         _counters: dict[str, int] = counters,
+                        _guard_vis: bool = (alias in visibility_guard_datasets),
                     ) -> Iterator[ExactKeyRecord]:
                         for row in cache.rows(_src, _cols):
+                            if _guard_vis and not _row_is_visibility_rank_zero(row):
+                                continue
                             _require(_counters["rows"] < max_rows, f"{_alias} has more than {max_rows} rows.", "CATALOG-EXACT-KEY")
                             _counters["rows"] += 1
                             pk_tuple = RowKeyCodec.extract_key_tuple(row, _spec.key) if _spec.key else None
@@ -1158,8 +1367,11 @@ def _build_catalog_indexes(
                     spill_handles: OrderedDict[int, Any] = OrderedDict()
                     spill_paths: dict[int, Path] = {}
                     seen_rows = 0
+                    guard_vis = alias in visibility_guard_datasets
                     try:
                         for row in cache.rows(sources_exact[alias], wanted_exact[alias]):
+                            if guard_vis and not _row_is_visibility_rank_zero(row):
+                                continue
                             _require(seen_rows < max_rows, f"{alias} has more than {max_rows} rows.", "CATALOG-EXACT-KEY")
                             seen_rows += 1
                             pk_tuple = RowKeyCodec.extract_key_tuple(row, spec.key) if spec.key else None
@@ -1318,7 +1530,33 @@ def _build_catalog_indexes(
                 nt.dataset for nt in node_tables if not nt.external and nt.node_index in conduit_indices
             )
             graph_conduit_datasets = conduit_node_datasets
-            required_graph_cols = graph_row_columns(node_tables, edge_specs, public_cols_by_ds)
+            graph_edge_vis_guards = {
+                node_tables[es.source_node].dataset
+                for es in edge_specs
+                if "visibility_rank" in (
+                    *(item["field"] for item in (es.source_when["all"] if isinstance(es.source_when, Mapping) and "all" in es.source_when else (() if es.source_when is None else (es.source_when,)))),
+                )
+            } | {
+                node_tables[es.target_node].dataset
+                for es in edge_specs
+                if not node_tables[es.target_node].external and "visibility_rank" in (
+                    *(item["field"] for item in (es.target_when["all"] if isinstance(es.target_when, Mapping) and "all" in es.target_when else (() if es.target_when is None else (es.target_when,)))),
+                )
+            }
+            graph_vis_guards = sorted(
+                nt.dataset
+                for nt in node_tables
+                if not nt.external and (nt.dataset in visibility_guard_datasets or nt.dataset in graph_edge_vis_guards)
+            )
+            for ds in graph_vis_guards:
+                _require(
+                    "visibility_rank" in public_cols_by_ds[ds],
+                    f"{ds} requires public visibility_rank column for graph guard.",
+                    "CATALOG-GRAPH-INDEX",
+                )
+            required_graph_cols = graph_row_columns(
+                node_tables, edge_specs, public_cols_by_ds, visibility_guard_datasets=graph_vis_guards,
+            )
             graph_sources: dict[str, dict[str, Any]] = {}
             for nt in node_tables:
                 if not nt.external:
@@ -1373,6 +1611,7 @@ def _build_catalog_indexes(
                 "nodeTables": node_tables_doc,
                 "edgeTypes": edge_types_doc,
                 **({"conduitNodeTables": conduit_node_datasets} if conduit_node_datasets else {}),
+                **({"visibilityGuardDatasets": graph_vis_guards} if graph_vis_guards else {}),
                 **({"maxBlockShardBytes": eff_block_shard_bytes} if eff_block_shard_bytes is not None else {}),
             }
             graph_source_digest = _sha(_bytes({
@@ -1421,6 +1660,7 @@ def _build_catalog_indexes(
                         edge_cap_opt_in=normalized_opt_in,
                         conduit_node_indices=conduit_indices,
                         sentinel_codes=active_policy.sentinel_codes,
+                        visibility_guard_datasets=graph_vis_guards,
                     )
                     packed = scratch_path / "index"
                     packed.mkdir(parents=True, exist_ok=True)
@@ -1474,6 +1714,7 @@ def _build_catalog_indexes(
                     "nodeTables": node_tables_doc,
                     "edgeTypes": edge_types_doc,
                     **({"conduitNodeTables": conduit_node_datasets} if conduit_node_datasets else {}),
+                    **({"visibilityGuardDatasets": graph_vis_guards} if graph_vis_guards else {}),
                     **fsgx_fields,
                     **block_shard_fields,
                 }

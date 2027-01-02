@@ -2,9 +2,18 @@
 import {
   graphAnalytics,
   analyticsBody,
+  HODGE_CUT_REQUEST_BYTES,
+  SHEAF_AUDIT_REQUEST_BYTES,
+  resolveGraphEngineMethod,
   validAnalytics,
   type GraphCapability,
 } from '../src/lib/graph-analytics';
+import {
+  hasPassageSectionConfig,
+  parsePassageSectionUrl,
+  PassageSectionError,
+  readPassageSection,
+} from './passage-section';
 import { RefreshGate, maxStaleMs } from '../src/lib/refresh-gate';
 import { readBoundedText } from '../src/lib/bounded-text';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -32,19 +41,48 @@ import {
   isGraphEdgeIds,
 } from '../src/lib/graph-policy';
 import {
+  COMPACT_GRAPH_RESPONSE_BYTES,
+  hasRefusedVisibilityRankFilter,
+  hasRefusedVisibilityRankQueryParam,
   isNonPublicAudience,
   isNonPublicRequestScope,
+  isValidDateIntervals,
+  isValidMinCellCount,
+  isValidNumericHistograms,
   isValidPassagesBody,
+  isValidSafeRegex,
   isValidSearchFields,
   isValidSearchMode,
+  isValidSuggestBody,
+  isValidTypoMode,
   validSearchOptions,
   validateQueryVectorPair,
 } from '../src/lib/search-params';
+
+export { hasRefusedVisibilityRankFilter };
 import {
   emitAcceleratorFallback,
   tryVpackContainerAcceleration,
   type VpackContainerBinding,
 } from './container-accelerator';
+import {
+  createTitlesDenseShardScorer,
+  runTitlesCoordinatorSearch,
+  type DenseShardScorerInput,
+  type DenseShardScorerResult,
+  type TitlesCoordinatorDeps,
+  type TitlesCoordinatorInput,
+  type TitlesCoordinatorResult,
+  type TitlesShardBinding,
+  type TitlesShardEnvMap,
+} from './titles-coordinator';
+import {
+  RevocationStateUnavailableError,
+  type DeltaRingDoc,
+  type MergedDeltaRingDoc,
+  type RevocationSnapshot,
+} from './delta-ring';
+import type { TitlesShardHit } from './titles-shard-serve';
 import {
   emitStructuredDegraded,
   emitStructuredError,
@@ -89,12 +127,14 @@ export type Env = {
   AUDIENCE_SCOPE?: string;
   /** Optional manifest revalidation TTL in milliseconds, strictly capped at 30_000 ms. */
   MANIFEST_TTL_MS?: string;
-  /** Single-table (Workers Paid default) subrequest budget, integer in [1, 250]. */
+  /** Single-table (Workers Paid default) subrequest budget, integer in [1, 2000]. */
   MAX_SUBREQUESTS?: string;
-  /** Multi-table fanout (Workers Paid) subrequest budget, integer in [MAX_SUBREQUESTS, 250]. */
+  /** Multi-table fanout (Workers Paid) subrequest budget, integer in [MAX_SUBREQUESTS, 2000]. */
   MAX_FANOUT_SUBREQUESTS?: string;
-  /** Optional Workers AI reranking toggle (`"true"` enables `@cf/baai/bge-reranker-base-v2`). */
+  /** Optional Workers AI reranking toggle (`"true"` enables `AI_RERANK_MODEL`, defaulting to `@cf/baai/bge-reranker-base`). */
   ENABLE_AI_RERANK?: string;
+  /** Explicit Workers AI reranker model slug (pinned to `@cf/baai/bge-reranker-base` in `wrangler.jsonc`). */
+  AI_RERANK_MODEL?: string;
   /** Optional JSON map of catalog name -> `{ prefix?, directoryUrl?, directory?, audienceScope? }` for cross-catalog FSGD0003 stub resolution. */
   CATALOG_REGISTRY_JSON?: string;
   /** Optional shared R2 prefix prepended to registered peer catalog names. */
@@ -108,6 +148,30 @@ export type Env = {
   VPACK_CONTAINER_ENABLED?: string;
   /** Optional per-request timeout for `VPACK_CONTAINER` in milliseconds (clamped to `[50, 5000]`; defaults to `200`). */
   VPACK_CONTAINER_TIMEOUT_MS?: string;
+  /** Optional feature flag routing `all-titles` hybrid queries to dedicated shard Workers. */
+  TITLES_SHARD_ENABLED?: string;
+  /** Expected number of dedicated `TITLES_SHARD_0..N-1` bindings (1..32, default 16). */
+  TITLES_SHARD_COUNT?: string;
+  /** Per-shard timeout for `TITLES_SHARD_0..N-1` fanout in milliseconds (clamped to `[25, 5000]`; default `800`). */
+  TITLES_SHARD_TIMEOUT_MS?: string;
+  /** Optional KV namespace for Tier-C `< 5 s` hot-tip / 0-day revocation snapshots. */
+  TITLES_DELTA_KV?: { get(key: string, type?: string): Promise<unknown> };
+  TITLES_SHARD_0?: TitlesShardBinding;
+  TITLES_SHARD_1?: TitlesShardBinding;
+  TITLES_SHARD_2?: TitlesShardBinding;
+  TITLES_SHARD_3?: TitlesShardBinding;
+  TITLES_SHARD_4?: TitlesShardBinding;
+  TITLES_SHARD_5?: TitlesShardBinding;
+  TITLES_SHARD_6?: TitlesShardBinding;
+  TITLES_SHARD_7?: TitlesShardBinding;
+  TITLES_SHARD_8?: TitlesShardBinding;
+  TITLES_SHARD_9?: TitlesShardBinding;
+  TITLES_SHARD_10?: TitlesShardBinding;
+  TITLES_SHARD_11?: TitlesShardBinding;
+  TITLES_SHARD_12?: TitlesShardBinding;
+  TITLES_SHARD_13?: TitlesShardBinding;
+  TITLES_SHARD_14?: TitlesShardBinding;
+  TITLES_SHARD_15?: TitlesShardBinding;
   /** Optional shard ID -> Service Binding name mapping object expected by shard fanout transports. */
   SHARD_BINDINGS?: Record<string, string>;
   /** Optional JSON string form of `SHARD_BINDINGS` (parsed into a null-prototype object). */
@@ -139,6 +203,8 @@ export interface SearchGraphWorkerContext {
   subrequestBudget: SubrequestBudget;
   catalogRegistry?: Record<string, CatalogRegistryEntry>;
   catalogRootPrefix?: string;
+  forSearch?: boolean;
+  denseShardScorer?: (input: DenseShardScorerInput) => Promise<DenseShardScorerResult>;
 }
 
 export interface SearchGraphWorkerOptions {
@@ -146,6 +212,13 @@ export interface SearchGraphWorkerOptions {
     catalogRegistry?: Record<string, CatalogRegistryEntry>;
     catalogRootPrefix?: string;
   }) => Engine | SearchGraphWorkerEngine;
+  /** Optional DI override for the dedicated 16-shard `all-titles` coordinator path. */
+  titlesCoordinator?: (input: TitlesCoordinatorInput) => Promise<TitlesCoordinatorResult>;
+  /** Optional title-card hydrator converting scored shard hits into `disclosedTitle`-valid rows. */
+  hydrateTitleHits?: (
+    hits: readonly MergedDeltaRingDoc<TitlesShardHit>[],
+    context: SearchGraphWorkerContext,
+  ) => Promise<readonly Record<string, unknown>[]>;
 }
 
 export interface SearchGraphWorkerEngine {
@@ -154,6 +227,12 @@ export interface SearchGraphWorkerEngine {
   searchV2?: (
     bucket: Bucket,
     manifest: SearchGraphManifestV2,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
+  suggest?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
     request: Record<string, unknown>,
     context: SearchGraphWorkerContext,
   ) => Promise<unknown>;
@@ -189,9 +268,20 @@ export interface SearchGraphWorkerEngine {
   ) => Promise<unknown>;
   graphSparql?: SearchGraphWorkerEngine['graphPaths'];
   graphFourCycle?: SearchGraphWorkerEngine['graphPaths'];
+  fourCycle?: SearchGraphWorkerEngine['graphPaths'];
   graphScoutSplits?: SearchGraphWorkerEngine['graphPaths'];
+  splits?: SearchGraphWorkerEngine['graphPaths'];
   graphScoutLinks?: SearchGraphWorkerEngine['graphPaths'];
   graphHodgeCut?: SearchGraphWorkerEngine['graphPaths'];
+  graphSheafAudit?: SearchGraphWorkerEngine['graphPaths'];
+  sheafAudit?: SearchGraphWorkerEngine['graphPaths'];
+  graphRpq?: SearchGraphWorkerEngine['graphPaths'];
+  graphMacro?: SearchGraphWorkerEngine['graphPaths'];
+  macro?: SearchGraphWorkerEngine['graphPaths'];
+  graphAudit?: SearchGraphWorkerEngine['graphPaths'];
+  audit?: SearchGraphWorkerEngine['graphPaths'];
+  graphWitnessPack?: SearchGraphWorkerEngine['graphPaths'];
+  witnessPack?: SearchGraphWorkerEngine['graphPaths'];
   dispose?: () => void;
 }
 
@@ -223,6 +313,8 @@ export type CachedQueryProps = {
   body: Record<string, unknown>;
   shaPin?: string;
   rerankEnabled: boolean;
+  rerankModel?: string;
+  titlesShardsEnabled?: boolean;
 };
 
 export type CachedQueryBinding = {
@@ -241,16 +333,102 @@ export type SearchGraphExecutionContext = {
 const INTERNAL_CACHE_ORIGIN = 'https://row-search.internal';
 const R2_META_CACHE_PREFIX = '/__r2meta/v1/';
 const R2_META_CACHE_PATH_RE = /^\/__r2meta\/v1\/([^/]+)$/;
+const R2_RANGE_CACHE_PREFIX = '/__r2range/v1/';
+const R2_RANGE_CACHE_PATH_RE = /^\/__r2range\/v1\/(0|[1-9]\d*)\/([1-9]\d*)\/([^/]+)$/;
 const R2_META_CACHE_CONTROL = 'public, max-age=31536000, immutable';
-const MAX_R2_META_CACHE_BYTES = 2 * 1024 * 1024;
+const MAX_R2_META_CACHE_BYTES = 4 * 1024 * 1024;
+export const MAX_R2_RANGE_CACHE_BYTES = 2 * 1024 * 1024;
+export const MAX_ISOLATE_RANGE_LRU_BYTES = 24 * 1024 * 1024;
+export const MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES = 256 * 1024;
 const QUERY_CACHE_SCHEMA_VERSION = 'v1';
 const QUERY_CACHE_PREFIX = `/__query/${QUERY_CACHE_SCHEMA_VERSION}/`;
 const QUERY_CACHE_PATH_RE = /^\/__query\/v1\/([a-f0-9]{64})$/;
 const QUERY_CACHE_CONTROL = 'public, max-age=300';
+const DEFAULT_AI_RERANK_MODEL = '@cf/baai/bge-reranker-base';
 const SUBREQUEST_BUDGET_ERROR_RE = /subrequest budget exhausted|too many subrequests/i;
+const TITLES_REVOCATION_KV_KEY = 'titles:revocation:v1';
+const TITLES_HOT_TIP_KV_KEY = 'titles:hot_tip:v1';
+const QUERY_ENCODER_INTERNAL_URL = 'https://query-encoder.internal/encode';
+const MAX_TITLES_COORD_TOP_K = 256;
+
+function isHydratedTitleCard(row: unknown): row is Record<string, unknown> {
+  return (
+    isRecord(row) &&
+    typeof row.catalog === 'string' &&
+    row.catalog.length > 0 &&
+    typeof row.dataset === 'string' &&
+    row.dataset.length > 0 &&
+    Array.isArray(row.key) &&
+    row.key.length > 0 &&
+    typeof row.title === 'string' &&
+    row.title.length > 0
+  );
+}
+
+function buildTitlesCoordinatorDeps(env: Env, queryText: string): TitlesCoordinatorDeps {
+  const deps: TitlesCoordinatorDeps = {};
+  if (env.QUERY_ENCODER && typeof env.QUERY_ENCODER.fetch === 'function') {
+    const encoder = env.QUERY_ENCODER;
+    deps.encodeQuery = async ({ signal }) => {
+      const res = await encoder.fetch(
+        new Request(QUERY_ENCODER_INTERNAL_URL, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/json',
+          },
+          body: JSON.stringify({ query: queryText, audienceScope: 'public' }),
+          signal,
+        }),
+      );
+      if (res.status !== 200) {
+        await res.body?.cancel?.().catch(() => {});
+        return null;
+      }
+      const data: unknown = await res.json();
+      if (!isRecord(data) || !Array.isArray(data.vector)) return null;
+      return { vector: data.vector as number[] };
+    };
+  }
+  if (env.TITLES_DELTA_KV && typeof env.TITLES_DELTA_KV.get === 'function') {
+    const kv = env.TITLES_DELTA_KV;
+    deps.loadRevocationState = async () => {
+      let raw: unknown;
+      try {
+        raw = await kv.get(TITLES_REVOCATION_KV_KEY, 'json');
+      } catch (cause) {
+        throw new RevocationStateUnavailableError('TITLES_DELTA_KV revocation read failed', {
+          cause,
+        });
+      }
+      if (!isRecord(raw)) {
+        throw new RevocationStateUnavailableError(
+          'TITLES_DELTA_KV revocation snapshot missing or invalid',
+        );
+      }
+      return raw as RevocationSnapshot;
+    };
+    deps.loadHotTip = async () => {
+      const raw = await kv.get(TITLES_HOT_TIP_KV_KEY, 'json');
+      if (raw === null || raw === undefined) return [];
+      if (!Array.isArray(raw)) {
+        throw new Error('TITLES_DELTA_KV hot tip snapshot must be an array');
+      }
+      return raw as DeltaRingDoc<TitlesShardHit>[];
+    };
+  }
+  return deps;
+}
+
+function effectiveAiRerankModel(env: Env): string {
+  return typeof env.AI_RERANK_MODEL === 'string' && env.AI_RERANK_MODEL.trim()
+    ? env.AI_RERANK_MODEL.trim()
+    : DEFAULT_AI_RERANK_MODEL;
+}
 const CACHEABLE_ROUTES = new Set<string>([
   'search_v1',
   'search_v2',
+  'suggest',
   'passages',
   'facets',
   'resolve',
@@ -322,12 +500,18 @@ function applyObsHeaders(headers: Headers, observe: RouteTelemetryState, hit: bo
   if (errCode) observe.errorCode = errCode;
 }
 
-function isSafeImmutableR2Key(key: string): boolean {
+export function isSafeImmutableR2Key(key: string): boolean {
   if (!key || key !== key.trim()) return false;
   if (/[\x00-\x1f\x7f\\:?#]/.test(key) || encodedTraversalRe.test(key)) return false;
   if (key.startsWith('/') || key.endsWith('/')) return false;
   if (key === 'current.json' || key.endsWith('/current.json')) return false;
   return key.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+/** True iff `key` is a safe immutable R2 key containing a 64-hex SHA-256 content-addressed release segment. */
+export function isContentAddressedR2Key(key: string): boolean {
+  if (!isSafeImmutableR2Key(key)) return false;
+  return key.split('/').some((seg) => sha256HexRe.test(seg));
 }
 
 function strongEtagOf(obj: {
@@ -389,6 +573,8 @@ async function queryCacheDigest(
   route: Exclude<MatchedRoute['route'], 'capabilities'>,
   body: Record<string, unknown>,
   rerankEnabled: boolean,
+  rerankModel?: string,
+  titlesShardsEnabled = false,
 ): Promise<string> {
   const canonical = canonicalJson([
     QUERY_CACHE_SCHEMA_VERSION,
@@ -397,6 +583,8 @@ async function queryCacheDigest(
     route,
     body,
     rerankEnabled,
+    ...(rerankEnabled ? [rerankModel ?? DEFAULT_AI_RERANK_MODEL] : []),
+    ...(titlesShardsEnabled ? ['titles_shards_v1'] : []),
   ]);
   const bytes = new TextEncoder().encode(canonical);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -411,7 +599,7 @@ function releasePinOf(manifest: AnyRowManifest): string | undefined {
 
 function isQueryResultCacheable(result: unknown): boolean {
   if (!isRecord(result)) return false;
-  if (result.degraded === true || result.unread === true) return false;
+  if (result.degraded === true || result.unread === true || result.truncated === true) return false;
   if (
     result.unreadTables !== undefined &&
     result.unreadTables !== null &&
@@ -435,7 +623,7 @@ function isSubrequestBudgetError(error: unknown): boolean {
   return SUBREQUEST_BUDGET_ERROR_RE.test(message);
 }
 
-function getCachedR2MetaBinding(context: unknown): CachedR2MetaBinding | undefined {
+export function getCachedR2MetaBinding(context: unknown): CachedR2MetaBinding | undefined {
   if (!context || typeof context !== 'object') return undefined;
   const exportsObj = (context as SearchGraphExecutionContext).exports;
   if (!exportsObj || typeof exportsObj !== 'object') return undefined;
@@ -454,8 +642,10 @@ function getCachedQueryFactory(
     : undefined;
 }
 
-function syntheticR2Object(response: Response) {
-  const rawSize = response.headers.get('x-r2-size') ?? response.headers.get('content-length');
+function syntheticR2Object(response: Response, isRange = false) {
+  const rawSize = isRange
+    ? response.headers.get('x-r2-size')
+    : (response.headers.get('x-r2-size') ?? response.headers.get('content-length'));
   const parsedSize = rawSize && /^\d+$/.test(rawSize) ? Number(rawSize) : undefined;
   const size =
     parsedSize !== undefined && Number.isSafeInteger(parsedSize) ? parsedSize : undefined;
@@ -490,7 +680,361 @@ function syntheticR2Object(response: Response) {
   };
 }
 
-/** Pure `CachedR2Meta` entrypoint handler caching whole immutable `<= 4 MiB` R2 objects. */
+/** True iff `range` is a strict `{ offset, length }` pair bounded by `MAX_R2_RANGE_CACHE_BYTES`. */
+export function isCacheableR2Range(
+  range: { offset: number; length: number } | undefined,
+): range is { offset: number; length: number } {
+  return (
+    range !== undefined &&
+    typeof range === 'object' &&
+    range !== null &&
+    Object.keys(range).every((k) => k === 'offset' || k === 'length') &&
+    typeof range.offset === 'number' &&
+    Number.isSafeInteger(range.offset) &&
+    range.offset >= 0 &&
+    typeof range.length === 'number' &&
+    Number.isSafeInteger(range.length) &&
+    range.length >= 1 &&
+    range.length <= MAX_R2_RANGE_CACHE_BYTES
+  );
+}
+
+/** Fetch an immutable whole object through a managed `CachedR2Meta` Worker entrypoint binding. */
+export async function fetchCachedR2MetaObject(
+  binding: CachedR2MetaBinding,
+  key: string,
+): Promise<ReturnType<typeof syntheticR2Object> | null> {
+  const res = await binding.fetch(
+    new Request(`${INTERNAL_CACHE_ORIGIN}${R2_META_CACHE_PREFIX}${encodeURIComponent(key)}`, {
+      method: 'GET',
+    }),
+  );
+  if (res.status === 404) {
+    await res.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (res.status === 403) {
+    await res.body?.cancel?.().catch(() => {});
+    throw { status: 403, code: 'disclosure_refused' };
+  }
+  if (res.status !== 200) {
+    await res.body?.cancel?.().catch(() => {});
+    throw new Error(`CachedR2Meta returned HTTP ${res.status}`);
+  }
+  return syntheticR2Object(res);
+}
+
+export type CachedRangeEntry = {
+  bytes: ArrayBuffer;
+  size: number;
+  etag: string;
+  httpEtag: string;
+};
+
+export type IsolateRangeLru = {
+  get(cacheKey: string): CachedRangeEntry | undefined;
+  set(cacheKey: string, entry: CachedRangeEntry): void;
+  readonly totalBytes: number;
+  readonly count: number;
+};
+
+/** Bounded per-isolate LRU cache for immutable `<= 256 KiB` R2 byte-range slices (`<= 24 MiB` total). */
+export function createIsolateRangeLru(
+  maxBytes = MAX_ISOLATE_RANGE_LRU_BYTES,
+  maxEntryBytes = MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES,
+): IsolateRangeLru {
+  const entries = new Map<string, CachedRangeEntry>();
+  let total = 0;
+  return {
+    get(cacheKey: string): CachedRangeEntry | undefined {
+      const hit = entries.get(cacheKey);
+      if (!hit) return undefined;
+      entries.delete(cacheKey);
+      entries.set(cacheKey, hit);
+      return hit;
+    },
+    set(cacheKey: string, entry: CachedRangeEntry): void {
+      const len = entry.bytes.byteLength;
+      if (len < 1 || len > maxEntryBytes || len > maxBytes) return;
+      const existing = entries.get(cacheKey);
+      if (existing) {
+        total -= existing.bytes.byteLength;
+        entries.delete(cacheKey);
+      }
+      while (total + len > maxBytes && entries.size > 0) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = entries.get(oldestKey);
+        entries.delete(oldestKey);
+        if (oldest) total -= oldest.bytes.byteLength;
+      }
+      entries.set(cacheKey, entry);
+      total += len;
+    },
+    get totalBytes() {
+      return total;
+    },
+    get count() {
+      return entries.size;
+    },
+  };
+}
+
+const bucketRangeLrus = new WeakMap<object, IsolateRangeLru>();
+
+/** Returns the bounded L1 immutable range LRU scoped strictly to one `Bucket` binding instance. */
+export function getIsolateRangeLru(bucket: object): IsolateRangeLru {
+  let lru = bucketRangeLrus.get(bucket);
+  if (!lru) {
+    lru = createIsolateRangeLru();
+    bucketRangeLrus.set(bucket, lru);
+  }
+  return lru;
+}
+
+function syntheticR2ObjectFromCachedRange(entry: CachedRangeEntry) {
+  let bodyStream: ReadableStream<Uint8Array<ArrayBuffer>> | undefined;
+  return {
+    etag: entry.etag,
+    httpEtag: entry.httpEtag,
+    size: entry.size,
+    httpMetadata: {} as { contentEncoding?: string; contentType?: string },
+    get body(): ReadableStream<Uint8Array<ArrayBuffer>> {
+      if (!bodyStream) {
+        let offset = 0;
+        const src = new Uint8Array(entry.bytes);
+        bodyStream = new ReadableStream({
+          type: 'bytes',
+          pull(controller) {
+            if (offset >= src.byteLength) {
+              controller.close();
+              controller.byobRequest?.respond(0);
+              return;
+            }
+            const byob = controller.byobRequest;
+            if (byob && byob.view) {
+              const target = new Uint8Array(
+                byob.view.buffer,
+                byob.view.byteOffset,
+                byob.view.byteLength,
+              );
+              const n = Math.min(target.byteLength, src.byteLength - offset);
+              target.set(src.subarray(offset, offset + n));
+              offset += n;
+              byob.respond(n);
+              if (offset >= src.byteLength) controller.close();
+              return;
+            }
+            const chunk = new Uint8Array(entry.bytes.slice(offset));
+            offset = src.byteLength;
+            controller.enqueue(chunk);
+            controller.close();
+          },
+        });
+      }
+      return bodyStream;
+    },
+    async arrayBuffer(): Promise<ArrayBuffer> {
+      return entry.bytes.slice(0);
+    },
+    async text(): Promise<string> {
+      return new TextDecoder('utf-8').decode(entry.bytes);
+    },
+    async json(): Promise<unknown> {
+      return JSON.parse(new TextDecoder('utf-8').decode(entry.bytes));
+    },
+  };
+}
+
+/** True iff both environment `AUDIENCE_SCOPE` and incoming request scope are strictly public. */
+export function isPublicEnvAndRequest(
+  request: Request,
+  env: { AUDIENCE_SCOPE?: string },
+): boolean {
+  if (
+    typeof env.AUDIENCE_SCOPE === 'string' &&
+    env.AUDIENCE_SCOPE.trim() !== '' &&
+    env.AUDIENCE_SCOPE.trim() !== 'public'
+  ) {
+    return false;
+  }
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return false;
+  }
+  return !isNonPublicRequestScope(request, url);
+}
+
+/** Fetch an immutable `<= 2 MiB` byte range through L1 isolate LRU + L2 managed `CachedR2Meta`. */
+export async function fetchCachedR2RangeObject(
+  binding: CachedR2MetaBinding,
+  key: string,
+  offset: number,
+  length: number,
+  l1Lru?: IsolateRangeLru,
+  counters?: { l1Hits?: number; l2Calls?: number },
+): Promise<ReturnType<typeof syntheticR2Object> | null> {
+  const l1Key = l1Lru && length <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES ? `${key}\0${offset}\0${length}` : undefined;
+  if (l1Lru && l1Key) {
+    const hit = l1Lru.get(l1Key);
+    if (hit) {
+      if (counters) counters.l1Hits = (counters.l1Hits ?? 0) + 1;
+      return syntheticR2ObjectFromCachedRange(hit);
+    }
+  }
+  if (counters) counters.l2Calls = (counters.l2Calls ?? 0) + 1;
+  const res = await binding.fetch(
+    new Request(
+      `${INTERNAL_CACHE_ORIGIN}${R2_RANGE_CACHE_PREFIX}${offset}/${length}/${encodeURIComponent(key)}`,
+      { method: 'GET' },
+    ),
+  );
+  if (res.status === 404) {
+    await res.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (res.status === 403) {
+    await res.body?.cancel?.().catch(() => {});
+    throw { status: 403, code: 'disclosure_refused' };
+  }
+  if (res.status !== 200) {
+    await res.body?.cancel?.().catch(() => {});
+    throw new Error(`CachedR2Meta range returned HTTP ${res.status}`);
+  }
+  if (l1Lru && l1Key) {
+    const ccLower = (res.headers.get('cache-control') ?? '').toLowerCase();
+    const rawSize = res.headers.get('x-r2-size');
+    const fullSize = rawSize && /^\d+$/.test(rawSize) ? Number(rawSize) : undefined;
+    const rawLen = res.headers.get('content-length');
+    const declaredLen = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
+    const contentEncoding = res.headers.get('x-r2-content-encoding');
+    const strong = strongEtagOf({
+      etag: res.headers.get('x-r2-etag') ?? undefined,
+      httpEtag: res.headers.get('etag') ?? undefined,
+    });
+    if (
+      ccLower.includes('public') &&
+      ccLower.includes('immutable') &&
+      !ccLower.includes('no-store') &&
+      !ccLower.includes('private') &&
+      !contentEncoding &&
+      strong &&
+      fullSize !== undefined &&
+      Number.isSafeInteger(fullSize) &&
+      fullSize > 0 &&
+      (declaredLen === undefined || declaredLen <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES)
+    ) {
+      const bytes = await res.arrayBuffer();
+      if (bytes.byteLength >= 1 && bytes.byteLength <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES) {
+        const entry: CachedRangeEntry = {
+          bytes,
+          size: fullSize,
+          etag: strong.etag,
+          httpEtag: strong.httpEtag,
+        };
+        l1Lru.set(l1Key, entry);
+        return syntheticR2ObjectFromCachedRange(entry);
+      }
+      return syntheticR2ObjectFromCachedRange({
+        bytes,
+        size: fullSize,
+        etag: strong.etag,
+        httpEtag: strong.httpEtag,
+      });
+    }
+  }
+  return syntheticR2Object(res, true);
+}
+
+/** Direct R2 range fallback populating an isolate-scoped L1 LRU for content-addressed immutable slices. */
+export async function fetchDirectR2RangeWithL1(
+  raw: Bucket,
+  key: string,
+  offset: number,
+  length: number,
+  l1Lru: IsolateRangeLru,
+  counters?: { l1Hits?: number; l2Calls?: number },
+) {
+  const validRange = isCacheableR2Range({ offset, length });
+  const l1Key =
+    validRange && length <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES
+      ? `${key}\0${offset}\0${length}`
+      : undefined;
+  if (l1Key) {
+    const hit = l1Lru.get(l1Key);
+    if (hit) {
+      if (counters) counters.l1Hits = (counters.l1Hits ?? 0) + 1;
+      return syntheticR2ObjectFromCachedRange(hit);
+    }
+  }
+  if (counters) counters.l2Calls = (counters.l2Calls ?? 0) + 1;
+  const obj = await raw.get(key, { range: { offset, length } });
+  if (!obj || !l1Key) return obj;
+  const strong = strongEtagOf(obj);
+  const contentEncoding = obj.httpMetadata?.contentEncoding;
+  const validSize =
+    offset >= 0 &&
+    typeof obj.size === 'number' &&
+    Number.isSafeInteger(obj.size) &&
+    obj.size > 0 &&
+    offset < obj.size;
+  const expectedLen = validSize ? Math.min(length, obj.size! - offset) : undefined;
+  if (
+    validSize &&
+    expectedLen !== undefined &&
+    expectedLen >= 1 &&
+    expectedLen <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES &&
+    strong &&
+    !contentEncoding &&
+    typeof obj.arrayBuffer === 'function'
+  ) {
+    const bytes = await obj.arrayBuffer();
+    if (bytes.byteLength === expectedLen) {
+      const entry: CachedRangeEntry = {
+        bytes,
+        size: obj.size!,
+        etag: strong.etag,
+        httpEtag: strong.httpEtag,
+      };
+      l1Lru.set(l1Key, entry);
+      return syntheticR2ObjectFromCachedRange(entry);
+    }
+    return syntheticR2ObjectFromCachedRange({
+      bytes,
+      size: obj.size!,
+      etag: strong.etag,
+      httpEtag: strong.httpEtag,
+    });
+  }
+  return obj;
+}
+
+function applyNoStoreR2Headers(
+  headers: Headers,
+  obj: { etag?: string; httpEtag?: string },
+  strong: { etag: string; httpEtag: string } | undefined,
+  contentEncoding: string | undefined,
+): void {
+  if (strong) {
+    headers.set('etag', strong.httpEtag);
+    headers.set('x-r2-etag', strong.etag);
+  } else {
+    const rawEtag = typeof obj.etag === 'string' ? obj.etag.trim() : '';
+    const rawHttpEtag = typeof obj.httpEtag === 'string' ? obj.httpEtag.trim() : '';
+    const isWeak = (value: string) => /^W\//i.test(value);
+    if (rawHttpEtag && (!isWeak(rawEtag) || isWeak(rawHttpEtag))) {
+      headers.set('etag', rawHttpEtag);
+    }
+    if (rawEtag) {
+      headers.set('x-r2-etag', rawEtag);
+    }
+  }
+  if (contentEncoding) headers.set('x-r2-content-encoding', contentEncoding);
+}
+
+/** Pure `CachedR2Meta` entrypoint handler caching whole immutable `<= 4 MiB` objects and `<= 2 MiB` ranges. */
 export function createCachedR2MetaHandler() {
   return async (request: Request, env: Env): Promise<Response> => {
     let url: URL;
@@ -509,30 +1053,103 @@ export function createCachedR2MetaHandler() {
     }
     if (request.method !== 'GET') return problem('question', 405);
     if (url.search !== '' || request.headers.has('range')) return problem('question', 400);
-    const match = R2_META_CACHE_PATH_RE.exec(url.pathname);
-    if (!match) return problem('question', 400);
+    const metaMatch = R2_META_CACHE_PATH_RE.exec(url.pathname);
+    const rangeMatch = metaMatch ? null : R2_RANGE_CACHE_PATH_RE.exec(url.pathname);
+    if (!metaMatch && !rangeMatch) return problem('question', 400);
     let key: string;
-    try {
-      key = decodeURIComponent(match[1]!);
-    } catch {
-      return problem('question', 400);
+    let range: { offset: number; length: number } | undefined;
+    if (rangeMatch) {
+      const offset = Number(rangeMatch[1]!);
+      const length = Number(rangeMatch[2]!);
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        !Number.isSafeInteger(length) ||
+        length < 1 ||
+        length > MAX_R2_RANGE_CACHE_BYTES
+      ) {
+        return problem('question', 400);
+      }
+      range = { offset, length };
+      try {
+        key = decodeURIComponent(rangeMatch[3]!);
+      } catch {
+        return problem('question', 400);
+      }
+    } else {
+      try {
+        key = decodeURIComponent(metaMatch![1]!);
+      } catch {
+        return problem('question', 400);
+      }
     }
     if (!isSafeImmutableR2Key(key)) return problem('question', 400);
     if (!env.ROW_SEARCH_BUCKET || typeof env.ROW_SEARCH_BUCKET.get !== 'function') {
       return problem('broken', 503);
     }
     try {
-      const obj = await env.ROW_SEARCH_BUCKET.get(key);
+      const obj = range
+        ? await env.ROW_SEARCH_BUCKET.get(key, { range })
+        : await env.ROW_SEARCH_BUCKET.get(key);
       if (!obj) {
         return new Response(null, { status: 404, headers: { 'cache-control': 'no-store' } });
       }
       const strong = strongEtagOf(obj);
       const contentEncoding = obj.httpMetadata?.contentEncoding;
-      const validCacheSize =
-        typeof obj.size === 'number' &&
-        Number.isSafeInteger(obj.size) &&
-        obj.size > 0 &&
-        obj.size <= MAX_R2_META_CACHE_BYTES;
+      const validSize =
+        typeof obj.size === 'number' && Number.isSafeInteger(obj.size) && obj.size >= 0;
+
+      if (range) {
+        if (validSize && range.offset >= obj.size!) {
+          await obj.body?.cancel?.().catch(() => {});
+          return new Response(null, { status: 416, headers: { 'cache-control': 'no-store' } });
+        }
+        const expectedLen = validSize ? Math.min(range.length, obj.size! - range.offset) : undefined;
+        if (
+          validSize &&
+          obj.size! > 0 &&
+          expectedLen !== undefined &&
+          expectedLen >= 1 &&
+          expectedLen <= MAX_R2_RANGE_CACHE_BYTES &&
+          strong &&
+          !contentEncoding &&
+          typeof obj.arrayBuffer === 'function'
+        ) {
+          const bytes = await obj.arrayBuffer();
+          if (bytes.byteLength !== expectedLen) return problem('broken', 503);
+          return new Response(bytes, {
+            status: 200,
+            headers: {
+              'cache-control': R2_META_CACHE_CONTROL,
+              'content-length': String(bytes.byteLength),
+              'x-r2-size': String(obj.size),
+              'content-type': 'application/octet-stream',
+              etag: strong.httpEtag,
+              'x-r2-etag': strong.etag,
+            },
+          });
+        }
+        const headers = new Headers({
+          'cache-control': 'no-store',
+          'content-type': 'application/octet-stream',
+        });
+        applyNoStoreR2Headers(headers, obj, strong, contentEncoding);
+        if (validSize) {
+          headers.set('x-r2-size', String(obj.size));
+        }
+        if (obj.body) return new Response(obj.body, { status: 200, headers });
+        if (typeof obj.arrayBuffer === 'function') {
+          const bytes = await obj.arrayBuffer();
+          if (expectedLen !== undefined && bytes.byteLength !== expectedLen) {
+            return problem('broken', 503);
+          }
+          headers.set('content-length', String(bytes.byteLength));
+          return new Response(bytes, { status: 200, headers });
+        }
+        return problem('broken', 503);
+      }
+
+      const validCacheSize = validSize && obj.size! > 0 && obj.size! <= MAX_R2_META_CACHE_BYTES;
       if (validCacheSize && strong && !contentEncoding && typeof obj.arrayBuffer === 'function') {
         const bytes = await obj.arrayBuffer();
         if (bytes.byteLength !== obj.size) return problem('broken', 503);
@@ -552,22 +1169,8 @@ export function createCachedR2MetaHandler() {
         'cache-control': 'no-store',
         'content-type': 'application/octet-stream',
       });
-      if (strong) {
-        headers.set('etag', strong.httpEtag);
-        headers.set('x-r2-etag', strong.etag);
-      } else {
-        const rawEtag = typeof obj.etag === 'string' ? obj.etag.trim() : '';
-        const rawHttpEtag = typeof obj.httpEtag === 'string' ? obj.httpEtag.trim() : '';
-        const isWeak = (value: string) => /^W\//i.test(value);
-        if (rawHttpEtag && (!isWeak(rawEtag) || isWeak(rawHttpEtag))) {
-          headers.set('etag', rawHttpEtag);
-        }
-        if (rawEtag) {
-          headers.set('x-r2-etag', rawEtag);
-        }
-      }
-      if (contentEncoding) headers.set('x-r2-content-encoding', contentEncoding);
-      if (typeof obj.size === 'number' && Number.isSafeInteger(obj.size) && obj.size >= 0) {
+      applyNoStoreR2Headers(headers, obj, strong, contentEncoding);
+      if (validSize) {
         headers.set('content-length', String(obj.size));
         headers.set('x-r2-size', String(obj.size));
       }
@@ -768,7 +1371,7 @@ function isCatalogEntryNonPublic(
   return isNonPublicAudience(entry);
 }
 
-/** Resolve and fail-closed validate single-table (<= 250, default 120) and fanout (<= 250) subrequest caps. */
+/** Resolve and fail-closed validate single-table (<= 2000, default 120) and fanout (<= 2000) subrequest caps. */
 export function resolveSubrequestBudgets(env: Env): SubrequestBudget {
   const maxSubrequests = parseBoundedIntVar(
     env.MAX_SUBREQUESTS,
@@ -803,7 +1406,14 @@ function subrequestLimitForRoute(
     : budget.maxSubrequests;
 }
 
-type RequestBudget = { used: number; cachedR2Meta?: CachedR2MetaBinding };
+type RequestBudget = {
+  used: number;
+  cachedR2Meta?: CachedR2MetaBinding;
+  audiencePublic: boolean;
+  l1RangeLru?: IsolateRangeLru;
+  l1Hits: number;
+  l2Calls: number;
+};
 const requestBudgetStorage = new AsyncLocalStorage<RequestBudget>();
 const stableBuckets = new WeakMap<Bucket, Bucket>();
 
@@ -816,30 +1426,35 @@ function getStableCountedBucket(raw: Bucket): Bucket {
     async get(key, options) {
       const store = requestBudgetStorage.getStore();
       if (store) store.used += 1;
-      if (
-        store?.cachedR2Meta &&
-        options?.range === undefined &&
-        options?.onlyIf === undefined &&
-        isSafeImmutableR2Key(key)
-      ) {
-        const res = await store.cachedR2Meta.fetch(
-          new Request(`${INTERNAL_CACHE_ORIGIN}${R2_META_CACHE_PREFIX}${encodeURIComponent(key)}`, {
-            method: 'GET',
-          }),
-        );
-        if (res.status === 404) {
-          await res.body?.cancel?.().catch(() => {});
-          return null;
+      if (options?.onlyIf === undefined && isSafeImmutableR2Key(key)) {
+        const l1Lru =
+          store?.audiencePublic && store.l1RangeLru && isContentAddressedR2Key(key)
+            ? store.l1RangeLru
+            : undefined;
+        if (store?.cachedR2Meta) {
+          if (options?.range === undefined) {
+            return fetchCachedR2MetaObject(store.cachedR2Meta, key);
+          }
+          if (isCacheableR2Range(options.range)) {
+            return fetchCachedR2RangeObject(
+              store.cachedR2Meta,
+              key,
+              options.range.offset,
+              options.range.length,
+              l1Lru,
+              store,
+            );
+          }
+        } else if (l1Lru && isCacheableR2Range(options?.range)) {
+          return fetchDirectR2RangeWithL1(
+            raw,
+            key,
+            options.range.offset,
+            options.range.length,
+            l1Lru,
+            store,
+          );
         }
-        if (res.status === 403) {
-          await res.body?.cancel?.().catch(() => {});
-          throw { status: 403, code: 'disclosure_refused' };
-        }
-        if (res.status !== 200) {
-          await res.body?.cancel?.().catch(() => {});
-          throw new Error(`CachedR2Meta returned HTTP ${res.status}`);
-        }
-        return syntheticR2Object(res);
       }
       return raw.get(key, options);
     },
@@ -856,6 +1471,21 @@ function getStableCountedBucket(raw: Bucket): Bucket {
   return bucket;
 }
 
+function withR2L1Header(
+  res: Response,
+  budget: Pick<RequestBudget, 'l1Hits' | 'l2Calls'>,
+): Response {
+  const total = budget.l1Hits + budget.l2Calls;
+  if (total <= 0 || res.status === 403) return res;
+  const headers = new Headers(res.headers);
+  headers.set('x-row-search-r2-l1', `${budget.l1Hits}/${total}`);
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
 function withRequestBudget(
   dispatch: (
     request: Request,
@@ -863,9 +1493,17 @@ function withRequestBudget(
     context: unknown,
     budget: RequestBudget,
   ) => Promise<Response>,
+  l1RangeLru?: IsolateRangeLru,
 ) {
   return (request: Request, env: Env, context: unknown) => {
-    const budget: RequestBudget = { used: 0, cachedR2Meta: getCachedR2MetaBinding(context) };
+    const budget: RequestBudget = {
+      used: 0,
+      cachedR2Meta: getCachedR2MetaBinding(context),
+      audiencePublic: isPublicEnvAndRequest(request, env),
+      ...(l1RangeLru ? { l1RangeLru } : {}),
+      l1Hits: 0,
+      l2Calls: 0,
+    };
     return requestBudgetStorage.run(budget, dispatch, request, env, context, budget);
   };
 }
@@ -899,7 +1537,9 @@ function routeTelemetryMode(route: MatchedRoute['route'], parsedBody: unknown): 
   if (route === 'graph_paths') return 'paths';
   if (
     route === 'capabilities' ||
+    route === 'suggest' ||
     route === 'passages' ||
+    route === 'passages_section' ||
     route === 'facets' ||
     route === 'resolve'
   ) {
@@ -1027,6 +1667,9 @@ function isValidSearchV2Request(value: unknown): value is Record<string, unknown
   if (!base) return false;
   if (value.mode !== undefined && value.mode !== 'sparse' && value.mode !== 'hybrid') return false;
   if (value.searchMode !== undefined && !isValidSearchMode(value.searchMode)) return false;
+  if (value.searchMode === 'regex' && value.regex === undefined) return false;
+  if (value.typoMode !== undefined && !isValidTypoMode(value.typoMode)) return false;
+  if (value.regex !== undefined && !isValidSafeRegex(value.regex)) return false;
   if (value.filters !== undefined && !isStringFilters(value.filters)) return false;
   if (value.dateRange !== undefined && value.dateRange !== null && !isDateRange(value.dateRange))
     return false;
@@ -1054,6 +1697,389 @@ const isManifestNonPublic = (manifest: AnyRowManifest): boolean =>
     (isNonPublicAudience(manifest.passages) ||
       (manifest.planes.search ?? []).some((table) => isNonPublicAudience(table.passages))));
 
+const VISIBILITY_RANK_KEY = 'visibility_rank';
+const VISIBILITY_FIELD_LIST_KEYS = ['metadataFields', 'facets', 'payloadFields'] as const;
+const VISIBILITY_ENVELOPE_KEYS = [
+  'metadata',
+  'facets',
+  'fields',
+  'properties',
+  'attributes',
+  'node',
+  'target',
+  'edge',
+  'payload',
+] as const;
+
+const isVisibleZeroRankValue = (value: unknown): boolean => Object.is(value, 0) || value === '0';
+
+function isTableVisibilityGuarded(table: unknown): boolean {
+  if (!isRecord(table)) return false;
+  if (
+    isRecord(table.suggestFilters) &&
+    Object.keys(table.suggestFilters).some((key) => key.toLowerCase() === VISIBILITY_RANK_KEY)
+  ) {
+    return true;
+  }
+  for (const fieldListKey of VISIBILITY_FIELD_LIST_KEYS) {
+    const list = table[fieldListKey];
+    if (
+      Array.isArray(list) &&
+      list.some((item) => typeof item === 'string' && item.toLowerCase() === VISIBILITY_RANK_KEY)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+type VisibilityGuardMap = {
+  searchAnyGuarded: boolean;
+  exactAnyGuarded: boolean;
+  graphAnyGuarded: boolean;
+  guardedDatasets: Set<string>;
+};
+
+function visibilityGuardMapOf(manifest: AnyRowManifest): VisibilityGuardMap {
+  const guardedDatasets = new Set<string>();
+  const mark = (entry: unknown): boolean => {
+    if (!isTableVisibilityGuarded(entry)) return false;
+    const rec = entry as Record<string, unknown>;
+    for (const idKey of ['dataset', 'datasetId', 'alias', 'name'] as const) {
+      if (typeof rec[idKey] === 'string' && rec[idKey]) guardedDatasets.add(rec[idKey]);
+    }
+    return true;
+  };
+  let searchAnyGuarded = false;
+  for (const table of searchTablesOf(manifest)) {
+    if (mark(table)) searchAnyGuarded = true;
+  }
+  let exactAnyGuarded = false;
+  let graphAnyGuarded = false;
+  if (manifest.schema_version === 'ddk-search-graph-v2') {
+    for (const table of manifest.planes.exactKeys ?? []) {
+      if (mark(table)) exactAnyGuarded = true;
+    }
+    for (const table of manifest.planes.graph?.nodeTables ?? []) {
+      if (mark(table)) graphAnyGuarded = true;
+    }
+  }
+  return { searchAnyGuarded, exactAnyGuarded, graphAnyGuarded, guardedDatasets };
+}
+
+function isRequestVisibilityGuarded(
+  guards: VisibilityGuardMap,
+  route: Exclude<MatchedRoute['route'], 'capabilities'>,
+  body: Record<string, unknown>,
+): boolean {
+  if (route === 'resolve') {
+    return typeof body.dataset === 'string'
+      ? guards.guardedDatasets.has(body.dataset)
+      : guards.exactAnyGuarded;
+  }
+  if (
+    route === 'search_v1' ||
+    route === 'search_v2' ||
+    route === 'facets' ||
+    route === 'passages' ||
+    route === 'suggest'
+  ) {
+    return typeof body.dataset === 'string'
+      ? guards.guardedDatasets.has(body.dataset)
+      : guards.searchAnyGuarded;
+  }
+  if (guards.graphAnyGuarded) return true;
+  if (
+    route === 'graph_paths' &&
+    typeof body.targetDataset === 'string' &&
+    guards.guardedDatasets.has(body.targetDataset)
+  ) {
+    return true;
+  }
+  for (const refKey of ['node', 'start', 'target'] as const) {
+    const ref = body[refKey];
+    if (
+      isRecord(ref) &&
+      typeof ref.dataset === 'string' &&
+      guards.guardedDatasets.has(ref.dataset)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function withInjectedVisibilityFilter(
+  body: Record<string, unknown>,
+  guarded: boolean,
+): Record<string, unknown> {
+  if (!guarded) return body;
+  const existing = isRecord(body.filters) ? body.filters : {};
+  const nextFilters: Record<string, unknown> = {};
+  for (const key of Object.keys(existing)) {
+    if (key.toLowerCase() !== VISIBILITY_RANK_KEY) nextFilters[key] = existing[key];
+  }
+  nextFilters[VISIBILITY_RANK_KEY] = ['0'];
+  return { ...body, filters: nextFilters };
+}
+
+function collectVisibilityRankValues(
+  node: unknown,
+  out: unknown[],
+  seen: WeakSet<object>,
+  depth = 0,
+): void {
+  if (!isRecord(node) || depth > 4 || seen.has(node)) return;
+  seen.add(node);
+  for (const key of Object.keys(node)) {
+    if (key.toLowerCase() === VISIBILITY_RANK_KEY) out.push(node[key]);
+  }
+  for (const envKey of VISIBILITY_ENVELOPE_KEYS) {
+    const child = node[envKey];
+    if (isRecord(child)) collectVisibilityRankValues(child, out, seen, depth + 1);
+  }
+}
+
+function isObjectVisibilityAllowed(item: unknown, guarded: boolean): boolean {
+  if (!isRecord(item)) return true;
+  const values: unknown[] = [];
+  collectVisibilityRankValues(item, values, new WeakSet<object>());
+  if (values.length > 0) return values.every(isVisibleZeroRankValue);
+  return !guarded;
+}
+
+function datasetGuardForItem(
+  item: unknown,
+  guards: VisibilityGuardMap,
+  defaultGuarded: boolean,
+): boolean {
+  if (isRecord(item)) {
+    if (typeof item.dataset === 'string' && item.dataset) {
+      return guards.guardedDatasets.has(item.dataset);
+    }
+    if (isRecord(item.node) && typeof item.node.dataset === 'string' && item.node.dataset) {
+      return guards.guardedDatasets.has(item.node.dataset);
+    }
+    if (isRecord(item.target) && typeof item.target.dataset === 'string' && item.target.dataset) {
+      return guards.guardedDatasets.has(item.target.dataset);
+    }
+  }
+  return defaultGuarded;
+}
+
+function isPathVisibilityAllowed(
+  path: unknown,
+  guards: VisibilityGuardMap,
+  defaultGuarded: boolean,
+): boolean {
+  if (!isRecord(path)) return true;
+  const listKeys = (['nodes', 'edges', 'steps', 'hops'] as const).filter((k) =>
+    Array.isArray(path[k]),
+  );
+  if (listKeys.length === 0) {
+    return isObjectVisibilityAllowed(path, datasetGuardForItem(path, guards, defaultGuarded));
+  }
+  // Check any visibility_rank carried directly on the path wrapper, while requiring
+  // element-level rank verification on its nodes/edges/steps/hops when guarded.
+  if (!isObjectVisibilityAllowed(path, false)) return false;
+  let elementCount = 0;
+  for (const listKey of listKeys) {
+    for (const part of path[listKey] as unknown[]) {
+      elementCount += 1;
+      if (!isObjectVisibilityAllowed(part, datasetGuardForItem(part, guards, defaultGuarded))) {
+        return false;
+      }
+    }
+  }
+  return elementCount > 0 || !defaultGuarded;
+}
+
+function filterVisibilityRankFacetBuckets(raw: unknown): { value: unknown; dropped: boolean } {
+  if (Array.isArray(raw)) {
+    const kept = raw.filter((bucket) => {
+      if (!isRecord(bucket)) return isVisibleZeroRankValue(bucket);
+      const val = Object.hasOwn(bucket, 'value')
+        ? bucket.value
+        : Object.hasOwn(bucket, 'key')
+          ? bucket.key
+          : undefined;
+      return isVisibleZeroRankValue(val);
+    });
+    return { value: kept, dropped: kept.length !== raw.length };
+  }
+  if (isRecord(raw)) {
+    const out: Record<string, unknown> = {};
+    let dropped = false;
+    for (const key of Object.keys(raw)) {
+      if (isVisibleZeroRankValue(key)) out[key] = raw[key];
+      else dropped = true;
+    }
+    return { value: out, dropped };
+  }
+  if (isVisibleZeroRankValue(raw)) return { value: raw, dropped: false };
+  return { value: [], dropped: true };
+}
+
+function filterVisibilityRankResult(
+  result: unknown,
+  route: Exclude<MatchedRoute['route'], 'capabilities'>,
+  guards: VisibilityGuardMap,
+  guarded: boolean,
+): { refused: true } | { refused: false; value: unknown } {
+  if (!isRecord(result)) return { refused: false, value: result };
+  // Never leak a graph root node or compact graph envelope carrying a non-zero visibility_rank.
+  if (route === 'graph_neighbors' || route === 'graph_paths') {
+    for (const rootKey of ['node', 'start', 'target'] as const) {
+      const rootVal = result[rootKey];
+      if (!isRecord(rootVal)) continue;
+      const vals: unknown[] = [];
+      collectVisibilityRankValues(rootVal, vals, new WeakSet<object>());
+      if (vals.length > 0 && !vals.every(isVisibleZeroRankValue)) {
+        return { refused: true };
+      }
+    }
+  }
+  if (
+    route === 'graph_rpq' ||
+    route === 'graph_macro' ||
+    route === 'graph_audit' ||
+    route === 'graph_witness_pack'
+  ) {
+    const topVals: unknown[] = [];
+    for (const key of Object.keys(result)) {
+      if (key.toLowerCase() === VISIBILITY_RANK_KEY) topVals.push(result[key]);
+    }
+    if (topVals.length > 0 && !topVals.every(isVisibleZeroRankValue)) {
+      return { refused: true };
+    }
+  }
+
+  let next: Record<string, unknown> | undefined;
+  let droppedAny = false;
+  const setField = (key: string, value: unknown) => {
+    next ??= { ...result };
+    next[key] = value;
+  };
+
+  for (const listKey of [
+    'rows',
+    'results',
+    'hits',
+    'matches',
+    'records',
+    'docs',
+    'passages',
+    'suggestions',
+    'items',
+    'neighbors',
+    'nodes',
+    'edges',
+    'bindings',
+    'cycles',
+    'candidates',
+    'supernodes',
+    'super_edges',
+    'global_predicate_pills',
+    'global_churn_pills',
+  ] as const) {
+    const list = result[listKey];
+    if (!Array.isArray(list)) continue;
+    const kept = list.filter((item) =>
+      isObjectVisibilityAllowed(item, datasetGuardForItem(item, guards, guarded)),
+    );
+    if (kept.length !== list.length) {
+      droppedAny = true;
+      setField(listKey, kept);
+    }
+  }
+
+  if (route === 'graph_rpq' && isRecord(result.witness)) {
+    const witness = result.witness;
+    const witnessOk =
+      isObjectVisibilityAllowed(witness, guarded) &&
+      (['nodes', 'edges', 'steps', 'hops'] as const).every((listKey) => {
+        const list = witness[listKey];
+        if (!Array.isArray(list)) return true;
+        return list.every((part) =>
+          isObjectVisibilityAllowed(part, datasetGuardForItem(part, guards, guarded)),
+        );
+      });
+    if (!witnessOk) {
+      droppedAny = true;
+      setField('witness', null);
+      setField('status', 'unmatched');
+      setField('highestTier', null);
+    }
+  }
+
+  if (route === 'graph_macro' && isRecord(result.stpgc)) {
+    if (!isObjectVisibilityAllowed(result.stpgc, guarded)) {
+      droppedAny = true;
+      setField('stpgc', {});
+    }
+  }
+
+  if (route === 'graph_audit' && isRecord(result.summary)) {
+    if (!isObjectVisibilityAllowed(result.summary, guarded)) {
+      droppedAny = true;
+      next ??= { ...result };
+      delete next.summary;
+    }
+  }
+
+  if (Array.isArray(result.paths)) {
+    const kept = result.paths.filter((path) => isPathVisibilityAllowed(path, guards, guarded));
+    if (kept.length !== result.paths.length) {
+      droppedAny = true;
+      setField('paths', kept);
+    }
+  }
+
+  for (const singleKey of ['match', 'record', 'row'] as const) {
+    const single = result[singleKey];
+    if (
+      isRecord(single) &&
+      !isObjectVisibilityAllowed(single, datasetGuardForItem(single, guards, guarded))
+    ) {
+      droppedAny = true;
+      setField(singleKey, null);
+    }
+  }
+
+  if (isRecord(result.facets)) {
+    let facetsNext: Record<string, unknown> | undefined;
+    for (const key of Object.keys(result.facets)) {
+      if (key.toLowerCase() !== VISIBILITY_RANK_KEY) continue;
+      const filtered = filterVisibilityRankFacetBuckets(result.facets[key]);
+      if (filtered.dropped) {
+        droppedAny = true;
+        facetsNext ??= { ...result.facets };
+        facetsNext[key] = filtered.value;
+      }
+    }
+    if (facetsNext) setField('facets', facetsNext);
+  }
+
+  if (droppedAny && next) {
+    if (route === 'graph_witness_pack') {
+      // Never return stale markdown/CSV rendered from dropped withheld items.
+      delete next.rendered;
+    }
+    delete next.total;
+    delete next.totalCount;
+    delete next.totalMatching;
+    delete next.count;
+    if (Array.isArray(next.super_edges)) {
+      next.super_edges_total = next.super_edges.length;
+    } else {
+      delete next.super_edges_total;
+    }
+    next.degraded = true;
+    return { refused: false, value: next };
+  }
+  return { refused: false, value: result };
+}
+
 function isValidPassagesRequest(value: unknown): value is Record<string, unknown> {
   return isValidPassagesBody(value);
 }
@@ -1068,6 +2094,10 @@ function isValidFacetsRequest(value: unknown): value is Record<string, unknown> 
     return false;
   if (value.filters !== undefined && !isStringFilters(value.filters)) return false;
   if (value.facets !== undefined && !isStringList(value.facets, 64)) return false;
+  if (value.minCellCount !== undefined && !isValidMinCellCount(value.minCellCount)) return false;
+  if (value.dateIntervals !== undefined && !isValidDateIntervals(value.dateIntervals)) return false;
+  if (value.numericHistograms !== undefined && !isValidNumericHistograms(value.numericHistograms))
+    return false;
   if (
     value.search_fields !== undefined &&
     value.search_fields !== null &&
@@ -1191,7 +2221,9 @@ type MatchedRoute = {
     | 'capabilities'
     | 'search_v1'
     | 'search_v2'
+    | 'suggest'
     | 'passages'
+    | 'passages_section'
     | 'facets'
     | 'resolve'
     | 'graph_neighbors'
@@ -1201,7 +2233,7 @@ type MatchedRoute = {
 
 function matchRoute(pathname: string): MatchedRoute | undefined {
   const match =
-    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|passages\/search|facets|resolve|graph\/[a-z-]+(?:\/[a-z-]+)?))?$/.exec(
+    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|suggest|passages\/search|passages\/section|facets|resolve|graph\/[a-z-]+(?:\/[a-z-]+)?))?$/.exec(
       pathname,
     );
   if (!match) return undefined;
@@ -1210,7 +2242,9 @@ function matchRoute(pathname: string): MatchedRoute | undefined {
   if (!tail) return { catalog, route: 'search_v1' };
   if (tail === 'capabilities') return { catalog, route: 'capabilities' };
   if (tail === 'search') return { catalog, route: 'search_v2' };
+  if (tail === 'suggest') return { catalog, route: 'suggest' };
   if (tail === 'passages/search') return { catalog, route: 'passages' };
+  if (tail === 'passages/section') return { catalog, route: 'passages_section' };
   if (tail === 'facets') return { catalog, route: 'facets' };
   if (tail === 'resolve') return { catalog, route: 'resolve' };
   if (tail === 'graph/neighbors') return { catalog, route: 'graph_neighbors' };
@@ -1273,6 +2307,113 @@ function indexedTables({ planes }: SearchGraphManifestV2) {
   };
 }
 
+const MEMBER_CATALOG_ALIAS_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/i;
+const FORBIDDEN_MEMBER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function extractValidReleaseDigest(raw: unknown): string | undefined {
+  return typeof raw === 'string' && sha256HexRe.test(raw) ? raw : undefined;
+}
+
+function extractValidMemberCatalogShas(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return undefined;
+  const out: Record<string, string> = Object.create(null);
+  for (const key of keys) {
+    if (FORBIDDEN_MEMBER_KEYS.has(key) || !MEMBER_CATALOG_ALIAS_RE.test(key)) return undefined;
+    const val = raw[key];
+    if (typeof val !== 'string' || !sha256HexRe.test(val)) return undefined;
+    out[key] = val;
+  }
+  return out;
+}
+
+function sameStringRecord(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function resolveFailClosedPair<T>(
+  topRaw: unknown,
+  nestedRaw: unknown,
+  parse: (value: unknown) => T | undefined,
+  equals: (a: T, b: T) => boolean,
+): T | undefined {
+  const hasTop = topRaw !== undefined;
+  const hasNested = nestedRaw !== undefined;
+  if (!hasTop && !hasNested) return undefined;
+  const topVal = hasTop ? parse(topRaw) : undefined;
+  if (hasTop && topVal === undefined) return undefined;
+  const nestedVal = hasNested ? parse(nestedRaw) : undefined;
+  if (hasNested && nestedVal === undefined) return undefined;
+  if (hasTop && hasNested && !equals(topVal!, nestedVal!)) return undefined;
+  return hasTop ? topVal : nestedVal;
+}
+
+function mapPassageResolveError(err: unknown): PassageSectionError {
+  if (err instanceof PassageSectionError) return err;
+  const rec = isRecord(err) ? err : undefined;
+  const status = typeof rec?.status === 'number' ? rec.status : undefined;
+  const code = typeof rec?.code === 'string' ? rec.code : undefined;
+  const problemKind = typeof rec?.problem === 'string' ? rec.problem : undefined;
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof rec?.message === 'string'
+        ? rec.message
+        : 'Exact-key lookup failed.';
+  if (status === 403 || code === 'disclosure_refused' || code === 'enclave_private') {
+    return new PassageSectionError(403, 'disclosure_refused', 'unsupported', message);
+  }
+  if (status === 404 || problemKind === 'missing') {
+    return new PassageSectionError(404, 'search_not_indexed', 'missing', message);
+  }
+  if (status === 504 || problemKind === 'interrupted' || code === 'subrequest_budget') {
+    return new PassageSectionError(504, 'search_interrupted', 'interrupted', message);
+  }
+  if (status === 400 || problemKind === 'question') {
+    return new PassageSectionError(400, 'invalid_section_url', 'question', message);
+  }
+  return new PassageSectionError(503, 'search_unavailable', 'broken', message);
+}
+
+function canAdvertisePassageSection(
+  manifest: SearchGraphManifestV2,
+  engine: SearchGraphWorkerEngine,
+): boolean {
+  const raw = manifest.passages;
+  if (!hasPassageSectionConfig(raw) || isNonPublicAudience(raw)) return false;
+  if (!isRecord(raw)) return false;
+  const block = isRecord(raw.section)
+    ? raw.section
+    : isRecord(raw.sections)
+      ? raw.sections
+      : raw;
+  const docIdMap =
+    (typeof block.docIdMapKey === 'string' && block.docIdMapKey.trim()) ||
+    (typeof raw.docIdMapKey === 'string' && raw.docIdMapKey.trim());
+  const exactDataset =
+    (typeof block.exactKeysDataset === 'string' && block.exactKeysDataset.trim()) ||
+    (typeof raw.exactKeysDataset === 'string' && raw.exactKeysDataset.trim());
+  if (
+    !docIdMap &&
+    block.idFormat !== 'doc_id' &&
+    typeof exactDataset === 'string' &&
+    exactDataset.length > 0
+  ) {
+    return (
+      Boolean(engine.resolve) &&
+      (manifest.planes.exactKeys ?? []).some((table) => table.dataset === exactDataset)
+    );
+  }
+  return true;
+}
+
 function capabilitiesPayload(
   manifest: AnyRowManifest,
   engine: SearchGraphWorkerEngine,
@@ -1315,6 +2456,10 @@ function capabilitiesPayload(
     (!hasExplicitCaps || engineCaps.has('passages') || engineCaps.has('hybrid'));
   if (allowsPassages) supported.add('passages');
   if (engine.facets && searchTables.length > 0) supported.add('facets');
+  if (engine.suggest && searchTables.length > 0) supported.add('suggest');
+  if (engineCaps.has('regex') && engine.searchV2 && searchTables.length > 0) {
+    supported.add('regex');
+  }
   if (engine.resolve && (manifest.planes.exactKeys?.length ?? 0) > 0) {
     supported.add('exact_resolve');
   }
@@ -1322,7 +2467,9 @@ function capabilitiesPayload(
   if (engine.graphPaths && manifest.planes.graph) supported.add('graph_paths');
 
   for (const { method, capability } of graphAnalytics) {
-    if (engine[method] && manifest.planes.graph) supported.add(capability);
+    if (resolveGraphEngineMethod(engine, method) && manifest.planes.graph) {
+      supported.add(capability);
+    }
   }
   // Older packers describe the block graph but predate per-query capability names.
   const declared = [...manifest.capabilities];
@@ -1334,7 +2481,11 @@ function capabilitiesPayload(
     // Legacy block shards cannot read the extended edge slices required by this query.
     const extended = hasGraphExtMeta(manifest.planes.graph);
     for (const { capability } of graphAnalytics)
-      if (capability !== 'graph_hodge_cut' && (!extended || capability !== 'graph_sparql'))
+      if (
+        capability !== 'graph_hodge_cut' &&
+        capability !== 'graph_sheaf_audit' &&
+        (!extended || capability !== 'graph_sparql')
+      )
         declared.push(capability);
   }
 
@@ -1357,18 +2508,66 @@ function capabilitiesPayload(
   ) {
     capabilities.push('passages');
   }
+  if (
+    !(hasExplicitCaps && engineCaps.size === 0) &&
+    manifestIsPublic &&
+    searchTables.length > 0 &&
+    engine.suggest &&
+    (!hasExplicitCaps || engineCaps.has('suggest')) &&
+    !capabilities.includes('suggest')
+  ) {
+    capabilities.push('suggest');
+  }
   // graph_hodge_cut evaluates caller-supplied public edges with zero R2 graph reads,
   // so advertise it on public v2 graph manifests whenever the engine exposes graphHodgeCut.
   if (
     !(hasExplicitCaps && engineCaps.size === 0) &&
     manifestIsPublic &&
     manifest.planes.graph &&
-    engine.graphHodgeCut &&
+    resolveGraphEngineMethod(engine, 'graphHodgeCut') &&
     (!hasExplicitCaps || engineCaps.has('graph_hodge_cut')) &&
     !capabilities.includes('graph_hodge_cut')
   ) {
     capabilities.push('graph_hodge_cut');
   }
+  // graph_sheaf_audit likewise evaluates caller-supplied public Householder transports with zero R2 graph reads.
+  if (
+    !(hasExplicitCaps && engineCaps.size === 0) &&
+    manifestIsPublic &&
+    manifest.planes.graph &&
+    resolveGraphEngineMethod(engine, 'graphSheafAudit') &&
+    (!hasExplicitCaps || engineCaps.has('graph_sheaf_audit')) &&
+    !capabilities.includes('graph_sheaf_audit')
+  ) {
+    capabilities.push('graph_sheaf_audit');
+  }
+  if (
+    manifestIsPublic &&
+    canAdvertisePassageSection(manifest, engine) &&
+    !capabilities.includes('passages_section')
+  ) {
+    capabilities.push('passages_section');
+  }
+
+  const releaseDigest = resolveFailClosedPair(
+    manifest.releaseDigest,
+    manifest.planes.superIndex?.releaseDigest,
+    extractValidReleaseDigest,
+    (a, b) => a === b,
+  );
+  const memberCatalogShas = resolveFailClosedPair(
+    manifest.memberCatalogShas,
+    manifest.planes.superIndex?.memberCatalogShas,
+    extractValidMemberCatalogShas,
+    sameStringRecord,
+  );
+  const superIndexSummary =
+    releaseDigest || memberCatalogShas
+      ? {
+          ...(releaseDigest ? { releaseDigest } : {}),
+          ...(memberCatalogShas ? { memberCatalogShas } : {}),
+        }
+      : undefined;
 
   const vectorSpaces: Record<string, { vectorSpaceId: string; dim: number; metric: string }> = {};
   for (const table of searchTables) {
@@ -1388,6 +2587,8 @@ function capabilitiesPayload(
     schema_version: 'ddk-search-graph-v2',
     catalog: manifest.catalog,
     ...(manifest.catalogSha256 ? { catalogSha256: manifest.catalogSha256 } : {}),
+    ...(releaseDigest ? { releaseDigest } : {}),
+    ...(memberCatalogShas ? { memberCatalogShas } : {}),
     capabilities,
     ...(Object.keys(vectorSpaces).length > 0 ? { vectorSpaces } : {}),
     planes: {
@@ -1395,6 +2596,7 @@ function capabilitiesPayload(
       exactKeyTables: (manifest.planes.exactKeys ?? []).map((table) => table.dataset),
       graphEdgeTypes,
       ...(passageTables.length > 0 ? { passageTables } : {}),
+      ...(superIndexSummary ? { superIndex: superIndexSummary } : {}),
     },
     ...(withTables ? { tables: indexedTables(manifest) } : {}),
   };
@@ -1414,15 +2616,90 @@ function problemFromError(error: unknown): RowProblemKind | undefined {
 
 function isValidRouteBody(route: MatchedRoute['route'], parsedBody: unknown): boolean {
   const analytics = graphAnalytics.find(({ capability }) => capability === route);
-  if (analytics && (!isRecord(parsedBody) || !validAnalytics(analytics, parsedBody))) return false;
+  if (analytics) {
+    if (!isRecord(parsedBody) || !validAnalytics(analytics, parsedBody)) return false;
+    // Subgraph expansion runs in GraphQueryClient.analytics before calling the Worker.
+    if (route === 'graph_hodge_cut' && parsedBody.mode === 'subgraph') return false;
+  }
   if (route === 'search_v1' && !questionOf(parsedBody)) return false;
   if (route === 'search_v2' && !isValidSearchV2Request(parsedBody)) return false;
+  if (route === 'suggest' && !isValidSuggestBody(parsedBody, { allowCatalogScope: false })) {
+    return false;
+  }
   if (route === 'passages' && !isValidPassagesRequest(parsedBody)) return false;
   if (route === 'facets' && !isValidFacetsRequest(parsedBody)) return false;
   if (route === 'resolve' && !isValidResolveRequest(parsedBody)) return false;
   if (route === 'graph_neighbors' && !isValidNeighborsRequest(parsedBody)) return false;
   if (route === 'graph_paths' && !isValidPathsRequest(parsedBody)) return false;
   return true;
+}
+
+const SUGGEST_GET_PARAMS = new Set([
+  'q',
+  'limit',
+  'dataset',
+  'collections',
+  'audienceScope',
+  'audience_scope',
+]);
+
+function parseSuggestQueryParams(url: URL): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  for (const key of url.searchParams.keys()) {
+    if (!SUGGEST_GET_PARAMS.has(key)) return undefined;
+    if (url.searchParams.getAll(key).length > 1) return undefined;
+  }
+  const q = url.searchParams.get('q');
+  if (q === null) return undefined;
+  out.q = q;
+  const rawLimit = url.searchParams.get('limit');
+  if (rawLimit !== null) {
+    if (!/^\d+$/.test(rawLimit)) return undefined;
+    out.limit = Number(rawLimit);
+  }
+  const dataset = url.searchParams.get('dataset');
+  if (dataset !== null) out.dataset = dataset;
+  const collections = url.searchParams.get('collections');
+  if (collections !== null) {
+    out.collections =
+      collections === 'all'
+        ? 'all'
+        : collections
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean);
+  }
+  const audienceScope = url.searchParams.get('audienceScope');
+  if (audienceScope !== null) out.audienceScope = audienceScope;
+  const audience_scope = url.searchParams.get('audience_scope');
+  if (audience_scope !== null) out.audience_scope = audience_scope;
+  return out;
+}
+
+function capCompactGraphResponse(result: unknown): { ok: true; value: unknown } | { ok: false } {
+  const enc = new TextEncoder();
+  const byteLen = (val: unknown) => enc.encode(JSON.stringify(val)).byteLength;
+  if (byteLen(result) <= COMPACT_GRAPH_RESPONSE_BYTES) return { ok: true, value: result };
+  if (!isRecord(result)) return { ok: false };
+  const copy: Record<string, unknown> = { ...result };
+  for (let i = 0; i < 64; i += 1) {
+    let changed = false;
+    if (typeof copy.rendered === 'string' && copy.rendered.length > 0) {
+      copy.rendered = copy.rendered.slice(0, Math.floor(copy.rendered.length / 2));
+      changed = true;
+    } else if (Array.isArray(copy.items) && copy.items.length > 0) {
+      copy.items = copy.items.slice(0, Math.floor(copy.items.length / 2));
+      changed = true;
+    } else if (copy.summary !== undefined) {
+      delete copy.summary;
+      changed = true;
+    }
+    if (!changed) break;
+    copy.truncated = true;
+    copy.truncated_reason = 'response_budget';
+    if (byteLen(copy) <= COMPACT_GRAPH_RESPONSE_BYTES) return { ok: true, value: copy };
+  }
+  return byteLen(copy) <= COMPACT_GRAPH_RESPONSE_BYTES ? { ok: true, value: copy } : { ok: false };
 }
 
 function isValidCachedQueryProps(props: unknown, env: Env): props is CachedQueryProps {
@@ -1440,6 +2717,16 @@ function isValidCachedQueryProps(props: unknown, env: Env): props is CachedQuery
   }
   if (typeof props.rerankEnabled !== 'boolean') return false;
   if (props.rerankEnabled !== (env.ENABLE_AI_RERANK === 'true')) return false;
+  if (props.rerankEnabled) {
+    if (props.rerankModel !== effectiveAiRerankModel(env)) return false;
+  } else if (props.rerankModel !== undefined) {
+    return false;
+  }
+  const envTitlesShards = env.TITLES_SHARD_ENABLED === 'true';
+  if (props.titlesShardsEnabled !== undefined && typeof props.titlesShardsEnabled !== 'boolean') {
+    return false;
+  }
+  if ((props.titlesShardsEnabled ?? false) !== envTitlesShards) return false;
   return true;
 }
 
@@ -1464,10 +2751,66 @@ function handleWorkerError(
     if (meta?.observe) meta.observe.errorCode = 'disclosure_refused';
     return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
   }
+  const safeReadProp = (obj: unknown, key: string): unknown => {
+    if (!obj || typeof obj !== 'object') return undefined;
+    try {
+      return (obj as Record<string, unknown>)[key];
+    } catch {
+      return undefined;
+    }
+  };
+  const safeText = (value: unknown): string => {
+    if (typeof value === 'string') return value;
+    if (value instanceof Error) {
+      const rawName = safeReadProp(value, 'name');
+      const rawMsg = safeReadProp(value, 'message');
+      const name = typeof rawName === 'string' && rawName ? rawName : 'Error';
+      const msg = typeof rawMsg === 'string' ? rawMsg : '';
+      return msg ? `${name}: ${msg}` : name;
+    }
+    if (value && typeof value === 'object') {
+      const objMsg = safeReadProp(value, 'message');
+      if (typeof objMsg === 'string' && objMsg.trim() !== '') {
+        const objName = safeReadProp(value, 'name');
+        return typeof objName === 'string' && objName.trim() !== ''
+          ? `${objName.trim()}: ${objMsg}`
+          : objMsg;
+      }
+    }
+    try {
+      return String(value);
+    } catch {
+      return '[unprintable]';
+    }
+  };
+  const safeIsWasmError = (value: unknown): boolean => {
+    try {
+      return isWasmError(value);
+    } catch {
+      return false;
+    }
+  };
+  const cause = safeReadProp(error, 'cause');
+  const rawWireCode = safeReadProp(error, 'code');
+  const wireCode =
+    typeof rawWireCode === 'string' && rawWireCode.trim() !== '' ? rawWireCode.trim() : undefined;
+  const formatDiagnosticMessage = (err: unknown): string => {
+    const rawMsg = err instanceof Error ? safeReadProp(err, 'message') : undefined;
+    const base = typeof rawMsg === 'string' ? rawMsg : safeText(err);
+    const parts = [base];
+    if (wireCode) parts.push(`code=${wireCode}`);
+    if (cause !== undefined) {
+      const causeText = safeText(cause);
+      if (causeText && causeText !== base && causeText !== safeText(err)) {
+        parts.push(`cause=${causeText}`);
+      }
+    }
+    return parts.join(' | ');
+  };
   const mapped = problemFromError(error);
   if (mapped) {
     const status = problemStatus[mapped];
-    const wasmError = isWasmError(error);
+    const wasmError = safeIsWasmError(error) || safeIsWasmError(cause);
     if (meta?.observe) {
       meta.observe.errorCode = mapped;
       meta.observe.wasmError = wasmError;
@@ -1485,7 +2828,7 @@ function handleWorkerError(
         subrequests: meta?.subrequests ?? 0,
         durationMs: meta?.durationMs ?? 0,
         wasmError,
-        message: error instanceof Error ? error.message : String(error),
+        message: formatDiagnosticMessage(error),
       });
     }
     return problem(mapped);
@@ -1505,11 +2848,11 @@ function handleWorkerError(
       cacheStatus: meta?.cacheStatus ?? 'none',
       subrequests: meta?.subrequests ?? 0,
       durationMs: meta?.durationMs ?? 0,
-      message: error instanceof Error ? error.message : String(error),
+      message: formatDiagnosticMessage(error),
     });
     return problem('interrupted', 504);
   }
-  const wasmError = isWasmError(error);
+  const wasmError = safeIsWasmError(error) || safeIsWasmError(cause);
   const errorCode = wasmError ? 'wasm_trap' : 'worker_error';
   if (meta?.observe) {
     meta.observe.errorCode = errorCode;
@@ -1527,7 +2870,7 @@ function handleWorkerError(
     subrequests: meta?.subrequests ?? 0,
     durationMs: meta?.durationMs ?? 0,
     wasmError,
-    message: error instanceof Error ? error.message : String(error),
+    message: formatDiagnosticMessage(error),
   });
   return problem('broken', 503);
 }
@@ -1548,6 +2891,7 @@ export function searchGraphEntrypoints(
     nextPin: number;
   };
   const manifests = new WeakMap<Bucket, Map<string, CachedManifest>>();
+  const isolateRangeLru = createIsolateRangeLru();
 
   function closeIfIdle(entry: EngineEntry) {
     if (!entry.retired || entry.active) return;
@@ -1669,16 +3013,42 @@ export function searchGraphEntrypoints(
           raw.planes.superIndex.audienceScope !== 'public'
         )
           throw new Error('Expected a public title index.');
-        const digest = raw.releaseDigest;
-        if (digest !== undefined && (typeof digest !== 'string' || !sha256HexRe.test(digest)))
+        const digest = resolveFailClosedPair(
+          raw.releaseDigest,
+          raw.planes.superIndex.releaseDigest,
+          extractValidReleaseDigest,
+          (a, b) => a === b,
+        );
+        if (raw.releaseDigest !== undefined && digest === undefined)
           throw new Error('Invalid title release digest.');
+        if (
+          raw.releaseDigest !== undefined &&
+          raw.planes.superIndex.releaseDigest !== undefined &&
+          digest === undefined
+        )
+          throw new Error('Conflicting title release digest.');
+        const memberCatalogShas = resolveFailClosedPair(
+          raw.memberCatalogShas,
+          raw.planes.superIndex.memberCatalogShas,
+          extractValidMemberCatalogShas,
+          sameStringRecord,
+        );
         const prefix = digest ? name + '/' + digest : name;
         manifest = {
           ...raw,
           schema_version: 'ddk-search-graph-v2',
           catalog: name,
+          ...(memberCatalogShas ? { memberCatalogShas } : {}),
           capabilities: ['hybrid'],
-          planes: { ...raw.planes, superIndex: { ...raw.planes.superIndex, prefix } },
+          planes: {
+            ...raw.planes,
+            superIndex: {
+              ...raw.planes.superIndex,
+              prefix,
+              ...(digest ? { releaseDigest: digest } : {}),
+              ...(memberCatalogShas ? { memberCatalogShas } : {}),
+            },
+          },
         };
       }
       if (
@@ -1782,6 +3152,31 @@ export function searchGraphEntrypoints(
       shaPin,
     } = params;
     const analytics = graphAnalytics.find(({ capability }) => capability === route);
+    const visGuards = visibilityGuardMapOf(manifest);
+    const visGuarded = isRequestVisibilityGuarded(visGuards, route, parsedBody);
+    const replyWithVisibility = (
+      rawResult: unknown,
+      requestBody: Record<string, unknown>,
+      extraHeaders?: Record<string, string>,
+    ): Response => {
+      const checked = filterVisibilityRankResult(rawResult, route, visGuards, visGuarded);
+      if (checked.refused) {
+        if (observe) observe.errorCode = 'disclosure_refused';
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+      const finalValue =
+        route === 'search_v2' ? sanitizeSearchAnswerCards(checked.value) : checked.value;
+      return sayWithinBudget(
+        finalValue,
+        route,
+        requestBody,
+        subrequestBudget,
+        budget.used,
+        allowCache,
+        observe,
+        extraHeaders,
+      );
+    };
 
     async function maybeAccelerate(
       requestBody: Record<string, unknown>,
@@ -1800,16 +3195,9 @@ export function searchGraphEntrypoints(
       }
       if (accel.kind === 'hit') {
         return {
-          response: sayWithinBudget(
-            accel.data,
-            route,
-            requestBody,
-            subrequestBudget,
-            budget.used,
-            allowCache,
-            observe,
-            { 'x-row-search-accelerator': 'vpack-container' },
-          ),
+          response: replyWithVisibility(accel.data, requestBody, {
+            'x-row-search-accelerator': 'vpack-container',
+          }),
         };
       }
       if (accel.kind === 'fallback') {
@@ -1835,17 +3223,7 @@ export function searchGraphEntrypoints(
       const question = questionOf(parsedBody)!;
       if (!engine.search) return problem('unsupported', 501);
       const answer = await runSparse(engine, bucket, name, manifest, question, executionCtx);
-      return answer
-        ? sayWithinBudget(
-            answer,
-            route,
-            parsedBody,
-            subrequestBudget,
-            budget.used,
-            allowCache,
-            observe,
-          )
-        : problem('missing', 404);
+      return answer ? replyWithVisibility(answer, parsedBody) : problem('missing', 404);
     }
 
     if (route === 'search_v2') {
@@ -1855,29 +3233,155 @@ export function searchGraphEntrypoints(
       ) {
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       }
-      const searchV2Body = { ...parsedBody, matching: parsedBody.matching ?? 'all' };
+      const searchV2Body = withInjectedVisibilityFilter(
+        { ...parsedBody, matching: parsedBody.matching ?? 'all' },
+        visGuarded,
+      );
+      const page = typeof searchV2Body.page === 'number' ? searchV2Body.page : 1;
+      const limit = typeof searchV2Body.limit === 'number' ? searchV2Body.limit : 20;
+      const offset = (page - 1) * limit;
+      const requestedTopK = offset + limit + 1;
+      const hasRawFilters =
+        isRecord(parsedBody.filters) && Object.keys(parsedBody.filters).length > 0;
+      const isUnfilteredInterpretedHybrid =
+        name === 'all-titles' &&
+        (searchV2Body.mode === 'hybrid' || searchV2Body.queryVector !== undefined) &&
+        parsedBody.dataset === undefined &&
+        !hasRawFilters &&
+        parsedBody.dateRange == null &&
+        parsedBody.cursor == null &&
+        parsedBody.regex === undefined &&
+        (parsedBody.searchMode === undefined || parsedBody.searchMode === 'interpreted');
+      const useTitlesShards =
+        isUnfilteredInterpretedHybrid &&
+        requestedTopK <= MAX_TITLES_COORD_TOP_K &&
+        workerCtx.env.TITLES_SHARD_ENABLED === 'true' &&
+        (Boolean(workerOptions.titlesCoordinator) || Boolean(workerOptions.hydrateTitleHits));
+      if (useTitlesShards) {
+        const coordinator = workerOptions.titlesCoordinator ?? runTitlesCoordinatorSearch;
+        const queryText = String(searchV2Body.query ?? '');
+        const coordDeps = buildTitlesCoordinatorDeps(workerCtx.env, queryText);
+        const coordResult = await coordinator({
+          query: queryText,
+          queryVector: Array.isArray(searchV2Body.queryVector)
+            ? (searchV2Body.queryVector as number[])
+            : undefined,
+          topK: requestedTopK,
+          releaseDigest:
+            manifest.schema_version === 'ddk-search-graph-v2' &&
+            typeof manifest.releaseDigest === 'string'
+              ? manifest.releaseDigest
+              : undefined,
+          env: workerCtx.env as TitlesShardEnvMap,
+          deps: coordDeps,
+        });
+        if (coordResult.kind === 'error') {
+          if (observe) observe.errorCode = coordResult.code;
+          return say(
+            { problem: coordResult.status === 400 ? 'question' : 'broken', code: coordResult.code },
+            coordResult.status,
+          );
+        }
+        if (coordResult.kind === 'exact_short_circuit') {
+          return replyWithVisibility(
+            {
+              schema_version: 'ddk-search-graph-v2',
+              catalog: manifest.catalog,
+              tables: [],
+              rows: [coordResult.exact],
+              more: false,
+              unread: false,
+              degraded: false,
+              shortCircuited: true,
+              wave0: coordResult.wave0,
+            },
+            parsedBody,
+            { 'x-row-search-accelerator': 'titles-shards' },
+          );
+        }
+        if (!coordResult.allShardsFailed && !coordResult.denseUnavailable) {
+          const pageDocs = coordResult.hits.slice(offset, offset + limit);
+          let hydratedRows: Record<string, unknown>[] | null = null;
+          if (workerOptions.hydrateTitleHits) {
+            const out = await workerOptions.hydrateTitleHits(pageDocs, workerCtx);
+            if (out.every(isHydratedTitleCard)) hydratedRows = [...out];
+          } else if (pageDocs.length === 0) {
+            hydratedRows = [];
+          } else {
+            const embedded: unknown[] = pageDocs.map((doc) => doc.payload);
+            if (embedded.every(isHydratedTitleCard)) hydratedRows = embedded;
+          }
+          // Never emit unhydrated empty-title skeleton rows that RowSearch.disclosedTitle drops.
+          if (hydratedRows !== null) {
+            return replyWithVisibility(
+              {
+                schema_version: 'ddk-search-graph-v2',
+                catalog: manifest.catalog,
+                tables: [],
+                rows: hydratedRows,
+                more: coordResult.hits.length > offset + limit,
+                unread: false,
+                degraded: coordResult.degraded,
+                shardsContacted: coordResult.shardsContacted,
+                shardsSucceeded: coordResult.shardsSucceeded,
+                degradedShards: coordResult.degradedShards,
+                vectorSource: coordResult.vectorSource,
+                wave0: coordResult.wave0,
+                ...(coordResult.deltaRing ? { deltaRing: coordResult.deltaRing } : {}),
+              },
+              parsedBody,
+              { 'x-row-search-accelerator': 'titles-shards' },
+            );
+          }
+        }
+      }
       const accel = await maybeAccelerate(searchV2Body);
       if (accel.response) return accel.response;
       if (manifest.schema_version === 'ddk-search-graph-v2' && engine.searchV2) {
-        const v2Result = await engine.searchV2(bucket, manifest, searchV2Body, workerCtx);
+        let usedEngineDenseShards = false;
+        let searchCtx = workerCtx;
+        if (
+          name === 'all-titles' &&
+          workerCtx.env.TITLES_SHARD_ENABLED === 'true' &&
+          Boolean(workerCtx.env.TITLES_SHARD_0)
+        ) {
+          const kvDeps = buildTitlesCoordinatorDeps(
+            workerCtx.env,
+            String(searchV2Body.query ?? ''),
+          );
+          const baseScorer = createTitlesDenseShardScorer(workerCtx.env as TitlesShardEnvMap, {
+            ...(kvDeps.loadRevocationState
+              ? { loadRevocationState: kvDeps.loadRevocationState }
+              : {}),
+            ...(kvDeps.loadHotTip ? { loadHotTip: kvDeps.loadHotTip } : {}),
+          });
+          if (baseScorer) {
+            searchCtx = {
+              ...workerCtx,
+              denseShardScorer: async (input) => {
+                const res = await baseScorer(input);
+                if (!res.allShardsFailed && !res.denseUnavailable) usedEngineDenseShards = true;
+                return res;
+              },
+            };
+          }
+        }
+        const v2Result = await engine.searchV2(bucket, manifest, searchV2Body, searchCtx);
         if (isNonPublicAudience(v2Result, MANIFEST_AUDIENCE_MAX_DEPTH)) {
           if (observe) observe.errorCode = 'disclosure_refused';
           return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
         }
-        return sayWithinBudget(
-          sanitizeSearchAnswerCards(v2Result),
-          route,
-          parsedBody,
-          subrequestBudget,
-          budget.used,
-          allowCache,
-          observe,
-          accel.fallbackHeaders,
-        );
+        const extraHeaders = usedEngineDenseShards
+          ? { ...(accel.fallbackHeaders ?? {}), 'x-row-search-accelerator': 'titles-shards' }
+          : accel.fallbackHeaders;
+        return replyWithVisibility(v2Result, parsedBody, extraHeaders);
       }
       const sparseOnly =
         (parsedBody.mode === undefined || parsedBody.mode === 'sparse') &&
         parsedBody.searchMode !== 'identifier' &&
+        parsedBody.searchMode !== 'regex' &&
+        parsedBody.regex === undefined &&
+        (parsedBody.typoMode === undefined || parsedBody.typoMode === 'off') &&
         (parsedBody.filters === undefined ||
           Object.keys(parsedBody.filters as object).length === 0) &&
         (parsedBody.dateRange === undefined || parsedBody.dateRange === null) &&
@@ -1898,21 +3402,26 @@ export function searchGraphEntrypoints(
       })!;
       const answer = await runSparse(engine, bucket, name, manifest, question, executionCtx);
       if (!answer) return problem('missing', 404);
-      return sayWithinBudget(
+      return replyWithVisibility(
         {
           schema_version: 'ddk-search-graph-v2',
           ...answer,
           nextCursor: null,
           degraded: false,
         },
-        route,
         parsedBody,
-        subrequestBudget,
-        budget.used,
-        allowCache,
-        observe,
         accel.fallbackHeaders,
       );
+    }
+
+    if (route === 'suggest') {
+      if (!engine.suggest) return problem('unsupported', 501);
+      const suggestResult = await engine.suggest(bucket, manifest, parsedBody, workerCtx);
+      if (isNonPublicAudience(suggestResult, MANIFEST_AUDIENCE_MAX_DEPTH)) {
+        if (observe) observe.errorCode = 'disclosure_refused';
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+      return replyWithVisibility(suggestResult, parsedBody);
     }
 
     if (route === 'passages') {
@@ -1923,14 +3432,10 @@ export function searchGraphEntrypoints(
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       }
       if (!engine.searchPassages) return problem('unsupported', 501);
-      return sayWithinBudget(
-        await engine.searchPassages(bucket, manifest, parsedBody, workerCtx),
-        route,
+      const passagesBody = withInjectedVisibilityFilter(parsedBody, visGuarded);
+      return replyWithVisibility(
+        await engine.searchPassages(bucket, manifest, passagesBody, workerCtx),
         parsedBody,
-        subrequestBudget,
-        budget.used,
-        allowCache,
-        observe,
       );
     }
 
@@ -1938,14 +3443,10 @@ export function searchGraphEntrypoints(
       if (!engine.facets) return problem('unsupported', 501);
       const exists = searchTablesOf(manifest).some((table) => table.dataset === parsedBody.dataset);
       if (!exists) return problem('missing', 404);
-      return sayWithinBudget(
-        await engine.facets(bucket, manifest, parsedBody, workerCtx),
-        route,
+      const facetsBody = withInjectedVisibilityFilter(parsedBody, visGuarded);
+      return replyWithVisibility(
+        await engine.facets(bucket, manifest, facetsBody, workerCtx),
         parsedBody,
-        subrequestBudget,
-        budget.used,
-        allowCache,
-        observe,
       );
     }
 
@@ -1956,19 +3457,17 @@ export function searchGraphEntrypoints(
         (table) => table.dataset === parsedBody.dataset,
       );
       if (!exists) return problem('missing', 404);
-      return sayWithinBudget(
+      return replyWithVisibility(
         await engine.resolve(bucket, manifest, parsedBody, workerCtx),
-        route,
         parsedBody,
-        subrequestBudget,
-        budget.used,
-        allowCache,
-        observe,
       );
     }
 
     if (analytics) {
-      const query = engine[analytics.method];
+      const query = resolveGraphEngineMethod<
+        SearchGraphWorkerEngine,
+        SearchGraphWorkerEngine['graphPaths']
+      >(engine, analytics.method);
       if (
         !query ||
         manifest.schema_version !== 'ddk-search-graph-v2' ||
@@ -1981,7 +3480,26 @@ export function searchGraphEntrypoints(
       const result = await query.call(engine, bucket, manifest, body, workerCtx);
       if (isNonPublicAudience(result))
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
-      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache, observe);
+      if (route === 'graph_audit' || route === 'graph_witness_pack') {
+        // Filter withheld items BEFORE measuring the 64 KiB cap so valid public items are preserved.
+        const checked = filterVisibilityRankResult(result, route, visGuards, visGuarded);
+        if (checked.refused) {
+          if (observe) observe.errorCode = 'disclosure_refused';
+          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        }
+        const capped = capCompactGraphResponse(checked.value);
+        if (!capped.ok) return problem('broken', 503);
+        return sayWithinBudget(
+          capped.value,
+          route,
+          body,
+          subrequestBudget,
+          budget.used,
+          allowCache,
+          observe,
+        );
+      }
+      return replyWithVisibility(result, body);
     }
 
     if (route === 'graph_neighbors' || route === 'graph_paths') {
@@ -1996,7 +3514,7 @@ export function searchGraphEntrypoints(
         body.fsgxPolicy = defaultGraphPolicy;
       }
       const result = await query.call(engine, bucket, manifest, body, workerCtx);
-      return sayWithinBudget(result, route, body, subrequestBudget, budget.used, allowCache, observe);
+      return replyWithVisibility(result, body);
     }
 
     return problem('missing', 404);
@@ -2029,7 +3547,7 @@ export function searchGraphEntrypoints(
         ? (context as SearchGraphExecutionContext).props
         : undefined;
     if (!isValidCachedQueryProps(props, env)) return problem('question', 400);
-    if (isNonPublicAudience(props.body)) {
+    if (isNonPublicAudience(props.body) || hasRefusedVisibilityRankFilter(props.body)) {
       return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
     }
     const observe: RouteTelemetryState = {
@@ -2079,6 +3597,8 @@ export function searchGraphEntrypoints(
         props.route,
         props.body,
         props.rerankEnabled,
+        props.rerankModel,
+        props.titlesShardsEnabled ?? false,
       );
     } catch {
       return problem('question', 400);
@@ -2138,7 +3658,7 @@ export function searchGraphEntrypoints(
         observe,
         shaPin: props.shaPin,
       });
-      return withObsHeaders(res, observe, budget.used);
+      return withObsHeaders(withR2L1Header(res, budget), observe, budget.used);
     } catch (error) {
       const res = handleWorkerError(error, {
         route: props.route,
@@ -2155,7 +3675,7 @@ export function searchGraphEntrypoints(
         closeIfIdle(borrowed);
       }
     }
-  });
+  }, isolateRangeLru);
 
   const gatewayFetch = withRequestBudget(async (request, env, context, budget) => {
     const startMs = performance.now();
@@ -2180,7 +3700,8 @@ export function searchGraphEntrypoints(
       const subrequests = Math.max(budget.used, observe.subrequests);
       const status = response.status;
       const errorCode =
-        observe.errorCode ?? (status >= 500 ? 'worker_error' : status >= 400 ? `http_${status}` : 'none');
+        observe.errorCode ??
+        (status >= 500 ? 'worker_error' : status >= 400 ? `http_${status}` : 'none');
       recordWorkerMetric(env.SEARCH_ANALYTICS, {
         worker: 'ddk-row-search',
         route,
@@ -2229,15 +3750,22 @@ export function searchGraphEntrypoints(
       return response;
     };
 
-    const expectedMethod = route === 'capabilities' ? 'GET' : 'POST';
-    if (request.method !== expectedMethod) return finish(problem('question', 405));
+    const methodAllowed =
+      route === 'capabilities'
+        ? request.method === 'GET'
+        : route === 'suggest' || route === 'passages_section'
+          ? request.method === 'GET' || request.method === 'POST'
+          : request.method === 'POST';
+    if (!methodAllowed) return finish(problem('question', 405));
+    const expectedMethod = request.method;
 
     // Fail closed with 403 disclosure_refused strictly before body 413, shaPin 400, schema 400, or any R2 read.
     if (
       (typeof env.AUDIENCE_SCOPE === 'string' &&
         env.AUDIENCE_SCOPE.trim() !== '' &&
         env.AUDIENCE_SCOPE.trim() !== 'public') ||
-      isNonPublicRequestScope(request, url)
+      isNonPublicRequestScope(request, url) ||
+      hasRefusedVisibilityRankQueryParam(url)
     ) {
       observe.errorCode = 'disclosure_refused';
       return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
@@ -2272,10 +3800,17 @@ export function searchGraphEntrypoints(
     }
 
     let parsedBody: unknown;
+    let passageSectionUrl: string | undefined;
     if (expectedMethod === 'POST') {
+      const maxBodyBytes =
+        route === 'graph_hodge_cut'
+          ? HODGE_CUT_REQUEST_BYTES
+          : route === 'graph_sheaf_audit'
+            ? SHEAF_AUDIT_REQUEST_BYTES
+            : limits.questionBytes;
       let body: string | undefined;
       try {
-        body = await readBoundedText(request, limits.questionBytes);
+        body = await readBoundedText(request, maxBodyBytes);
       } catch {
         return finish(problem('question', 400));
       }
@@ -2286,12 +3821,72 @@ export function searchGraphEntrypoints(
         return finish(problem('question', 400));
       }
       telemetryMode = routeTelemetryMode(route, parsedBody);
+    } else if (route === 'suggest') {
+      parsedBody = parseSuggestQueryParams(url);
+      if (!parsedBody) return finish(problem('question', 400));
+    } else if (route === 'passages_section') {
+      const urlParams = url.searchParams.getAll('url');
+      for (const candidateUrl of urlParams) {
+        try {
+          parsePassageSectionUrl(candidateUrl);
+        } catch (err) {
+          if (err instanceof PassageSectionError && err.status === 403) {
+            observe.errorCode = err.code;
+            return finish(say(err.toEnvelope(), 403));
+          }
+        }
+      }
+      if (urlParams.length !== 1) {
+        return finish(
+          say(
+            {
+              problem: 'question',
+              code: 'invalid_section_url',
+              status: 400,
+              message: 'Passages section GET requires exactly one url query parameter.',
+            },
+            400,
+          ),
+        );
+      }
+      passageSectionUrl = urlParams[0]!;
     }
 
     // Fail closed with 403 disclosure_refused before shaPin 400, schema 400, or any R2 read.
-    if (expectedMethod === 'POST' && isNonPublicAudience(parsedBody)) {
+    if (
+      expectedMethod === 'POST' &&
+      (isNonPublicAudience(parsedBody) || hasRefusedVisibilityRankFilter(parsedBody))
+    ) {
       observe.errorCode = 'disclosure_refused';
       return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
+    }
+
+    if (route === 'passages_section') {
+      if (expectedMethod === 'POST') {
+        if (!isRecord(parsedBody) || typeof parsedBody.url !== 'string') {
+          return finish(
+            say(
+              {
+                problem: 'question',
+                code: 'invalid_section_url',
+                status: 400,
+                message: 'Passages section POST requires a JSON object with a string url.',
+              },
+              400,
+            ),
+          );
+        }
+        passageSectionUrl = parsedBody.url;
+      }
+      try {
+        parsePassageSectionUrl(passageSectionUrl);
+      } catch (err) {
+        if (err instanceof PassageSectionError) {
+          if (err.status === 403) observe.errorCode = err.code;
+          return finish(say(err.toEnvelope(), err.status));
+        }
+        throw err;
+      }
     }
 
     const shaPin = request.headers.get('x-ddk-catalog-sha256')?.trim();
@@ -2366,6 +3961,123 @@ export function searchGraphEntrypoints(
         );
       }
 
+      if (route === 'passages_section') {
+        if (manifest.schema_version !== 'ddk-search-graph-v2') {
+          return finish(problem('unsupported', 501));
+        }
+        if (isNonPublicAudience(manifest.passages)) {
+          observe.errorCode = 'disclosure_refused';
+          return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
+        }
+        const resolveExactKey = engine.resolve
+          ? async (
+              id: string,
+              exactCtx: {
+                exactKeysDataset: string;
+                exactKeysIndexName: string | null;
+                docIdField: string | null;
+              },
+            ): Promise<number | null> => {
+              const table = (manifest.planes.exactKeys ?? []).find(
+                (entry) => entry.dataset === exactCtx.exactKeysDataset,
+              );
+              if (!table) {
+                throw new PassageSectionError(
+                  501,
+                  'search_not_supported',
+                  'unsupported',
+                  `Configured exactKeysDataset '${exactCtx.exactKeysDataset}' is not declared in manifest.planes.exactKeys.`,
+                );
+              }
+              const indexes = table.lookupIndexes ?? [];
+              const chosen = exactCtx.exactKeysIndexName
+                ? indexes.find((idx) => idx.name === exactCtx.exactKeysIndexName)
+                : indexes[0];
+              if (!chosen) {
+                throw new PassageSectionError(
+                  501,
+                  'search_not_supported',
+                  'unsupported',
+                  `Exact-key lookup index not declared for dataset '${table.dataset}'.`,
+                );
+              }
+              let resolved: unknown;
+              try {
+                resolved = await engine.resolve!(
+                  bucket,
+                  manifest,
+                  {
+                    dataset: table.dataset,
+                    indexName: chosen.name,
+                    key: [id],
+                    keyEncoding: chosen.keyEncoding ?? 'raw',
+                    limit: 2,
+                  },
+                  { ...workerCtx, forSearch: true },
+                );
+              } catch (err) {
+                throw mapPassageResolveError(err);
+              }
+              if (isNonPublicAudience(resolved)) {
+                throw new PassageSectionError(
+                  403,
+                  'disclosure_refused',
+                  'unsupported',
+                  'Access to this passage resource was refused by disclosure policy.',
+                );
+              }
+              if (!isRecord(resolved) || !Array.isArray(resolved.matches)) return null;
+              if (resolved.matches.length !== 1) return null;
+              const match = resolved.matches[0];
+              if (!isRecord(match)) return null;
+              if (isNonPublicAudience(match)) {
+                throw new PassageSectionError(
+                  403,
+                  'disclosure_refused',
+                  'unsupported',
+                  'Access to this passage resource was refused by disclosure policy.',
+                );
+              }
+              const payloadObj = isRecord(match.payload) ? match.payload : undefined;
+              const candidate = exactCtx.docIdField
+                ? payloadObj?.[exactCtx.docIdField]
+                : (payloadObj?.doc_id ??
+                  payloadObj?.docId ??
+                  (typeof match.primaryKey === 'number' && Number.isSafeInteger(match.primaryKey)
+                    ? match.primaryKey
+                    : null));
+              return typeof candidate === 'number' &&
+                Number.isSafeInteger(candidate) &&
+                candidate >= 0 &&
+                candidate <= 0xffffffff
+                ? candidate
+                : null;
+            }
+          : undefined;
+        try {
+          const section = await readPassageSection({
+            bucket,
+            manifest: manifest as unknown as Record<string, unknown>,
+            catalogName: name,
+            rawUrl: passageSectionUrl,
+            envAudienceScope: env.AUDIENCE_SCOPE,
+            resolveExactKey,
+          });
+          const res = say(section.payload, 200, { 'cache-control': section.cacheControl });
+          const headers = new Headers(res.headers);
+          headers.set('x-row-search-cache', 'BYPASS');
+          return finish(
+            withR2L1Header(new Response(res.body, { status: res.status, headers }), budget),
+          );
+        } catch (err) {
+          if (err instanceof PassageSectionError) {
+            if (err.status === 403 || err.status === 409) observe.errorCode = err.code;
+            return finish(say(err.toEnvelope(), err.status));
+          }
+          throw err;
+        }
+      }
+
       const bodyRecord = parsedBody as Record<string, unknown>;
       if (
         (route === 'search_v2' || route === 'passages') &&
@@ -2390,13 +4102,18 @@ export function searchGraphEntrypoints(
           bodyRecord.cursor === null
             ? (({ cursor: _nullCursor, ...rest }) => rest)(bodyRecord)
             : bodyRecord;
+        const rerankEnabled = env.ENABLE_AI_RERANK === 'true';
+        const rerankModel = rerankEnabled ? effectiveAiRerankModel(env) : undefined;
+        const titlesShardsEnabled = env.TITLES_SHARD_ENABLED === 'true';
         const props: CachedQueryProps = {
           catalogName: name,
           releasePin: releasePin!,
           route,
           body: JSON.parse(canonicalJson(cacheableBody)) as Record<string, unknown>,
           ...(shaPin ? { shaPin } : {}),
-          rerankEnabled: env.ENABLE_AI_RERANK === 'true',
+          rerankEnabled,
+          ...(rerankModel !== undefined ? { rerankModel } : {}),
+          ...(titlesShardsEnabled ? { titlesShardsEnabled: true } : {}),
         };
         const digest = await queryCacheDigest(
           props.catalogName,
@@ -2404,6 +4121,8 @@ export function searchGraphEntrypoints(
           props.route,
           props.body,
           props.rerankEnabled,
+          props.rerankModel,
+          titlesShardsEnabled,
         );
         const syntheticGet = new Request(`${INTERNAL_CACHE_ORIGIN}${QUERY_CACHE_PREFIX}${digest}`, {
           method: 'GET',
@@ -2431,7 +4150,7 @@ export function searchGraphEntrypoints(
         observe,
         shaPin,
       });
-      return finish(withCacheHeaders(directRes, 'BYPASS'));
+      return finish(withCacheHeaders(withR2L1Header(directRes, budget), 'BYPASS'));
     } catch (error) {
       return finish(
         handleWorkerError(error, {
@@ -2449,7 +4168,7 @@ export function searchGraphEntrypoints(
         closeIfIdle(borrowed);
       }
     }
-  });
+  }, isolateRangeLru);
 
   return {
     fetch: gatewayFetch,

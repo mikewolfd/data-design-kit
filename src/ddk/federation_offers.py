@@ -147,7 +147,10 @@ def resolve_row_search(
     _require(isinstance(searches, list) and len(searches) <= _MOST, f"rowSearch must be a list of at most {_MOST}")
     kept, missing, seen = [], [], set()
     allowed_search_keys = {"catalog", "url", "tables", "schemaVersion", "capabilities"}
-    allowed_table_keys = {"dataset", "title", "text", "date", "link", "facets", "metadataFields", "suggestFilters", "group_by", "identifiers", "recencyPolicy"}
+    allowed_table_keys = {
+        "dataset", "title", "text", "date", "link", "facets", "metadataFields",
+        "suggestFilters", "group_by", "identifiers", "recencyPolicy", "excludeFromSuperIndex",
+    }
     for search in searches:
         _require(
             isinstance(search, Mapping)
@@ -178,7 +181,7 @@ def resolve_row_search(
                 and all(
                     isinstance(v, str) and v
                     for k, v in table.items()
-                    if k not in {"text", "facets", "metadataFields", "suggestFilters", "identifiers"}
+                    if k not in {"text", "facets", "metadataFields", "suggestFilters", "identifiers", "excludeFromSuperIndex"}
                 )
                 and isinstance(table["text"], list)
                 and len(table["text"]) <= _MOST
@@ -188,6 +191,11 @@ def resolve_row_search(
             )
             if "identifiers" in table:
                 _validate_string_list(table["identifiers"], "Row search identifiers must be a list of column names")
+            if "excludeFromSuperIndex" in table:
+                _require(
+                    type(table["excludeFromSuperIndex"]) is bool,
+                    "A row search table's excludeFromSuperIndex must be a boolean",
+                )
             if "recencyPolicy" in table:
                 _require(table["recencyPolicy"] in ("none", "hyperbolic"), "Invalid row search recencyPolicy")
             if "facets" in table:
@@ -222,6 +230,24 @@ def resolve_row_search(
     return kept, missing
 
 
+def super_index_row_search(entries: Any) -> list[dict[str, Any]]:
+    """Filter resolved ``rowSearch`` offers for ``all-titles`` compilation, omitting ``excludeFromSuperIndex: true`` tables."""
+    _require(isinstance(entries, list), "rowSearch must be a list")
+    compiled: list[dict[str, Any]] = []
+    for entry in entries:
+        _require(isinstance(entry, Mapping) and isinstance(entry.get("tables"), list), "Invalid rowSearch entry")
+        kept_tables: list[dict[str, Any]] = []
+        for table in entry["tables"]:
+            _require(isinstance(table, Mapping), "Invalid rowSearch table entry")
+            excl = table.get("excludeFromSuperIndex", False)
+            _require(type(excl) is bool, "A row search table's excludeFromSuperIndex must be a boolean")
+            if not excl:
+                kept_tables.append(dict(table))
+        if kept_tables:
+            compiled.append({**entry, "tables": kept_tables})
+    return compiled
+
+
 def searched_columns(table: Mapping[str, Any]) -> list[str]:
     """The columns a row search discloses from one table, without its key."""
     suggest_cols = list((table.get("suggestFilters") or {}).keys())
@@ -252,6 +278,7 @@ def resolve_exact_key_index(entries: Any, tables: Tables) -> tuple[list[Any], li
         "statusField",
         "successorField",
         "payloadFields",
+        "suggestFilters",
     }
     for entry in entries:
         _require(
@@ -321,6 +348,14 @@ def resolve_exact_key_index(entries: Any, tables: Tables) -> tuple[list[Any], li
             if "payloadFields" in table:
                 _validate_string_list(table["payloadFields"], "payloadFields must be strings", max_len=_MOST_NON_SEARCH_TABLES)
                 used_cols.extend(table["payloadFields"])
+            if "suggestFilters" in table:
+                sfilters = table["suggestFilters"]
+                _require(isinstance(sfilters, Mapping) and len(sfilters) <= _MOST,
+                         "An exactKeyIndex table's suggestFilters must be an object mapping column names to value lists")
+                for col, vals in sfilters.items():
+                    _require(isinstance(col, str) and bool(col), "suggestFilters keys must be column names")
+                    _validate_string_list(vals, f"suggestFilters values for {col} must be non-empty strings", allow_empty=False)
+                    used_cols.append(col)
             for opt_col in ("statusField", "successorField"):
                 if isinstance(table.get(opt_col), str):
                     used_cols.append(table[opt_col])

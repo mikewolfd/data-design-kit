@@ -231,3 +231,115 @@ def test_only_whole_public_list_columns_can_supply_body_text_and_identifiers():
         kept, missing = resolve_row_search([{**offer, "tables": [{**table, **change}]}], columns, lists)
         assert not kept and missing
     assert not resolve_row_search([offer], columns)[0]
+
+
+def test_html_markup_stripped_while_math_comparisons_preserved():
+    table = {"title": "name", "text": ["body"], "identifiers": ["code"], "link": "url"}
+    spec = row_search.SearchTableSpec(
+        "sea", "reports", "urn:reports", "v1", ("id",), "name", ("body",),
+        identifiers=("code",), link="url",
+    )
+    html_row = {
+        "id": 1,
+        "name": "<p>CRS <strong>Report</strong> &amp; Analysis</p>",
+        "body": (
+            '<div>Line1</div><br/><p>See <a href="https://example.com?a=1&b=2" title="x > y">details</a> '
+            'in <table><tr><td>col</td></tr></table><ul><li>item</li></ul>'
+            '<span>where x &lt; 10 and y &gt; 5</span>'
+            '<script>alert("bad")</script><!-- hidden note -->'
+            '&lt;p&gt;Escaped &amp; clean&lt;/p&gt;</p>'
+        ),
+        "code": "IR10000",
+        "url": "https://example.com/r?x=1&y=2",
+    }
+    rec = row_search._search_row_record(html_row, spec)
+    assert rec.title == "CRS Report & Analysis"
+    assert "<" not in rec.title and ">" not in rec.title
+    assert "Line1" in rec.text and "See details" in rec.text and "col" in rec.text and "item" in rec.text
+    assert "Escaped & clean" in rec.text
+    assert "x < 10 and y > 5" in rec.text
+    for forbidden in ("<div>", "</div>", "<br", "<p>", "<a ", "href=", "<table>", "<li>", "alert", "hidden note", "&lt;", "&gt;"):
+        assert forbidden not in rec.text, forbidden
+    assert rec.link == "https://example.com/r?x=1&y=2"
+
+    doc, _ = row_search._document(html_row, table, ["id"])
+    parsed = json.loads(doc)
+    assert parsed[1] == rec.title
+    assert parsed[2] == rec.text
+    assert parsed[4] == "https://example.com/r?x=1&y=2"
+
+    math_row = {
+        "id": 2,
+        "name": "Threshold check: a < b and c > d",
+        "body": "x < 10 and y > 5; score <= 0.5 or count >= 100",
+        "code": "IN12342",
+        "url": "https://example.com/math",
+    }
+    math_rec = row_search._search_row_record(math_row, spec)
+    assert math_rec.title == "Threshold check: a < b and c > d"
+    assert math_rec.text == "x < 10 and y > 5; score <= 0.5 or count >= 100"
+
+
+@pytest.mark.parametrize(
+    ("raw_title", "identifiers", "key", "expected"),
+    [
+        (None, ["1946-001", "12"], ["1946-001"], "1946-001"),
+        ("   ", ["NULL", "24-100"], [99], "24-100"),
+        ("NULL", [None, "NULL"], [42], "42"),
+        ("<p>  </p>", [], ["PK-7"], "PK-7"),
+        (None, [], ["A", 2], "A"),
+        (None, [], ["NULL"], ""),
+        ("NULL", ["NULL"], ["NULL", "NULL"], ""),
+    ],
+)
+def test_null_blank_and_sentinel_title_fall_back_safely(raw_title, identifiers, key, expected):
+    row = {"k": key[0], "name": raw_title, "body": "summary", "ids": identifiers}
+    spec = row_search.SearchTableSpec("sea", "cases", "urn:cases", "v1", tuple(f"k{i}" for i in range(len(key))),
+                                      "name", ("body",), identifiers=("ids",))
+    for i, val in enumerate(key):
+        row[f"k{i}"] = val
+    rec = row_search._search_row_record(row, spec)
+    assert rec.title == expected
+    assert rec.title != "NULL"
+    doc, _ = row_search._document(row, {"title": "name", "text": ["body"], "identifiers": ["ids"]},
+                                  [f"k{i}" for i in range(len(key))])
+    assert json.loads(doc)[1] == expected
+
+
+def test_strip_html_linear_time_and_adversarial_edge_cases():
+    import time
+
+    assert row_search._strip_html("<p>ok</p><script>var secret = 1;") == "ok"
+    assert row_search._strip_html("<p title='<!--'>visible</p><!-- comment -->") == "visible"
+    assert row_search._strip_html("<p data-flag>text</p>") == "text"
+    assert row_search._strip_html("foo <b disabled class='x'>bar</b>") == "foo bar"
+    assert row_search._strip_html("Section 5 < 10 and > 2") == "Section 5 < 10 and > 2"
+    assert row_search._strip_html("a < b and c > d") == "a < b and c > d"
+    assert row_search._strip_html("AT&T &amp; Co") == "AT&T &amp; Co"
+    assert row_search._strip_html("ok <!-- unclosed comment") == "ok"
+    assert row_search._strip_html("<p>ok</p><script>bad</style>still bad</script>after") == "ok after"
+
+    for payload in ("<script>" * 2000, "<style>" * 2000, "<!--" * 2000 + "<p>x</p>"):
+        t0 = time.perf_counter()
+        result = row_search._strip_html(payload)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert result == ""
+        assert elapsed_ms < 250.0, f"Slow HTML stripping ({elapsed_ms:.1f} ms) on {payload[:24]!r}"
+
+
+def test_rfc4122_uuids_skip_cumulative_prefix_explosion():
+    uuid = "a1b2c3d4-e5f6-4789-abcd-0123456789ef"
+    assert row_search.other_spellings(uuid) == ""
+    assert row_search.other_spellings(f"({uuid.upper()}).") == ""
+    assert row_search.other_spellings(f'"{uuid}",') == ""
+    assert row_search.other_spellings(f"106-hr-3244 {uuid} word-part-A-2-B") == "106hr 106hr3244 wordparta2 wordparta2b"
+    assert row_search.other_spellings("EPA-HQ-OLEM-2019-0341") == "epahqolem2019 epahqolem20190341"
+
+    row = {"filing_uuid": uuid, "client_name": "Acme Corp", "note": "Filing on 106-hr-3244"}
+    title, body, spellings, identifiers, long = row_search._search_content(
+        row, [uuid], "client_name", ["note"], (),
+    )
+    assert (title, body, identifiers, long) == ("Acme Corp", "Filing on 106-hr-3244", (), False)
+    assert spellings == "106hr 106hr3244"
+    assert "a1b2c3d4e5f6" not in spellings
+    assert "a1b2c3d4" not in spellings

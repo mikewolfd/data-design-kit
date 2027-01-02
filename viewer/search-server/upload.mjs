@@ -149,6 +149,9 @@ async function runWrangler(args) {
   await run('npx', args, { cwd: import.meta.dirname, timeout: 10 * 60_000 });
 }
 
+const TRANSIENT_WRANGLER_RE =
+  / - (?:429|50[0234]):|\[ERROR\] fetch failed|A fetch request failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|UND_ERR_(?:SOCKET|CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT)/i;
+
 export function wranglerPut(bucket, catalog, remote, invoke = runWrangler) {
   if (!safeName(catalog)) throw new Error('Invalid catalog folder name.');
   return async (file, path) => {
@@ -177,14 +180,10 @@ export function wranglerPut(bucket, catalog, remote, invoke = runWrangler) {
         await invoke(args);
         break;
       } catch (error) {
-        if (
-          !remote ||
-          file === current ||
-          attempt >= 3 ||
-          !/ - (?:429|50[0234]):/.test(error.stderr)
-        )
+        const detail = `${error?.stderr ?? ''}\n${error?.message ?? ''}`;
+        if (!remote || file === current || attempt >= 5 || !TRANSIENT_WRANGLER_RE.test(detail))
           throw error;
-        await wait(1000 * 2 ** attempt);
+        await wait(Math.min(8000, 1000 * 2 ** attempt));
       }
     }
     console.log(`Uploaded ${key}`);
