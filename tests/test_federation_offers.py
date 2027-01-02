@@ -648,3 +648,52 @@ def test_graph_only_bridge_requires_disclosed_endpoints_and_never_coerces_sql_ke
         _graph({}, {}, index, [link], profile={})
     with pytest.raises(CodedError, match="Unresolved or undisclosed"):
         _graph({}, {}, index, [{k: v for k, v in link.items() if k != "graphIndexOnly"}], profile=profile)
+
+
+def test_public_profile_omits_graph_only_links_for_stripped_internal_graph_index(federation):
+    from ddk.federation import _public_offers
+
+    profile, peers, _ = federation
+    link_id = "urn:test:graph-only-internal-bridge"
+    internal_graph_offer = {
+        "catalog": "works",
+        "url": "https://graph.internal/works",
+        "nodeTables": [
+            {"nodeIndex": 0, "dataset": "works", "key": ["code"], "external": False},
+            {"nodeIndex": 1, "dataset": "authors", "key": ["code"], "external": True, "catalog": "authors"},
+        ],
+        "edgeTypes": [
+            {
+                "edgeTypeId": 0,
+                "id": link_id,
+                "origin": "federation",
+                "sourceNode": 0,
+                "targetNode": 1,
+                "crossCatalogStub": True,
+                "sourceWhen": None,
+                "targetWhen": None,
+            }
+        ],
+    }
+    graph_only_link = {
+        "id": link_id,
+        "graphIndexOnly": True,
+        "source": {"catalog": "works", "dataset": "works", "fields": ["code"]},
+        "target": {"catalog": "authors", "dataset": "authors", "fields": ["code"]},
+    }
+    mixed = {
+        **profile,
+        "graphIndex": [internal_graph_offer],
+        "relationships": [*profile.get("relationships", []), graph_only_link],
+    }
+    sanitized = _public_offers(mixed)
+    assert sanitized["graphIndex"] == []
+    assert all(r["id"] != link_id for r in sanitized["relationships"])
+
+    files = build_federation(mixed, peers, drop_missing_offers=True)
+    pub_profile_path = next(name for name in files if name.endswith("/profile.json"))
+    pub_profile = json.loads(files[pub_profile_path])
+    assert all(r["id"] != link_id for r in pub_profile.get("relationships", []))
+    # Published profile.json must round-trip cleanly through build_federation (refresh_published_federation path).
+    rebuilt = build_federation({**pub_profile, "catalogs": profile["catalogs"]}, peers, drop_missing_offers=True)
+    assert rebuilt[pub_profile_path] == files[pub_profile_path]

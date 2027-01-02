@@ -581,6 +581,27 @@ def _public_offers(document: Mapping[str, Any]) -> dict[str, Any]:
                     continue
             visible.append(offer)
         public[field] = visible
+    if "relationships" in document and isinstance(document["relationships"], list):
+        visible_graph_edges = {
+            (offer.get("catalog"), edge.get("id"))
+            for offer in public.get("graphIndex", ())
+            if isinstance(offer, Mapping)
+            for edge in offer.get("edgeTypes", ())
+            if isinstance(edge, Mapping) and edge.get("origin") == "federation"
+        }
+        public["relationships"] = [
+            link
+            for link in document["relationships"]
+            if not (
+                isinstance(link, Mapping)
+                and link.get("graphIndexOnly") is True
+                and (
+                    link["source"].get("catalog") if isinstance(link.get("source"), Mapping) else None,
+                    link.get("id"),
+                )
+                not in visible_graph_edges
+            )
+        ]
     return public
 
 
