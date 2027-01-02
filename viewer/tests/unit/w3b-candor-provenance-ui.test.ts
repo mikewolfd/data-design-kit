@@ -4,8 +4,11 @@ import { test } from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CoverageCandorBanner } from '../../src/components/screens/CoverageCandorBanner';
+import { GraphWorkbenchResultView } from '../../src/components/screens/GraphAnalyticsWorkbench';
+import { PassageResultsView } from '../../src/components/screens/PassageSearchPanel';
 import { ProvenanceBadge, SuppressedCountPill } from '../../src/components/screens/ProvenanceBadge';
-import { RowHits } from '../../src/components/screens/RowHits';
+import { hitsIn, RowHits } from '../../src/components/screens/RowHits';
+import { buildSafePageAnchorUrl } from '../../src/lib/browser/candor-badges';
 
 test('tableNotices (ddk-6h6j) renders as calm informational note and NEVER as a skipped-catalog error', () => {
   const html = renderToStaticMarkup(
@@ -144,4 +147,170 @@ test('4-tier ProvenanceBadge enforces citizen hiding for HYPOTHESIS_SIGNAL and z
   );
   assert.match(suppressed, /12 revoked/);
   assert.doesNotMatch(suppressed, /SECRET_ID/);
+});
+
+test('planted negative controls: HYPOTHESIS_SIGNAL hidden across rpq, witness-pack, PassageResultsView, and RowHits counts', () => {
+  // 1. RPQ hypothesis witness path hidden in citizen mode
+  const rpqHidden = renderToStaticMarkup(
+    createElement(GraphWorkbenchResultView, {
+      tab: 'rpq',
+      status: 'ready',
+      citizenMode: true,
+      showUnverifiedLeads: false,
+      result: {
+        catalog: 'spicygov',
+        catalogSha256: 'abc',
+        status: 'matched',
+        highestTier: 'hypothesis',
+        witness: {
+          nodeIds: [9901, 9902, 9903],
+          edgePreds: [1, 2],
+          edgeTiers: ['asserted', 'hypothesis'],
+          witnessTier: 'hypothesis',
+          hopCount: 2,
+          epochIntersection: null,
+          truncated: false,
+        },
+        truncated: false,
+        visitedStates: 10,
+        assertedEvictions: 0,
+        droppedLowTier: 0,
+        revokedMasked: 0,
+        edgesScanned: 5,
+        wavesExpanded: 2,
+        dirGets: 1,
+        adjGets: 1,
+      },
+    }),
+  );
+  assert.doesNotMatch(rpqHidden, /9901 → 9902 → 9903/);
+  assert.match(rpqHidden, /hidden in default citizen mode/);
+
+  // 2. Witness-pack hypothesis content hidden in citizen mode
+  const wpHidden = renderToStaticMarkup(
+    createElement(GraphWorkbenchResultView, {
+      tab: 'witness-pack',
+      status: 'ready',
+      citizenMode: true,
+      showUnverifiedLeads: false,
+      result: {
+        catalog: 'spicygov',
+        catalogSha256: 'abc',
+        schema_version: 'v1',
+        effective_provenance_tier: 'HYPOTHESIS_SIGNAL',
+        displayProvenance: {
+          tier: 'HYPOTHESIS_SIGNAL',
+          badgeLabel: 'Unverified lead',
+          label: 'Hypothesis',
+          showInDefaultCitizenUi: false,
+          publishableAsFact: false,
+          caveat: 'Check before citing',
+          hypothesisBleedCount: 1,
+        },
+        items: [{ secret: 'HYPOTHESIS_SECRET_PAYLOAD' }],
+        rendered: 'HYPOTHESIS_SECRET_PAYLOAD',
+      },
+    }),
+  );
+  assert.doesNotMatch(wpHidden, /HYPOTHESIS_SECRET_PAYLOAD/);
+  assert.match(wpHidden, /hidden in default citizen mode/);
+
+  // 3. PassageResultsView hides HYPOTHESIS_SIGNAL doc in default citizen mode & preserves #page=N anchor
+  const passageHidden = renderToStaticMarkup(
+    createElement(PassageResultsView, {
+      citizenMode: true,
+      showUnverifiedLeads: false,
+      state: {
+        kind: 'ready',
+        response: {
+          catalog: 'spicygov',
+          docs: [
+            {
+              docId: 1,
+              score: 0.9,
+              citations: {
+                title: 'Official Rule Text',
+                pageAnchorUrl: 'https://www.govinfo.gov/rule.pdf#page=7',
+                snippet: 'Verified statutory text',
+              },
+              provenance: {
+                tier: 'ASSERTED',
+                badgeLabel: 'Official Record',
+                label: 'Asserted',
+                showInDefaultCitizenUi: true,
+                publishableAsFact: true,
+                caveat: '',
+                hypothesisBleedCount: 0,
+              },
+            },
+            {
+              docId: 2,
+              score: 0.8,
+              citations: {
+                title: 'LEAKED_HYPOTHESIS_PASSAGE',
+                sourceUrl: 'https://www.govinfo.gov/lead.pdf',
+                pageNumber: 3,
+              },
+              provenance: {
+                tier: 'HYPOTHESIS_SIGNAL',
+                badgeLabel: 'Unverified lead',
+                label: 'Hypothesis',
+                showInDefaultCitizenUi: false,
+                publishableAsFact: false,
+                caveat: 'Do not cite',
+                hypothesisBleedCount: 1,
+              },
+            },
+          ],
+          passages: [],
+        },
+      },
+    }),
+  );
+  assert.match(passageHidden, /Official Rule Text/);
+  assert.match(passageHidden, /https:\/\/www\.govinfo\.gov\/rule\.pdf#page=7/);
+  assert.doesNotMatch(passageHidden, /LEAKED_HYPOTHESIS_PASSAGE/);
+  assert.match(passageHidden, /1 unverified lead is hidden/);
+
+  // 4. buildSafePageAnchorUrl preserves valid #page=N when pageNumber omitted
+  assert.equal(
+    buildSafePageAnchorUrl('https://www.govinfo.gov/doc.pdf#page=12'),
+    'https://www.govinfo.gov/doc.pdf#page=12',
+  );
+
+  // 5. RowHits heading count & hitsIn reflect citizen-visible hits only
+  const inside = {
+    a: {
+      results: [
+        {
+          title: 'Hidden Lead',
+          locator: { catalogId: 'a', dataset: 'cases' },
+          provenance: {
+            tier: 'HYPOTHESIS_SIGNAL' as const,
+            badgeLabel: 'Unverified lead',
+            label: 'Hypothesis',
+            showInDefaultCitizenUi: false,
+            publishableAsFact: false,
+            caveat: 'Do not cite',
+            hypothesisBleedCount: 1,
+          },
+        },
+      ],
+    },
+  };
+  assert.equal(hitsIn(inside, { citizenMode: true, showUnverifiedLeads: false }), 0);
+  const countHtml = renderToStaticMarkup(
+    createElement(RowHits, {
+      shelves: [{ id: 'a', title: 'Alpha' }],
+      inside,
+      query: 'test',
+      titles: new Map([['a/cases', 'Cases']]),
+      unread: [],
+      citizenMode: true,
+      showUnverifiedLeads: false,
+      onLook: () => {},
+    }),
+  );
+  assert.match(countHtml, /0 rows/);
+  assert.doesNotMatch(countHtml, /1 row/);
 });

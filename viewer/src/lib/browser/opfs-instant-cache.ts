@@ -9,8 +9,10 @@ export const DEFAULT_OPFS_DIR = 'ddk_instant_cache_v1';
 export const DEFAULT_CACHE_API_NAME = 'ddk-instant-cache-v1';
 
 const SAFE_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,120}$/i;
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SHA256_RE = /^(?:sha256:)?([0-9a-f]{64})$/i;
 const CACHE_API_ORIGIN = 'https://ddk-instant-cache.local';
+const CACHED_AT_HEADER = 'x-ddk-cached-at';
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
@@ -112,6 +114,7 @@ export type OpfsInstantCacheDeps = {
   cryptoImpl?: CryptoLike | null;
   opfsRoot?: OpfsDirectoryLike | null;
   cacheStorage?: CacheStorageLike | null;
+  now?: () => number;
   opfsDirName?: string;
   cacheApiName?: string;
   maxMemoryBytes?: number;
@@ -127,7 +130,12 @@ export type LoadArtifactParams = {
   kind?: CacheArtifactKind;
   expectedSha256?: string | null;
   maxBytes?: number;
+  maxAgeMs?: number;
   signal?: AbortSignal;
+};
+
+export type LoadJsonParams<T> = Omit<LoadArtifactParams, 'kind'> & {
+  shouldCache?: (value: T) => boolean;
 };
 
 export type LoadArtifactResult = {
@@ -147,7 +155,12 @@ export type LoadJsonResult<T> = {
 };
 
 export function assertSafeCacheKey(key: string): string {
-  if (typeof key !== 'string' || !SAFE_KEY_RE.test(key) || key.includes('..')) {
+  if (
+    typeof key !== 'string' ||
+    !SAFE_KEY_RE.test(key) ||
+    key.includes('..') ||
+    FORBIDDEN_KEYS.has(key.toLowerCase())
+  ) {
     throw new TypeError(`Unsafe cache key '${String(key)}'`);
   }
   return key;
@@ -194,10 +207,20 @@ export function routingCacheKey(sha256OrVersion: string): string {
   return assertSafeCacheKey(`routing_v1_${shortSha16}`);
 }
 
-export function suggestCacheKey(catalogSlug: string, releaseSha: string, prefix: string): string {
+export function suggestCacheKey(
+  catalogSlug: string,
+  releaseSha: string,
+  prefix: string,
+  dataset?: string,
+): string {
   const catalogPart = slugPart(catalogSlug, 36);
   const shaPart = slugPart(releaseSha, 16);
-  const prefixHash16 = shortHash16(prefix.trim().toLowerCase());
+  const normalizedPrefix = prefix.trim().toLowerCase();
+  const normalizedDataset = typeof dataset === 'string' ? dataset.trim().toLowerCase() : '';
+  const hashInput = normalizedDataset
+    ? `${normalizedDataset}\0${normalizedPrefix}`
+    : normalizedPrefix;
+  const prefixHash16 = shortHash16(hashInput);
   return assertSafeCacheKey(`suggest_v1_${catalogPart}_${shaPart}_${prefixHash16}`);
 }
 
@@ -367,7 +390,9 @@ async function readOpfsFile(
   dir: OpfsDirectoryLike,
   filename: string,
   maxBytes: number,
-): Promise<Uint8Array | null> {
+  maxAgeMs?: number,
+  nowMs?: number,
+): Promise<{ bytes: Uint8Array; storedAt: number } | null> {
   try {
     const fh = await dir.getFileHandle(filename, { create: false });
     const file = await fh.getFile();
@@ -375,7 +400,19 @@ async function readOpfsFile(
       await dir.removeEntry?.(filename).catch(() => {});
       return null;
     }
-    return new Uint8Array(await file.arrayBuffer());
+    const storedAt =
+      typeof file.lastModified === 'number' && file.lastModified > 0 ? file.lastModified : 0;
+    if (
+      typeof maxAgeMs === 'number' &&
+      maxAgeMs >= 0 &&
+      typeof nowMs === 'number' &&
+      storedAt > 0 &&
+      nowMs - storedAt > maxAgeMs
+    ) {
+      await dir.removeEntry?.(filename).catch(() => {});
+      return null;
+    }
+    return { bytes: new Uint8Array(await file.arrayBuffer()), storedAt };
   } catch {
     return null;
   }
@@ -407,8 +444,12 @@ async function pruneOpfsToBudget(
   items.sort((a, b) => a.lastModified - b.lastModified || a.name.localeCompare(b.name));
   for (const item of items) {
     if (total + incomingBytes <= maxTotalBytes) break;
-    await dir.removeEntry(item.name).catch(() => {});
-    total = Math.max(0, total - item.size);
+    try {
+      await dir.removeEntry(item.name);
+      total = Math.max(0, total - item.size);
+    } catch {
+      // keep total unchanged if deletion failed
+    }
   }
   return total + incomingBytes <= maxTotalBytes;
 }
@@ -449,14 +490,29 @@ async function readCacheApi(
   cacheName: string,
   safeKey: string,
   maxBytes: number,
-): Promise<Uint8Array | null> {
+  maxAgeMs?: number,
+  nowMs?: number,
+): Promise<{ bytes: Uint8Array; storedAt: number } | null> {
   if (!storage || typeof storage.open !== 'function') return null;
   try {
     const cache = await storage.open(cacheName);
     const reqUrl = cacheApiUrl(safeKey);
     const resp = await cache.match(reqUrl);
     if (!resp) return null;
-    return await readResponseBytesCapped(resp, maxBytes, { url: reqUrl });
+    const rawTs = resp.headers?.get?.(CACHED_AT_HEADER);
+    const storedAt = typeof rawTs === 'string' && /^\d+$/.test(rawTs) ? Number(rawTs) : 0;
+    if (
+      typeof maxAgeMs === 'number' &&
+      maxAgeMs >= 0 &&
+      typeof nowMs === 'number' &&
+      storedAt > 0 &&
+      nowMs - storedAt > maxAgeMs
+    ) {
+      await cache.delete(reqUrl).catch(() => {});
+      return null;
+    }
+    const bytes = await readResponseBytesCapped(resp, maxBytes, { url: reqUrl });
+    return { bytes, storedAt };
   } catch {
     return null;
   }
@@ -467,6 +523,7 @@ async function writeCacheApi(
   cacheName: string,
   safeKey: string,
   bytes: Uint8Array,
+  storedAt: number,
 ): Promise<boolean> {
   if (!storage || typeof storage.open !== 'function' || typeof Response !== 'function') {
     return false;
@@ -481,6 +538,7 @@ async function writeCacheApi(
         headers: {
           'content-type': 'application/octet-stream',
           'content-length': String(bytes.byteLength),
+          [CACHED_AT_HEADER]: String(storedAt),
         },
       }),
     );
@@ -520,26 +578,32 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
   const maxWasmBytes = deps.maxWasmBytes ?? MAX_WASM_CACHE_BYTES;
   const maxTotalOpfsBytes = deps.maxTotalOpfsBytes ?? MAX_TOTAL_OPFS_BYTES;
 
-  const memoryLru = new Map<string, Uint8Array>();
+  const nowFn = deps.now ?? (() => Date.now());
+  const memoryLru = new Map<string, { bytes: Uint8Array; storedAt: number }>();
   let memoryBytes = 0;
   let opfsUnavailable = false;
+  let opfsWriteChain: Promise<void> = Promise.resolve();
 
   function memoryDelete(key: string): void {
     const existing = memoryLru.get(key);
     if (!existing) return;
     memoryLru.delete(key);
-    memoryBytes = Math.max(0, memoryBytes - existing.byteLength);
+    memoryBytes = Math.max(0, memoryBytes - existing.bytes.byteLength);
   }
 
-  function memoryGet(key: string): Uint8Array | undefined {
+  function memoryGet(key: string, maxAgeMs?: number): Uint8Array | undefined {
     const hit = memoryLru.get(key);
     if (!hit) return undefined;
+    if (typeof maxAgeMs === 'number' && maxAgeMs >= 0 && nowFn() - hit.storedAt > maxAgeMs) {
+      memoryDelete(key);
+      return undefined;
+    }
     memoryLru.delete(key);
     memoryLru.set(key, hit);
-    return hit;
+    return hit.bytes;
   }
 
-  function memorySet(key: string, bytes: Uint8Array): void {
+  function memorySet(key: string, bytes: Uint8Array, storedAt: number = nowFn()): void {
     if (bytes.byteLength > maxMemoryBytes || maxMemoryEntries < 1) return;
     memoryDelete(key);
     while (
@@ -550,8 +614,39 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
       if (oldest === undefined) break;
       memoryDelete(oldest);
     }
-    memoryLru.set(key, bytes);
+    memoryLru.set(key, { bytes, storedAt });
     memoryBytes += bytes.byteLength;
+  }
+
+  async function persistVerifiedBytes(safeKey: string, bytes: Uint8Array): Promise<void> {
+    const storedAt = nowFn();
+    const filename = `${safeKey}.bin`;
+    const opfsDir = await tryGetOpfsDir();
+    const exceedsTotalBudget = bytes.byteLength > maxTotalOpfsBytes;
+    let storedOpfs = false;
+    if (opfsDir && !exceedsTotalBudget) {
+      const runWrite = async () => {
+        try {
+          const fits = await pruneOpfsToBudget(
+            opfsDir,
+            bytes.byteLength,
+            maxTotalOpfsBytes,
+            filename,
+          );
+          if (fits) storedOpfs = await writeOpfsFile(opfsDir, filename, bytes);
+        } catch {
+          storedOpfs = false;
+        }
+      };
+      const queued = opfsWriteChain.then(runWrite, runWrite);
+      opfsWriteChain = queued.catch(() => {});
+      await queued;
+    }
+    const cacheStorage = getRuntimeCacheStorage(deps);
+    if (!storedOpfs && !exceedsTotalBudget && cacheStorage) {
+      await writeCacheApi(cacheStorage, cacheApiName, safeKey, bytes, storedAt);
+    }
+    memorySet(safeKey, bytes, storedAt);
   }
 
   async function tryGetOpfsDir(): Promise<OpfsDirectoryLike | null> {
@@ -588,7 +683,11 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
     return null;
   }
 
-  async function loadArtifact(params: LoadArtifactParams): Promise<LoadArtifactResult> {
+  async function loadArtifactInternal(
+    params: LoadArtifactParams,
+    persistOnNetwork: boolean,
+  ): Promise<LoadArtifactResult> {
+    params.signal?.throwIfAborted?.();
     const safeKey = assertSafeCacheKey(params.key);
     if (typeof params.url !== 'string' || params.url.trim().length === 0) {
       throw new TypeError('loadArtifact requires a non-empty url string');
@@ -599,15 +698,23 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
     if (!Number.isSafeInteger(cap) || cap < 1) {
       throw new RangeError(`maxBytes must be a positive safe integer, got ${String(cap)}`);
     }
+    const maxAgeMs =
+      typeof params.maxAgeMs === 'number' &&
+      Number.isFinite(params.maxAgeMs) &&
+      params.maxAgeMs >= 0
+        ? params.maxAgeMs
+        : undefined;
     const filename = `${safeKey}.bin`;
     const cacheStorage = getRuntimeCacheStorage(deps);
 
     // 1. In-memory LRU hit
-    const memHit = memoryGet(safeKey);
+    const memHit = memoryGet(safeKey, maxAgeMs);
     if (memHit) {
+      params.signal?.throwIfAborted?.();
       if (memHit.byteLength <= cap) {
         try {
           const sha256 = await verifyDigest(memHit, expectedHex, params.url);
+          params.signal?.throwIfAborted?.();
           return {
             bytes: memHit,
             sha256,
@@ -625,18 +732,21 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
 
     // 2. OPFS hit
     const opfsDir = await tryGetOpfsDir();
+    params.signal?.throwIfAborted?.();
     if (opfsDir) {
-      const opfsHit = await readOpfsFile(opfsDir, filename, cap);
+      const opfsHit = await readOpfsFile(opfsDir, filename, cap, maxAgeMs, nowFn());
+      params.signal?.throwIfAborted?.();
       if (opfsHit) {
         try {
-          const sha256 = await verifyDigest(opfsHit, expectedHex, params.url);
-          memorySet(safeKey, opfsHit);
+          const sha256 = await verifyDigest(opfsHit.bytes, expectedHex, params.url);
+          params.signal?.throwIfAborted?.();
+          memorySet(safeKey, opfsHit.bytes, opfsHit.storedAt || nowFn());
           return {
-            bytes: opfsHit,
+            bytes: opfsHit.bytes,
             sha256,
             cached: true,
             source: 'opfs',
-            byteLength: opfsHit.byteLength,
+            byteLength: opfsHit.bytes.byteLength,
           };
         } catch {
           await opfsDir.removeEntry?.(filename).catch(() => {});
@@ -646,17 +756,26 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
 
     // 3. Cache API hit
     if (cacheStorage) {
-      const apiHit = await readCacheApi(cacheStorage, cacheApiName, safeKey, cap);
+      const apiHit = await readCacheApi(
+        cacheStorage,
+        cacheApiName,
+        safeKey,
+        cap,
+        maxAgeMs,
+        nowFn(),
+      );
+      params.signal?.throwIfAborted?.();
       if (apiHit) {
         try {
-          const sha256 = await verifyDigest(apiHit, expectedHex, params.url);
-          memorySet(safeKey, apiHit);
+          const sha256 = await verifyDigest(apiHit.bytes, expectedHex, params.url);
+          params.signal?.throwIfAborted?.();
+          memorySet(safeKey, apiHit.bytes, apiHit.storedAt || nowFn());
           return {
-            bytes: apiHit,
+            bytes: apiHit.bytes,
             sha256,
             cached: true,
             source: 'cache-api',
-            byteLength: apiHit.byteLength,
+            byteLength: apiHit.bytes.byteLength,
           };
         } catch {
           await deleteCacheApi(cacheStorage, cacheApiName, safeKey);
@@ -665,6 +784,7 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
     }
 
     // 4. Direct network fetch + strict byte cap + SHA-256 verification BEFORE any write
+    params.signal?.throwIfAborted?.();
     const fetchImpl = getRuntimeFetch(deps);
     if (typeof fetchImpl !== 'function') {
       throw new Error('No fetch implementation available for instant cache');
@@ -684,25 +804,11 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
 
     // Fail closed BEFORE persisting to Memory LRU, OPFS, or Cache API!
     const actualSha256 = await verifyDigest(bytes, expectedHex, params.url);
+    params.signal?.throwIfAborted?.();
 
-    let storedOpfs = false;
-    if (opfsDir) {
-      try {
-        const fits = await pruneOpfsToBudget(
-          opfsDir,
-          bytes.byteLength,
-          maxTotalOpfsBytes,
-          filename,
-        );
-        if (fits) storedOpfs = await writeOpfsFile(opfsDir, filename, bytes);
-      } catch {
-        storedOpfs = false;
-      }
+    if (persistOnNetwork) {
+      await persistVerifiedBytes(safeKey, bytes);
     }
-    if (!storedOpfs && cacheStorage) {
-      await writeCacheApi(cacheStorage, cacheApiName, safeKey, bytes);
-    }
-    memorySet(safeKey, bytes);
 
     return {
       bytes,
@@ -713,14 +819,32 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
     };
   }
 
-  async function loadJson<T>(params: Omit<LoadArtifactParams, 'kind'>): Promise<LoadJsonResult<T>> {
-    const res = await loadArtifact({ ...params, kind: 'json' });
+  async function loadArtifact(params: LoadArtifactParams): Promise<LoadArtifactResult> {
+    return loadArtifactInternal(params, true);
+  }
+
+  async function loadJson<T>(params: LoadJsonParams<T>): Promise<LoadJsonResult<T>> {
+    const safeKey = assertSafeCacheKey(params.key);
+    const res = await loadArtifactInternal({ ...params, kind: 'json' }, false);
     let value: T;
     try {
       value = JSON.parse(UTF8_DECODER.decode(res.bytes)) as T;
     } catch (err) {
-      memoryDelete(assertSafeCacheKey(params.key));
+      await evict(safeKey);
       throw err;
+    }
+    if (params.shouldCache && !params.shouldCache(value)) {
+      await evict(safeKey);
+      return {
+        value,
+        sha256: res.sha256,
+        cached: false,
+        source: res.source,
+        byteLength: res.byteLength,
+      };
+    }
+    if (res.source === 'network') {
+      await persistVerifiedBytes(safeKey, res.bytes);
     }
     return {
       value,
@@ -746,27 +870,7 @@ export function createOpfsInstantCache(deps: OpfsInstantCacheDeps = {}) {
     }
     const expectedHex = normalizeSha256Hex(expectedSha256);
     const actualSha256 = await verifyDigest(bytes, expectedHex, safeKey);
-    const filename = `${safeKey}.bin`;
-    const opfsDir = await tryGetOpfsDir();
-    let storedOpfs = false;
-    if (opfsDir) {
-      try {
-        const fits = await pruneOpfsToBudget(
-          opfsDir,
-          bytes.byteLength,
-          maxTotalOpfsBytes,
-          filename,
-        );
-        if (fits) storedOpfs = await writeOpfsFile(opfsDir, filename, bytes);
-      } catch {
-        storedOpfs = false;
-      }
-    }
-    const cacheStorage = getRuntimeCacheStorage(deps);
-    if (!storedOpfs && cacheStorage) {
-      await writeCacheApi(cacheStorage, cacheApiName, safeKey, bytes);
-    }
-    memorySet(safeKey, bytes);
+    await persistVerifiedBytes(safeKey, bytes);
     return { byteLength: bytes.byteLength, sha256: actualSha256 };
   }
 

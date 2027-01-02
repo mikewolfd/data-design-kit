@@ -17,7 +17,7 @@ export type ProvenanceBadgeProps = {
 const TONE_STYLE: Readonly<Record<string, { borderColor: string; color: string }>> = {
   asserted: { borderColor: 'var(--ink)', color: 'var(--ink)' },
   derived: { borderColor: 'var(--quiet)', color: 'var(--quiet)' },
-  hypothesis: { borderColor: 'var(--caution, #8a5300)', color: 'var(--caution, #8a5300)' },
+  hypothesis: { borderColor: 'var(--caution, var(--ink))', color: 'var(--caution, var(--ink))' },
   suppressed: { borderColor: 'var(--divide)', color: 'var(--quiet)' },
 };
 

@@ -320,11 +320,31 @@ export function useRowHits(shelves: Shelf[], query: string, opts: { regexEnabled
   return { inside: shown, look };
 }
 
-export const hitsIn = (inside: Inside): number =>
-  Object.values(inside).reduce(
-    (sum, found) => sum + (typeof found === 'object' ? (found.results?.length ?? 0) : 0),
+function isHitVisibleInMode(hit: Hit, citizenMode: boolean, showUnverifiedLeads: boolean): boolean {
+  if (!hit.provenance) return true;
+  return shouldShowProvenanceBadge(resolveProvenanceBadge(hit.provenance, { citizenMode }), {
+    citizenMode,
+    showUnverifiedLeads,
+  });
+}
+
+export const hitsIn = (
+  inside: Inside,
+  opts: { citizenMode?: boolean; showUnverifiedLeads?: boolean } = {},
+): number => {
+  const citizenMode = Boolean(opts.citizenMode);
+  const showUnverifiedLeads = Boolean(opts.showUnverifiedLeads);
+  return Object.values(inside).reduce(
+    (sum, found) =>
+      sum +
+      (typeof found === 'object'
+        ? (found.results ?? []).filter((hit) =>
+            isHitVisibleInMode(hit, citizenMode, showUnverifiedLeads),
+          ).length
+        : 0),
     0,
   );
+};
 
 type Props = {
   shelves: Shelf[];
@@ -336,6 +356,8 @@ type Props = {
   unread: string[];
   onLook: (id: string) => void;
   onPickQuery?: (nextQuery: string) => void;
+  showDidYouMean?: boolean;
+  regexEnabled?: boolean;
   citizenMode?: boolean;
   showUnverifiedLeads?: boolean;
 };
@@ -407,6 +429,7 @@ function List({
   all,
   onShowAll,
   onFilteredChange,
+  regexEnabled = false,
   citizenMode = false,
   showUnverifiedLeads = false,
 }: {
@@ -421,6 +444,7 @@ function List({
   all: boolean;
   onShowAll: () => void;
   onFilteredChange: (next: FilteredGroupState | undefined) => void;
+  regexEnabled?: boolean;
   citizenMode?: boolean;
   showUnverifiedLeads?: boolean;
 }) {
@@ -456,7 +480,14 @@ function List({
         const answer = await request<Found>(
           '/api/search',
           abort.signal,
-          { catalogId, dataset, query, filters: next, limit: most },
+          {
+            catalogId,
+            dataset,
+            query,
+            filters: next,
+            limit: most,
+            ...(regexEnabled ? { searchMode: 'regex', regex: query.slice(0, 128) } : {}),
+          },
           undefined,
           patience,
         );
@@ -482,10 +513,13 @@ function List({
         if (!abort.signal.aborted) setFiltering(false);
       }
     },
-    [catalogId, dataset, query, onFilteredChange],
+    [catalogId, dataset, query, regexEnabled, onFilteredChange],
   );
 
-  const shownHits = filtered ? filtered.hits : hits;
+  const rawShownHits = filtered ? filtered.hits : hits;
+  const shownHits = rawShownHits.filter((hit) =>
+    isHitVisibleInMode(hit, citizenMode, showUnverifiedLeads),
+  );
   const activeRelated = filtered ? filtered.related : related;
   const visibleHits = all ? shownHits : shownHits.slice(0, few);
   const filteredLate = filtered ? filtered.degraded || isLate(filtered) : false;
@@ -535,15 +569,6 @@ function List({
       )}
       <ul className="rules begin">
         {visibleHits.map((hit, at) => {
-          if (
-            hit.provenance &&
-            !shouldShowProvenanceBadge(resolveProvenanceBadge(hit.provenance, { citizenMode }), {
-              citizenMode,
-              showUnverifiedLeads,
-            })
-          ) {
-            return null;
-          }
           const to = hitHref(hit);
           const name = hit.title?.trim() || 'A row with no title';
           const badge = stageBadge(hit.stage);
@@ -610,6 +635,8 @@ export function RowHits({
   unread,
   onLook,
   onPickQuery,
+  showDidYouMean = true,
+  regexEnabled = false,
   citizenMode = false,
   showUnverifiedLeads = false,
 }: Props) {
@@ -676,15 +703,44 @@ export function RowHits({
     const notices = (inside[shelf.id] as Found).tableNotices;
     return Array.isArray(notices) ? notices : [];
   });
-  const firstCandor = read
-    .map((shelf) => (inside[shelf.id] as Found).coverageCandor)
-    .find((item) => Boolean(item));
+  const shelfCandors = read.flatMap((shelf) => {
+    const c = (inside[shelf.id] as Found).coverageCandor;
+    return c ? [c] : [];
+  });
+  const mergedCandor = shelfCandors.length
+    ? (() => {
+        let blockedTotal = 0;
+        let hasBlocked = false;
+        const noticeByCode = new Map<
+          string,
+          NonNullable<NonNullable<Found['coverageCandor']>['notices']>[number]
+        >();
+        let rule23Firewall: NonNullable<Found['coverageCandor']>['rule23Firewall'];
+        for (const c of shelfCandors) {
+          if (typeof c.blocked_excluded_count === 'number' && c.blocked_excluded_count > 0) {
+            blockedTotal += c.blocked_excluded_count;
+            hasBlocked = true;
+          }
+          for (const n of c.notices ?? []) noticeByCode.set(n.code, n);
+          if (c.rule23Firewall) {
+            if (!rule23Firewall || c.rule23Firewall.mode === 'campaign_opt_in') {
+              rule23Firewall = c.rule23Firewall;
+            }
+          }
+        }
+        return {
+          ...(hasBlocked ? { blocked_excluded_count: blockedTotal } : {}),
+          ...(rule23Firewall ? { rule23Firewall } : {}),
+          ...(noticeByCode.size > 0 ? { notices: [...noticeByCode.values()] } : {}),
+        };
+      })()
+    : undefined;
   const didYouMean = read
     .map((shelf) => (inside[shelf.id] as Found).didYouMean)
     .find((item) => Boolean(item?.suggestedQuery));
   return (
     <>
-      {didYouMean?.suggestedQuery && onPickQuery && (
+      {showDidYouMean && didYouMean?.suggestedQuery && onPickQuery && (
         <p className="did-you-mean small" role="status" style={{ marginTop: 12 }}>
           Did you mean{' '}
           <button
@@ -709,6 +765,7 @@ export function RowHits({
           href={group.href}
           more={group.more}
           all={Boolean(expanded[group.key])}
+          regexEnabled={regexEnabled}
           citizenMode={citizenMode}
           showUnverifiedLeads={showUnverifiedLeads}
           onShowAll={() => setExpanded((now) => ({ ...now, [group.key]: true }))}
@@ -720,9 +777,9 @@ export function RowHits({
           }
         />
       ))}
-      {(allTableNotices.length > 0 || firstCandor) && (
+      {(allTableNotices.length > 0 || mergedCandor) && (
         <CoverageCandorBanner
-          {...(firstCandor ? { coverageCandor: firstCandor } : {})}
+          {...(mergedCandor ? { coverageCandor: mergedCandor } : {})}
           {...(allTableNotices.length > 0 ? { tableNotices: allTableNotices } : {})}
         />
       )}

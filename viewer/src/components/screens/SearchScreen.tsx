@@ -657,6 +657,8 @@ export function SearchScreen({
           query={query}
           titles={titles}
           unread={unread}
+          showDidYouMean={false}
+          regexEnabled={regexEnabled}
           onLook={(id) => void look(id)}
           onPickQuery={(next) => go(next)}
         />

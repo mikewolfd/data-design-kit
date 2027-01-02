@@ -1,6 +1,7 @@
 /** Tabbed graph analytics workbench exposing RPQ, FSMA0001 macro, hodge-cut, SPARQL, 4-cycle, audit, and witness-pack. */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { resolveProvenanceBadge, shouldShowProvenanceBadge } from '../../lib/browser/candor-badges';
 import type {
   ClientGraphNodeRefInput,
   GraphAuditResponse,
@@ -60,13 +61,20 @@ const MACRO_SORT_OPTIONS: readonly MacroSortBy[] = [
   'temporal_burst',
 ];
 
+const MAX_U32 = 0xffffffff;
+
+function parseU32Token(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !/^\d+$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n >= 0 && n <= MAX_U32 ? n : null;
+}
+
 function parseU32List(raw: string): number[] {
   return raw
     .split(/[\s,]+/)
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((part) => Number(part))
-    .filter((n) => Number.isSafeInteger(n) && n >= 0);
+    .map((part) => parseU32Token(part))
+    .filter((n): n is number => n !== null);
 }
 
 function tierToProvenance(
@@ -126,6 +134,16 @@ export function GraphWorkbenchResultView({
 
   if (tab === 'rpq' && result) {
     const r = result as GraphRpqResponse;
+    const witnessIsHypothesis =
+      r.highestTier === 'hypothesis' ||
+      r.witness?.witnessTier === 'hypothesis' ||
+      Boolean(r.witness?.edgeTiers?.some((t) => t === 'hypothesis'));
+    const hideRpqInCitizen =
+      witnessIsHypothesis &&
+      !shouldShowProvenanceBadge(resolveProvenanceBadge('HYPOTHESIS_SIGNAL', { citizenMode }), {
+        citizenMode,
+        showUnverifiedLeads,
+      });
     return (
       <div style={{ marginTop: 12 }} data-result-tab="rpq">
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
@@ -134,7 +152,7 @@ export function GraphWorkbenchResultView({
             <ProvenanceBadge
               provenance={tierToProvenance(r.highestTier)}
               citizenMode={citizenMode}
-              showUnverifiedLeads={showUnverifiedLeads}
+              showUnverifiedLeads={hideRpqInCitizen ? true : showUnverifiedLeads}
             />
           )}
           <SuppressedCountPill kind="REVOKED" count={r.revokedMasked} />
@@ -144,7 +162,20 @@ export function GraphWorkbenchResultView({
           waves
           {r.truncated ? ' (truncated)' : ''}
         </p>
-        {r.witness ? (
+        {hideRpqInCitizen ? (
+          <div className="note" role="note" style={{ marginTop: 8 }}>
+            Unverified hypothesis witness paths are hidden in default citizen mode.{' '}
+            {onToggleUnverifiedLeads && (
+              <button
+                type="button"
+                className="link strong"
+                onClick={() => onToggleUnverifiedLeads(true)}
+              >
+                Show unverified leads
+              </button>
+            )}
+          </div>
+        ) : r.witness ? (
           <div style={{ marginTop: 8 }}>
             <p className="small">
               <b>Witness ({r.witness.hopCount} hops):</b> {r.witness.nodeIds.join(' → ')}
@@ -332,25 +363,46 @@ export function GraphWorkbenchResultView({
 
   if (tab === 'witness-pack' && result) {
     const w = result as GraphWitnessPackResponse;
+    const resolvedProv = resolveProvenanceBadge(
+      w.displayProvenance ?? w.effective_provenance_tier,
+      { citizenMode },
+    );
+    const hideWitnessInCitizen = !shouldShowProvenanceBadge(resolvedProv, {
+      citizenMode,
+      showUnverifiedLeads,
+    });
     return (
       <div style={{ marginTop: 12 }} data-result-tab="witness-pack">
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
           <ProvenanceBadge
             provenance={w.displayProvenance ?? w.effective_provenance_tier}
             citizenMode={citizenMode}
-            showUnverifiedLeads={showUnverifiedLeads}
+            showUnverifiedLeads={hideWitnessInCitizen ? true : showUnverifiedLeads}
             showCaveat={true}
           />
           <span className="quiet small">{w.items.length} witness item(s)</span>
         </div>
-        {w.rendered ? (
+        {hideWitnessInCitizen ? (
+          <div className="note" role="note" style={{ marginTop: 8 }}>
+            Unverified hypothesis witness pack details are hidden in default citizen mode.{' '}
+            {onToggleUnverifiedLeads && (
+              <button
+                type="button"
+                className="link strong"
+                onClick={() => onToggleUnverifiedLeads(true)}
+              >
+                Show unverified leads
+              </button>
+            )}
+          </div>
+        ) : w.rendered ? (
           <pre
             className="small"
             style={{
               marginTop: 8,
               padding: 10,
               overflowX: 'auto',
-              border: 'var(--line-divide, 1px solid #d4d4d4)',
+              border: 'var(--line-divide)',
               borderRadius: 'var(--radius, 4px)',
             }}
           >
@@ -363,7 +415,7 @@ export function GraphWorkbenchResultView({
               marginTop: 8,
               padding: 10,
               overflowX: 'auto',
-              border: 'var(--line-divide, 1px solid #d4d4d4)',
+              border: 'var(--line-divide)',
               borderRadius: 'var(--radius, 4px)',
             }}
           >
@@ -427,15 +479,14 @@ export function GraphAnalyticsWorkbench({
   const buildPayload = useCallback((): Record<string, unknown> | string => {
     if (!catalogId) return 'Choose a catalog first.';
     if (tab === 'rpq') {
-      const startNode = Number(rpqStart.trim());
-      const targetNode = Number(rpqTarget.trim());
+      const startNode = parseU32Token(rpqStart);
+      const targetNode = parseU32Token(rpqTarget);
       const chainPredicates = parseU32List(rpqChain);
-      if (
-        !Number.isSafeInteger(startNode) ||
-        !Number.isSafeInteger(targetNode) ||
-        !chainPredicates.length
-      ) {
-        return 'Enter valid integer start/target node IDs and at least one predicate ID.';
+      if (startNode === null || targetNode === null) {
+        return 'Enter valid u32 start and target node IDs (0..4294967295).';
+      }
+      if (!chainPredicates.length || chainPredicates.length > 7) {
+        return 'Provide between 1 and 7 integer predicate IDs.';
       }
       return {
         catalogId,
@@ -481,21 +532,29 @@ export function GraphAnalyticsWorkbench({
       const anchors = parts.map((p) => {
         const t = p.trim();
         if (!t) return null;
-        const n = Number(t);
-        return Number.isSafeInteger(n) && n >= 0 ? n : null;
+        return parseU32Token(t);
       });
+      if (!anchors.some((a) => a !== null)) {
+        return 'Provide at least one integer anchor node ID for SPARQL.';
+      }
+      const parsedP1 = sparqlP1.trim() ? parseU32Token(sparqlP1) : null;
+      const parsedP2 = sparqlP2.trim() ? parseU32Token(sparqlP2) : null;
+      if ((sparqlP1.trim() && parsedP1 === null) || (sparqlP2.trim() && parsedP2 === null)) {
+        return 'Predicate IDs must be blank or non-negative u32 integers.';
+      }
       return {
         catalogId,
         action: 'sparql',
         anchors,
-        p1: Number(sparqlP1) || 0,
-        p2: Number(sparqlP2) || 0,
+        ...(parsedP1 !== null ? { p1: parsedP1 } : {}),
+        ...(parsedP2 !== null ? { p2: parsedP2 } : {}),
         topK: 20,
       };
     }
     if (tab === 'four-cycle') {
-      const anchors = parseU32List(cycleAnchors);
+      const anchors = [...new Set(parseU32List(cycleAnchors))];
       if (!anchors.length) return 'Provide at least one integer anchor node ID.';
+      if (anchors.length > 12) return 'Provide at most 12 unique anchor node IDs.';
       return {
         catalogId,
         action: 'four-cycle',

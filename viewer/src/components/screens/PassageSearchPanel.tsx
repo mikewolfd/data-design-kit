@@ -1,7 +1,12 @@
 /** Interactive full-text passages search panel calling POST /api/passages with safe #page=N source links. */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { buildSafePageAnchorUrl, safeHttpUrl } from '../../lib/browser/candor-badges';
+import {
+  buildSafePageAnchorUrl,
+  resolveProvenanceBadge,
+  safeHttpUrl,
+  shouldShowProvenanceBadge,
+} from '../../lib/browser/candor-badges';
 import type { PassageDocHit, PassagesSearchResponse } from '../../lib/browser/wire-contracts';
 import { request, RequestError } from '../../lib/client';
 import { CoverageCandorBanner } from './CoverageCandorBanner';
@@ -27,9 +32,11 @@ export type PassageSearchPanelProps = {
 
 function resolveDocLink(doc: PassageDocHit): { href: string; label: string } | undefined {
   const pageNumber = doc.citations?.pageNumber ?? doc.pageNumber;
-  const fromAnchor = buildSafePageAnchorUrl(doc.pageAnchorUrl, pageNumber);
   const fromSource = buildSafePageAnchorUrl(doc.citations?.sourceUrl, pageNumber);
-  const href = fromSource ?? fromAnchor ?? safeHttpUrl(doc.citations?.sourceUrl);
+  const fromCitationAnchor = buildSafePageAnchorUrl(doc.citations?.pageAnchorUrl, pageNumber);
+  const fromAnchor = buildSafePageAnchorUrl(doc.pageAnchorUrl, pageNumber);
+  const href =
+    fromSource ?? fromCitationAnchor ?? fromAnchor ?? safeHttpUrl(doc.citations?.sourceUrl);
   if (!href) return undefined;
   return {
     href,
@@ -88,6 +95,16 @@ export function PassageResultsView({
 
   const { response } = state;
   const docs = Array.isArray(response.docs) ? response.docs : [];
+  const visibleDocs = docs.filter((doc) =>
+    shouldShowProvenanceBadge(
+      resolveProvenanceBadge(doc.provenance ?? 'ASSERTED', { citizenMode }),
+      {
+        citizenMode,
+        showUnverifiedLeads,
+      },
+    ),
+  );
+  const hiddenLeadCount = docs.length - visibleDocs.length;
   return (
     <div style={{ marginTop: 12 }}>
       <CoverageCandorBanner
@@ -96,16 +113,27 @@ export function PassageResultsView({
         datasets={
           response.dataset
             ? [response.dataset]
-            : docs.flatMap((d) => (d.dataset ? [d.dataset] : []))
+            : visibleDocs.flatMap((d) => (d.dataset ? [d.dataset] : []))
         }
       />
-      {docs.length === 0 ? (
+      {hiddenLeadCount > 0 && (
+        <p
+          className="quiet small"
+          role="note"
+          data-hidden-leads={hiddenLeadCount}
+          style={{ marginTop: 8 }}
+        >
+          {hiddenLeadCount} unverified {hiddenLeadCount === 1 ? 'lead is' : 'leads are'} hidden in
+          default citizen mode.
+        </p>
+      )}
+      {visibleDocs.length === 0 ? (
         <p className="quiet small" role="status" style={{ marginTop: 12 }}>
           No matching passages found.
         </p>
       ) : (
         <ol className="rules begin" style={{ marginTop: 12 }}>
-          {docs.map((doc) => {
+          {visibleDocs.map((doc) => {
             const link = resolveDocLink(doc);
             const citation = doc.citations;
             const title = citation?.title?.trim() || `Document ${doc.docId}`;

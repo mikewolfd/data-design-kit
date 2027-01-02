@@ -155,3 +155,82 @@ def test_cli_exits_nonzero_on_failure_and_has_no_c7_private_leaks(tmp_path: Path
     )
     source_text = SCRIPT.read_text(encoding="utf-8")
     assert not private_re.search(source_text), "C7 leak found in track_b_eval.py"
+
+
+def test_fail_closed_missing_feeds_empty_gates_numeric_strings_and_cli_exit2(tmp_path: Path) -> None:
+    mod = _load_module()
+    as_of = date(2027, 1, 1)
+    cases, record_graph, _ = mod.build_offline_canary_fixtures(as_of)
+
+    # 1. Missing SLA feeds fail closed with reason='missing_feed'
+    empty_feeds = mod.evaluate_federation_gate(record_graph, {"feeds": {}}, as_of)
+    assert empty_feeds["status"] == "fail"
+    assert len(empty_feeds["stale_feeds"]) == len(mod.DEFAULT_VOLATILE_FEED_SLAS_DAYS)
+    assert all(item["reason"] == "missing_feed" for item in empty_feeds["stale_feeds"])
+
+    # 2. Empty cases, empty gates, unknown gate names, empty tables raise ValueError
+    for bad_call in (
+        lambda: mod.evaluate_track_b_cases([]),
+        lambda: mod.evaluate_track_b_cases([{**cases[0], "gates": []}]),
+        lambda: mod.evaluate_track_b_cases([{**cases[0], "gates": ["typo_gate"]}]),
+        lambda: mod.evaluate_federation_gate({"tables": [], "edges": []}, {"feeds": {}}, as_of),
+    ):
+        try:
+            bad_call()
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Expected ValueError for fail-closed invalid input")
+
+    # 3. String/float numeric coercion & campaign_opt_in missing statutory notice & withheld_ids_exposed
+    bad_variants = [
+        {
+            **cases[0],
+            "cells": [{"label": "WY", "value": " 0.0 ", "status": "SUPPRESSED", "suppressed": True}],
+        },
+        {
+            **cases[0],
+            "cells": [{"label": "tiny", "value": "3.0", "suppressed": False}],
+            "withheld_ids_exposed": 2,
+        },
+        {
+            **cases[2],
+            "statutory_notice": "generic disclaimer without citation",
+        },
+    ]
+    res = mod.evaluate_track_b_cases(bad_variants)
+    assert res["failed"] == 3
+    assert res["core_gates"]["suppressed_vs_zero"]["status"] == "fail"
+    assert res["core_gates"]["disclosure_bounds"]["status"] == "fail"
+    assert res["core_gates"]["rule23_firewall"]["status"] == "fail"
+
+    # 4. Non-dict JSON root exits cleanly with code 2 and structured error JSON
+    cases_path = tmp_path / "cases.json"
+    cases_path.write_text(json.dumps([cases[0]]), encoding="utf-8")
+    graph_path = tmp_path / "graph_array.json"
+    graph_path.write_text(json.dumps(["not", "an", "object"]), encoding="utf-8")
+    feeds_path = tmp_path / "feeds.json"
+    feeds_path.write_text(json.dumps({"feeds": {}}), encoding="utf-8")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--as-of",
+            "2027-01-01",
+            "--cases",
+            str(cases_path),
+            "--record-graph",
+            str(graph_path),
+            "--feed-status",
+            str(feeds_path),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == 2
+    err = json.loads(proc.stdout)
+    assert err["status"] == "error"
+    assert err["schema_version"] == "ddk-track-b-eval-v1"

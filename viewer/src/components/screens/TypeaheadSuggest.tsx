@@ -72,8 +72,8 @@ export function TypeaheadDropdownView({
             margin: '4px 0 0',
             padding: 4,
             listStyle: 'none',
-            background: 'var(--ground, #fff)',
-            border: 'var(--line-begin, 1px solid #111)',
+            background: 'var(--ground)',
+            border: 'var(--line-begin)',
             borderRadius: 'var(--radius, 4px)',
           }}
         >
@@ -96,7 +96,7 @@ export function TypeaheadDropdownView({
                   padding: '8px 10px',
                   cursor: 'pointer',
                   borderRadius: 'var(--radius, 4px)',
-                  background: selected ? 'var(--picked, #ececec)' : 'transparent',
+                  background: selected ? 'var(--picked)' : 'transparent',
                 }}
               >
                 <span>{item.term}</span>
@@ -198,12 +198,15 @@ export function TypeaheadSuggest({
         ...(dataset ? { dataset } : {}),
       });
       const url = `/api/suggest?${params.toString()}`;
-      const key = suggestCacheKey(catalogId ?? 'all', releaseSha, trimmed);
+      const key = suggestCacheKey(catalogId ?? 'all', releaseSha, trimmed, dataset);
       void getCache()
         .loadJson<SuggestResponse>({
           key,
           url,
           signal: abort.signal,
+          ...(releaseSha === 'current' ? { maxAgeMs: 300_000 } : {}),
+          shouldCache: (v) =>
+            Boolean(v) && v.degraded !== true && v.suggestSource !== 'unavailable',
         })
         .then((res) => {
           if (abort.signal.aborted) return;

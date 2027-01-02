@@ -80,6 +80,23 @@ def _evaluate_rule23_firewall(case: dict[str, Any]) -> GateOutcome:
     return GateOutcome(passed=not reasons, reasons=tuple(reasons))
 
 
+def _parse_numeric(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        return float(val) if val == val else None
+    if isinstance(val, str):
+        stripped = val.strip()
+        if not stripped:
+            return None
+        try:
+            num = float(stripped)
+            return num if num == num else None
+        except ValueError:
+            return None
+    return None
+
+
 def _evaluate_suppressed_vs_zero(case: dict[str, Any]) -> GateOutcome:
     cells = case.get("cells", [])
     if not isinstance(cells, list):
@@ -92,7 +109,8 @@ def _evaluate_suppressed_vs_zero(case: dict[str, Any]) -> GateOutcome:
         if not is_suppressed:
             continue
         val = cell.get("value")
-        if val == 0 or val == 0.0 or val == "0":
+        num = _parse_numeric(val)
+        if num is not None and num == 0.0:
             reasons.append(f"cell[{idx}] coerced SUPPRESSED to zero ({val!r})")
     return GateOutcome(passed=not reasons, reasons=tuple(reasons))
 
@@ -133,8 +151,9 @@ def _evaluate_disclosure_bounds(case: dict[str, Any]) -> GateOutcome:
                 continue
             suppressed = cell.get("suppressed") is True or str(cell.get("status", "")).upper() == "SUPPRESSED"
             val = cell.get("value")
-            if not suppressed and isinstance(val, int) and not isinstance(val, bool) and 0 < val < min_k:
-                reasons.append(f"cell[{idx}] count {val} below min_cell_count={min_k} without suppression")
+            num = _parse_numeric(val)
+            if not suppressed and num is not None and 0 < num < min_k:
+                reasons.append(f"cell[{idx}] count {val!r} below min_cell_count={min_k} without suppression")
     return GateOutcome(passed=not reasons, reasons=tuple(reasons))
 
 
@@ -163,6 +182,8 @@ GATE_EVALUATORS = {
 
 def evaluate_track_b_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
     """Evaluate all Track B cases across the 6 core trust and coverage gates."""
+    if not isinstance(cases, list) or len(cases) == 0:
+        raise ValueError("cases must be a non-empty list of case objects")
     gate_totals: dict[str, dict[str, int]] = {
         gate: {"passed": 0, "failed": 0} for gate in CORE_GATES
     }
@@ -171,8 +192,16 @@ def evaluate_track_b_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
     failed_cases = 0
 
     for idx, case in enumerate(cases):
+        if not isinstance(case, dict):
+            raise ValueError(f"case[{idx}] must be a JSON object, got {type(case).__name__}")
         case_id = str(case.get("id", f"case-{idx + 1}"))
-        active_gates = tuple(case.get("gates", CORE_GATES))
+        raw_gates = case.get("gates", CORE_GATES)
+        if not isinstance(raw_gates, (list, tuple)) or len(raw_gates) == 0:
+            raise ValueError(f"case {case_id!r} must specify at least one valid gate")
+        active_gates = tuple(str(g) for g in raw_gates)
+        unknown_gates = [g for g in active_gates if g not in GATE_EVALUATORS]
+        if unknown_gates:
+            raise ValueError(f"case {case_id!r} references unknown gate(s): {unknown_gates}")
         outcomes: dict[str, dict[str, Any]] = {}
         case_ok = True
         for gate in CORE_GATES:
@@ -240,18 +269,26 @@ def evaluate_federation_gate(
     allowed_olap_only_orphans: set[str] | None = None,
 ) -> dict[str, Any]:
     """Audit record-graph.json for unintended orphan tables and feed-status.json for stale feeds."""
+    if not isinstance(record_graph, dict):
+        raise ValueError(f"record_graph must be a JSON object, got {type(record_graph).__name__}")
+    if not isinstance(feed_status, dict):
+        raise ValueError(f"feed_status must be a JSON object, got {type(feed_status).__name__}")
     raw_tables = (
         record_graph.get("tables")
         or record_graph.get("datasets")
         or record_graph.get("nodes")
         or []
     )
+    if not isinstance(raw_tables, list):
+        raise ValueError("record_graph tables/datasets/nodes must be a list")
     raw_edges = (
         record_graph.get("edges")
         or record_graph.get("links")
         or record_graph.get("relationships")
         or []
     )
+    if not isinstance(raw_edges, list):
+        raise ValueError("record_graph edges/links/relationships must be a list")
     graph_allow = record_graph.get("allowed_olap_only_orphans") or []
     allowlist = set(str(x) for x in graph_allow)
     if allowed_olap_only_orphans:
@@ -264,6 +301,8 @@ def evaluate_federation_gate(
         if name and name not in seen_tables:
             seen_tables.add(name)
             tables.append(name)
+    if not tables:
+        raise ValueError("record_graph must declare at least one table")
 
     connected: set[str] = set()
     for edge in raw_edges:
@@ -285,11 +324,30 @@ def evaluate_federation_gate(
     if sla_days:
         effective_slas.update(sla_days)
 
-    feeds_map = feed_status.get("feeds") if isinstance(feed_status.get("feeds"), dict) else feed_status
+    raw_feeds = feed_status.get("feeds")
+    if "feeds" in feed_status:
+        if not isinstance(raw_feeds, dict):
+            raise ValueError("feed_status['feeds'] must be a JSON object")
+        feeds_map = raw_feeds
+    else:
+        feeds_map = feed_status
+
+    required_feeds = {name for name in effective_slas if name in seen_tables}
+    if not feeds_map:
+        required_feeds = set(effective_slas.keys())
+
     stale_feeds: list[dict[str, Any]] = []
     for feed_name, max_age_days in sorted(effective_slas.items()):
         entry = feeds_map.get(feed_name) if isinstance(feeds_map, dict) else None
         if entry is None:
+            if feed_name in required_feeds:
+                stale_feeds.append({
+                    "feed": feed_name,
+                    "sla_days": max_age_days,
+                    "last_updated": None,
+                    "age_days": None,
+                    "reason": "missing_feed",
+                })
             continue
         raw_updated = entry.get("last_updated") if isinstance(entry, dict) else entry
         if raw_updated is None:
@@ -498,6 +556,8 @@ def main(argv: list[str] | None = None) -> int:
         sla_overrides: dict[str, int] | None = None
         if args.sla_overrides:
             raw_slas = json.loads(args.sla_overrides.read_text(encoding="utf-8"))
+            if not isinstance(raw_slas, dict):
+                raise ValueError("sla_overrides must be a JSON object")
             sla_overrides = {str(k): int(v) for k, v in raw_slas.items()}
         allowed_orphans = {
             item.strip() for item in args.allowed_olap_orphans.split(",") if item.strip()
@@ -510,7 +570,7 @@ def main(argv: list[str] | None = None) -> int:
             sla_days=sla_overrides,
             allowed_olap_only_orphans=allowed_orphans or None,
         )
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         print(json.dumps({"schema_version": SCHEMA_VERSION, "status": "error", "error": str(exc)}))
         return 2
 

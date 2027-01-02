@@ -98,21 +98,14 @@ export function HistogramCharts({
                       preserveAspectRatio="none"
                       style={{ display: 'block' }}
                     >
-                      <rect
-                        x="0"
-                        y="0"
-                        width="100"
-                        height="10"
-                        rx="2"
-                        fill="var(--divide, #e5e5e5)"
-                      />
+                      <rect x="0" y="0" width="100" height="10" rx="2" fill="var(--divide)" />
                       <rect
                         x="0"
                         y="0"
                         width={Math.max(count > 0 ? 1 : 0, pct)}
                         height="10"
                         rx="2"
-                        fill="var(--mark, var(--ink, #111))"
+                        fill="var(--mark, var(--ink))"
                       />
                     </svg>
                     <span style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
@@ -170,21 +163,14 @@ export function HistogramCharts({
                       preserveAspectRatio="none"
                       style={{ display: 'block' }}
                     >
-                      <rect
-                        x="0"
-                        y="0"
-                        width="100"
-                        height="10"
-                        rx="2"
-                        fill="var(--divide, #e5e5e5)"
-                      />
+                      <rect x="0" y="0" width="100" height="10" rx="2" fill="var(--divide)" />
                       <rect
                         x="0"
                         y="0"
                         width={Math.max(count > 0 ? 1 : 0, pct)}
                         height="10"
                         rx="2"
-                        fill="var(--ink, #111)"
+                        fill="var(--ink)"
                       />
                     </svg>
                     <span style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>

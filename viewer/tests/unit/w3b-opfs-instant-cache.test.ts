@@ -18,13 +18,14 @@ import {
 
 const sha256 = (data: Uint8Array | string) => createHash('sha256').update(data).digest('hex');
 
-function makeMemoryOpfs(): {
+function makeMemoryOpfs(nowFn?: () => number): {
   root: OpfsDirectoryLike;
   files: Map<string, { bytes: Uint8Array; lastModified: number }>;
   tick: () => void;
 } {
   const files = new Map<string, { bytes: Uint8Array; lastModified: number }>();
   let clock = 1000;
+  const currentTime = () => (nowFn ? nowFn() : clock++);
   const dir: OpfsDirectoryLike = {
     async getDirectoryHandle() {
       return dir;
@@ -60,7 +61,7 @@ function makeMemoryOpfs(): {
                 out.set(c, at);
                 at += c.byteLength;
               }
-              files.set(name, { bytes: out, lastModified: clock++ });
+              files.set(name, { bytes: out, lastModified: currentTime() });
             },
             async abort() {},
           };
@@ -286,4 +287,103 @@ test('LRU eviction respects entry limit and OPFS 32 MiB/budget pruning + evictPr
   assert.ok(evicted >= 1);
   assert.equal(opfs.files.has('suggest_v1_b.bin'), false);
   assert.equal(opfs.files.has('suggest_v1_c.bin'), true);
+});
+
+test('planted negative controls: forbidden keys, dataset key isolation, TTL expiry, corrupt HTTP 200 & degraded non-caching, pre-aborted signal', async () => {
+  assert.throws(() => assertSafeCacheKey('constructor'), TypeError);
+  assert.throws(() => assertSafeCacheKey('prototype'), TypeError);
+  assert.throws(() => assertSafeCacheKey('__proto__'), TypeError);
+
+  // Cross-dataset key collision prevention
+  const kBills = suggestCacheKey('spicygov', 'current', 'medicare', 'congress-bills');
+  const kRules = suggestCacheKey('spicygov', 'current', 'medicare', 'federal-register');
+  assert.notEqual(kBills, kRules);
+
+  // Degraded / unavailable JSON must NEVER be persisted to any tier
+  let clockMs = 10_000;
+  const opfs = makeMemoryOpfs(() => clockMs);
+  const cacheApi = makeMemoryCacheStorage();
+  let fetchCount = 0;
+  const cache = createOpfsInstantCache({
+    opfsRoot: opfs.root,
+    cacheStorage: cacheApi.storage,
+    now: () => clockMs,
+    fetchImpl: async (url) => {
+      fetchCount += 1;
+      const u = String(url);
+      if (u.includes('corrupt')) {
+        return new Response('<html>not json</html>', { status: 200 });
+      }
+      if (u.includes('degraded')) {
+        return new Response(
+          JSON.stringify({ suggestions: [], degraded: true, suggestSource: 'unavailable' }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify({ suggestions: [{ term: 'medicare', df: fetchCount }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  // 1. Corrupt HTTP 200 throws and writes ZERO bytes to Memory/OPFS/Cache API
+  await assert.rejects(() =>
+    cache.loadJson({ key: 'corrupt_key', url: 'https://example.org/corrupt' }),
+  );
+  assert.equal(cache.memoryStats().entries, 0);
+  assert.equal(opfs.files.size, 0);
+  assert.equal(cacheApi.entries.size, 0);
+
+  // 2. Degraded suggest response returns value without caching in any tier
+  const deg = await cache.loadJson<{ degraded?: boolean; suggestSource?: string }>({
+    key: 'degraded_key',
+    url: 'https://example.org/degraded',
+    shouldCache: (v) => v.degraded !== true && v.suggestSource !== 'unavailable',
+  });
+  assert.equal(deg.cached, false);
+  assert.equal(deg.value.degraded, true);
+  assert.equal(cache.memoryStats().entries, 0);
+  assert.equal(opfs.files.size, 0);
+  assert.equal(cacheApi.entries.size, 0);
+
+  // 3. TTL maxAgeMs expires stale memory & OPFS entries
+  const first = await cache.loadJson<{ suggestions: Array<{ df: number }> }>({
+    key: 'ttl_key',
+    url: 'https://example.org/ok',
+    maxAgeMs: 5_000,
+  });
+  assert.equal(first.source, 'network');
+  const warm = await cache.loadJson<{ suggestions: Array<{ df: number }> }>({
+    key: 'ttl_key',
+    url: 'https://example.org/ok',
+    maxAgeMs: 5_000,
+  });
+  assert.equal(warm.source, 'memory');
+
+  // Pre-aborted signal must reject even on warm memory hit
+  const aborted = new AbortController();
+  aborted.abort(new Error('cancelled'));
+  await assert.rejects(() =>
+    cache.loadJson({ key: 'ttl_key', url: 'https://example.org/ok', signal: aborted.signal }),
+  );
+
+  // Advance clock past TTL -> refetches from network even if memory cleared (OPFS also expired)
+  clockMs += 6_000;
+  const refreshed = await cache.loadJson<{ suggestions: Array<{ df: number }> }>({
+    key: 'ttl_key',
+    url: 'https://example.org/ok',
+    maxAgeMs: 5_000,
+  });
+  assert.equal(refreshed.source, 'network');
+  assert.ok(refreshed.value.suggestions[0]!.df > first.value.suggestions[0]!.df);
+
+  // Clear memory while still fresh -> OPFS hit
+  cache.clearMemory();
+  const opfsWarm = await cache.loadJson<{ suggestions: Array<{ df: number }> }>({
+    key: 'ttl_key',
+    url: 'https://example.org/ok',
+    maxAgeMs: 5_000,
+  });
+  assert.equal(opfsWarm.source, 'opfs');
 });

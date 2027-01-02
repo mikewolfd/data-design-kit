@@ -33,10 +33,10 @@ export function buildSafePageAnchorUrl(
 ): string | undefined {
   const safe = safeHttpUrl(sourceUrl);
   if (!safe) return undefined;
-  const base = safe.replace(PAGE_FRAGMENT_RE, '');
   if (typeof pageNumber !== 'number' || !Number.isSafeInteger(pageNumber) || pageNumber < 1) {
-    return base;
+    return safe;
   }
+  const base = safe.replace(PAGE_FRAGMENT_RE, '');
   const hashIdx = base.indexOf('#');
   const withoutFrag = hashIdx >= 0 ? base.slice(0, hashIdx) : base;
   return `${withoutFrag}#page=${pageNumber}`;

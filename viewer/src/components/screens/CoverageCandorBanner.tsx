@@ -53,7 +53,7 @@ export function CoverageCandorBanner({
         gap: 8,
         marginTop: 12,
         padding: '10px 14px',
-        border: 'var(--line-divide, 1px solid #d4d4d4)',
+        border: 'var(--line-divide)',
         borderRadius: 'var(--radius, 4px)',
         fontSize: 'var(--size-small, 0.95rem)',
       }}
