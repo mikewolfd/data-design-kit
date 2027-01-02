@@ -317,3 +317,254 @@ def test_negative_controls_fail_closed(tmp_path: Path, capsys: pytest.CaptureFix
     raw[-1] ^= 0xFF
     with pytest.raises(ValueError, match="CRC-32 mismatch"):
         PACKER.parse_shard_binary(bytes(raw))
+
+
+def _unpack_everett_indices(packed: np.ndarray, width: int, bits: int) -> np.ndarray:
+    n = int(packed.shape[0])
+    if bits == 1:
+        return np.unpackbits(packed, axis=1, bitorder="little")
+    if bits == 2:
+        out = np.empty((n, width // 4, 4), dtype=np.uint8)
+        for j in range(4):
+            out[:, :, j] = (packed >> np.uint8(2 * j)) & np.uint8(3)
+        return out.reshape(n, width)
+    if bits == 3:
+        p = packed.reshape(n, width // 8, 3).astype(np.uint32)
+        u = p[:, :, 0] | (p[:, :, 1] << np.uint32(8)) | (p[:, :, 2] << np.uint32(16))
+        out = np.empty((n, width // 8, 8), dtype=np.uint8)
+        for j in range(8):
+            out[:, :, j] = ((u >> np.uint32(3 * j)) & np.uint32(7)).astype(np.uint8)
+        return out.reshape(n, width)
+    if bits == 4:
+        out = np.empty((n, width // 2, 2), dtype=np.uint8)
+        out[:, :, 0] = packed & np.uint8(0x0F)
+        out[:, :, 1] = packed >> np.uint8(4)
+        return out.reshape(n, width)
+    raise AssertionError(f"unexpected bits={bits}")
+
+
+def test_everett_42_packs_centered_pca_fwht_with_mu_vector_and_accurate_cosine_scores(tmp_path: Path) -> None:
+    rng = np.random.default_rng(2027)
+    n, dim = 320, 256
+    # Non-zero-mean anisotropic distribution with ||mu|| ~ 0.70.
+    anchor_dir = np.zeros((dim,), dtype=np.float32)
+    anchor_dir[:16] = 0.25  # unit norm
+    # Give leading principal axes larger variance while keeping ||noise|| ~ 0.7 so ||mu|| ~ 0.70.
+    scales = np.exp(-np.linspace(0.0, 2.5, dim)).astype(np.float32)
+    scales /= np.linalg.norm(scales)
+    raw = 0.75 * anchor_dir[None, :] + 0.72 * (rng.normal(size=(n, dim)).astype(np.float32) * scales[None, :])
+    vecs = raw / np.linalg.norm(raw, axis=1, keepdims=True)
+    # Keep row 5 as zero-norm sentinel; plant coherent neighbors around anchors.
+    query_anchors = (10, 45, 90, 140, 200, 260)
+    for qi in query_anchors:
+        for off, alpha in ((1, 0.94), (2, 0.90), (3, 0.86), (4, 0.82)):
+            noise = rng.normal(size=(dim,)).astype(np.float32)
+            noise -= float(np.dot(noise, vecs[qi])) * vecs[qi]
+            noise /= np.linalg.norm(noise)
+            nb = alpha * vecs[qi] + np.sqrt(1.0 - alpha * alpha) * noise
+            vecs[qi + off] = nb / np.linalg.norm(nb)
+    vecs[5] = 0.0
+    doc_ids = np.arange(1000, 1000 + n, dtype="<u4")
+
+    vec_path = tmp_path / "vecs_42.npy"
+    ids_path = tmp_path / "ids_42.npy"
+    out_dir = tmp_path / "out_42"
+    np.save(vec_path, vecs)
+    np.save(ids_path, doc_ids)
+
+    rc = PACKER.main(
+        [
+            "--mode",
+            "everett-42",
+            "--vectors",
+            str(vec_path),
+            "--doc-ids",
+            str(ids_path),
+            "--out-dir",
+            str(out_dir),
+            "--num-shards",
+            "16",
+        ]
+    )
+    assert rc == 0
+
+    manifest = json.loads((out_dir / "shards_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["codec"] == "everett_pca"
+    assert manifest["codecId"] == 4
+    assert manifest["fwhtSeed"] == 2026
+    assert manifest["bands"] == [{"width": 128, "bits": 4}, {"width": 128, "bits": 2}]
+    assert manifest["muVectorFile"] == "mu_vector.npy"
+
+    valid_mask = np.ones((n,), dtype=bool)
+    valid_mask[5] = False
+    expected_mu = vecs[valid_mask].astype(np.float64).mean(axis=0).astype(np.float32)
+    mu_norm = float(np.linalg.norm(expected_mu))
+    assert 0.55 <= mu_norm <= 0.90, f"expected strong non-zero mean, got ||mu||={mu_norm}"
+
+    mu_saved = np.load(out_dir / "mu_vector.npy")
+    assert np.allclose(mu_saved, expected_mu, atol=1e-6)
+    basis_saved = np.load(out_dir / "pca_basis.npy")
+    assert np.allclose(basis_saved.T @ basis_saved, np.eye(dim), atol=1e-2)
+
+    # Check exact FP32 orthogonality before FP16 rounding.
+    _, raw_pca = PACKER._fit_everett_pca_basis_centered(vecs, ~valid_mask)
+    fused_f32 = PACKER._fuse_everett_pca_basis(raw_pca, (128, 128), fwht_seed=2026)
+    assert float(np.max(np.abs(fused_f32.T @ fused_f32 - np.eye(dim, dtype=np.float32)))) <= 1e-5
+
+    basis_f16_bytes = dim * dim * 2
+    code_bytes_per_doc = (128 * 4) // 8 + (128 * 2) // 8  # 64 + 32 = 96
+    meta_bytes_per_doc = 3 * 2  # 6
+
+    all_ids: list[int] = []
+    all_scores_parts: list[np.ndarray] = []
+    all_true_parts: list[np.ndarray] = []
+    queries = np.stack([vecs[qi] for qi in query_anchors], axis=0)
+    mu_f32 = mu_saved.astype(np.float32)
+    mu_norm_sq = float(np.sum(mu_f32.astype(np.float64) ** 2))
+    q_consts = np.asarray(
+        [np.float32(np.float32(float(np.dot(q.astype(np.float64), mu_f32.astype(np.float64)))) + np.float32(0.5 - 0.5 * mu_norm_sq)) for q in queries],
+        dtype=np.float32,
+    )
+
+    for entry in manifest["shards"]:
+        blob = (out_dir / entry["file"]).read_bytes()
+        parsed = PACKER.parse_shard_binary(blob)
+        assert parsed["codecId"] == 4
+        assert parsed["codec"] == "everett_pca"
+        assert "mu" not in parsed["meta"]
+        assert parsed["meta"]["fwhtSeed"] == 2026
+        assert parsed["meta"]["bands"] == [{"width": 128, "bits": 4}, {"width": 128, "bits": 2}]
+        assert len(parsed["meta"]["muVector"]) == dim
+        assert np.allclose(parsed["meta"]["muVector"], expected_mu, atol=1e-6)
+        n_rows = parsed["numRows"]
+        assert len(parsed["payload"]) == basis_f16_bytes + n_rows * (code_bytes_per_doc + meta_bytes_per_doc)
+        all_ids.extend(parsed["docIds"].tolist())
+
+        shard_basis = np.frombuffer(parsed["payload"][:basis_f16_bytes], dtype="<f2").reshape(dim, dim).astype(np.float32)
+        codes_end = basis_f16_bytes + n_rows * code_bytes_per_doc
+        codes = np.frombuffer(parsed["payload"][basis_f16_bytes:codes_end], dtype=np.uint8).reshape(n_rows, code_bytes_per_doc)
+        meta_f16 = np.frombuffer(parsed["payload"][codes_end:], dtype="<f2").reshape(n_rows, 3)
+
+        if entry["shardId"] == 0:
+            assert float(meta_f16[5, 2]) == 16.0  # zero-norm sentinel
+
+        q_rot = queries @ shard_basis
+        u0 = PACKER.NTQ_CODEBOOKS[4][_unpack_everett_indices(codes[:, :64], 128, 4)]
+        u1 = PACKER.NTQ_CODEBOOKS[2][_unpack_everett_indices(codes[:, 64:], 128, 2)]
+        dot0 = (q_rot[:, :128] @ u0.T) * meta_f16[:, 0].astype(np.float32)[None, :]
+        dot1 = (q_rot[:, 128:] @ u1.T) * meta_f16[:, 1].astype(np.float32)[None, :]
+        bias = meta_f16[:, 2].astype(np.float32)
+        scores = q_consts[:, None] + bias[None, :] + dot0 + dot1
+        scores[:, bias > 8.0] = 0.0
+        all_scores_parts.append(scores)
+        doc_rows = parsed["docIds"] - 1000
+        all_true_parts.append(queries @ vecs[doc_rows].T)
+
+    assert all_ids == doc_ids.tolist()
+    all_scores = np.hstack(all_scores_parts)
+    all_true = np.hstack(all_true_parts)
+    valid_cols = np.arange(n) != 5
+    mae = float(np.mean(np.abs(all_scores[:, valid_cols] - all_true[:, valid_cols])))
+    assert mae < 0.03, f"expected mean abs cosine error < 0.03, got {mae}"
+    assert np.all(all_scores[:, 5] == 0.0)
+
+    recalls = []
+    for qi in range(len(query_anchors)):
+        true_top10 = set(np.argsort(-all_true[qi])[:10].tolist())
+        got_top10 = set(np.argsort(-all_scores[qi])[:10].tolist())
+        recalls.append(len(true_top10 & got_top10) / 10.0)
+    mean_r10 = float(np.mean(recalls))
+    assert mean_r10 >= 0.90, f"expected mean R@10 >= 0.90, got {mean_r10}"
+
+    # Verify custom bands (including width=64 fwht64x2 and 3-bit packing) and custom fwht_seed.
+    custom_dir = tmp_path / "out_custom"
+    assert (
+        PACKER.main(
+            [
+                "--mode",
+                "everett-42",
+                "--vectors",
+                str(vec_path),
+                "--out-dir",
+                str(custom_dir),
+                "--num-shards",
+                "1",
+                "--band-dims",
+                "64,64,128",
+                "--band-bits",
+                "4,3,2",
+                "--fwht-seed",
+                "99",
+            ]
+        )
+        == 0
+    )
+    cparsed = PACKER.parse_shard_binary((custom_dir / "shard_00.bin").read_bytes())
+    assert cparsed["meta"]["fwhtSeed"] == 99
+    assert cparsed["meta"]["bands"] == [
+        {"width": 64, "bits": 4},
+        {"width": 64, "bits": 3},
+        {"width": 128, "bits": 2},
+    ]
+    custom_cbytes = (64 * 4) // 8 + (64 * 3) // 8 + (128 * 2) // 8
+    assert len(cparsed["payload"]) == basis_f16_bytes + n * (custom_cbytes + 4 * 2)
+
+
+def test_everett_42_negative_controls_fail_closed(tmp_path: Path) -> None:
+    dim = 256
+    digest = b"\xaa" * 32
+    basis_bytes = b"\x00" * (dim * dim * 2)
+    doc_ids = np.array([1], dtype="<u4")
+
+    # codecId=4 missing meta.bands fails closed in parse_shard_binary.
+    no_bands_blob = PACKER.pack_shard_binary(
+        codec_id=PACKER.CODEC_EVERETT_GENERAL,
+        shard_id=0,
+        num_shards=1,
+        num_rows=1,
+        dim=dim,
+        release_digest=digest,
+        meta={"audienceScope": "public", "muVector": [0.0] * dim},
+        doc_ids=doc_ids,
+        payload=basis_bytes,
+    )
+    with pytest.raises(ValueError, match="requires explicit meta.bands"):
+        PACKER.parse_shard_binary(no_bands_blob)
+
+    # Invalid muVector cases fail closed in parse_shard_binary.
+    good_bands = [{"width": 128, "bits": 4}, {"width": 128, "bits": 2}]
+    for bad_mu in (
+        None,
+        "bad",
+        [0.0] * (dim - 1),
+        [float("nan")] + [0.0] * (dim - 1),
+        [float("inf")] + [0.0] * (dim - 1),
+        [1e40] + [0.0] * (dim - 1),
+        [True] + [0.0] * (dim - 1),
+        ["0.1"] + [0.0] * (dim - 1),
+    ):
+        blob = PACKER.pack_shard_binary(
+            codec_id=PACKER.CODEC_EVERETT_GENERAL,
+            shard_id=0,
+            num_shards=1,
+            num_rows=1,
+            dim=dim,
+            release_digest=digest,
+            meta={"audienceScope": "public", "bands": good_bands, "muVector": bad_mu},
+            doc_ids=doc_ids,
+            payload=basis_bytes + b"\x00" * (96 + 6),
+        )
+        with pytest.raises(ValueError, match="muVector"):
+            PACKER.parse_shard_binary(blob)
+
+    # CLI argument guards.
+    vec_path = tmp_path / "v.npy"
+    np.save(vec_path, np.ones((16, 256), dtype=np.float32))
+    assert PACKER.main(["--mode", "everett-42", "--vectors", str(vec_path), "--out-dir", str(tmp_path / "o1"), "--band-dims", "128,128"]) == 1
+    assert PACKER.main(["--mode", "everett-4221", "--vectors", str(vec_path), "--out-dir", str(tmp_path / "o2"), "--band-dims", "64,64,64,64", "--band-bits", "4,2,2,1"]) == 1
+    assert PACKER.main(["--mode", "everett-42", "--vectors", str(vec_path), "--out-dir", str(tmp_path / "o3"), "--band-dims", "64,128", "--band-bits", "4,2"]) == 1
+    assert PACKER.main(["--mode", "everett-42", "--vectors", str(vec_path), "--out-dir", str(tmp_path / "o4"), "--band-dims", "128,128", "--band-bits", "4,0"]) == 1
+    assert PACKER.main(["--mode", "everett-42", "--vectors", str(vec_path), "--out-dir", str(tmp_path / "o5"), "--fwht-seed", "-1"]) == 1
+    v128 = tmp_path / "v128.npy"
+    np.save(v128, np.ones((16, 128), dtype=np.float32))
+    assert PACKER.main(["--mode", "everett-42", "--vectors", str(v128), "--out-dir", str(tmp_path / "o6")]) == 1

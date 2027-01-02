@@ -18,6 +18,7 @@ export const TITLES_SHARD_VERSION = 1;
 export const TITLES_SHARD_CODEC_OSQ2B = 1;
 export const TITLES_SHARD_CODEC_EVERETT_4221 = 2;
 export const TITLES_SHARD_CODEC_EVERETT_4321 = 3;
+export const TITLES_SHARD_CODEC_EVERETT_GENERAL = 4;
 
 export const TITLES_SHARD_HEALTH_PATH = '/health';
 export const TITLES_SHARD_SCORE_PATH = '/v1/titles-shard/score';
@@ -49,9 +50,14 @@ const MAX_SIGN_CACHE_ENTRIES = 16;
 export type TitlesShardCodecId =
   | typeof TITLES_SHARD_CODEC_OSQ2B
   | typeof TITLES_SHARD_CODEC_EVERETT_4221
-  | typeof TITLES_SHARD_CODEC_EVERETT_4321;
+  | typeof TITLES_SHARD_CODEC_EVERETT_4321
+  | typeof TITLES_SHARD_CODEC_EVERETT_GENERAL;
 
-export type TitlesShardCodecName = 'osq_2b_fastscan' | 'everett_pca_4221' | 'everett_pca_4321';
+export type TitlesShardCodecName =
+  | 'osq_2b_fastscan'
+  | 'everett_pca_4221'
+  | 'everett_pca_4321'
+  | 'everett_pca';
 
 export type EverettBandSpec = {
   width: number;
@@ -63,6 +69,7 @@ export type TitlesShardMeta = {
   bands?: EverettBandSpec[];
   scale?: number;
   mu?: number;
+  muVector?: number[];
   qConst?: number;
   fwhtSeed?: number;
   pcaBasisOffset?: number;
@@ -150,10 +157,11 @@ function codecNameFromId(codecId: number): TitlesShardCodecName {
   if (codecId === TITLES_SHARD_CODEC_OSQ2B) return 'osq_2b_fastscan';
   if (codecId === TITLES_SHARD_CODEC_EVERETT_4221) return 'everett_pca_4221';
   if (codecId === TITLES_SHARD_CODEC_EVERETT_4321) return 'everett_pca_4321';
+  if (codecId === TITLES_SHARD_CODEC_EVERETT_GENERAL) return 'everett_pca';
   throw new Error(`Unsupported FSTSHD01 codecId: ${codecId}`);
 }
 
-/** Resolves validated Everett band specs for `everett_pca_4221` / `everett_pca_4321`. */
+/** Resolves validated Everett band specs for `everett_pca_4221`, `everett_pca_4321`, and `everett_pca`. */
 export function resolveEverettBands(
   codecId: TitlesShardCodecId,
   dim: number,
@@ -162,17 +170,20 @@ export function resolveEverettBands(
   if (dim <= 0 || dim % EVERETT_BAND_ALIGN !== 0) {
     throw new Error(`Everett-PCA requires dim > 0 divisible by ${EVERETT_BAND_ALIGN}, got ${dim}`);
   }
+  if (codecId === TITLES_SHARD_CODEC_OSQ2B) {
+    throw new Error(`Codec ${codecId} does not use Everett bands.`);
+  }
   const defaultBits =
     codecId === TITLES_SHARD_CODEC_EVERETT_4221
       ? [4, 2, 2, 1]
       : codecId === TITLES_SHARD_CODEC_EVERETT_4321
         ? [4, 3, 2, 1]
         : null;
-  if (!defaultBits) {
-    throw new Error(`Codec ${codecId} does not use Everett bands.`);
-  }
   let bands: EverettBandSpec[];
   if (meta.bands === undefined) {
+    if (!defaultBits) {
+      throw new Error('FSTSHD01 everett_pca (codecId=4) requires explicit meta.bands.');
+    }
     if (dim % 4 !== 0 || (dim / 4) % EVERETT_BAND_ALIGN !== 0) {
       throw new Error(`Default 4-band Everett schedule requires dim divisible by 256, got ${dim}`);
     }
@@ -438,6 +449,52 @@ function f16BitsToF32(bits: number): number {
 }
 
 const DECODED_PCA_BASIS_CACHE = new WeakMap<ParsedTitlesShard, Float32Array>();
+const DECODED_MU_VECTOR_CACHE = new WeakMap<
+  ParsedTitlesShard,
+  { mu: Float32Array; muNormSq: number }
+>();
+
+function validateAndDecodeMuVector(
+  raw: unknown,
+  dim: number,
+): { mu: Float32Array; muNormSq: number } {
+  if (!Array.isArray(raw) || raw.length !== dim) {
+    throw new Error(`Invalid FSTSHD01 meta.muVector: expected array of length ${dim}.`);
+  }
+  const mu = new Float32Array(dim);
+  let muNormSq = 0;
+  for (let i = 0; i < dim; i += 1) {
+    const v: unknown = raw[i];
+    if (typeof v !== 'number' || !Number.isFinite(v)) {
+      throw new Error(`Invalid FSTSHD01 meta.muVector[${i}]: expected finite number.`);
+    }
+    const f = Math.fround(v);
+    if (!Number.isFinite(f)) {
+      throw new Error(`Invalid FSTSHD01 meta.muVector[${i}]: overflows float32.`);
+    }
+    mu[i] = f;
+    muNormSq += f * f;
+  }
+  if (!Number.isFinite(muNormSq)) {
+    throw new Error('Invalid FSTSHD01 meta.muVector: non-finite squared norm.');
+  }
+  return { mu, muNormSq };
+}
+
+function getDecodedMuVector(
+  shard: ParsedTitlesShard,
+): { mu: Float32Array; muNormSq: number } | null {
+  const cached = DECODED_MU_VECTOR_CACHE.get(shard);
+  if (cached) return cached;
+  if (shard.meta.muVector === undefined) return null;
+  try {
+    const decoded = validateAndDecodeMuVector(shard.meta.muVector, shard.dim);
+    DECODED_MU_VECTOR_CACHE.set(shard, decoded);
+    return decoded;
+  } catch {
+    return null;
+  }
+}
 
 function getEmbeddedPcaBasisF32(shard: ParsedTitlesShard): Float32Array | null {
   const cached = DECODED_PCA_BASIS_CACHE.get(shard);
@@ -585,6 +642,8 @@ export function parseTitlesShardBinary(rawInput: Uint8Array | ArrayBuffer): Pars
   }
 
   const meta = parsedMeta as TitlesShardMeta;
+  const decodedMu =
+    meta.muVector !== undefined ? validateAndDecodeMuVector(meta.muVector, dim) : undefined;
   const expectedPayload = expectedShardPayloadBytes(codecId, numRows, dim, meta);
   if (payloadBytes !== expectedPayload) {
     throw new Error(
@@ -600,7 +659,7 @@ export function parseTitlesShardBinary(rawInput: Uint8Array | ArrayBuffer): Pars
       : new Uint32Array(bytes.slice(docIdsStart, payloadStart).buffer);
   const payload = bytes.subarray(payloadStart, bytes.byteLength);
 
-  return {
+  const parsed: ParsedTitlesShard = {
     magic: TITLES_SHARD_MAGIC,
     version: TITLES_SHARD_VERSION,
     codecId,
@@ -615,6 +674,10 @@ export function parseTitlesShardBinary(rawInput: Uint8Array | ArrayBuffer): Pars
     payload,
     byteLength: bytes.byteLength,
   };
+  if (decodedMu) {
+    DECODED_MU_VECTOR_CACHE.set(parsed, decodedMu);
+  }
+  return parsed;
 }
 
 /** Deterministic `(score DESC, docId ASC)` deduped Top-K sanitizer. */
@@ -1030,6 +1093,9 @@ export function createTitlesShardWorker(deps: TitlesShardWorkerDeps) {
           if (body.pcaBasisSha256 !== shard.meta.pcaBasisSha256) {
             return jsonNoStore({ problem: 'question', code: 'pca_basis_mismatch' }, 409);
           }
+          if (shard.meta.muVector !== undefined && qConst === undefined) {
+            return jsonNoStore({ problem: 'question', code: 'missing_q_const' }, 400);
+          }
         }
         queryRot = queryUnit;
       } else if (shard.codecId === TITLES_SHARD_CODEC_OSQ2B) {
@@ -1050,6 +1116,23 @@ export function createTitlesShardWorker(deps: TitlesShardWorkerDeps) {
           return jsonNoStore({ problem: 'broken', code: 'missing_pca_basis' }, 500);
         }
         queryRot = rotateByRowMajorBasis(queryUnit, basis, shard.dim);
+        if (qConst === undefined && shard.meta.muVector !== undefined) {
+          const muEntry = getDecodedMuVector(shard);
+          if (!muEntry) {
+            return jsonNoStore({ problem: 'broken', code: 'invalid_mu_vector' }, 503);
+          }
+          let dotQMu = 0;
+          for (let r = 0; r < shard.dim; r += 1) {
+            dotQMu += queryUnit[r]! * muEntry.mu[r]!;
+          }
+          const computed = Math.fround(
+            Math.fround(dotQMu) + Math.fround(0.5 - 0.5 * muEntry.muNormSq),
+          );
+          if (!Number.isFinite(computed)) {
+            return jsonNoStore({ problem: 'broken', code: 'invalid_q_const' }, 503);
+          }
+          qConst = computed;
+        }
       }
 
       const startedMs = now();

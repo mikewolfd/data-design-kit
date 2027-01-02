@@ -660,6 +660,8 @@ test('a deploy keeps what the search server needs', () => {
     TITLES_SHARD_ENABLED: 'true',
     TITLES_SHARD_COUNT: '16',
     TITLES_SHARD_TIMEOUT_MS: '800',
+    QUERY_ENCODER_SPACE: 'champion-bge-4l-h384-e256-int8body-emb4-256d-v1',
+    QUERY_ENCODER_DIM: '256',
     ENABLE_AI_RERANK: 'false',
     AI_RERANK_MODEL: '@cf/baai/bge-reranker-base',
     VPACK_CONTAINER_ENABLED: 'false',

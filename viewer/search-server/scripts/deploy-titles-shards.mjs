@@ -40,6 +40,7 @@ const CODEC_ENV_NAMES = new Map([
   ['osq_2b_fastscan', 'osq_2b'],
   ['everett_pca_4221', 'everett_4221'],
   ['everett_pca_4321', 'everett_4321'],
+  ['everett_pca', 'everett_pca'],
 ]);
 
 function requireValue(argv, idx, flag) {

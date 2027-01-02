@@ -50,6 +50,7 @@ import {
   parseTitlesShardBinary,
   TITLES_SHARD_CODEC_EVERETT_4221,
   TITLES_SHARD_CODEC_EVERETT_4321,
+  TITLES_SHARD_CODEC_EVERETT_GENERAL,
   TITLES_SHARD_CODEC_OSQ2B,
   TITLES_SHARD_HEADER_BYTES,
   TITLES_SHARD_MAGIC,
@@ -101,16 +102,25 @@ function buildShard(options: {
     audienceScope: 'public',
     ...(codecId === TITLES_SHARD_CODEC_OSQ2B
       ? { fwhtSeed: 123, qConst: 0.5 }
-      : {
-          bands: [
-            { width: dim / 4, bits: 4 },
-            { width: dim / 4, bits: codecId === TITLES_SHARD_CODEC_EVERETT_4221 ? 2 : 3 },
-            { width: dim / 4, bits: 2 },
-            { width: dim / 4, bits: 1 },
-          ],
-          mu: 0,
-          qConst: 0.5,
-        }),
+      : codecId === TITLES_SHARD_CODEC_EVERETT_GENERAL
+        ? {
+            bands: [
+              { width: dim / 2, bits: 4 },
+              { width: dim / 2, bits: 2 },
+            ],
+            fwhtSeed: 2026,
+            muVector: new Array<number>(dim).fill(0),
+          }
+        : {
+            bands: [
+              { width: dim / 4, bits: 4 },
+              { width: dim / 4, bits: codecId === TITLES_SHARD_CODEC_EVERETT_4221 ? 2 : 3 },
+              { width: dim / 4, bits: 2 },
+              { width: dim / 4, bits: 1 },
+            ],
+            mu: 0,
+            qConst: 0.5,
+          }),
   };
   let metaRaw = new TextEncoder().encode(JSON.stringify(metaObj));
   if (options.padMeta !== false) {
@@ -1852,4 +1862,305 @@ test('CachedR2Meta /__r2range/v1 caches <=2 MiB immutable slices with full x-r2-
     {},
   );
   assert.equal(rEpOver.status, 504);
+});
+
+test('codecId=4 (everett_pca) validates muVector & meta.bands, computes exact qConst, and fails closed', async () => {
+  const dim = 256;
+  const muVector = new Array<number>(dim).fill(0);
+  muVector[0] = 0.6;
+  muVector[1] = -0.3;
+  muVector[7] = 0.25;
+  const basisBytes = new Uint8Array(dim * dim * 2); // FP16 zeros (finite)
+  const payload = new Uint8Array(basisBytes.byteLength + 1 * (96 + 6));
+  const raw = buildShard({
+    codecId: TITLES_SHARD_CODEC_EVERETT_GENERAL,
+    shardId: 0,
+    numShards: 16,
+    dim,
+    docIds: [77],
+    meta: {
+      audienceScope: 'public',
+      bands: [
+        { width: 128, bits: 4 },
+        { width: 128, bits: 2 },
+      ],
+      fwhtSeed: 2026,
+      muVector,
+      pcaBasisOffset: 0,
+      pcaBasisF16Bytes: basisBytes.byteLength,
+      pcaBasisSha256: DIGEST_A,
+    },
+    payloadOverride: payload,
+  });
+
+  const parsed = parseTitlesShardBinary(raw);
+  assert.equal(parsed.codecId, TITLES_SHARD_CODEC_EVERETT_GENERAL);
+  assert.equal(parsed.codec, 'everett_pca');
+  assert.equal(parsed.meta.muVector?.length, dim);
+
+  const qRaw = new Array<number>(dim).fill(0);
+  qRaw[0] = 3;
+  qRaw[1] = 4; // unit norm -> [0.6, 0.8, 0...]
+  const qUnit = normalizeQueryVectorF32(qRaw, dim)!;
+  let dotQMu = 0;
+  let muNormSq = 0;
+  for (let r = 0; r < dim; r += 1) {
+    const mr = Math.fround(muVector[r]!);
+    dotQMu += qUnit[r]! * mr;
+    muNormSq += mr * mr;
+  }
+  const expectedQConst = Math.fround(Math.fround(dotQMu) + Math.fround(0.5 - 0.5 * muNormSq));
+
+  const seenQConsts: Array<number | undefined> = [];
+  const worker = createTitlesShardWorker({
+    shardBytes: raw,
+    scorer: (_shard, _q, _k, opts) => {
+      seenQConsts.push(opts?.qConst);
+      return [{ docId: 77, score: 0.42 }];
+    },
+  });
+
+  const rawRes = await worker.fetch(scorePost({ queryVector: qRaw, querySpace: 'raw', topK: 1 }), {});
+  assert.equal(rawRes.status, 200);
+  assert.equal(seenQConsts[0], expectedQConst);
+
+  // Explicit qConst override on rotated query succeeds; omitting qConst fails closed with 400 missing_q_const.
+  const rotOk = await worker.fetch(
+    scorePost({
+      queryVector: qRaw,
+      querySpace: 'rotated',
+      pcaBasisSha256: DIGEST_A,
+      qConst: 0.125,
+    }),
+    {},
+  );
+  assert.equal(rotOk.status, 200);
+  assert.equal(seenQConsts[1], 0.125);
+
+  const rotMissingQConst = await worker.fetch(
+    scorePost({ queryVector: qRaw, querySpace: 'rotated', pcaBasisSha256: DIGEST_A }),
+    {},
+  );
+  assert.equal(rotMissingQConst.status, 400);
+  assert.deepEqual(await rotMissingQConst.json(), {
+    problem: 'question',
+    code: 'missing_q_const',
+  });
+
+  // 403 disclosure_refused still fires strictly before missing_q_const / 400.
+  const rot403 = await worker.fetch(
+    scorePost(
+      { queryVector: qRaw, querySpace: 'rotated', pcaBasisSha256: DIGEST_A },
+      { 'x-audience-scope': 'enclave_private' },
+    ),
+    {},
+  );
+  assert.equal(rot403.status, 403);
+
+  // Negative controls at parse time: codecId=4 without meta.bands; bad muVector shapes/values.
+  assert.throws(
+    () =>
+      parseTitlesShardBinary(
+        buildShard({
+          codecId: TITLES_SHARD_CODEC_EVERETT_GENERAL,
+          dim,
+          docIds: [1],
+          meta: { audienceScope: 'public', muVector },
+          payloadOverride: new Uint8Array(0),
+        }),
+      ),
+    /requires explicit meta\.bands/,
+  );
+
+  for (const badMu of [
+    'not-an-array',
+    null,
+    new Array<number>(dim - 1).fill(0),
+    [null, ...new Array<number>(dim - 1).fill(0)],
+    ['0.5', ...new Array<number>(dim - 1).fill(0)],
+    [true, ...new Array<number>(dim - 1).fill(0)],
+    [1e40, ...new Array<number>(dim - 1).fill(0)],
+  ]) {
+    assert.throws(
+      () =>
+        parseTitlesShardBinary(
+          buildShard({
+            codecId: TITLES_SHARD_CODEC_EVERETT_GENERAL,
+            dim,
+            docIds: [1],
+            meta: {
+              audienceScope: 'public',
+              bands: [
+                { width: 128, bits: 4 },
+                { width: 128, bits: 2 },
+              ],
+              muVector: badMu,
+            },
+            payloadOverride: new Uint8Array(96 + 6),
+          }),
+        ),
+      /muVector/,
+    );
+  }
+
+  // deploy-titles-shards accepts codec='everett_pca'.
+  const dir = mkdtempSync(join(tmpdir(), 'ddk-deploy-ev42-'));
+  try {
+    const sha = createHash('sha256').update(raw).digest('hex');
+    writeFileSync(join(dir, 'shard_00.bin'), raw);
+    const manifestPath = join(dir, 'shards_manifest.json');
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schema: 'fast-search/titles-shards-manifest',
+        version: 1,
+        codec: 'everett_pca',
+        codecId: 4,
+        numShards: 16,
+        totalRows: 1,
+        dim,
+        releaseDigest: DIGEST_A,
+        audienceScope: 'public',
+        shards: [{ shardId: 0, file: 'shard_00.bin', sha256: sha }],
+      }),
+    );
+    const loaded = loadAndValidateManifest(manifestPath, dir);
+    assert.equal(loaded.codecTag, 'everett_pca');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('everett-42 Python packer scores end-to-end through createTitlesShardWorker with exact cosine accuracy', async (t) => {
+  const pyBin = process.env.W2D_PYTHON ?? 'python3';
+  try {
+    execFileSync(pyBin, ['-c', 'import numpy'], { stdio: 'ignore' });
+  } catch {
+    t.skip('NumPy unavailable in W2D_PYTHON / python3');
+    return;
+  }
+
+  const NTQ_2B = [-1.51041761, -0.45278003, 0.45278003, 1.51041761];
+  const NTQ_4B = [
+    -2.73259, -2.069018, -1.618047, -1.256231, -0.942341, -0.656759, -0.388048, -0.128395,
+    0.128395, 0.388048, 0.656759, 0.942341, 1.256231, 1.618047, 2.069018, 2.73259,
+  ];
+  const f16ToF32 = (bits: number): number => {
+    const sign = (bits & 0x8000) !== 0 ? -1 : 1;
+    const exp = (bits >>> 10) & 0x1f;
+    const frac = bits & 0x03ff;
+    if (exp === 0) return frac === 0 ? sign * 0 : sign * Math.pow(2, -14) * (frac / 1024);
+    if (exp === 0x1f) return frac === 0 ? sign * Infinity : Number.NaN;
+    return sign * Math.pow(2, exp - 15) * (1 + frac / 1024);
+  };
+  const jsEverett42Scorer = (
+    shard: ReturnType<typeof parseTitlesShardBinary>,
+    qRot: Float32Array,
+    topK: number,
+    options?: { qConst?: number },
+  ) => {
+    const qConst = options?.qConst ?? 0;
+    const pcaBytes = shard.meta.pcaBasisF16Bytes ?? 0;
+    const codesEnd = pcaBytes + shard.numRows * 96;
+    const codes = shard.payload.subarray(pcaBytes, codesEnd);
+    const metaBytes = shard.payload.subarray(codesEnd);
+    const metaView = new DataView(metaBytes.buffer, metaBytes.byteOffset, metaBytes.byteLength);
+    const hits: Array<{ docId: number; score: number }> = [];
+    for (let row = 0; row < shard.numRows; row += 1) {
+      const mOff = row * 6;
+      const s0 = Math.fround(f16ToF32(metaView.getUint16(mOff, true)));
+      const s1 = Math.fround(f16ToF32(metaView.getUint16(mOff + 2, true)));
+      const bi = Math.fround(f16ToF32(metaView.getUint16(mOff + 4, true)));
+      if (bi > 8.0) {
+        hits.push({ docId: shard.docIds[row]!, score: 0 });
+        continue;
+      }
+      const cOff = row * 96;
+      let d0 = 0;
+      for (let i = 0; i < 64; i += 1) {
+        const byte = codes[cOff + i]!;
+        d0 += qRot[i * 2]! * NTQ_4B[byte & 0x0f]! + qRot[i * 2 + 1]! * NTQ_4B[byte >>> 4]!;
+      }
+      let d1 = 0;
+      for (let i = 0; i < 32; i += 1) {
+        const byte = codes[cOff + 64 + i]!;
+        const base = 128 + i * 4;
+        d1 +=
+          qRot[base]! * NTQ_2B[byte & 3]! +
+          qRot[base + 1]! * NTQ_2B[(byte >>> 2) & 3]! +
+          qRot[base + 2]! * NTQ_2B[(byte >>> 4) & 3]! +
+          qRot[base + 3]! * NTQ_2B[(byte >>> 6) & 3]!;
+      }
+      hits.push({ docId: shard.docIds[row]!, score: Math.fround(qConst + bi + s0 * d0 + s1 * d1) });
+    }
+    return hits.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.docId - b.docId)).slice(0, topK);
+  };
+
+  const tmp = mkdtempSync(join(tmpdir(), 'ddk-ev42-e2e-'));
+  try {
+    const pyScript = `
+import json, sys
+from pathlib import Path
+import numpy as np
+sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, 'scripts'))})
+import pack_titles_16shards as P
+
+out = Path(${JSON.stringify(tmp)})
+rng = np.random.default_rng(1234)
+n, d = 240, 256
+anchor = np.zeros((d,), dtype=np.float32)
+anchor[:16] = 0.25
+scales = np.exp(-np.linspace(0.0, 2.5, d)).astype(np.float32)
+scales /= np.linalg.norm(scales)
+raw = 0.75 * anchor[None, :] + 0.72 * (rng.normal(size=(n, d)).astype(np.float32) * scales[None, :])
+vecs = raw / np.linalg.norm(raw, axis=1, keepdims=True)
+q_idxs = (12, 60, 120, 180, 220)
+for qi in q_idxs:
+    for off, alpha in ((1, 0.94), (2, 0.90), (3, 0.85), (4, 0.80)):
+        noise = rng.normal(size=(d,)).astype(np.float32)
+        noise -= float(np.dot(noise, vecs[qi])) * vecs[qi]
+        noise /= np.linalg.norm(noise)
+        nb = alpha * vecs[qi] + np.sqrt(1.0 - alpha * alpha) * noise
+        vecs[qi + off] = nb / np.linalg.norm(nb)
+vecs[3] = 0.0
+np.save(out / "vecs.npy", vecs)
+P.main(["--mode", "everett-42", "--vectors", str(out / "vecs.npy"), "--out-dir", str(out / "sh"), "--num-shards", "1"])
+queries = []
+for qi in q_idxs:
+    sims = vecs @ vecs[qi]
+    queries.append({"q": vecs[qi].tolist(), "sims": sims.tolist(), "top10": np.argsort(-sims)[:10].tolist()})
+(out / "queries.json").write_text(json.dumps(queries))
+`;
+    execFileSync(pyBin, ['-c', pyScript], { stdio: 'inherit' });
+    const shardBytes = readFileSync(join(tmp, 'sh', 'shard_00.bin'));
+    const queries = JSON.parse(readFileSync(join(tmp, 'queries.json'), 'utf8')) as Array<{
+      q: number[];
+      sims: number[];
+      top10: number[];
+    }>;
+    const worker = createTitlesShardWorker({ shardBytes, scorer: jsEverett42Scorer });
+    let absErrSum = 0;
+    let absErrCount = 0;
+    let recall10Sum = 0;
+    for (const item of queries) {
+      const res = await worker.fetch(scorePost({ queryVector: item.q, querySpace: 'raw', topK: 256 }), {});
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { codec: string; hits: Array<{ docId: number; score: number }> };
+      assert.equal(body.codec, 'everett_pca');
+      const byId = new Map(body.hits.map((h) => [h.docId, h.score]));
+      assert.equal(byId.get(3), 0); // zero-norm sentinel
+      for (const hit of body.hits) {
+        if (hit.docId === 3) continue;
+        absErrSum += Math.abs(hit.score - item.sims[hit.docId]!);
+        absErrCount += 1;
+      }
+      const gotTop10 = body.hits.slice(0, 10).map((h) => h.docId);
+      assert.equal(gotTop10[0], item.top10[0]);
+      recall10Sum += gotTop10.filter((id) => item.top10.includes(id)).length / 10;
+    }
+    assert.ok(absErrSum / absErrCount < 0.03, `MAE ${absErrSum / absErrCount} >= 0.03`);
+    assert.ok(recall10Sum / queries.length >= 0.9, `R@10 ${recall10Sum / queries.length} < 0.90`);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
