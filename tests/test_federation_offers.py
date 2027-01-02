@@ -213,7 +213,7 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
         "eavs-clc": (12, 26, 186),
         "refspec": (9, 16, 21),
         "spicyentities": (2, 2, 20),
-        "spicygov": (24, 26, 64),
+        "spicygov": (23, 26, 64),
         "spicyregs": (5, 7, 11),
     }
     for name, counts in expected_counts.items():
@@ -568,7 +568,9 @@ def test_rulemaking_and_lobbying_offers_agree_and_exclude_private_or_deferred_so
     for kind in ("rowSearch", "graphIndex"):
         assert profile[kind] == [offer for offer in federation[kind] if offer["catalog"] == "spicygov"]
     search = {t["dataset"]: t for t in profile["rowSearch"][0]["tables"]}
-    assert len(search) == 24
+    assert len(search) == 23
+    assert "oira-meetings" not in search
+    assert "oira-meetings" in {t["dataset"] for t in profile["exactKeyIndex"][0]["tables"]}
     assert {"abstract", "agency_slugs", "docket_ids", "topics", "action"} <= set(search["federal-register"]["text"])
     assert search["federal-register"]["identifiers"] == ["document_number", "docket_ids", "regulation_id_numbers", "rin"]
     assert "abstract" in search["dockets"]["text"]

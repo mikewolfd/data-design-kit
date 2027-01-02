@@ -3172,36 +3172,6 @@
           ]
         },
         {
-          "dataset": "oira-meetings",
-          "title": "title",
-          "text": [
-            "rin",
-            "agency_code",
-            "agency_name",
-            "requestor_organization",
-            "requestor_name",
-            "summary"
-          ],
-          "identifiers": [
-            "rin",
-            "meeting_id"
-          ],
-          "date": "meeting_date",
-          "link": "url",
-          "facets": [
-            "agency_code",
-            "rule_stage",
-            "meeting_status"
-          ],
-          "metadataFields": [
-            "meeting_id",
-            "rin",
-            "agency_code",
-            "meeting_date",
-            "requestor_organization"
-          ]
-        },
-        {
           "dataset": "house-communications",
           "title": "abstract",
           "text": [

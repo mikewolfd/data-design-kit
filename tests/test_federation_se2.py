@@ -1,8 +1,10 @@
 """Offline cutover verifier for staged deploy/spicygov/federation.se2.json and dd-5kt6 live edges."""
 
 from copy import deepcopy
+from datetime import date
 import json
 from pathlib import Path
+import re
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -106,6 +108,8 @@ def _arrow_type(kind: str):
         return pa.int64()
     if kind == "boolean":
         return pa.bool_()
+    if kind == "date":
+        return pa.date32()
     return pa.string()
 
 
@@ -114,6 +118,8 @@ def _sample_value(kind: str):
         return 1
     if kind == "boolean":
         return False
+    if kind == "date":
+        return date(2026, 1, 1)
     return "x"
 
 
@@ -147,7 +153,7 @@ def _build_real_catalog(
             prop: dict = {
                 "name": c,
                 "logicalType": k,
-                "physicalType": "int64" if k == "integer" else k,
+                "physicalType": "int64" if k == "integer" else "date32" if k == "date" else k,
                 "required": True,
             }
             if name in ("spicygov", "spicyregs") and alias == "agency-stats" and c == "agency_code":
@@ -243,6 +249,8 @@ def _build_synthetic_six_catalog_peers(
             for field, kind in zip(side["fields"], types):
                 if side["dataset"] == "cfr-parts" and field == "cfr_title":
                     kind = "integer"
+                elif side["dataset"] in ("federal-register-documents", "state-program-approvals") and field == "publication_date":
+                    kind = "date"
                 ensure_col(side["catalog"], side["dataset"], field, kind)
             for col in side.get("select", ()):
                 ensure_col(side["catalog"], side["dataset"], col)
@@ -603,7 +611,9 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
             {"field": "visibility_rank", "equals": 0},
         ]
     }
-    assert {k: v for k, v in se2["catalogs"].items() if k != "spicyentities"} != {}
+    assert sorted(se2["catalogs"]) == sorted(live["catalogs"])
+    for cat_name, spec in se2["catalogs"].items():
+        assert re.fullmatch(r"[0-9a-f]{64}", spec["lockSha256"]), f"Invalid lockSha256 for {cat_name}"
     assert se2["catalogs"]["spicyentities"]["id"] == "urn:spicyentities:public-v0:catalog"
     # Live non-SE2 relationships stay preserved; SE2 adds 7 rulemaking/CBO spine relationships.
     live_non_se_ids = {r["id"] for r in live["relationships"] if r["id"] not in EXPECTED_SE2_REL_SCHEMES}
@@ -639,7 +649,17 @@ def test_se2_profile_compiles_offline_and_rejects_identifiers_alias_mismatch(tmp
     edge_ids = {e["id"] for e in graph_doc["edges"]}
     assert EXPECTED_AGENCY_STATS_DERIVED_ID in edge_ids
     assert RETIRED_SE2_CROSSWALK_DERIVED_ID not in edge_ids
-    assert len(graph_doc["edges"]) >= len(se2["relationships"]) + 9
+    assert "urn:ddk:viewer:spicygov:spicygov-federal-register-documents-federal-register" not in edge_ids
+    assert "urn:ddk:viewer:spicygov:spicygov-state-program-approvals-federal-register" not in edge_ids
+    assert len(graph_doc["edges"]) >= len(se2["relationships"]) + 7
+
+    # Planted negative control: dropping graphIndexOnly on Date32 vs Utf8 FR join must fail closed.
+    bad_fr = deepcopy(ok_profile)
+    for rel in bad_fr["relationships"]:
+        if rel["id"] == "urn:ddk:viewer:spicygov:spicygov-federal-register-documents-federal-register":
+            rel.pop("graphIndexOnly", None)
+    with pytest.raises(CodedError, match="Unresolved or undisclosed federation keys"):
+        build_federation(bad_fr, ok_peers, strict_byte_sizes=True)
 
     bad_profile, bad_peers = _build_synthetic_six_catalog_peers(tmp_path / "bad", se2, se2_identifier_alias="entity-identifiers")
     with pytest.raises(CodedError, match="Missing or unusable federated imports|Unresolved or undisclosed"):

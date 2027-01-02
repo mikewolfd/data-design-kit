@@ -199,9 +199,17 @@ def test_rulemaking_cbo_scdb_crs_and_se2_visibility_enrollment() -> None:
         ec_ek = {t["dataset"]: t for t in next(r for r in prof["exactKeyIndex"] if r["catalog"] == "eavs-clc")["tables"]}
         assert {"dim-vcu-jurisdiction", "verified-voting-dre-audit-2024-state", "transparency-scorecard-state", "mart-1-turnout-residual-votes", "mart-5-tech-audits-certification"} <= set(ec_ek)
 
-    # SE2-only promotions on current pins.
+    # SE2-only promotions on current pins (oira-reviews & oira-meetings deferred from live 1c306c21 pending PK).
+    live_sg_rs = {t["dataset"]: t for t in next(r for r in live["rowSearch"] if r["catalog"] == "spicygov")["tables"]}
+    assert not ({"oira-reviews", "oira-meetings"} & set(live_sg_rs))
     se2_sg_rs = {t["dataset"]: t for t in next(r for r in se2["rowSearch"] if r["catalog"] == "spicygov")["tables"]}
-    assert "oira-reviews" in se2_sg_rs
+    assert {"oira-reviews", "oira-meetings"} <= set(se2_sg_rs)
+    for rid in (
+        "urn:ddk:viewer:spicygov:spicygov-federal-register-documents-federal-register",
+        "urn:ddk:viewer:spicygov:spicygov-state-program-approvals-federal-register",
+    ):
+        rel = next(r for r in se2["relationships"] if r["id"] == rid)
+        assert rel.get("graphIndexOnly") is True, f"{rid} must set graphIndexOnly=true (Date32 vs Utf8)"
     se2_rs_rs = {t["dataset"]: t for t in next(r for r in se2["rowSearch"] if r["catalog"] == "refspec")["tables"]}
     assert {"naics", "psc", "courtlistener-courts"} <= set(se2_rs_rs)
     for ds in ("naics", "psc", "courtlistener-courts"):
