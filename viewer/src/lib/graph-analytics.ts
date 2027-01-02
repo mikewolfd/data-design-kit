@@ -26,6 +26,7 @@ function schema(required: string[], properties: NonNullable<JsonSchemaObject['pr
 
 const HODGE_MAX_NODES = 4096;
 const HODGE_MAX_EDGES = 32768;
+export const HODGE_CUT_REQUEST_BYTES = 512 * 1024;
 const HODGE_MAX_WARNINGS = 64;
 const HODGE_MAX_WARNING_CHARS = 512;
 const HODGE_METHODS = new Set(['empty', 'exact_cholesky', 'jl_pcg', 'hybrid']);
@@ -206,7 +207,7 @@ export const graphAnalytics = [
     method: 'graphHodgeCut',
     path: 'hodge-cut',
     description:
-      'Pinpoint cyclic conflict edges via discrete Hodge decomposition over caller-supplied public edges (32 KiB HTTP request body limit). Supply raw edges ({u, v, flow, weight}) when mode is "raw" or directed edges ({src, dst, weight_q16, is_conflict}) when mode is "directed".',
+      `Pinpoint cyclic conflict edges via discrete Hodge decomposition over caller-supplied public edges (${HODGE_CUT_REQUEST_BYTES / 1024} KiB HTTP request body limit). Supply raw edges ({u, v, flow, weight}) when mode is "raw" or directed edges ({src, dst, weight_q16, is_conflict}) when mode is "directed".`,
     schema: schema(['mode', 'nodes', 'edges', 'method', 'top_k'], {
       mode: { enum: ['raw', 'directed'] },
       nodes: { type: 'integer', minimum: 0, maximum: HODGE_MAX_NODES },

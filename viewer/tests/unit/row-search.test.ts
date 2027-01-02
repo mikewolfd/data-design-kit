@@ -625,7 +625,7 @@ test('a deploy keeps what the search server needs', () => {
   assert.equal(error, undefined);
   assert.equal(config.compatibility_date, '2026-11-17');
   assert.deepEqual(config.placement, { region: 'aws:us-east-1' });
-  assert.deepEqual(config.limits, { cpu_ms: 5000, subrequests: 260 });
+  assert.deepEqual(config.limits, { cpu_ms: 5000, subrequests: 2000 });
   assert.equal(config.upload_source_maps, true);
   assert.deepEqual(config.cache, { enabled: true, cross_version_cache: true });
   assert.deepEqual(config.exports, {
@@ -642,6 +642,7 @@ test('a deploy keeps what the search server needs', () => {
     MAX_SUBREQUESTS: '120',
     MAX_FANOUT_SUBREQUESTS: '250',
     ENABLE_AI_RERANK: 'false',
+    AI_RERANK_MODEL: '@cf/baai/bge-reranker-base',
     VPACK_CONTAINER_ENABLED: 'true',
     VPACK_CONTAINER_TIMEOUT_MS: '900',
     VERIFY_ETAGS: 'true',
@@ -664,10 +665,10 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
     { maxSubrequests: 200, maxFanoutSubrequests: 250 },
   );
   for (const vars of [
-    { MAX_SUBREQUESTS: '251' },
+    { MAX_SUBREQUESTS: '2001' },
     { MAX_SUBREQUESTS: '0' },
     { MAX_SUBREQUESTS: '120.5' },
-    { MAX_FANOUT_SUBREQUESTS: '251' },
+    { MAX_FANOUT_SUBREQUESTS: '2001' },
     { MAX_SUBREQUESTS: '150', MAX_FANOUT_SUBREQUESTS: '149' },
     { MAX_FANOUT_SUBREQUESTS: 'abc' },
   ]) {
@@ -741,7 +742,7 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
   assert.equal((await call('/sea/search', { query: 'fanout overflow' })).status, 504);
   // Out-of-range MAX_SUBREQUESTS fails closed with 503.
   assert.equal(
-    (await call('/sea/search', { query: 'fanout ok' }, { MAX_SUBREQUESTS: '251' })).status,
+    (await call('/sea/search', { query: 'fanout ok' }, { MAX_SUBREQUESTS: '2001' })).status,
     503,
   );
 

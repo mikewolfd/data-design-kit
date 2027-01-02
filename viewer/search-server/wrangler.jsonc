@@ -6,7 +6,7 @@
   "compatibility_date": "2026-11-17",
   "compatibility_flags": ["nodejs_compat"],
   "placement": { "region": "aws:us-east-1" },
-  "limits": { "cpu_ms": 5000, "subrequests": 260 },
+  "limits": { "cpu_ms": 5000, "subrequests": 2000 },
   "upload_source_maps": true,
   "cache": { "enabled": true, "cross_version_cache": true },
   "exports": {
@@ -52,6 +52,7 @@
     "MAX_SUBREQUESTS": "120",
     "MAX_FANOUT_SUBREQUESTS": "250",
     "ENABLE_AI_RERANK": "false",
+    "AI_RERANK_MODEL": "@cf/baai/bge-reranker-base",
     "VPACK_CONTAINER_ENABLED": "true",
     // Warm ENAM container hits complete in 130-250 ms; 900 ms avoids aborting into 2-4 s R2 fallbacks while staying strictly bounded.
     "VPACK_CONTAINER_TIMEOUT_MS": "900",

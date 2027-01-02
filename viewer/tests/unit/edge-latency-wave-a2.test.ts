@@ -123,14 +123,19 @@ test('row search binds the private shard and encoder services and leaves its all
   assert.equal(shard.keep_vars, true);
   assert.equal(shard.compatibility_date, '2026-11-17');
   assert.deepEqual(shard.placement, { region: 'aws:us-east-1' });
-  assert.deepEqual(shard.limits, { cpu_ms: 5000, subrequests: 260 });
+  assert.deepEqual(shard.limits, { cpu_ms: 5000, subrequests: 2000 });
+  assert.deepEqual(shard.cache, { enabled: true, cross_version_cache: true });
+  assert.deepEqual(shard.exports, {
+    default: { type: 'worker', cache: { enabled: false } },
+    CachedR2Meta: { type: 'worker', cache: { enabled: true } },
+  });
   assert.equal(shard.upload_source_maps, true);
   assert.equal(shard.vars.MAX_SUBREQUESTS, '120');
   assert.equal(Object.hasOwn(shard.vars, 'SHARD_MANIFEST_ALLOWLIST_JSON'), false);
   assert.equal(config('').keep_vars, true);
   assert.equal(config('').compatibility_date, '2026-11-17');
   assert.deepEqual(config('').placement, { region: 'aws:us-east-1' });
-  assert.deepEqual(config('').limits, { cpu_ms: 5000, subrequests: 260 });
+  assert.deepEqual(config('').limits, { cpu_ms: 5000, subrequests: 2000 });
   assert.deepEqual(config('').cache, { enabled: true, cross_version_cache: true });
   assert.deepEqual(config('').exports, {
     default: { type: 'worker', cache: { enabled: false } },
@@ -140,6 +145,7 @@ test('row search binds the private shard and encoder services and leaves its all
   assert.equal(config('').vars.MAX_SUBREQUESTS, '120');
   assert.equal(config('').vars.MAX_FANOUT_SUBREQUESTS, '250');
   assert.equal(config('').vars.ENABLE_AI_RERANK, 'false');
+  assert.equal(config('').vars.AI_RERANK_MODEL, '@cf/baai/bge-reranker-base');
   for (const folder of ['', 'query-encoder/', 'query-server/']) {
     const settings = parse(
       readFileSync(new URL('../../' + folder + 'wrangler.jsonc', import.meta.url), 'utf8'),

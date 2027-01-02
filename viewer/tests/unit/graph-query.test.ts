@@ -2645,6 +2645,7 @@ test('the block adapter derives legacy capabilities, isolates catalog keys and d
   assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, [
     'graph_paths',
     ...analyticsCases.map(({ cap }) => cap),
+    'graph_hodge_cut',
   ]);
   for (const name of ['harbor', 'cove', 'harbor']) {
     const key = name + '/' + (name === 'harbor' ? 'a' : 'b').repeat(64) + '/graph_manifest.json';
@@ -2667,7 +2668,10 @@ test('the block adapter requires shards and respects explicit capability limits'
   const h = blockHarness();
   const legacy = h.manifests.get('harbor')!;
   delete legacy.planes.graph!.blockShards;
-  assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, ['graph_paths']);
+  assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, [
+    'graph_paths',
+    'graph_hodge_cut',
+  ]);
   assert.equal((await h.ask('harbor', analyticsCases[0])).status, 501);
   legacy.capabilities.push('graph_sparql');
   assert.equal((await h.ask('harbor', analyticsCases[0])).status, 501);
@@ -3342,12 +3346,20 @@ test('POST /<catalog>/graph/hodge-cut validates raw/directed schemas, fails clos
   assert.equal(hitRes.headers.get('x-row-search-cache'), 'HIT');
   assert.equal(cachedEngineCalls, 1);
 
-  // withBlockGraph never synthesizes graph_hodge_cut onto a legacy block-graph engine.
+  // withBlockGraph bridges graph_hodge_cut onto the staged block handler and forwards manifest key.
   const bh = blockHarness();
   assert.equal(
     (await (await bh.ask('harbor')).json()).capabilities.includes('graph_hodge_cut'),
-    false,
+    true,
   );
+  const blockHodge = await bh.ask('harbor', {
+    cap: 'graph_hodge_cut',
+    path: 'hodge-cut',
+    body: validRawBody,
+    answer: validHodgeResult,
+  } as never);
+  assert.equal(blockHodge.status, 200);
+  assert.equal(bh.calls.at(-1)?.path, '/harbor/graph/hodge-cut');
   bh.dispose();
 });
 
