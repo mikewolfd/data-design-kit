@@ -203,6 +203,7 @@ export interface SearchGraphWorkerContext {
   subrequestBudget: SubrequestBudget;
   catalogRegistry?: Record<string, CatalogRegistryEntry>;
   catalogRootPrefix?: string;
+  forSearch?: boolean;
   denseShardScorer?: (input: DenseShardScorerInput) => Promise<DenseShardScorerResult>;
 }
 
@@ -2317,7 +2318,7 @@ function extractValidMemberCatalogShas(raw: unknown): Record<string, string> | u
   if (!isRecord(raw)) return undefined;
   const keys = Object.keys(raw);
   if (keys.length === 0) return undefined;
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null);
   for (const key of keys) {
     if (FORBIDDEN_MEMBER_KEYS.has(key) || !MEMBER_CATALOG_ALIAS_RE.test(key)) return undefined;
     const val = raw[key];
@@ -2325,6 +2326,92 @@ function extractValidMemberCatalogShas(raw: unknown): Record<string, string> | u
     out[key] = val;
   }
   return out;
+}
+
+function sameStringRecord(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function resolveFailClosedPair<T>(
+  topRaw: unknown,
+  nestedRaw: unknown,
+  parse: (value: unknown) => T | undefined,
+  equals: (a: T, b: T) => boolean,
+): T | undefined {
+  const hasTop = topRaw !== undefined;
+  const hasNested = nestedRaw !== undefined;
+  if (!hasTop && !hasNested) return undefined;
+  const topVal = hasTop ? parse(topRaw) : undefined;
+  if (hasTop && topVal === undefined) return undefined;
+  const nestedVal = hasNested ? parse(nestedRaw) : undefined;
+  if (hasNested && nestedVal === undefined) return undefined;
+  if (hasTop && hasNested && !equals(topVal!, nestedVal!)) return undefined;
+  return hasTop ? topVal : nestedVal;
+}
+
+function mapPassageResolveError(err: unknown): PassageSectionError {
+  if (err instanceof PassageSectionError) return err;
+  const rec = isRecord(err) ? err : undefined;
+  const status = typeof rec?.status === 'number' ? rec.status : undefined;
+  const code = typeof rec?.code === 'string' ? rec.code : undefined;
+  const problemKind = typeof rec?.problem === 'string' ? rec.problem : undefined;
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof rec?.message === 'string'
+        ? rec.message
+        : 'Exact-key lookup failed.';
+  if (status === 403 || code === 'disclosure_refused' || code === 'enclave_private') {
+    return new PassageSectionError(403, 'disclosure_refused', 'unsupported', message);
+  }
+  if (status === 404 || problemKind === 'missing') {
+    return new PassageSectionError(404, 'search_not_indexed', 'missing', message);
+  }
+  if (status === 504 || problemKind === 'interrupted' || code === 'subrequest_budget') {
+    return new PassageSectionError(504, 'search_interrupted', 'interrupted', message);
+  }
+  if (status === 400 || problemKind === 'question') {
+    return new PassageSectionError(400, 'invalid_section_url', 'question', message);
+  }
+  return new PassageSectionError(503, 'search_unavailable', 'broken', message);
+}
+
+function canAdvertisePassageSection(
+  manifest: SearchGraphManifestV2,
+  engine: SearchGraphWorkerEngine,
+): boolean {
+  const raw = manifest.passages;
+  if (!hasPassageSectionConfig(raw) || isNonPublicAudience(raw)) return false;
+  if (!isRecord(raw)) return false;
+  const block = isRecord(raw.section)
+    ? raw.section
+    : isRecord(raw.sections)
+      ? raw.sections
+      : raw;
+  const docIdMap =
+    (typeof block.docIdMapKey === 'string' && block.docIdMapKey.trim()) ||
+    (typeof raw.docIdMapKey === 'string' && raw.docIdMapKey.trim());
+  const exactDataset =
+    (typeof block.exactKeysDataset === 'string' && block.exactKeysDataset.trim()) ||
+    (typeof raw.exactKeysDataset === 'string' && raw.exactKeysDataset.trim());
+  if (
+    !docIdMap &&
+    block.idFormat !== 'doc_id' &&
+    typeof exactDataset === 'string' &&
+    exactDataset.length > 0
+  ) {
+    return (
+      Boolean(engine.resolve) &&
+      (manifest.planes.exactKeys ?? []).some((table) => table.dataset === exactDataset)
+    );
+  }
+  return true;
 }
 
 function capabilitiesPayload(
@@ -2456,19 +2543,24 @@ function capabilitiesPayload(
   }
   if (
     manifestIsPublic &&
-    hasPassageSectionConfig(manifest.passages) &&
-    !isNonPublicAudience(manifest.passages) &&
+    canAdvertisePassageSection(manifest, engine) &&
     !capabilities.includes('passages_section')
   ) {
     capabilities.push('passages_section');
   }
 
-  const releaseDigest =
-    extractValidReleaseDigest(manifest.releaseDigest) ??
-    extractValidReleaseDigest(manifest.planes.superIndex?.releaseDigest);
-  const memberCatalogShas =
-    extractValidMemberCatalogShas(manifest.memberCatalogShas) ??
-    extractValidMemberCatalogShas(manifest.planes.superIndex?.memberCatalogShas);
+  const releaseDigest = resolveFailClosedPair(
+    manifest.releaseDigest,
+    manifest.planes.superIndex?.releaseDigest,
+    extractValidReleaseDigest,
+    (a, b) => a === b,
+  );
+  const memberCatalogShas = resolveFailClosedPair(
+    manifest.memberCatalogShas,
+    manifest.planes.superIndex?.memberCatalogShas,
+    extractValidMemberCatalogShas,
+    sameStringRecord,
+  );
   const superIndexSummary =
     releaseDigest || memberCatalogShas
       ? {
@@ -2865,12 +2957,26 @@ export function searchGraphEntrypoints(
           raw.planes.superIndex.audienceScope !== 'public'
         )
           throw new Error('Expected a public title index.');
-        const digest = raw.releaseDigest;
-        if (digest !== undefined && (typeof digest !== 'string' || !sha256HexRe.test(digest)))
+        const digest = resolveFailClosedPair(
+          raw.releaseDigest,
+          raw.planes.superIndex.releaseDigest,
+          extractValidReleaseDigest,
+          (a, b) => a === b,
+        );
+        if (raw.releaseDigest !== undefined && digest === undefined)
           throw new Error('Invalid title release digest.');
-        const memberCatalogShas =
-          extractValidMemberCatalogShas(raw.memberCatalogShas) ??
-          extractValidMemberCatalogShas(raw.planes.superIndex.memberCatalogShas);
+        if (
+          raw.releaseDigest !== undefined &&
+          raw.planes.superIndex.releaseDigest !== undefined &&
+          digest === undefined
+        )
+          throw new Error('Conflicting title release digest.');
+        const memberCatalogShas = resolveFailClosedPair(
+          raw.memberCatalogShas,
+          raw.planes.superIndex.memberCatalogShas,
+          extractValidMemberCatalogShas,
+          sameStringRecord,
+        );
         const prefix = digest ? name + '/' + digest : name;
         manifest = {
           ...raw,
@@ -3664,6 +3770,16 @@ export function searchGraphEntrypoints(
       if (!parsedBody) return finish(problem('question', 400));
     } else if (route === 'passages_section') {
       const urlParams = url.searchParams.getAll('url');
+      for (const candidateUrl of urlParams) {
+        try {
+          parsePassageSectionUrl(candidateUrl);
+        } catch (err) {
+          if (err instanceof PassageSectionError && err.status === 403) {
+            observe.errorCode = err.code;
+            return finish(say(err.toEnvelope(), 403));
+          }
+        }
+      }
       if (urlParams.length !== 1) {
         return finish(
           say(
@@ -3797,42 +3913,91 @@ export function searchGraphEntrypoints(
           observe.errorCode = 'disclosure_refused';
           return finish(say({ problem: 'unsupported', code: 'disclosure_refused' }, 403));
         }
-        const firstExactTable = manifest.planes.exactKeys?.[0];
-        const resolveExactKey =
-          engine.resolve && firstExactTable
-            ? async (id: string): Promise<number | null> => {
-                const resolved = await engine.resolve!(
+        const resolveExactKey = engine.resolve
+          ? async (
+              id: string,
+              exactCtx: {
+                exactKeysDataset: string;
+                exactKeysIndexName: string | null;
+                docIdField: string | null;
+              },
+            ): Promise<number | null> => {
+              const table = (manifest.planes.exactKeys ?? []).find(
+                (entry) => entry.dataset === exactCtx.exactKeysDataset,
+              );
+              if (!table) {
+                throw new PassageSectionError(
+                  501,
+                  'search_not_supported',
+                  'unsupported',
+                  `Configured exactKeysDataset '${exactCtx.exactKeysDataset}' is not declared in manifest.planes.exactKeys.`,
+                );
+              }
+              const indexes = table.lookupIndexes ?? [];
+              const chosen = exactCtx.exactKeysIndexName
+                ? indexes.find((idx) => idx.name === exactCtx.exactKeysIndexName)
+                : indexes[0];
+              if (!chosen) {
+                throw new PassageSectionError(
+                  501,
+                  'search_not_supported',
+                  'unsupported',
+                  `Exact-key lookup index not declared for dataset '${table.dataset}'.`,
+                );
+              }
+              let resolved: unknown;
+              try {
+                resolved = await engine.resolve!(
                   bucket,
                   manifest,
                   {
-                    dataset: firstExactTable.dataset,
+                    dataset: table.dataset,
+                    indexName: chosen.name,
                     key: [id],
-                    keyEncoding: 'raw',
+                    keyEncoding: chosen.keyEncoding ?? 'raw',
                     limit: 2,
                   },
-                  workerCtx,
+                  { ...workerCtx, forSearch: true },
                 );
-                if (!isRecord(resolved) || !Array.isArray(resolved.matches)) return null;
-                if (resolved.matches.length !== 1) return null;
-                const match = resolved.matches[0];
-                if (!isRecord(match)) return null;
-                const payloadObj = isRecord(match.payload) ? match.payload : undefined;
-                const candidate =
-                  match.docId ??
-                  match.doc_id ??
+              } catch (err) {
+                throw mapPassageResolveError(err);
+              }
+              if (isNonPublicAudience(resolved)) {
+                throw new PassageSectionError(
+                  403,
+                  'disclosure_refused',
+                  'unsupported',
+                  'Access to this passage resource was refused by disclosure policy.',
+                );
+              }
+              if (!isRecord(resolved) || !Array.isArray(resolved.matches)) return null;
+              if (resolved.matches.length !== 1) return null;
+              const match = resolved.matches[0];
+              if (!isRecord(match)) return null;
+              if (isNonPublicAudience(match)) {
+                throw new PassageSectionError(
+                  403,
+                  'disclosure_refused',
+                  'unsupported',
+                  'Access to this passage resource was refused by disclosure policy.',
+                );
+              }
+              const payloadObj = isRecord(match.payload) ? match.payload : undefined;
+              const candidate = exactCtx.docIdField
+                ? payloadObj?.[exactCtx.docIdField]
+                : (payloadObj?.doc_id ??
                   payloadObj?.docId ??
-                  payloadObj?.doc_id ??
                   (typeof match.primaryKey === 'number' && Number.isSafeInteger(match.primaryKey)
                     ? match.primaryKey
-                    : null);
-                return typeof candidate === 'number' &&
-                  Number.isSafeInteger(candidate) &&
-                  candidate >= 0 &&
-                  candidate <= 0xffffffff
-                  ? candidate
-                  : null;
-              }
-            : undefined;
+                    : null));
+              return typeof candidate === 'number' &&
+                Number.isSafeInteger(candidate) &&
+                candidate >= 0 &&
+                candidate <= 0xffffffff
+                ? candidate
+                : null;
+            }
+          : undefined;
         try {
           const section = await readPassageSection({
             bucket,

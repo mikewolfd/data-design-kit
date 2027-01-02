@@ -1167,6 +1167,30 @@ function publicWitnessPackResult(
   });
 }
 
+function sanitizeCycleWitness(raw: unknown): Record<string, unknown> | undefined {
+  if (!isPlainObj(raw)) return undefined;
+  if (
+    !isUintBelow(raw.edge_idx, SHEAF_MAX_EDGES) ||
+    !isUintBelow(raw.u, SHEAF_MAX_NODES) ||
+    !isUintBelow(raw.v, SHEAF_MAX_NODES) ||
+    typeof raw.energy !== 'number' ||
+    !Number.isFinite(raw.energy) ||
+    raw.energy < 0 ||
+    typeof raw.contradicted !== 'boolean' ||
+    !isUintBelow(raw.worst_axis, SHEAF_MAX_DIM)
+  ) {
+    return undefined;
+  }
+  return {
+    edge_idx: raw.edge_idx,
+    u: raw.u,
+    v: raw.v,
+    energy: raw.energy,
+    contradicted: raw.contradicted,
+    worst_axis: raw.worst_axis,
+  };
+}
+
 /** Never forward an engine's free-form metadata, labels, or hidden row values. */
 export function publicGraphResult(
   capability: GraphCapability,
@@ -1179,32 +1203,72 @@ export function publicGraphResult(
   if (capability === 'graph_sheaf_audit') {
     if (isNonPublicAudience(result) || hasRefusedVisibilityRankFilter(result)) return;
     if (
-      typeof result.is_consistent === 'boolean' &&
+      isSafeNonNegInt(result.n_nodes) &&
+      result.n_nodes <= SHEAF_MAX_NODES &&
+      isSafeNonNegInt(result.n_edges) &&
+      result.n_edges <= SHEAF_MAX_EDGES &&
       isSafeNonNegInt(result.bridge_count) &&
       isSafeNonNegInt(result.bcc_count) &&
+      isSafeNonNegInt(result.fundamental_cycles_checked) &&
       typeof result.max_holonomy_energy === 'number' &&
       Number.isFinite(result.max_holonomy_energy) &&
+      result.max_holonomy_energy >= 0 &&
+      typeof result.max_norm_drift === 'number' &&
+      Number.isFinite(result.max_norm_drift) &&
+      result.max_norm_drift >= 0 &&
+      typeof result.is_consistent === 'boolean' &&
       Array.isArray(result.contradicted_edges) &&
-      Array.isArray(result.contradicted_cycles)
+      result.contradicted_edges.length <= SHEAF_MAX_EDGES &&
+      result.contradicted_edges.every((edgeIdx) => isUintBelow(edgeIdx, SHEAF_MAX_EDGES)) &&
+      Array.isArray(result.cycle_witnesses) &&
+      Array.isArray(result.contradicted_cycles) &&
+      typeof result.witnesses_truncated === 'boolean'
     ) {
+      const cycleWitnesses: Record<string, unknown>[] = [];
+      for (const item of result.cycle_witnesses) {
+        const clean = sanitizeCycleWitness(item);
+        if (!clean) return;
+        cycleWitnesses.push(clean);
+      }
+      const contradictedCycles: Record<string, unknown>[] = [];
+      for (const item of result.contradicted_cycles) {
+        const clean = sanitizeCycleWitness(item);
+        if (!clean) return;
+        contradictedCycles.push(clean);
+      }
       return fitCompactRecord(
         withCandor(
           {
-            is_consistent: result.is_consistent,
+            n_nodes: result.n_nodes,
+            n_edges: result.n_edges,
             bridge_count: result.bridge_count,
             bcc_count: result.bcc_count,
+            fundamental_cycles_checked: result.fundamental_cycles_checked,
             max_holonomy_energy: result.max_holonomy_energy,
-            contradicted_edges: result.contradicted_edges,
-            contradicted_cycles: result.contradicted_cycles,
+            max_norm_drift: result.max_norm_drift,
+            is_consistent: result.is_consistent,
+            contradicted_edges: [...(result.contradicted_edges as number[])],
+            cycle_witnesses: cycleWitnesses,
+            contradicted_cycles: contradictedCycles,
+            witnesses_truncated: result.witnesses_truncated,
           },
           result,
         ),
         (copy) => {
+          if (Array.isArray(copy.cycle_witnesses) && copy.cycle_witnesses.length > 0) {
+            copy.cycle_witnesses = copy.cycle_witnesses.slice(
+              0,
+              Math.floor(copy.cycle_witnesses.length / 2),
+            );
+            copy.witnesses_truncated = true;
+            return true;
+          }
           if (Array.isArray(copy.contradicted_cycles) && copy.contradicted_cycles.length > 0) {
             copy.contradicted_cycles = copy.contradicted_cycles.slice(
               0,
               Math.floor(copy.contradicted_cycles.length / 2),
             );
+            copy.witnesses_truncated = true;
             return true;
           }
           if (Array.isArray(copy.contradicted_edges) && copy.contradicted_edges.length > 0) {
@@ -1212,6 +1276,7 @@ export function publicGraphResult(
               0,
               Math.floor(copy.contradicted_edges.length / 2),
             );
+            copy.witnesses_truncated = true;
             return true;
           }
           return false;
@@ -1219,14 +1284,29 @@ export function publicGraphResult(
       );
     }
     if (
-      typeof result.is_consistent === 'boolean' &&
+      typeof result.dim === 'number' &&
+      Number.isSafeInteger(result.dim) &&
+      result.dim >= SHEAF_MIN_DIM &&
+      result.dim <= SHEAF_MAX_DIM &&
       typeof result.energy === 'number' &&
-      Number.isFinite(result.energy)
+      Number.isFinite(result.energy) &&
+      result.energy >= 0 &&
+      typeof result.is_consistent === 'boolean' &&
+      (result.mode === 'basis_max' || result.mode === 'single_probe') &&
+      typeof result.tol === 'number' &&
+      Number.isFinite(result.tol) &&
+      result.tol >= 0 &&
+      isSafeNonNegInt(result.transport_count) &&
+      result.transport_count <= SHEAF_MAX_EDGES
     ) {
       return withCandor(
         {
-          is_consistent: result.is_consistent,
+          dim: result.dim,
           energy: result.energy,
+          is_consistent: result.is_consistent,
+          mode: result.mode,
+          tol: result.tol,
+          transport_count: result.transport_count,
         },
         result,
       );

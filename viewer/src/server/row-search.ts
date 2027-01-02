@@ -2120,6 +2120,16 @@ export class RowSearch implements SearchEnginePort {
     request: PassageSectionRequestInput,
     options?: Parameters<NonNullable<SearchEnginePort['passageSection']>>[1],
   ): Promise<PassageSectionResult> {
+    if (
+      isNonPublicAudience(request) ||
+      (options?.audience !== undefined && options.audience !== 'public')
+    ) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
     const rawUrl = typeof request?.url === 'string' ? request.url : '';
     const qIdx = rawUrl.indexOf('?');
     if (qIdx >= 0) {
@@ -2153,6 +2163,13 @@ export class RowSearch implements SearchEnginePort {
       }
     }
     const snapshot = options?.snapshot;
+    if (snapshot && snapshot.audience !== 'public') {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
     const baseUrl = snapshot ? this.targetUrl(snapshot) : undefined;
     if (!snapshot || !baseUrl) {
       fail(

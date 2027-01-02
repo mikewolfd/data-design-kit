@@ -33,12 +33,13 @@ export function withBlockGraph(
   };
   for (const { method, capability, path } of blockGraphAnalytics) {
     if (resolveGraphEngineMethod(engine, method)) continue;
+    // Do not synthesize or advertise graph_sheaf_audit unless the engine itself provides it.
+    if (capability === 'graph_sheaf_audit') continue;
     const query: GraphQuery = async (bucket, manifest, body, context) => {
       const graph = manifest.schema_version === 'ddk-search-graph-v2' && manifest.planes.graph;
-      const isPureCallerGraph =
-        capability === 'graph_hodge_cut' || capability === 'graph_sheaf_audit';
+      const isHodgeCut = capability === 'graph_hodge_cut';
       const hasValidGraphIndex = Boolean(graph && /^[a-f0-9]{64}$/.test(graph.index));
-      if (!graph || (!isPureCallerGraph && (!graph.blockShards || !hasValidGraphIndex)))
+      if (!graph || (!isHodgeCut && (!graph.blockShards || !hasValidGraphIndex)))
         throw { problem: 'unsupported' };
       const catalog = context.catalogName;
       const request = new Request('https://graph.internal/' + catalog + '/graph/' + path, {

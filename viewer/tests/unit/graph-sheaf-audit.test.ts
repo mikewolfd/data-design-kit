@@ -11,6 +11,8 @@ import {
 } from '../../src/lib/graph-analytics';
 import { POST as apiGraphPost } from '../../src/pages/api/graph';
 import { setTestPlatformContainer } from '../../src/server/container';
+import { GraphQueryClient } from '../../src/server/graph-query';
+import { ASSEMBLY } from '../../src/server/shared';
 import type { CatalogSnapshot } from '../../src/domain/types';
 
 const DIGEST_A = 'a'.repeat(64);
@@ -51,17 +53,45 @@ function makeBucket(files: Record<string, unknown>) {
 }
 
 const SAMPLE_LOOP_REPORT = {
-  is_consistent: false,
-  bridge_count: 1,
+  n_nodes: 3,
+  n_edges: 3,
+  bridge_count: 0,
   bcc_count: 1,
+  fundamental_cycles_checked: 1,
   max_holonomy_energy: 2.0,
-  contradicted_edges: [0],
-  contradicted_cycles: [[0, 1, 2]],
+  max_norm_drift: 1.11e-16,
+  is_consistent: false,
+  contradicted_edges: [2],
+  cycle_witnesses: [
+    {
+      edge_idx: 2,
+      u: 2,
+      v: 0,
+      energy: 2.0,
+      contradicted: true,
+      worst_axis: 0,
+    },
+  ],
+  contradicted_cycles: [
+    {
+      edge_idx: 2,
+      u: 2,
+      v: 0,
+      energy: 2.0,
+      contradicted: true,
+      worst_axis: 0,
+    },
+  ],
+  witnesses_truncated: false,
 };
 
 const SAMPLE_CYCLE_REPORT = {
-  is_consistent: true,
+  dim: 2,
   energy: 0.0,
+  is_consistent: true,
+  mode: 'single_probe',
+  tol: 1e-9,
+  transport_count: 1,
 };
 
 test('capabilitiesPayload forwards releaseDigest and memberCatalogShas (top-level + planes.superIndex) and preserves them in all-titles reload', async () => {
@@ -85,10 +115,36 @@ test('capabilitiesPayload forwards releaseDigest and memberCatalogShas (top-leve
     releaseDigest: DIGEST_A,
     memberCatalogShas: JSON.parse('{"__proto__":"' + DIGEST_B + '","bills":"' + DIGEST_C + '"}'),
   });
+  const conflictManifest = makeGraphManifest(['graph_paths'], {
+    releaseDigest: DIGEST_A,
+    memberCatalogShas: { bills: DIGEST_B },
+    planes: {
+      search: [],
+      exactKeys: [],
+      superIndex: {
+        releaseDigest: DIGEST_C,
+        memberCatalogShas: { bills: DIGEST_C },
+      },
+    },
+  });
+  const badTopFallbackManifest = makeGraphManifest(['graph_paths'], {
+    releaseDigest: 'invalid-top',
+    memberCatalogShas: { bills: 'invalid-sha' },
+    planes: {
+      search: [],
+      exactKeys: [],
+      superIndex: {
+        releaseDigest: DIGEST_A,
+        memberCatalogShas: { bills: DIGEST_B },
+      },
+    },
+  });
   const { bucket } = makeMemoryWithAllTitles({
     'all-titles/current.json': allTitlesManifest,
     'civic/current.json': badMemberManifest,
     'proto/current.json': protoMemberManifest,
+    'conflict/current.json': conflictManifest,
+    'fallback/current.json': badTopFallbackManifest,
   });
   const worker = searchGraphWorker({
     capabilities: ['hybrid', 'graph_paths'],
@@ -122,6 +178,22 @@ test('capabilitiesPayload forwards releaseDigest and memberCatalogShas (top-leve
   assert.equal(protoCaps.releaseDigest, DIGEST_A);
   assert.equal(protoCaps.memberCatalogShas, undefined);
   assert.deepEqual(protoCaps.planes.superIndex, { releaseDigest: DIGEST_A });
+
+  // Conflicting top-level vs planes.superIndex releaseDigest/memberCatalogShas fail closed.
+  const conflictCaps = (await (
+    await worker.fetch(new Request('https://rows.example/conflict/capabilities'), env, {})
+  ).json()) as Record<string, any>;
+  assert.equal(conflictCaps.releaseDigest, undefined);
+  assert.equal(conflictCaps.memberCatalogShas, undefined);
+  assert.equal(conflictCaps.planes.superIndex, undefined);
+
+  // Invalid top-level must NOT fall back to planes.superIndex.
+  const fallbackCaps = (await (
+    await worker.fetch(new Request('https://rows.example/fallback/capabilities'), env, {})
+  ).json()) as Record<string, any>;
+  assert.equal(fallbackCaps.releaseDigest, undefined);
+  assert.equal(fallbackCaps.memberCatalogShas, undefined);
+  assert.equal(fallbackCaps.planes.superIndex, undefined);
 });
 
 function makeMemoryWithAllTitles(files: Record<string, unknown>) {
@@ -243,8 +315,7 @@ test('serve.ts wires graph_sheaf_audit (graphSheafAudit + sheafAudit alias), adv
   );
   assert.equal(privRes.status, 403);
 
-  // 4. withBlockGraph bridges graph_sheaf_audit without requiring blockShards.
-  const seenPaths: string[] = [];
+  // 4. withBlockGraph must NOT synthesize or advertise graph_sheaf_audit when the engine lacks it.
   const bridged = withBlockGraph(
     {
       capabilities: ['graph_paths'],
@@ -252,13 +323,13 @@ test('serve.ts wires graph_sheaf_audit (graphSheafAudit + sheafAudit alias), adv
     },
     () => ({
       clearCache() {},
-      async fetch(req) {
-        seenPaths.push(new URL(req.url).pathname);
+      async fetch() {
         return Response.json(SAMPLE_CYCLE_REPORT);
       },
     }),
   );
-  assert.ok(typeof bridged !== 'function' && bridged.capabilities?.includes('graph_sheaf_audit'));
+  assert.ok(typeof bridged !== 'function' && !bridged.capabilities?.includes('graph_sheaf_audit'));
+  assert.equal((bridged as Record<string, unknown>).graphSheafAudit, undefined);
   const bridgedWorker = searchGraphWorker(bridged);
   const brRes = await bridgedWorker.fetch(
     new Request('https://rows.example/civic/graph/sheaf-audit', {
@@ -269,8 +340,7 @@ test('serve.ts wires graph_sheaf_audit (graphSheafAudit + sheafAudit alias), adv
     env,
     {},
   );
-  assert.equal(brRes.status, 200);
-  assert.deepEqual(seenPaths, ['/civic/graph/sheaf-audit']);
+  assert.equal(brRes.status, 501);
 });
 
 test('/api/graph action=sheaf-audit unwraps { $number } floats, allows up to 512 KiB bodies, and validates negative controls', async () => {
@@ -297,13 +367,133 @@ test('/api/graph action=sheaf-audit unwraps { $number } floats, allows up to 512
   });
   assert.equal(validAnalytics(tool, normalized), true);
   assert.deepEqual(
-    publicGraphResult('graph_sheaf_audit', { ...SAMPLE_LOOP_REPORT, leakedSecret: 'drop' }),
+    publicGraphResult('graph_sheaf_audit', {
+      ...SAMPLE_LOOP_REPORT,
+      leakedSecret: 'drop',
+      cycle_witnesses: [{ ...SAMPLE_LOOP_REPORT.cycle_witnesses[0], extra: 'drop' }],
+    }),
     SAMPLE_LOOP_REPORT,
+  );
+  assert.deepEqual(
+    publicGraphResult('graph_sheaf_audit', { ...SAMPLE_CYCLE_REPORT, extra: 'drop' }),
+    SAMPLE_CYCLE_REPORT,
+  );
+  assert.equal(
+    publicGraphResult('graph_sheaf_audit', {
+      ...SAMPLE_LOOP_REPORT,
+      contradicted_cycles: [[0, 1, 2]],
+    }),
+    undefined,
+  );
+  assert.equal(
+    publicGraphResult('graph_sheaf_audit', {
+      ...SAMPLE_CYCLE_REPORT,
+      mode: 'unknown_mode',
+    }),
+    undefined,
   );
   assert.equal(
     publicGraphResult('graph_sheaf_audit', { ...SAMPLE_CYCLE_REPORT, audienceScope: 'enclave_private' }),
     undefined,
   );
+  // Truncation over 64 KiB sets witnesses_truncated=true.
+  const hugeWitnesses = Array.from({ length: 1_500 }, (_, i) => ({
+    edge_idx: i % 100,
+    u: i % 10,
+    v: (i + 1) % 10,
+    energy: 1.5,
+    contradicted: true,
+    worst_axis: 0,
+  }));
+  const truncatedLoop = publicGraphResult('graph_sheaf_audit', {
+    ...SAMPLE_LOOP_REPORT,
+    cycle_witnesses: hugeWitnesses,
+    contradicted_cycles: hugeWitnesses,
+    witnesses_truncated: false,
+  }) as Record<string, any>;
+  assert.ok(truncatedLoop);
+  assert.equal(truncatedLoop.witnesses_truncated, true);
+  assert.equal(truncatedLoop.truncated, true);
+
+  // Real GraphQueryClient.analytics end-to-end against serve.ts.
+  const { bucket: clientBucket } = makeBucket({
+    'civic/current.json': makeGraphManifest(['graph_paths', 'graph_sheaf_audit'], {
+      planes: {
+        search: [],
+        exactKeys: [],
+        graph: {
+          index: DIGEST_B,
+          nodes: 3,
+          edges: 3,
+          nodeTables: [
+            {
+              dataset: 'entities',
+              datasetId: 'urn:entities',
+              key: ['id'],
+              edgeColumns: [],
+            },
+          ],
+          edgeTypes: [{ id: 'mentions' }],
+        },
+      },
+    }),
+  });
+  const clientWorker = searchGraphWorker({
+    capabilities: ['graph_paths', 'graph_sheaf_audit'],
+    graphPaths: async () => ({ paths: [] }),
+    graphSheafAudit: async () => SAMPLE_LOOP_REPORT,
+  });
+  const client = new GraphQueryClient({
+    fetchImpl: async (input, init) => {
+      const req = input instanceof Request ? input : new Request(String(input), init);
+      return clientWorker.fetch(req, { ROW_SEARCH_BUCKET: clientBucket }, {});
+    },
+  });
+  const clientSnapshot = {
+    id: 'civic',
+    title: 'Civic',
+    audience: 'public',
+    graphIndexUrl: 'https://rows.example/civic',
+    identity: { catalogSha256: DIGEST_A, lockSha256: DIGEST_B },
+    catalog: {
+      id: 'civic',
+      datasets: [
+        {
+          id: 'urn:entities',
+          alias: 'entities',
+          keyColumns: ['id'],
+          disclosure: 'disclosed',
+        },
+      ],
+      extensions: {
+        [ASSEMBLY]: {
+          disclosedDefinitionPaths: {
+            entities: [[{ field: 'id' }]],
+          },
+        },
+      },
+    },
+    definitions: {
+      entities: { properties: [{ name: 'id', logicalType: 'string' }] },
+    },
+  } as unknown as CatalogSnapshot;
+  const clientRes = await client.analytics(
+    'graph_sheaf_audit',
+    {
+      num_nodes: 3,
+      dim: 2,
+      edges: [
+        { u: 0, v: 1, transport: { kind: 'householder', v: [1, 0] } },
+        { u: 1, v: 2, transport: { kind: 'identity' } },
+        { u: 2, v: 0, transport: { kind: 'identity' } },
+      ],
+    },
+    { snapshot: clientSnapshot, audience: 'public' },
+  );
+  assert.equal(clientRes.is_consistent, false);
+  assert.equal(clientRes.n_nodes, 3);
+  assert.equal(clientRes.witnesses_truncated, false);
+  assert.deepEqual(clientRes.cycle_witnesses, SAMPLE_LOOP_REPORT.cycle_witnesses);
 
   // End-to-end /api/graph action='sheaf-audit'.
   const snapshot = {

@@ -14,6 +14,7 @@ export const MAX_DOC_ID_MAP_BYTES = 16 * 1024 * 1024;
 export const MAX_PLANE_HEADER_BYTES = 16 * 1024 * 1024;
 export const MAX_COMPRESSED_FRAME_BYTES = 8 * 1024 * 1024;
 export const MAX_DECOMPRESSED_FRAME_BYTES = 16 * 1024 * 1024;
+export const MAX_PAGE_OFFSETS_PER_DOC = 131_072;
 const HEADER_PROBE_BYTES = 4_096;
 const MAX_DOC_MAP_PROBES = 16;
 const MAX_DOC_MAP_WHOLE_BYTES = 64 * 1024;
@@ -109,6 +110,9 @@ export type ResolvedSectionConfig = {
   pageOffsetsKey: string | null;
   exactKeysMetaKey: string | null;
   exactKeysPrefix: string | null;
+  exactKeysDataset: string | null;
+  exactKeysIndexName: string | null;
+  docIdField: string | null;
   docIdMapKey: string | null;
   idFormat: 'external' | 'doc_id';
   defaultField: string | null;
@@ -116,6 +120,12 @@ export type ResolvedSectionConfig = {
   releaseId: string | null;
   configVersion: string | null;
   maxSectionChars: number;
+};
+
+export type ExactKeyLookupContext = {
+  exactKeysDataset: string;
+  exactKeysIndexName: string | null;
+  docIdField: string | null;
 };
 
 export type PassageSectionResult = {
@@ -323,7 +333,7 @@ async function readR2Range(
   }
   const obj = await bucket.get(key, { range: { offset, length } });
   if (!obj) notFound(`Missing passage asset for ${label}.`);
-  const bytes = await readObjectBytesBounded(obj, Math.max(length, maxBytes), label);
+  const bytes = await readObjectBytesBounded(obj, length, label);
   if (!allowTailClamp && bytes.byteLength !== length) {
     unavailable(`Short R2 range read for ${label}: got ${bytes.byteLength}, expected ${length}.`);
   }
@@ -344,16 +354,32 @@ function getSectionBlock(value: unknown): Record<string, unknown> | null {
   return null;
 }
 
-/** Synchronous check used by `capabilitiesPayload` to detect inline passage section config. */
+/** Synchronous check used by `capabilitiesPayload` to detect passage section config (inline or `sectionReady: true`). */
 export function hasPassageSectionConfig(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (
+    typeof value.manifestKey === 'string' &&
+    value.manifestKey.trim().length > 0 &&
+    value.sectionReady === true
+  ) {
+    return true;
+  }
   const block = getSectionBlock(value);
   if (!block) return false;
-  if (typeof block.textMetaKey === 'string' && block.textMetaKey.trim().length > 0) return true;
-  if (isRecord(block.text)) {
-    const meta = block.text.textMetaKey ?? block.text.metaKey;
-    return typeof meta === 'string' && meta.trim().length > 0;
-  }
-  return false;
+  const hasTextMeta =
+    (typeof block.textMetaKey === 'string' && block.textMetaKey.trim().length > 0) ||
+    (isRecord(block.text) &&
+      typeof (block.text.textMetaKey ?? block.text.metaKey) === 'string' &&
+      String(block.text.textMetaKey ?? block.text.metaKey).trim().length > 0);
+  if (!hasTextMeta) return false;
+  const hasDocIdMap =
+    (typeof block.docIdMapKey === 'string' && block.docIdMapKey.trim().length > 0) ||
+    (typeof value.docIdMapKey === 'string' && value.docIdMapKey.trim().length > 0);
+  const hasDocIdFormat = block.idFormat === 'doc_id';
+  const hasExactDataset =
+    (typeof block.exactKeysDataset === 'string' && block.exactKeysDataset.trim().length > 0) ||
+    (typeof value.exactKeysDataset === 'string' && value.exactKeysDataset.trim().length > 0);
+  return hasDocIdMap || hasDocIdFormat || hasExactDataset;
 }
 
 function decodeQueryComponentStrict(raw: string): string {
@@ -678,6 +704,22 @@ async function resolvePassageManifest(
     ? resolveRelativeKey(prefix, rawExactPrefix, 'exactKeysPrefix')
     : null;
 
+  const rawExactDataset =
+    (typeof block.exactKeysDataset === 'string' && block.exactKeysDataset.trim()) ||
+    (typeof sourceObj.exactKeysDataset === 'string' && sourceObj.exactKeysDataset.trim()) ||
+    null;
+  const rawExactIndexName =
+    (typeof block.exactKeysIndexName === 'string' && block.exactKeysIndexName.trim()) ||
+    (typeof sourceObj.exactKeysIndexName === 'string' && sourceObj.exactKeysIndexName.trim()) ||
+    null;
+  const rawDocIdField =
+    (typeof block.docIdField === 'string' && block.docIdField.trim()) ||
+    (typeof sourceObj.docIdField === 'string' && sourceObj.docIdField.trim()) ||
+    null;
+  if (rawDocIdField && FORBIDDEN_KEYS.has(rawDocIdField)) {
+    unavailable('Forbidden docIdField in passage section manifest.');
+  }
+
   const rawDocIdMap =
     (typeof block.docIdMapKey === 'string' && block.docIdMapKey) ||
     (typeof sourceObj.docIdMapKey === 'string' && sourceObj.docIdMapKey) ||
@@ -747,6 +789,9 @@ async function resolvePassageManifest(
       pageOffsetsKey,
       exactKeysMetaKey,
       exactKeysPrefix,
+      exactKeysDataset: rawExactDataset,
+      exactKeysIndexName: rawExactIndexName,
+      docIdField: rawDocIdField,
       docIdMapKey,
       idFormat,
       defaultField,
@@ -784,15 +829,18 @@ async function readFstxMeta(
   metaKey: string,
   label: string,
 ): Promise<FstxMeta> {
-  let { bytes } = await readR2Range(bucket, metaKey, 0, HEADER_PROBE_BYTES, label, {
+  let { bytes, size } = await readR2Range(bucket, metaKey, 0, HEADER_PROBE_BYTES, label, {
     allowTailClamp: true,
   });
   const end = fstxHeaderEnd(bytes, label);
   if (end > bytes.byteLength) {
-    ({ bytes } = await readR2Range(bucket, metaKey, 0, end, label, {
+    ({ bytes, size } = await readR2Range(bucket, metaKey, 0, end, label, {
       allowTailClamp: false,
       maxBytes: MAX_PLANE_HEADER_BYTES + 16,
     }));
+  }
+  if (size === null || !isSafeNonNegInt(size)) {
+    unavailable(`Unable to determine FSTX0001 object size in ${label}.`);
   }
   const h = parseStrictJsonObject(bytes.subarray(16, end), `${label} header`);
   checkAudienceObject(h);
@@ -828,15 +876,39 @@ async function readFstxMeta(
     !isSafeNonNegInt(fo.offset) ||
     !isSafeNonNegInt(fo.nbytes) ||
     fo.nbytes !== (numFrames + 1) * 8 ||
-    fo.offset < end
+    fo.offset < end ||
+    (fo.offset & 63) !== 0 ||
+    fo.offset + fo.nbytes > size
   ) {
     unavailable(`FSTX0001 frame_offsets_u64 mismatch in ${label}.`);
   }
   const framesExternal =
     typeof h.framesExternal === 'string' && h.framesExternal.trim() ? h.framesExternal.trim() : null;
   const inlineFrames = sections && isRecord(sections.frames) ? sections.frames : null;
-  if (!framesExternal && (!inlineFrames || !isSafeNonNegInt(inlineFrames.offset))) {
-    unavailable(`FSTX0001 missing frames section in ${label}.`);
+  if (!framesExternal) {
+    if (
+      !inlineFrames ||
+      !isSafeNonNegInt(inlineFrames.offset) ||
+      inlineFrames.offset < end ||
+      (inlineFrames.offset & 63) !== 0
+    ) {
+      unavailable(`FSTX0001 missing or unaligned frames section in ${label}.`);
+    }
+    if (inlineFrames.nbytes !== undefined) {
+      if (!isSafeNonNegInt(inlineFrames.nbytes) || inlineFrames.offset + inlineFrames.nbytes > size) {
+        unavailable(`FSTX0001 frames section out of bounds in ${label}.`);
+      }
+      if (
+        fo.nbytes > 0 &&
+        inlineFrames.nbytes > 0 &&
+        Math.max(fo.offset, inlineFrames.offset) <
+          Math.min(fo.offset + fo.nbytes, inlineFrames.offset + inlineFrames.nbytes)
+      ) {
+        unavailable(`FSTX0001 sections overlap in ${label}.`);
+      }
+    } else if (inlineFrames.offset < fo.offset + fo.nbytes) {
+      unavailable(`FSTX0001 frames section overlaps frame_offsets_u64 in ${label}.`);
+    }
   }
   return {
     numDocs,
@@ -864,6 +936,7 @@ async function inflateRawBounded(bytes: Uint8Array, label: string): Promise<Uint
       if (done) break;
       total += value.byteLength;
       if (total > MAX_DECOMPRESSED_FRAME_BYTES) {
+        pump.catch(() => {});
         await reader.cancel();
         unavailable(`Decompressed FSTX0001 frame in ${label} exceeds safety cap.`);
       }
@@ -995,7 +1068,10 @@ async function readFspgPageOffsets(
     unavailable('FSPG0001 numDocs disagrees with text container.');
   }
   if (docId < 0 || docId >= numDocs) notFound('Document not present in page offsets.');
-  const fileSize = size ?? Number.MAX_SAFE_INTEGER;
+  if (size === null || !isSafeNonNegInt(size)) {
+    unavailable('Unable to determine FSPG0001 object size.');
+  }
+  const fileSize = size;
   const sections = isRecord(hdr.sections) ? hdr.sections : null;
   if (!sections) unavailable('FSPG0001 missing sections.');
   const offSec = validateSectionDesc(sections, 'offsets_u64', hdrEnd, fileSize, 'FSPG0001');
@@ -1023,6 +1099,9 @@ async function readFspgPageOffsets(
   const s1 = readU64AsSafeInt(pairDv, 8, 'FSPG0001 offset end');
   if (s0 > s1 || s1 > pagesCount) unavailable('Corrupt FSPG0001 offset pair.');
   if (s0 === s1) notFound('Document has no physical page offsets.');
+  if (s1 - s0 > MAX_PAGE_OFFSETS_PER_DOC) {
+    unavailable(`FSPG0001 document page count ${s1 - s0} exceeds cap ${MAX_PAGE_OFFSETS_PER_DOC}.`);
+  }
   const { bytes: pgBytes } = await readR2Range(
     bucket,
     pageOffsetsKey,
@@ -1290,7 +1369,7 @@ export async function readPassageSection(options: {
   catalogName: string;
   rawUrl: unknown;
   envAudienceScope?: string;
-  resolveExactKey?: (id: string) => Promise<number | null>;
+  resolveExactKey?: (id: string, ctx: ExactKeyLookupContext) => Promise<number | null>;
 }): Promise<PassageSectionResult> {
   // Gate 0: Fail closed with 403 disclosure_refused strictly BEFORE any R2 I/O.
   const envScope = options.envAudienceScope?.trim();
@@ -1318,14 +1397,18 @@ export async function readPassageSection(options: {
   let docId: number | null = null;
   if (config.docIdMapKey) {
     docId = await resolveDocIdFromMap(options.bucket, config.docIdMapKey, parsed.id);
-  } else if (config.exactKeysMetaKey) {
-    await probeExactKeysAudience(options.bucket, config.exactKeysMetaKey);
+  } else if (config.exactKeysDataset) {
+    if (config.exactKeysMetaKey) {
+      await probeExactKeysAudience(options.bucket, config.exactKeysMetaKey);
+    }
     if (!options.resolveExactKey) {
       unsupported('Exact-key resolver is unavailable for this passage section reader.');
     }
-    docId = await options.resolveExactKey(parsed.id);
-  } else if (options.resolveExactKey) {
-    docId = await options.resolveExactKey(parsed.id);
+    docId = await options.resolveExactKey(parsed.id, {
+      exactKeysDataset: config.exactKeysDataset,
+      exactKeysIndexName: config.exactKeysIndexName,
+      docIdField: config.docIdField,
+    });
   } else if (config.idFormat === 'doc_id' && ASCII_DIGITS_RE.test(parsed.id)) {
     const num = Number(parsed.id);
     docId = Number.isSafeInteger(num) && num >= 0 && num <= 0xffffffff ? num : null;
@@ -1452,11 +1535,11 @@ export async function readPassageSection(options: {
         configChanged('The text at the cited passage segments changed; search again.');
       }
       resolvedSegments = parsed.markSegments;
-      markStart = 0;
+      markStart = resolvedSegments[0]!.start - origin;
       markEnd = resolvedSegments[resolvedSegments.length - 1]!.end - origin;
     } else {
       const matchCp = Array.from(match);
-      if (fullCp.slice(pStart, pStart + matchCp.length).join('') !== match) {
+      if (pStart + matchCp.length > pEnd || fullCp.slice(pStart, pStart + matchCp.length).join('') !== match) {
         configChanged('The text at the cited passage changed; search again.');
       }
       markStart = 0;
@@ -1479,6 +1562,9 @@ export async function readPassageSection(options: {
       if (citRecord.text_sha256) {
         if (parsed.pinned && citRecord.text_sha256 !== parsed.sha256) {
           configChanged('Citation digest disagrees with pinned document sha256.');
+        }
+        if (finalSha && citRecord.text_sha256.toLowerCase() !== finalSha.toLowerCase()) {
+          configChanged('Citation digest disagrees with document text_sha256.');
         }
         if (!finalSha) finalSha = citRecord.text_sha256;
       }
@@ -1533,8 +1619,10 @@ export async function readPassageSection(options: {
   };
 
   if (markStart !== null && markEnd !== null && parsed.match !== undefined && parsed.field !== undefined) {
+    const withinWindow = markStart >= 0 && markEnd > markStart && markEnd <= contentCp.length;
     const matchesInline =
-      resolvedSegments !== undefined || contentCp.slice(markStart, markEnd).join('') === parsed.match;
+      withinWindow &&
+      (resolvedSegments !== undefined || contentCp.slice(markStart, markEnd).join('') === parsed.match);
     if (matchesInline) {
       const mark: Record<string, unknown> = {
         span_start: markStart,

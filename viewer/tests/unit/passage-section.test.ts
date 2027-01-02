@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { deflateRawSync } from 'node:zlib';
 import {
+  hasPassageSectionConfig,
   readPassageSection,
   SECTION_CHARS,
 } from '../../search-server/passage-section';
@@ -831,7 +832,298 @@ test('/api/passages/section and /api/passages support fulltext + cited_reference
       locals: {},
     } as any);
     assert.equal(vis403.status, 403);
+
+    // RowSearch.passageSection refuses non-public snapshot/audience before upstream fetch.
+    const prevCalls = upstreamCalls;
+    await assert.rejects(
+      () =>
+        rowSearch.passageSection(
+          { catalogId: 'congress', url: secUrl },
+          { snapshot: { ...snapshot, audience: 'local' as any }, audience: 'public' },
+        ),
+      (err: any) => err?.status === 403 && err?.code === 'disclosure_refused',
+    );
+    await assert.rejects(
+      () =>
+        rowSearch.passageSection(
+          { catalogId: 'congress', url: secUrl },
+          { snapshot, audience: 'local' as any },
+        ),
+      (err: any) => err?.status === 403 && err?.code === 'disclosure_refused',
+    );
+    assert.equal(upstreamCalls, prevCalls);
+
+    // GET /api/passages/section checks disclosure across ALL duplicate url params before returning 400.
+    const dup403 = await apiSectionGet({
+      request: new Request(
+        `https://viewer.example/api/passages/section?catalogId=congress&url=${encodeURIComponent(secUrl)}&url=${encodeURIComponent('/v1/record?id=x&configVersion=v1&audienceScope=enclave_private')}`,
+      ),
+      locals: {},
+    } as any);
+    assert.equal(dup403.status, 403);
+    assert.equal(upstreamCalls, prevCalls);
+
+    // Routing snapshot with withheld column refuses /api/passages/section on withheld field and whole-record read.
+    const partialSnap = {
+      ...snapshot,
+      catalog: {
+        id: 'congress',
+        datasets: [
+          {
+            id: 'ds-docs',
+            alias: 'documents',
+            versionId: 'v1',
+            keyColumns: ['id'],
+            disclosure: 'partial',
+            disclosedColumns: ['id', 'title'],
+            withheldColumns: ['body'],
+          },
+        ],
+      },
+    } as unknown as CatalogSnapshot;
+    setTestPlatformContainer({
+      catalogService: { snapshot: async () => partialSnap },
+      rowSearch,
+      searchEngine: rowSearch,
+    } as any);
+    const withheldFieldRes = await apiSectionGet({
+      request: new Request(
+        `https://viewer.example/api/passages/section?catalogId=congress&url=${encodeURIComponent(`/page?id=x&configVersion=${fx.configVersion}&page=1&field=body`)}`,
+      ),
+      locals: {},
+    } as any);
+    assert.equal(withheldFieldRes.status, 403);
+    const withheldRecRes = await apiSectionGet({
+      request: new Request(
+        `https://viewer.example/api/passages/section?catalogId=congress&url=${encodeURIComponent(secUrl)}`,
+      ),
+      locals: {},
+    } as any);
+    assert.equal(withheldRecRes.status, 403);
+    assert.equal(upstreamCalls, prevCalls);
   } finally {
     setTestPlatformContainer(prev);
   }
+});
+
+test('review regressions: resolveExactKey contract, markSegments bounds, unpinned citation SHA 409, and sectionReady gating', async () => {
+  // 1. hasPassageSectionConfig requires resolver for inline configs and honors sectionReady: true for manifestKey.
+  assert.equal(hasPassageSectionConfig({ manifestKey: 'p/passage_manifest.json' }), false);
+  assert.equal(
+    hasPassageSectionConfig({ manifestKey: 'p/passage_manifest.json', sectionReady: true }),
+    true,
+  );
+  assert.equal(hasPassageSectionConfig({ section: { textMetaKey: 't.fstx' } }), false);
+  assert.equal(
+    hasPassageSectionConfig({ section: { textMetaKey: 't.fstx', docIdMapKey: 'map.json' } }),
+    true,
+  );
+
+  // 2. resolveExactKey contract via serve.ts (forSearch: true, declared dataset/index/encoding, explicit docIdField, 403/404/DdkWireError).
+  const fx = makePassageFixture();
+  const baseFiles = { ...fx.files };
+  const exactManifest = {
+    ...fx.manifest,
+    passages: {
+      section: {
+        textMetaKey: 'congress/passages/text.fstx',
+        pageOffsetsKey: 'congress/passages/page_offsets.fspg',
+        exactKeysDataset: 'doc_keys',
+        exactKeysIndexName: 'by_ext_id',
+        docIdField: 'internal_doc_id',
+        defaultField: 'body',
+        configVersion: fx.configVersion,
+      },
+    },
+    planes: {
+      search: [],
+      exactKeys: [
+        {
+          dataset: 'doc_keys',
+          datasetId: 'ds-doc-keys',
+          versionId: 'v1',
+          key: ['ext_id'],
+          lookupIndexes: [
+            {
+              name: 'by_ext_id',
+              fields: ['ext_id'],
+              keyEncoding: 'colon',
+              cardinality: 'one-to-one',
+            },
+          ],
+          index: 'd'.repeat(64),
+          rows: 3,
+        },
+      ],
+    },
+  };
+  baseFiles['congress/current.json'] = exactManifest;
+  const { bucket } = makeMemoryBucket(baseFiles);
+  let resolveMode: 'ok' | 'missing' | 'private' | 'throw403' | 'throw504' = 'ok';
+  let seenReq: Record<string, unknown> | undefined;
+  let seenForSearch: boolean | undefined;
+  const exactWorker = searchGraphWorker({
+    capabilities: ['exact_resolve'],
+    resolve: async (_b, _m, req, ctx) => {
+      seenReq = req;
+      seenForSearch = ctx.forSearch;
+      if (resolveMode === 'missing') return { matches: [] };
+      if (resolveMode === 'private') {
+        return {
+          matches: [
+            {
+              primaryKey: 'archive-documents:000da568e3f61cab',
+              payload: { internal_doc_id: 0 },
+              audienceScope: 'enclave_private',
+            },
+          ],
+        };
+      }
+      if (resolveMode === 'throw403') {
+        throw Object.assign(new Error('denied'), { status: 403, code: 'enclave_private' });
+      }
+      if (resolveMode === 'throw504') {
+        throw Object.assign(new Error('budget'), { status: 504, code: 'subrequest_budget' });
+      }
+      return {
+        matches: [
+          {
+            primaryKey: 'archive-documents:000da568e3f61cab',
+            payload: { internal_doc_id: 0 },
+          },
+        ],
+      };
+    },
+  });
+  const env: Env = { ROW_SEARCH_BUCKET: bucket };
+  const exactCaps = (await (
+    await exactWorker.fetch(new Request('https://rows.example/congress/capabilities'), env, {})
+  ).json()) as { capabilities: string[] };
+  assert.ok(exactCaps.capabilities.includes('passages_section'));
+
+  const recUrl = `/v1/record?id=archive-documents:000da568e3f61cab&configVersion=${fx.configVersion}`;
+  const okRes = await exactWorker.fetch(
+    new Request(`https://rows.example/congress/passages/section?url=${encodeURIComponent(recUrl)}`),
+    env,
+    {},
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(seenForSearch, true);
+  assert.equal(seenReq?.dataset, 'doc_keys');
+  assert.equal(seenReq?.indexName, 'by_ext_id');
+  assert.equal(seenReq?.keyEncoding, 'colon');
+
+  resolveMode = 'missing';
+  assert.equal(
+    (
+      await exactWorker.fetch(
+        new Request(`https://rows.example/congress/passages/section?url=${encodeURIComponent(recUrl)}`),
+        env,
+        {},
+      )
+    ).status,
+    404,
+  );
+  resolveMode = 'private';
+  assert.equal(
+    (
+      await exactWorker.fetch(
+        new Request(`https://rows.example/congress/passages/section?url=${encodeURIComponent(recUrl)}`),
+        env,
+        {},
+      )
+    ).status,
+    403,
+  );
+  resolveMode = 'throw403';
+  assert.equal(
+    (
+      await exactWorker.fetch(
+        new Request(`https://rows.example/congress/passages/section?url=${encodeURIComponent(recUrl)}`),
+        env,
+        {},
+      )
+    ).status,
+    403,
+  );
+  resolveMode = 'throw504';
+  assert.equal(
+    (
+      await exactWorker.fetch(
+        new Request(`https://rows.example/congress/passages/section?url=${encodeURIComponent(recUrl)}`),
+        env,
+        {},
+      )
+    ).status,
+    504,
+  );
+
+  // Duplicate url disclosure check in serve.ts runs before 400.
+  const serveDup403 = await exactWorker.fetch(
+    new Request(
+      `https://rows.example/congress/passages/section?url=${encodeURIComponent(recUrl)}&url=${encodeURIComponent('/v1/record?id=x&configVersion=v1&audienceScope=enclave_private')}`,
+    ),
+    env,
+    {},
+  );
+  assert.equal(serveDup403.status, 403);
+
+  // 3. markSegments non-zero start, truncated window omits quote_mark, and match overflow past end returns 409.
+  const fx2 = makePassageFixture();
+  const { bucket: b2 } = makeMemoryBucket(fx2.files);
+  const segStart = 5;
+  const segText = Array.from(fx2.body).slice(5, 10).join('') + Array.from(fx2.body).slice(13, 17).join('');
+  const segRes = await readPassageSection({
+    bucket: b2,
+    catalogName: 'congress',
+    manifest: fx2.manifest,
+    rawUrl: `/passage?id=archive-documents:000da568e3f61cab&configVersion=${fx2.configVersion}&edition=${fx2.edition}&sha256=${fx2.bodySha}&field=body&start=0&end=25&match=${encodeURIComponent(segText)}&markSegments=${segStart}-10,13-17`,
+  });
+  const mark = segRes.payload.quote_mark as Record<string, any>;
+  assert.equal(mark.span_start, segStart);
+  assert.equal(mark.span_end, 17);
+
+  // Passage whose end exceeds maxSectionChars (16000) omits quote_mark safely.
+  const tailSegText = Array.from(fx2.body).slice(16_010, 16_020).join('');
+  const truncSegRes = await readPassageSection({
+    bucket: b2,
+    catalogName: 'congress',
+    manifest: fx2.manifest,
+    rawUrl: `/passage?id=archive-documents:000da568e3f61cab&configVersion=${fx2.configVersion}&edition=${fx2.edition}&sha256=${fx2.bodySha}&field=body&start=0&end=16025&match=${encodeURIComponent(tailSegText)}&markSegments=16010-16020`,
+  });
+  assert.equal(truncSegRes.payload.quote_mark, undefined);
+
+  // Non-segmented /passage where match overflows end throws 409.
+  await assert.rejects(
+    () =>
+      readPassageSection({
+        bucket: b2,
+        catalogName: 'congress',
+        manifest: fx2.manifest,
+        rawUrl: `/passage?id=archive-documents:000da568e3f61cab&configVersion=${fx2.configVersion}&edition=${fx2.edition}&sha256=${fx2.bodySha}&field=body&start=0&end=3&match=Opening`,
+      }),
+    (err: any) => err?.status === 409 && err?.code === 'configuration_changed',
+  );
+
+  // 4. Unpinned read with mismatched citations.fstx text_sha256 fails closed 409.
+  const mismatchFx = makePassageFixture();
+  const badCitDoc = JSON.stringify({
+    source_field: 'body',
+    text_sha256: 'f'.repeat(64),
+    page: 1,
+    citations: [],
+  });
+  const badCitSplit = buildFstxSplit([badCitDoc], 'citations.frames.bin', { docsPerFrame: 1 });
+  mismatchFx.files['congress/passages/citations.fstx'] = badCitSplit.meta;
+  mismatchFx.files['congress/passages/citations.frames.bin'] = badCitSplit.frames;
+  await assert.rejects(
+    () =>
+      readPassageSection({
+        bucket: makeMemoryBucket(mismatchFx.files).bucket,
+        catalogName: 'congress',
+        manifest: mismatchFx.manifest,
+        rawUrl: `/v1/record?id=archive-documents:000da568e3f61cab&configVersion=${mismatchFx.configVersion}`,
+      }),
+    (err: any) => err?.status === 409 && err?.code === 'configuration_changed',
+  );
 });

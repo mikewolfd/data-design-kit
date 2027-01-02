@@ -8,6 +8,7 @@ import {
 } from '../../../lib/search-params';
 import { resolveRequestContainer } from '../../../server/container';
 import { body, json, withApi } from '../../../server/http';
+import { disclosedDatasetColumns } from '../../../server/read-disclosure';
 import { prepareSearchSnapshot } from '../../../server/search-routing';
 import { fail } from '../../../server/shared';
 
@@ -49,6 +50,28 @@ function checkInnerSectionUrlDisclosure(rawUrl: string): void {
   }
 }
 
+function extractInnerFieldParam(rawUrl: string): string | undefined {
+  const qIdx = rawUrl.indexOf('?');
+  if (qIdx < 0) return undefined;
+  const hashIdx = rawUrl.indexOf('#', qIdx);
+  const query = hashIdx >= 0 ? rawUrl.slice(qIdx + 1, hashIdx) : rawUrl.slice(qIdx + 1);
+  for (const part of query.split('&')) {
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    try {
+      const key = decodeURIComponent(part.slice(0, eq).replace(/\+/g, ' '));
+      if (key === 'field') {
+        const val = decodeURIComponent(part.slice(eq + 1).replace(/\+/g, ' ')).trim();
+        return val || undefined;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 async function handlePassageSection(
   request: Request,
   locals: unknown,
@@ -67,6 +90,7 @@ async function handlePassageSection(
   if (!sectionUrl || sectionUrl.length > MAX_SECTION_URL_CHARS) {
     fail('invalid_section_url', 'Passage section request requires a valid section url.', 400);
   }
+  const innerField = extractInnerFieldParam(sectionUrl);
   const container = await resolveRequestContainer(locals);
   const snapshot = await prepareSearchSnapshot(
     container.catalogService,
@@ -74,6 +98,41 @@ async function handlePassageSection(
     request.signal,
     rawPayload ?? {},
   );
+  if (snapshot.audience !== 'public') {
+    fail(
+      'disclosure_refused',
+      'Access to this index resource was refused by disclosure policy.',
+      403,
+    );
+  }
+  if ('fullSnapshot' in snapshot) {
+    if (innerField) {
+      const withheldAnywhere = snapshot.catalog.datasets.some((ds) =>
+        ds.withheldColumns.includes(innerField),
+      );
+      const disclosedAnywhere = snapshot.catalog.datasets.some((ds) => {
+        const cols = disclosedDatasetColumns(snapshot, ds.id, true);
+        return Boolean(cols?.size && cols.has(innerField));
+      });
+      if (withheldAnywhere || !disclosedAnywhere) {
+        fail(
+          'disclosure_refused',
+          'Requested section field is withheld from this catalog view.',
+          403,
+        );
+      }
+    } else if (
+      snapshot.catalog.datasets.some(
+        (ds) => ds.disclosure === 'withheld' || ds.withheldColumns.length > 0,
+      )
+    ) {
+      fail(
+        'disclosure_refused',
+        'Whole-record section reading refused because a dataset has withheld columns.',
+        403,
+      );
+    }
+  }
   const engine =
     snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;
   if (typeof engine.passageSection !== 'function') {
@@ -119,6 +178,9 @@ export const GET: APIRoute = ({ request, locals }) =>
     }
     const catalogIds = parsedUrl.searchParams.getAll('catalogId');
     const urls = parsedUrl.searchParams.getAll('url');
+    for (const candidateUrl of urls) {
+      checkInnerSectionUrlDisclosure(candidateUrl);
+    }
     if (catalogIds.length > 1 || urls.length > 1) {
       fail('invalid_section_url', 'Duplicate catalogId or url parameter.', 400);
     }
