@@ -934,6 +934,8 @@ export class GraphQueryClient implements GraphQueryPort {
   ): Promise<Record<string, unknown>> {
     const MAX_NODES = 4096;
     const MAX_EDGES = 32768;
+    const MAX_SUBGRAPH_EXPANSIONS = 32;
+    const SUBGRAPH_CONCURRENCY = 4;
     const rawRefs = body.nodeRefs as GraphNodeRefInput[];
     const maxHops = body.maxHops === 2 ? 2 : 1;
     const edgeIds = Array.isArray(body.edgeIds) ? (body.edgeIds as string[]) : undefined;
@@ -957,51 +959,73 @@ export class GraphQueryClient implements GraphQueryPort {
       is_conflict: boolean;
     }> = [];
     let cursor = 0;
-    while (cursor < frontier.length && directedEdges.length < MAX_EDGES) {
-      const item = frontier[cursor++]!;
-      const srcIdx = nodeIndex.get(refKey(item.ref))!;
-      const res = await this.neighbors(
-        {
-          catalogId: options.snapshot.id,
-          node: item.ref,
-          direction: 'both',
-          ...(edgeIds ? { edgeIds } : {}),
-          limit: LIMITS.graphMaxNeighbors,
-        },
-        options,
+    let expansions = 0;
+    while (
+      cursor < frontier.length &&
+      directedEdges.length < MAX_EDGES &&
+      expansions < MAX_SUBGRAPH_EXPANSIONS
+    ) {
+      options.signal?.throwIfAborted();
+      const batchSize = Math.min(
+        SUBGRAPH_CONCURRENCY,
+        MAX_SUBGRAPH_EXPANSIONS - expansions,
+        frontier.length - cursor,
       );
-      const hops = Array.isArray(res.neighbors) ? res.neighbors : [];
-      for (const rawHop of hops) {
-        if (!isObject(rawHop) || !isObject(rawHop.target)) continue;
-        if (rawHop.target.external === true) continue;
-        const tDataset = typeof rawHop.target.dataset === 'string' ? rawHop.target.dataset : '';
-        const tKey = Array.isArray(rawHop.target.key)
-          ? (rawHop.target.key as (string | number)[])
-          : undefined;
-        if (!tDataset || !tKey || tKey.length === 0) continue;
-        const tk = refKey({ dataset: tDataset, key: tKey });
-        let dstIdx = nodeIndex.get(tk);
-        if (dstIdx === undefined) {
-          if (nodeIndex.size >= MAX_NODES) continue;
-          dstIdx = nodeIndex.size;
-          nodeIndex.set(tk, dstIdx);
-          if (item.depth + 1 < maxHops) {
-            frontier.push({ ref: { dataset: tDataset, key: tKey }, depth: item.depth + 1 });
+      const batch = frontier.slice(cursor, cursor + batchSize);
+      cursor += batchSize;
+      expansions += batchSize;
+      const results = await Promise.all(
+        batch.map(async (item) => ({
+          item,
+          res: await this.neighbors(
+            {
+              catalogId: options.snapshot.id,
+              node: item.ref,
+              direction: 'both',
+              ...(edgeIds ? { edgeIds } : {}),
+              limit: LIMITS.graphMaxNeighbors,
+            },
+            options,
+          ),
+        })),
+      );
+      options.signal?.throwIfAborted();
+      for (const { item, res } of results) {
+        const srcIdx = nodeIndex.get(refKey(item.ref))!;
+        const hops = Array.isArray(res.neighbors) ? res.neighbors : [];
+        for (const rawHop of hops) {
+          if (!isObject(rawHop) || !isObject(rawHop.target)) continue;
+          if (rawHop.target.external === true) continue;
+          const tDataset = typeof rawHop.target.dataset === 'string' ? rawHop.target.dataset : '';
+          const tKey = Array.isArray(rawHop.target.key)
+            ? (rawHop.target.key as (string | number)[])
+            : undefined;
+          if (!tDataset || !tKey || tKey.length === 0) continue;
+          const tk = refKey({ dataset: tDataset, key: tKey });
+          let dstIdx = nodeIndex.get(tk);
+          if (dstIdx === undefined) {
+            if (nodeIndex.size >= MAX_NODES) continue;
+            dstIdx = nodeIndex.size;
+            nodeIndex.set(tk, dstIdx);
+            if (item.depth + 1 < maxHops) {
+              frontier.push({ ref: { dataset: tDataset, key: tKey }, depth: item.depth + 1 });
+            }
           }
+          const [u, v] = rawHop.direction === 'in' ? [dstIdx, srcIdx] : [srcIdx, dstIdx];
+          if (u === v) continue;
+          const edgeId = typeof rawHop.edgeId === 'string' ? rawHop.edgeId : '';
+          const isConflict = isObject(rawHop.edgeState) && rawHop.edgeState.conflict === true;
+          const dedupKey = `${edgeId}\0${u}\0${v}`;
+          if (seenEdges.has(dedupKey)) continue;
+          seenEdges.add(dedupKey);
+          const rawWeight =
+            typeof rawHop.weight === 'number' && Number.isFinite(rawHop.weight) && rawHop.weight > 0
+              ? rawHop.weight
+              : 1;
+          const weight_q16 = Math.max(1, Math.min(65535, Math.round(rawWeight * 256)));
+          directedEdges.push({ src: u, dst: v, weight_q16, is_conflict: isConflict });
+          if (directedEdges.length >= MAX_EDGES) break;
         }
-        const [u, v] = rawHop.direction === 'in' ? [dstIdx, srcIdx] : [srcIdx, dstIdx];
-        if (u === v) continue;
-        const edgeId = typeof rawHop.edgeId === 'string' ? rawHop.edgeId : '';
-        const isConflict = isObject(rawHop.edgeState) && rawHop.edgeState.conflict === true;
-        const dedupKey = `${edgeId}\0${u}\0${v}`;
-        if (seenEdges.has(dedupKey)) continue;
-        seenEdges.add(dedupKey);
-        const rawWeight =
-          typeof rawHop.weight === 'number' && Number.isFinite(rawHop.weight) && rawHop.weight > 0
-            ? rawHop.weight
-            : 1;
-        const weight_q16 = Math.max(1, Math.min(65535, Math.round(rawWeight * 256)));
-        directedEdges.push({ src: u, dst: v, weight_q16, is_conflict: isConflict });
         if (directedEdges.length >= MAX_EDGES) break;
       }
     }

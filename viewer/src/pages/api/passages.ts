@@ -1,6 +1,8 @@
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import {
+  hasRefusedVisibilityRankFilter,
+  hasRefusedVisibilityRankQueryParam,
   isNonPublicAudience,
   isNonPublicRequestScope,
   isValidPassagesBody,
@@ -16,7 +18,16 @@ import { fail } from '../../server/shared';
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
-    if (isNonPublicRequestScope(request)) {
+    let parsedUrl: URL | undefined;
+    try {
+      parsedUrl = new URL(request.url);
+    } catch {
+      parsedUrl = undefined;
+    }
+    if (
+      isNonPublicRequestScope(request, parsedUrl) ||
+      (parsedUrl && hasRefusedVisibilityRankQueryParam(parsedUrl))
+    ) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
@@ -28,7 +39,7 @@ export const POST: APIRoute = ({ request, locals }) =>
       fail('invalid_search_request', 'Passages request body must be a JSON object.', 400);
     }
     // Fail closed with 403 disclosure_refused strictly before 413, 400, 501, or snapshot lookup.
-    if (isNonPublicAudience(rawPayload)) {
+    if (isNonPublicAudience(rawPayload) || hasRefusedVisibilityRankFilter(rawPayload)) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',

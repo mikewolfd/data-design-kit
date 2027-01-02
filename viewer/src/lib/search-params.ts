@@ -207,7 +207,7 @@ export type PassagesSearchResponse = {
   telemetry?: Record<string, unknown>;
 };
 
-export const SEARCH_MODES = ['interpreted', 'literal', 'identifier'] as const;
+export const SEARCH_MODES = ['interpreted', 'literal', 'identifier', 'regex'] as const;
 export type SearchMode = (typeof SEARCH_MODES)[number];
 const SEARCH_MODE_SET: ReadonlySet<string> = new Set(SEARCH_MODES);
 
@@ -330,6 +330,54 @@ export function isNonPublicAudience(value: unknown, maxDepth = 8): boolean {
     }
     for (const key of Object.keys(rec)) {
       const child = rec[key];
+      if (child !== null && typeof child === 'object' && walk(child, depth + 1)) return true;
+    }
+    return false;
+  };
+  return walk(value, 0);
+}
+
+const VISIBILITY_RANK_KEY = 'visibility_rank';
+const isVisibleZeroRankValue = (value: unknown): boolean => Object.is(value, 0) || value === '0';
+
+/** Returns true if any `visibility_rank` URL query parameter carries a value other than `'0'`. */
+export function hasRefusedVisibilityRankQueryParam(url: URL): boolean {
+  for (const [key, value] of url.searchParams.entries()) {
+    if (key.toLowerCase() === VISIBILITY_RANK_KEY && value !== '0') return true;
+  }
+  return false;
+}
+
+/**
+ * Recursively detects any own `visibility_rank` filter/field specifying a value other than `0` or `"0"`
+ * (including empty arrays, `null`, booleans, whitespace-padded strings, or depth > `maxDepth`).
+ */
+export function hasRefusedVisibilityRankFilter(value: unknown, maxDepth = 8): boolean {
+  const seen = new WeakSet<object>();
+  const walk = (node: unknown, depth: number): boolean => {
+    if (node === null || typeof node !== 'object') return false;
+    if (depth > maxDepth) return true;
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        if (item !== null && typeof item === 'object' && walk(item, depth + 1)) return true;
+      }
+      return false;
+    }
+    const rec = node as Record<string, unknown>;
+    for (const key of Object.keys(rec)) {
+      const child = rec[key];
+      if (key.toLowerCase() === VISIBILITY_RANK_KEY) {
+        if (Array.isArray(child)) {
+          if (child.length === 0 || child.some((item) => !isVisibleZeroRankValue(item))) {
+            return true;
+          }
+        } else if (!isVisibleZeroRankValue(child)) {
+          return true;
+        }
+        continue;
+      }
       if (child !== null && typeof child === 'object' && walk(child, depth + 1)) return true;
     }
     return false;
@@ -736,7 +784,7 @@ export function isValidNumericHistograms(
     if (spec.max !== undefined && (typeof spec.max !== 'number' || !Number.isFinite(spec.max))) {
       return false;
     }
-    if (typeof spec.min === 'number' && typeof spec.max === 'number' && spec.min >= spec.max) {
+    if (typeof spec.min === 'number' && typeof spec.max === 'number' && spec.min > spec.max) {
       return false;
     }
   }

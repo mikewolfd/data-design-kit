@@ -118,7 +118,7 @@ function readSearchMode(params: URLSearchParams): Pick<SereneDbSearchRequestInpu
   if (values.length > 1 || !isValidSearchMode(values[0])) {
     fail(
       'invalid_search_request',
-      'searchMode must be "interpreted", "literal", or "identifier".',
+      'searchMode must be "interpreted", "literal", "identifier", or "regex".',
       400,
     );
   }
@@ -469,7 +469,7 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (payload.searchMode !== undefined && !isValidSearchMode(payload.searchMode)) {
       fail(
         'invalid_search_request',
-        'searchMode must be "interpreted", "literal", or "identifier".',
+        'searchMode must be "interpreted", "literal", "identifier", or "regex".',
         400,
       );
     }

@@ -51,6 +51,7 @@ import {
   validAnalytics,
 } from '../../lib/graph-analytics';
 import {
+  hasRefusedVisibilityRankFilter,
   isNonPublicAudience,
   isValidDateIntervals,
   isValidMinCellCount,
@@ -1612,7 +1613,21 @@ function capPassageMcpOutput(answer: Record<string, unknown>): Record<string, un
     copy.truncated_reason = 'response_budget';
     if (utf8ByteLength(JSON.stringify(copy)) <= 65_536) return copy;
   }
-  return copy;
+  copy.docs = [];
+  copy.passages = [];
+  copy.truncated = true;
+  copy.truncated_reason = 'response_budget';
+  if (utf8ByteLength(JSON.stringify(copy)) <= 65_536) return copy;
+  for (const key of ['telemetry', 'coldFusion', 'sparse']) delete copy[key];
+  if (utf8ByteLength(JSON.stringify(copy)) <= 65_536) return copy;
+  return {
+    ...(typeof copy.catalog === 'string' ? { catalog: copy.catalog } : {}),
+    ...(typeof copy.dataset === 'string' ? { dataset: copy.dataset } : {}),
+    docs: [],
+    passages: [],
+    truncated: true,
+    truncated_reason: 'response_budget',
+  };
 }
 
 /** Cuts the longest texts in the rows of an answer that is too long for a chat, and says how to read the rest. */
@@ -2168,7 +2183,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         return resultBudget(response);
       } else if (toolName === 'catalog_search') {
-        if (isNonPublicAudience(args)) {
+        if (isNonPublicAudience(args) || hasRefusedVisibilityRankFilter(args)) {
           fail('disclosure_refused', 'Access to this index resource was refused.', 403);
         }
         if (args.typoMode !== undefined && !isValidTypoMode(args.typoMode)) {
@@ -2315,7 +2330,7 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           );
         }
       } else if (toolName === 'catalog_facets') {
-        if (isNonPublicAudience(args)) {
+        if (isNonPublicAudience(args) || hasRefusedVisibilityRankFilter(args)) {
           fail('disclosure_refused', 'Access to this index resource was refused.', 403);
         }
         const facetArgs = normalizeNumericHistogramFloats(args);
@@ -2362,8 +2377,8 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           audience: targetSnap.audience,
         });
       } else if (toolName === 'catalog_passages') {
-        // Fail closed 403 disclosure_refused strictly before validation or catalog lookup.
-        if (isNonPublicAudience(args)) {
+        // Fail closed 403 disclosure_refused strictly before 413, validation, or catalog lookup.
+        if (isNonPublicAudience(args) || hasRefusedVisibilityRankFilter(args)) {
           fail('disclosure_refused', 'Access to this index resource was refused.', 403);
         }
         const { catalogId: rawCatalogIdValue, ...passageArgs } = args;

@@ -6,6 +6,8 @@
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import {
+  hasRefusedVisibilityRankFilter,
+  hasRefusedVisibilityRankQueryParam,
   isNonPublicAudience,
   isNonPublicRequestScope,
   isValidSuggestBody,
@@ -14,6 +16,7 @@ import {
   type SuggestRequestInput,
 } from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
+import { loadCrossCatalogSnapshots } from '../../server/cross-catalog';
 import {
   getDefaultEdgeCache,
   isEdgeCacheRequestEligible,
@@ -26,12 +29,14 @@ import { fail } from '../../server/shared';
 
 const SUGGEST_GET_PARAMS = new Set([
   'catalogId',
+  'catalogIds',
   'dataset',
   'q',
   'limit',
   'collections',
   'audienceScope',
   'audience_scope',
+  'visibility_rank',
 ]);
 
 function parseSuggestQuery(url: URL): Record<string, unknown> {
@@ -51,6 +56,19 @@ function parseSuggestQuery(url: URL): Record<string, unknown> {
   out.q = q;
   const catalogId = url.searchParams.get('catalogId')?.trim();
   if (catalogId) out.catalogId = catalogId;
+  const rawCatalogIds = url.searchParams.get('catalogIds')?.trim();
+  if (rawCatalogIds !== undefined) {
+    if (!rawCatalogIds) {
+      fail('invalid_search_request', 'catalogIds must be "all" or a CSV list of IDs.', 400);
+    }
+    out.catalogIds =
+      rawCatalogIds === 'all'
+        ? 'all'
+        : rawCatalogIds
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean);
+  }
   const dataset = url.searchParams.get('dataset')?.trim();
   if (dataset) out.dataset = dataset;
   const rawLimit = url.searchParams.get('limit');
@@ -89,21 +107,78 @@ async function handleSuggest(
     );
   }
   const catalogId = typeof rawPayload.catalogId === 'string' ? rawPayload.catalogId.trim() : '';
-  if (!catalogId) {
-    fail('invalid_search_request', 'Suggest request requires a non-empty catalogId.', 400);
+  const hasCatalogIds = rawPayload.catalogIds !== undefined;
+  if (catalogId && hasCatalogIds) {
+    fail('invalid_search_request', 'Specify either catalogId or catalogIds, not both.', 400);
   }
-  if (rawPayload.catalogIds !== undefined) {
-    fail(
-      'invalid_search_request',
-      'Suggest currently supports a single catalogId at /api/suggest.',
-      400,
-    );
+  if (!catalogId && !hasCatalogIds) {
+    fail('invalid_search_request', 'Suggest request requires catalogId or catalogIds.', 400);
   }
   if (!isValidSuggestBody(rawPayload, { allowCatalogScope: true })) {
     fail('invalid_search_request', 'Suggest request failed validation.', 400);
   }
+
   const snapStart = performance.now();
   const container = await resolveRequestContainer(locals);
+  const edgeCache = getDefaultEdgeCache();
+  const eligible =
+    Boolean(edgeCache) &&
+    (await isEdgeCacheRequestEligible({
+      request,
+      locals,
+      payload: rawPayload,
+    }));
+  const origin = eligible ? await resolveEdgeCacheOrigin(request, locals) : undefined;
+
+  if (hasCatalogIds) {
+    const catalogIds = rawPayload.catalogIds as string[] | 'all';
+    const { snapshots, preSkipped } = await loadCrossCatalogSnapshots(
+      container.catalogService,
+      catalogIds,
+      request.signal,
+      rawPayload,
+    );
+    const snapMs = performance.now() - snapStart;
+    const engine =
+      snapshots.some((snap) => snap.rowSearchUrl) && container.rowSearch
+        ? container.rowSearch
+        : container.searchEngine;
+    if (typeof engine.suggest !== 'function') {
+      fail(
+        'search_not_supported',
+        "This catalog's search engine does not support prefix suggestions.",
+        501,
+      );
+    }
+    const suggestReq: SuggestRequestInput = {
+      catalogIds,
+      q: rawPayload.q as string,
+      ...(rawPayload.dataset !== undefined ? { dataset: rawPayload.dataset as string } : {}),
+      ...(rawPayload.limit !== undefined ? { limit: rawPayload.limit as number } : {}),
+      ...(rawPayload.collections !== undefined
+        ? { collections: rawPayload.collections as string[] | 'all' }
+        : {}),
+    };
+    return await respondWithEdgeCache({
+      origin,
+      endpoint: '/api/suggest',
+      params: { method, scope: 'cross', suggestReq },
+      snapshots,
+      preSkippedCount: preSkipped.length,
+      eligible,
+      edgeCache,
+      locals,
+      snapMs,
+      totalStart,
+      run: () =>
+        engine.suggest!(suggestReq, {
+          snapshots,
+          audience: 'public',
+          signal: request.signal,
+        }),
+    });
+  }
+
   const snapshot = await prepareSearchSnapshot(
     container.catalogService,
     catalogId,
@@ -120,15 +195,6 @@ async function handleSuggest(
       501,
     );
   }
-  const edgeCache = getDefaultEdgeCache();
-  const eligible =
-    Boolean(edgeCache) &&
-    (await isEdgeCacheRequestEligible({
-      request,
-      locals,
-      payload: rawPayload,
-    }));
-  const origin = eligible ? await resolveEdgeCacheOrigin(request, locals) : undefined;
   const suggestReq: SuggestRequestInput = {
     catalogId,
     q: rawPayload.q as string,
@@ -141,7 +207,7 @@ async function handleSuggest(
   return await respondWithEdgeCache({
     origin,
     endpoint: '/api/suggest',
-    params: { method, suggestReq },
+    params: { method, scope: 'single', suggestReq },
     snapshots: [snapshot],
     eligible,
     edgeCache,
@@ -160,7 +226,7 @@ async function handleSuggest(
 export const GET: APIRoute = ({ url, request, locals }) =>
   withApi(async () => {
     // Fail closed with 403 disclosure_refused strictly before query parsing or snapshot lookup.
-    if (isNonPublicRequestScope(request, url)) {
+    if (isNonPublicRequestScope(request, url) || hasRefusedVisibilityRankQueryParam(url)) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
@@ -173,7 +239,16 @@ export const GET: APIRoute = ({ url, request, locals }) =>
 
 export const POST: APIRoute = ({ request, locals }) =>
   withApi(async () => {
-    if (isNonPublicRequestScope(request)) {
+    let parsedUrl: URL | undefined;
+    try {
+      parsedUrl = new URL(request.url);
+    } catch {
+      parsedUrl = undefined;
+    }
+    if (
+      isNonPublicRequestScope(request, parsedUrl) ||
+      (parsedUrl && hasRefusedVisibilityRankQueryParam(parsedUrl))
+    ) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
@@ -184,7 +259,8 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (!isObject(rawPayload)) {
       fail('invalid_search_request', 'Suggest request body must be a JSON object.', 400);
     }
-    if (isNonPublicAudience(rawPayload)) {
+    // Fail closed 403 disclosure_refused strictly before 413 byte cap, 400 validation, or snapshot reads.
+    if (isNonPublicAudience(rawPayload) || hasRefusedVisibilityRankFilter(rawPayload)) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',

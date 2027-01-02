@@ -6,7 +6,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { withBlockGraph } from '../../search-server/block-graph';
-import { searchGraphWorker, type Bucket, type Env } from '../../search-server/serve';
+import {
+  searchGraphEntrypoints,
+  searchGraphWorker,
+  type Bucket,
+  type Env,
+} from '../../search-server/serve';
 import {
   COMPACT_GRAPH_RESPONSE_BYTES,
   graphAnalytics,
@@ -598,4 +603,271 @@ test('GraphQueryClient expands graph_hodge_cut mode=subgraph via disclosed neigh
     locals: {},
   } as never);
   assert.equal(bigAuditRes.status, 413);
+});
+
+test('cold-review fixes P0-4, P1-6, P1-7: visibility filtering on all 4 graph routes, rendered stripping, visibility-before-cap, truncated cache bypass, and MAX_SUBGRAPH_EXPANSIONS', async () => {
+  // P0-4 in publicGraphResult: non-zero visibility_rank rejected/stripped cleanly on all 4 routes.
+  assert.equal(
+    publicGraphResult('graph_rpq', { ...SAMPLE_RPQ_RES, visibility_rank: 1 }),
+    undefined,
+  );
+  const rpqWithBadWitness = publicGraphResult('graph_rpq', {
+    ...SAMPLE_RPQ_RES,
+    witness: { ...SAMPLE_RPQ_RES.witness, visibility_rank: 1 },
+  })!;
+  assert.equal(rpqWithBadWitness.witness, null);
+  assert.equal(rpqWithBadWitness.status, 'unmatched');
+  assert.equal(rpqWithBadWitness.highestTier, null);
+  assert.equal(rpqWithBadWitness.degraded, true);
+
+  const macroFiltered = publicGraphResult('graph_macro', {
+    ...SAMPLE_MACRO_RES,
+    supernodes: [
+      { ...SAMPLE_MACRO_RES.supernodes[0], visibility_rank: 0 },
+      { ...SAMPLE_MACRO_RES.supernodes[0], comm_id: 2, visibility_rank: 1 },
+    ],
+    super_edges: [{ ...SAMPLE_MACRO_RES.super_edges[0], visibility_rank: 1 }],
+    global_predicate_pills: [{ predicate: 4, count: 80, visibility_rank: 1 }],
+    global_churn_pills: [{ sample_nodes: [1, 2], visibility_rank: 1 }],
+    stpgc: { beta1: 0, visibility_rank: 1 },
+  })!;
+  assert.equal((macroFiltered.supernodes as unknown[]).length, 1);
+  assert.equal((macroFiltered.super_edges as unknown[]).length, 0);
+  assert.equal((macroFiltered.global_predicate_pills as unknown[]).length, 0);
+  assert.equal((macroFiltered.global_churn_pills as unknown[]).length, 0);
+  assert.deepEqual(macroFiltered.stpgc, {});
+  assert.equal(macroFiltered.degraded, true);
+
+  const auditFiltered = publicGraphResult('graph_audit', {
+    ...SAMPLE_AUDIT_RES,
+    summary: { secret: true, visibility_rank: 1 },
+  })!;
+  assert.equal(auditFiltered.summary, undefined);
+  assert.equal(auditFiltered.degraded, true);
+
+  const wpFiltered = publicGraphResult('graph_witness_pack', {
+    ...SAMPLE_WITNESS_RES,
+    items: [
+      { nodeId: 1, label: 'Public Bill', visibility_rank: 0 },
+      { nodeId: 2, label: 'Withheld Bill', visibility_rank: 1 },
+    ],
+    rendered: '# Witness Pack\n- Withheld Bill',
+  })!;
+  assert.equal((wpFiltered.items as unknown[]).length, 1);
+  assert.equal(wpFiltered.rendered, undefined);
+  assert.equal(wpFiltered.degraded, true);
+
+  // P0-4 + P1-7 on serve.ts: visibility runs BEFORE 64 KiB cap; withheld witness_pack item strips rendered; truncated disables cache.
+  const guardedManifest = {
+    ...makeGraphManifest(['graph_rpq', 'graph_macro', 'graph_audit', 'graph_witness_pack']),
+    planes: {
+      graph: {
+        index: SHA_B,
+        nodes: 10,
+        edges: 20,
+        nodeTables: [
+          {
+            dataset: 'bills',
+            datasetId: 'urn:bills',
+            key: ['id'],
+            edgeColumns: [],
+            suggestFilters: { visibility_rank: ['0'] },
+          },
+        ],
+        edgeTypes: [{ id: 'cites', link: {} }],
+      },
+    },
+  };
+  const guardedBucket: Bucket = {
+    async get(key) {
+      if (key.endsWith('/current.json')) return { json: async () => guardedManifest };
+      return null;
+    },
+  };
+  const guardedWorker = searchGraphWorker({
+    capabilities: ['graph_rpq', 'graph_macro', 'graph_audit', 'graph_witness_pack'],
+    graphRpq: async () => ({
+      ...SAMPLE_RPQ_RES,
+      witness: { ...SAMPLE_RPQ_RES.witness }, // missing visibility_rank on guarded graph!
+    }),
+    graphMacro: async () => ({
+      ...SAMPLE_MACRO_RES,
+      supernodes: [{ ...SAMPLE_MACRO_RES.supernodes[0], visibility_rank: 1 }],
+      super_edges: [{ ...SAMPLE_MACRO_RES.super_edges[0] }],
+      global_predicate_pills: [{ predicate: 4, count: 80 }],
+      global_churn_pills: [{ sample_nodes: [1, 2] }],
+      stpgc: { beta1: 1 },
+    }),
+    graphAudit: async () => ({
+      ...SAMPLE_AUDIT_RES,
+      summary: { secret: 'nope', visibility_rank: 1 },
+    }),
+    graphWitnessPack: async () => ({
+      ...SAMPLE_WITNESS_RES,
+      items: [
+        { nodeId: 1, label: 'Keep Public', visibility_rank: 0 },
+        { nodeId: 2, label: 'Drop Secret', blob: 'x'.repeat(80_000), visibility_rank: 1 },
+      ],
+      rendered: '# Contains Drop Secret',
+    }),
+  });
+
+  const rpqRes = await (
+    await guardedWorker.fetch(
+      jsonPost('https://rows.example/civic/graph/rpq', {
+        startNode: 1,
+        targetNode: 2,
+        chainPredicates: [4],
+      }),
+      { ROW_SEARCH_BUCKET: guardedBucket },
+      {},
+    )
+  ).json();
+  assert.equal(rpqRes.witness, null);
+  assert.equal(rpqRes.status, 'unmatched');
+  assert.equal(rpqRes.highestTier, null);
+  assert.equal(rpqRes.degraded, true);
+
+  const macroRes = await (
+    await guardedWorker.fetch(
+      jsonPost('https://rows.example/civic/graph/macro', { mode: 'scan' }),
+      { ROW_SEARCH_BUCKET: guardedBucket },
+      {},
+    )
+  ).json();
+  assert.deepEqual(macroRes.supernodes, []);
+  assert.deepEqual(macroRes.super_edges, []);
+  assert.deepEqual(macroRes.stpgc, {});
+  assert.equal(macroRes.super_edges_total, undefined);
+  assert.equal(macroRes.degraded, true);
+
+  const auditRes = await (
+    await guardedWorker.fetch(
+      jsonPost('https://rows.example/civic/graph/audit', { audience: 'citizen' }),
+      { ROW_SEARCH_BUCKET: guardedBucket },
+      {},
+    )
+  ).json();
+  assert.equal(auditRes.summary, undefined);
+  assert.equal(auditRes.degraded, true);
+
+  const wpRes = await (
+    await guardedWorker.fetch(
+      jsonPost('https://rows.example/civic/graph/witness-pack', {
+        targets: [1],
+        format: 'markdown',
+      }),
+      { ROW_SEARCH_BUCKET: guardedBucket },
+      {},
+    )
+  ).json();
+  assert.equal(wpRes.items.length, 1);
+  assert.equal(wpRes.items[0].label, 'Keep Public');
+  assert.equal(wpRes.rendered, undefined);
+  assert.equal(
+    wpRes.truncated,
+    undefined,
+    'dropping 80 KiB withheld item before cap keeps public item untruncated',
+  );
+  assert.equal(wpRes.degraded, true);
+
+  // P1-6: buildHodgeSubgraphBody halts cleanly at MAX_SUBGRAPH_EXPANSIONS = 32 on maxHops=2 fanout.
+  const snapshot = makeGraphSnapshot();
+  let neighborCalls = 0;
+  let nextId = 100;
+  const fanoutClient = new GraphQueryClient({
+    service: {
+      fetch: async (url) => {
+        const s = String(url);
+        if (s.includes('/capabilities')) {
+          return Response.json({
+            ...makeGraphManifest(['graph_hodge_cut', 'graph_neighbors']),
+            tables: {
+              graph: {
+                nodeTables: [
+                  { dataset: 'bills', datasetId: 'urn:bills', key: ['id'], edgeColumns: [] },
+                ],
+                edgeTypes: [{ id: 'cites', link: {} }],
+              },
+            },
+          });
+        }
+        if (s.endsWith('/graph/neighbors')) {
+          neighborCalls += 1;
+          return Response.json({
+            catalog: 'urn:civic',
+            neighbors: Array.from({ length: 10 }, () => ({
+              edgeId: 'cites',
+              direction: 'out',
+              target: { dataset: 'bills', key: [String(nextId++)], external: false },
+              weight: 1,
+            })),
+            more: false,
+            unread: false,
+          });
+        }
+        return Response.json({
+          catalog: 'urn:civic',
+          total_energy: 0,
+          cyclic_energy: 0,
+          frustration_energy: 0,
+          cyclic_fraction: 0,
+          method_used: 'empty',
+          warnings: [],
+          cuts: [],
+        });
+      },
+    },
+  });
+  await fanoutClient.analytics(
+    'graph_hodge_cut',
+    {
+      mode: 'subgraph',
+      nodeRefs: Array.from({ length: 10 }, (_, i) => ({ dataset: 'bills', key: [String(i)] })),
+      maxHops: 2,
+      method: 'auto',
+      top_k: 3,
+    },
+    { snapshot },
+  );
+  assert.equal(neighborCalls, 32);
+
+  // P1-7: serve.ts CachedQuery path sends cache-control: no-store when result.truncated === true.
+  const truncManifest = makeGraphManifest(['graph_rpq']);
+  const truncBucket: Bucket = {
+    async get(key) {
+      if (key.endsWith('/current.json')) return { json: async () => truncManifest };
+      return null;
+    },
+  };
+  let seenCacheControl: string | null = null;
+  const entry = searchGraphEntrypoints({
+    capabilities: ['graph_rpq'],
+    graphRpq: async () => ({ ...SAMPLE_RPQ_RES, truncated: true }),
+  });
+  const truncRes = await entry.fetch(
+    jsonPost('https://rows.example/civic/graph/rpq', {
+      startNode: 1,
+      targetNode: 2,
+      chainPredicates: [4],
+    }),
+    { ROW_SEARCH_BUCKET: truncBucket },
+    {
+      exports: {
+        CachedQuery: ({ props }: { props: unknown }) => ({
+          fetch: async (req: Request) => {
+            const inner = await entry.cachedQueryFetch(
+              req,
+              { ROW_SEARCH_BUCKET: truncBucket },
+              { props },
+            );
+            seenCacheControl = inner.headers.get('cache-control');
+            return inner;
+          },
+        }),
+      },
+    },
+  );
+  assert.equal(truncRes.status, 200);
+  assert.equal(seenCacheControl, 'no-store');
 });

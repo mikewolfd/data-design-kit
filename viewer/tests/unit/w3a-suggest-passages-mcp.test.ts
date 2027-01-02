@@ -19,6 +19,7 @@ import { GET as apiSearchGet, POST as apiSearchPost } from '../../src/pages/api/
 import { GET as apiSuggestGet, POST as apiSuggestPost } from '../../src/pages/api/suggest';
 import { setTestPlatformContainer } from '../../src/server/container';
 import { isCacheablePayload } from '../../src/server/edge-cache';
+import { PUBLIC_CORS_PATHS } from '../../src/server/http';
 import { RowSearch } from '../../src/server/row-search';
 import type { SearchEnginePort, SearchSnapshot } from '../../src/server/ports';
 import { ASSEMBLY } from '../../src/server/shared';
@@ -864,4 +865,456 @@ test('/api/facets forwards minCellCount, dateIntervals, numericHistograms ({ $nu
     }),
     false,
   );
+});
+
+test('cold-review fixes P0-1, P0-2, P0-3, P1-5, P2-8, P2-9, P2-10, P2-11', async (t) => {
+  // P2-11: /api/suggest is exposed for public CORS preflights.
+  assert.equal(PUBLIC_CORS_PATHS.has('/api/suggest'), true);
+
+  // P0-1: searchMode='regex' works on GET & POST /api/search when supported, 501 when unsupported, 400 without regex or invalid.
+  const snap = makeSnapshot();
+  const seenSearchBodies: Record<string, unknown>[] = [];
+  let supportsRegex = true;
+  const searchRs = new RowSearch(noopEngine, {
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/capabilities')) {
+        return Response.json(makeManifest(supportsRegex ? ['sparse', 'regex'] : ['sparse']));
+      }
+      seenSearchBodies.push(JSON.parse(String(init?.body)));
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:civic',
+        tables: [],
+        rows: [],
+        more: false,
+        unread: false,
+      });
+    },
+  });
+  setTestPlatformContainer({
+    catalogService: { snapshot: async () => snap, searchSnapshot: async () => snap },
+    searchEngine: noopEngine,
+    rowSearch: searchRs,
+  } as never);
+
+  const regexGet = await apiSearchGet({
+    url: new URL(
+      'https://site.example/api/search?catalogId=civic&q=epa&searchMode=regex&regex=EPA-%5Cd%2B',
+    ),
+    request: new Request(
+      'https://site.example/api/search?catalogId=civic&q=epa&searchMode=regex&regex=EPA-%5Cd%2B',
+    ),
+    locals: {},
+  } as never);
+  assert.equal(regexGet.status, 200);
+  assert.equal(seenSearchBodies[0]?.mode, 'sparse');
+  assert.equal(seenSearchBodies[0]?.searchMode, 'regex');
+  assert.equal(seenSearchBodies[0]?.regex, 'EPA-\\d+');
+
+  const regexPost = await apiSearchPost({
+    request: jsonPost('https://site.example/api/search', {
+      catalogId: 'civic',
+      query: 'epa',
+      searchMode: 'regex',
+      regex: 'EPA-[0-9]+',
+    }),
+    locals: {},
+  } as never);
+  assert.equal(regexPost.status, 200);
+  assert.equal(seenSearchBodies[1]?.mode, 'sparse');
+  assert.equal(seenSearchBodies[1]?.searchMode, 'regex');
+
+  // Missing regex with searchMode='regex' -> 400.
+  assert.equal(
+    (
+      await apiSearchPost({
+        request: jsonPost('https://site.example/api/search', {
+          catalogId: 'civic',
+          query: 'epa',
+          searchMode: 'regex',
+        }),
+        locals: {},
+      } as never)
+    ).status,
+    400,
+  );
+  // Unsupported regex capability -> 501.
+  supportsRegex = false;
+  const searchNoRegex = new RowSearch(noopEngine, {
+    fetch: async (url) =>
+      String(url).endsWith('/capabilities')
+        ? Response.json(makeManifest(['sparse']))
+        : Response.json({ catalog: 'urn:civic', tables: [], rows: [], more: false, unread: false }),
+  });
+  setTestPlatformContainer({
+    catalogService: { snapshot: async () => snap, searchSnapshot: async () => snap },
+    searchEngine: noopEngine,
+    rowSearch: searchNoRegex,
+  } as never);
+  assert.equal(
+    (
+      await apiSearchGet({
+        url: new URL(
+          'https://site.example/api/search?catalogId=civic&q=epa&searchMode=regex&regex=EPA-%5Cd%2B',
+        ),
+        request: new Request(
+          'https://site.example/api/search?catalogId=civic&q=epa&searchMode=regex&regex=EPA-%5Cd%2B',
+        ),
+        locals: {},
+      } as never)
+    ).status,
+    501,
+  );
+
+  // P0-1 on direct serve.ts: searchMode='regex' without regex -> 400; legacy search-only engine -> 501.
+  const workerBucket: Bucket = {
+    async get(key) {
+      if (key.endsWith('/current.json'))
+        return { json: async () => makeManifest(['sparse', 'regex']) };
+      return null;
+    },
+  };
+  const legacyOnlyWorker = searchGraphWorker(async () => []);
+  assert.equal(
+    (
+      await legacyOnlyWorker.fetch(
+        jsonPost('https://rows.example/civic/search', {
+          query: 'epa',
+          searchMode: 'regex',
+          regex: 'epa.*',
+        }),
+        { ROW_SEARCH_BUCKET: workerBucket },
+        {},
+      )
+    ).status,
+    501,
+  );
+  assert.equal(
+    (
+      await legacyOnlyWorker.fetch(
+        jsonPost('https://rows.example/civic/search', { query: 'epa', searchMode: 'regex' }),
+        { ROW_SEARCH_BUCKET: workerBucket },
+        {},
+      )
+    ).status,
+    400,
+  );
+
+  // P0-2 + P2-10: GET /api/suggest?q=med&limit=8&catalogIds=all merges df deterministically, caches cleanly, and strips extra fields in collections.
+  const prevAudience = process.env.DDK_VIEWER_AUDIENCE;
+  process.env.DDK_VIEWER_AUDIENCE = 'public';
+  const cacheStore = new Map<string, Response>();
+  const prevCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches');
+  Object.defineProperty(globalThis, 'caches', {
+    configurable: true,
+    value: {
+      default: {
+        async match(req: Request | string) {
+          return cacheStore.get(typeof req === 'string' ? req : req.url)?.clone();
+        },
+        async put(req: Request | string, res: Response) {
+          cacheStore.set(typeof req === 'string' ? req : req.url, res);
+        },
+      },
+    },
+  });
+  t.after(() => {
+    if (prevAudience === undefined) delete process.env.DDK_VIEWER_AUDIENCE;
+    else process.env.DDK_VIEWER_AUDIENCE = prevAudience;
+    if (prevCaches) Object.defineProperty(globalThis, 'caches', prevCaches);
+    else Reflect.deleteProperty(globalThis, 'caches');
+  });
+
+  const snapA = makeSnapshot({ id: 'alpha', rowSearchUrl: 'https://rows.example/alpha' });
+  const snapB = makeSnapshot({ id: 'beta', rowSearchUrl: 'https://rows.example/beta' });
+  let multiSuggestCalls = 0;
+  const multiRs = new RowSearch(noopEngine, {
+    fetch: async (url) => {
+      const s = String(url);
+      if (s.endsWith('/capabilities')) {
+        return Response.json(makeManifest(['sparse', 'suggest']));
+      }
+      multiSuggestCalls += 1;
+      const isAlpha = s.includes('/alpha/');
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: isAlpha ? 'alpha' : 'beta',
+        suggestions: isAlpha
+          ? [
+              { term: 'medicare', df: 10, termId: 3 },
+              { term: 'mediation', df: 4 },
+            ]
+          : [
+              { term: 'Medicare', df: 25, termId: 9 },
+              { term: 'medicaid', df: 18 },
+            ],
+        prefixAvailable: true,
+        vocabSorted: true,
+        suggestSource: 'sorted_vocab',
+        collections: {
+          bills: {
+            prefixAvailable: true,
+            vocabSorted: true,
+            suggestSource: 'sorted_vocab',
+            secretLeak: 'must-strip',
+          },
+        },
+      });
+    },
+  });
+  setTestPlatformContainer({
+    catalogService: {
+      list: async () => ({
+        catalogs: [
+          { id: 'alpha', audience: 'public', capabilities: { search: true } },
+          { id: 'beta', audience: 'public', capabilities: { search: true } },
+        ],
+        unavailable: [],
+      }),
+      snapshot: async (id: string) => (id === 'alpha' ? snapA : snapB),
+      searchSnapshot: async (id: string) => (id === 'alpha' ? snapA : snapB),
+    },
+    searchEngine: noopEngine,
+    rowSearch: multiRs,
+  } as never);
+
+  const suggestAllUrl = new URL('https://site.example/api/suggest?q=med&limit=8&catalogIds=all');
+  const s1 = await apiSuggestGet({
+    url: suggestAllUrl,
+    request: new Request(suggestAllUrl),
+    locals: {},
+  } as never);
+  assert.equal(s1.status, 200);
+  assert.equal(s1.headers.get('X-DDK-Cache'), 'MISS');
+  const s1Json = await s1.json();
+  assert.equal(s1Json.catalog, 'all');
+  assert.deepEqual(s1Json.suggestions, [
+    { term: 'Medicare', df: 35 },
+    { term: 'medicaid', df: 18 },
+    { term: 'mediation', df: 4 },
+  ]);
+  assert.deepEqual(s1Json.collections, {
+    alpha: { prefixAvailable: true, vocabSorted: true, suggestSource: 'sorted_vocab' },
+    beta: { prefixAvailable: true, vocabSorted: true, suggestSource: 'sorted_vocab' },
+  });
+  const s2 = await apiSuggestGet({
+    url: suggestAllUrl,
+    request: new Request(suggestAllUrl),
+    locals: {},
+  } as never);
+  assert.equal(s2.status, 200);
+  assert.equal(s2.headers.get('X-DDK-Cache'), 'HIT');
+  assert.equal(multiSuggestCalls, 2);
+
+  // P2-10 single-catalog collections projection strips arbitrary raw properties.
+  const singleSuggest = await apiSuggestPost({
+    request: jsonPost('https://site.example/api/suggest', { catalogId: 'alpha', q: 'med' }),
+    locals: {},
+  } as never);
+  assert.equal(singleSuggest.status, 200);
+  const singleJson = await singleSuggest.json();
+  assert.deepEqual(singleJson.collections, {
+    bills: { prefixAvailable: true, vocabSorted: true, suggestSource: 'sorted_vocab' },
+  });
+
+  // P0-3: 403-before-400/413 for non-'0' visibility_rank across /api/suggest, /api/passages, and MCP.
+  assert.equal(
+    (
+      await apiSuggestGet({
+        url: new URL('https://site.example/api/suggest?catalogId=civic&q=epa&visibility_rank=1'),
+        request: new Request(
+          'https://site.example/api/suggest?catalogId=civic&q=epa&visibility_rank=1',
+        ),
+        locals: {},
+      } as never)
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await apiSuggestPost({
+        request: jsonPost('https://site.example/api/suggest', {
+          catalogId: 'civic',
+          q: 'x'.repeat(35_000),
+          visibility_rank: 1,
+        }),
+        locals: {},
+      } as never)
+    ).status,
+    403,
+  );
+  assert.equal(
+    (
+      await apiPassagesPost({
+        request: jsonPost('https://site.example/api/passages', {
+          catalogId: 'civic',
+          query: 'x'.repeat(35_000),
+          filters: { visibility_rank: ['1'] },
+        }),
+        locals: {},
+      } as never)
+    ).status,
+    403,
+  );
+
+  // MCP catalog_passages / catalog_facets / catalog_search 403 before 413/400.
+  const mcpDeps: McpDeps = {
+    store: {
+      list: async () => ({ catalogs: [] }) as never,
+      snapshot: async () => {
+        throw new Error('snapshot must not be called on 403');
+      },
+    },
+    access: {
+      read: async () => {
+        throw new Error('unused');
+      },
+      query: async () => {
+        throw new Error('unused');
+      },
+      sql: async () => {
+        throw new Error('unused');
+      },
+    },
+    rowSearch: multiRs,
+    searchEngine: noopEngine,
+  };
+  for (const [name, args] of [
+    [
+      'catalog_passages',
+      { catalogId: 'civic', query: 'x'.repeat(35_000), filters: { visibility_rank: ['1'] } },
+    ],
+    ['catalog_facets', { catalogId: 'civic', filters: { visibility_rank: ['1'] } }],
+    ['catalog_search', { catalogId: 'civic', query: 'epa', filters: { visibility_rank: ['1'] } }],
+  ] as const) {
+    const res = (await handleMcpRequest(
+      { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } },
+      mcpDeps,
+    )) as {
+      result: { isError: boolean; structuredContent: { error: { status: number; code: string } } };
+    };
+    assert.equal(res.result.isError, true);
+    assert.equal(res.result.structuredContent.error.status, 403);
+    assert.equal(res.result.structuredContent.error.code, 'disclosure_refused');
+  }
+
+  // P1-5: passages auto-injects visibility_rank=['0'] on guarded catalogs for both serve.ts and catalog-wide RowSearch.passages.
+  const guardedManifest = {
+    ...makeManifest(['sparse', 'passages']),
+    planes: {
+      search: [
+        {
+          dataset: 'bills',
+          datasetId: 'urn:bills',
+          versionId: 'v1',
+          key: ['id'],
+          title: 'title',
+          text: ['body'],
+          suggestFilters: { visibility_rank: ['0'] },
+          index: SHA_B,
+          rows: 1,
+          long: 0,
+        },
+      ],
+    },
+  };
+  let seenWorkerPassageFilters: unknown;
+  const guardedWorker = searchGraphWorker({
+    capabilities: ['sparse', 'passages'],
+    searchPassages: async (_b, _m, req) => {
+      seenWorkerPassageFilters = req.filters;
+      return { docs: [{ docId: 1, visibility_rank: 0 }] };
+    },
+  });
+  const wpRes = await guardedWorker.fetch(
+    jsonPost('https://rows.example/civic/passages/search', { query: 'water' }),
+    {
+      ROW_SEARCH_BUCKET: {
+        async get(key: string) {
+          if (key.endsWith('/current.json')) return { json: async () => guardedManifest };
+          return null;
+        },
+      },
+    },
+    {},
+  );
+  assert.equal(wpRes.status, 200);
+  assert.deepEqual(seenWorkerPassageFilters, { visibility_rank: ['0'] });
+
+  const guardedSnap = makeSnapshot({
+    rowSearchTables: guardedManifest.planes.search,
+  });
+  let seenRsPassageFilters: unknown;
+  const guardedRs = new RowSearch(noopEngine, {
+    fetch: async (url, init) => {
+      if (String(url).endsWith('/capabilities?tables=1')) {
+        return Response.json({
+          ...guardedManifest,
+          planes: { searchTables: ['bills'], passageTables: ['bills'] },
+          tables: {
+            search: [
+              {
+                ...guardedManifest.planes.search[0],
+                columns: ['id', 'title', 'body'],
+                live: false,
+              },
+            ],
+          },
+        });
+      }
+      if (String(url).endsWith('/capabilities')) return Response.json(guardedManifest);
+      seenRsPassageFilters = JSON.parse(String(init?.body)).filters;
+      return Response.json({ catalog: 'urn:civic', docs: [], passages: [] });
+    },
+  });
+  await guardedRs.passages({ query: 'water' }, { snapshot: guardedSnap });
+  assert.deepEqual(seenRsPassageFilters, { visibility_rank: ['0'] });
+
+  // P2-8: numericHistogram min === max is allowed (min <= max), min > max is still rejected.
+  const eqMinMax = await apiFacetsPost({
+    request: jsonPost('https://site.example/api/facets', {
+      catalogId: 'civic',
+      dataset: 'bills',
+      numericHistograms: { amount: { bins: 4, min: 5, max: 5 } },
+    }),
+    locals: {},
+  } as never);
+  assert.notEqual(eqMinMax.status, 400);
+
+  // P2-9: capPassageMcpOutput guarantees <= 65_536 bytes even when telemetry/coldFusion/sparse alone exceed 64 KiB.
+  const bloatedEngine: SearchEnginePort = {
+    ...noopEngine,
+    isConfigured: () => true,
+    passages: async () => ({
+      catalog: 'urn:civic',
+      dataset: 'bills',
+      docs: [],
+      passages: [],
+      telemetry: { dump: 't'.repeat(80_000) },
+      coldFusion: { dump: 'c'.repeat(80_000) },
+      sparse: { dump: 's'.repeat(80_000) },
+    }),
+  };
+  const mcpBloated = (await handleMcpRequest(
+    {
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/call',
+      params: { name: 'catalog_passages', arguments: { catalogId: 'civic', query: 'water' } },
+    },
+    {
+      ...mcpDeps,
+      store: { list: async () => ({ catalogs: [] }) as never, snapshot: async () => snap as never },
+      rowSearch: bloatedEngine,
+    },
+  )) as { result: { structuredContent: Record<string, unknown> } };
+  assert.equal(mcpBloated.result.structuredContent.truncated, true);
+  assert.equal(mcpBloated.result.structuredContent.truncated_reason, 'response_budget');
+  assert.ok(
+    new TextEncoder().encode(JSON.stringify(mcpBloated.result.structuredContent)).byteLength <=
+      65_536,
+  );
+  assert.equal(mcpBloated.result.structuredContent.telemetry, undefined);
+  assert.equal(mcpBloated.result.structuredContent.coldFusion, undefined);
+  assert.equal(mcpBloated.result.structuredContent.sparse, undefined);
 });

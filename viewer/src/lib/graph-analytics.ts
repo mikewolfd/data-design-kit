@@ -4,6 +4,7 @@ import {
   COMPACT_GRAPH_RESPONSE_BYTES,
   exactNumberToJs,
   extractCoverageCandorResponseFields,
+  hasRefusedVisibilityRankFilter,
   isNonPublicAudience,
   type DisplayProvenance,
 } from './search-params';
@@ -662,50 +663,60 @@ function fitCompactRecord(
 }
 
 function publicRpqResult(result: Record<string, unknown>): Record<string, unknown> | undefined {
-  const status = result.status;
+  const { witness: rawWitness, ...rpqEnvelope } = result;
+  if (hasRefusedVisibilityRankFilter(rpqEnvelope)) return;
+  let status = result.status;
   if (status !== 'matched' && status !== 'unmatched' && status !== 'truncated') return;
-  const highestTier = result.highestTier;
+  let highestTier = result.highestTier;
   if (highestTier !== null && (typeof highestTier !== 'string' || !RPQ_TIER_SET.has(highestTier))) {
     return;
   }
   let witness: Record<string, unknown> | null = null;
-  if (result.witness !== null && result.witness !== undefined) {
-    if (!isPlainObj(result.witness)) return;
-    const w = result.witness;
-    if (
-      !Array.isArray(w.nodeIds) ||
-      !w.nodeIds.every((n) => isSafeNonNegInt(n) && n <= 0xffffffff) ||
-      !Array.isArray(w.edgePreds) ||
-      !w.edgePreds.every((p) => isSafeNonNegInt(p) && p <= 4095) ||
-      !Array.isArray(w.edgeTiers) ||
-      !w.edgeTiers.every((t) => typeof t === 'string' && RPQ_TIER_SET.has(t)) ||
-      typeof w.witnessTier !== 'string' ||
-      !RPQ_TIER_SET.has(w.witnessTier) ||
-      !isSafeNonNegInt(w.hopCount) ||
-      typeof w.truncated !== 'boolean'
-    ) {
-      return;
-    }
-    let epochIntersection: { start: number; end: number } | null = null;
-    if (w.epochIntersection !== null && w.epochIntersection !== undefined) {
+  let witnessDropped = false;
+  if (rawWitness !== null && rawWitness !== undefined) {
+    if (!isPlainObj(rawWitness)) return;
+    if (hasRefusedVisibilityRankFilter(rawWitness)) {
+      witness = null;
+      status = 'unmatched';
+      highestTier = null;
+      witnessDropped = true;
+    } else {
+      const w = rawWitness;
       if (
-        !isPlainObj(w.epochIntersection) ||
-        !isSafeNonNegInt(w.epochIntersection.start) ||
-        !isSafeNonNegInt(w.epochIntersection.end)
+        !Array.isArray(w.nodeIds) ||
+        !w.nodeIds.every((n) => isSafeNonNegInt(n) && n <= 0xffffffff) ||
+        !Array.isArray(w.edgePreds) ||
+        !w.edgePreds.every((p) => isSafeNonNegInt(p) && p <= 4095) ||
+        !Array.isArray(w.edgeTiers) ||
+        !w.edgeTiers.every((t) => typeof t === 'string' && RPQ_TIER_SET.has(t)) ||
+        typeof w.witnessTier !== 'string' ||
+        !RPQ_TIER_SET.has(w.witnessTier) ||
+        !isSafeNonNegInt(w.hopCount) ||
+        typeof w.truncated !== 'boolean'
       ) {
         return;
       }
-      epochIntersection = { start: w.epochIntersection.start, end: w.epochIntersection.end };
+      let epochIntersection: { start: number; end: number } | null = null;
+      if (w.epochIntersection !== null && w.epochIntersection !== undefined) {
+        if (
+          !isPlainObj(w.epochIntersection) ||
+          !isSafeNonNegInt(w.epochIntersection.start) ||
+          !isSafeNonNegInt(w.epochIntersection.end)
+        ) {
+          return;
+        }
+        epochIntersection = { start: w.epochIntersection.start, end: w.epochIntersection.end };
+      }
+      witness = {
+        nodeIds: w.nodeIds,
+        edgePreds: w.edgePreds,
+        edgeTiers: w.edgeTiers,
+        witnessTier: w.witnessTier,
+        hopCount: w.hopCount,
+        epochIntersection,
+        truncated: w.truncated,
+      };
     }
-    witness = {
-      nodeIds: w.nodeIds,
-      edgePreds: w.edgePreds,
-      edgeTiers: w.edgeTiers,
-      witnessTier: w.witnessTier,
-      hopCount: w.hopCount,
-      epochIntersection,
-      truncated: w.truncated,
-    };
   }
   if (typeof result.truncated !== 'boolean') return;
   const counts = sanitizeFiniteNumberFields(result, [
@@ -725,6 +736,7 @@ function publicRpqResult(result: Record<string, unknown>): Record<string, unknow
       highestTier,
       witness,
       truncated: result.truncated,
+      ...(witnessDropped ? { degraded: true } : {}),
       ...counts,
     },
     result,
@@ -776,9 +788,23 @@ function publicMacroResult(result: Record<string, unknown>): Record<string, unkn
   ) {
     return;
   }
+  const {
+    supernodes: rawSupernodes,
+    super_edges: rawSuperEdges,
+    global_predicate_pills: rawPredPills,
+    global_churn_pills: rawChurnPills,
+    stpgc: rawStpgc,
+    ...macroEnvelope
+  } = result;
+  if (hasRefusedVisibilityRankFilter(macroEnvelope)) return;
+  let droppedAny = false;
   const supernodes: Record<string, unknown>[] = [];
-  for (const raw of result.supernodes) {
+  for (const raw of rawSupernodes as unknown[]) {
     if (!isPlainObj(raw)) return;
+    if (hasRefusedVisibilityRankFilter(raw)) {
+      droppedAny = true;
+      continue;
+    }
     const nums = sanitizeFiniteNumberFields(raw, MACRO_NODE_NUM_FIELDS);
     if (
       !nums ||
@@ -791,31 +817,45 @@ function publicMacroResult(result: Record<string, unknown>): Record<string, unkn
     supernodes.push({ ...nums, sample_nodes: raw.sample_nodes });
   }
   const super_edges: Record<string, number>[] = [];
-  for (const raw of result.super_edges) {
+  let droppedEdge = false;
+  for (const raw of rawSuperEdges as unknown[]) {
     if (!isPlainObj(raw)) return;
+    if (hasRefusedVisibilityRankFilter(raw)) {
+      droppedAny = true;
+      droppedEdge = true;
+      continue;
+    }
     const nums = sanitizeFiniteNumberFields(raw, ['src_comm', 'dst_comm', 'edge_count', 'flags']);
     if (!nums) return;
     super_edges.push(nums);
   }
-  const global_predicate_pills = result.global_predicate_pills
+  const global_predicate_pills = (rawPredPills as unknown[])
     .slice(0, 64)
-    .filter(
-      (pill): pill is Record<string, unknown> =>
+    .filter((pill): pill is Record<string, unknown> => {
+      const ok =
         isPlainObj(pill) &&
         !isNonPublicAudience(pill) &&
+        !hasRefusedVisibilityRankFilter(pill) &&
         isSafeNonNegInt(pill.predicate) &&
-        isSafeNonNegInt(pill.count),
-    );
-  const global_churn_pills = result.global_churn_pills
+        isSafeNonNegInt(pill.count);
+      if (isPlainObj(pill) && hasRefusedVisibilityRankFilter(pill)) droppedAny = true;
+      return ok;
+    });
+  const global_churn_pills = (rawChurnPills as unknown[])
     .slice(0, 64)
-    .filter(
-      (pill): pill is Record<string, unknown> =>
+    .filter((pill): pill is Record<string, unknown> => {
+      const ok =
         isPlainObj(pill) &&
         !isNonPublicAudience(pill) &&
+        !hasRefusedVisibilityRankFilter(pill) &&
         Array.isArray(pill.sample_nodes) &&
         pill.sample_nodes.length <= 16 &&
-        pill.sample_nodes.every((n) => isSafeNonNegInt(n) && n <= 0xffffffff),
-    );
+        pill.sample_nodes.every((n) => isSafeNonNegInt(n) && n <= 0xffffffff);
+      if (isPlainObj(pill) && hasRefusedVisibilityRankFilter(pill)) droppedAny = true;
+      return ok;
+    });
+  const stpgcBlocked = isNonPublicAudience(rawStpgc) || hasRefusedVisibilityRankFilter(rawStpgc);
+  if (hasRefusedVisibilityRankFilter(rawStpgc)) droppedAny = true;
   return withCandor(
     {
       provenance_tier: 'HYPOTHESIS_SIGNAL',
@@ -828,22 +868,29 @@ function publicMacroResult(result: Record<string, unknown>): Record<string, unkn
       num_super_edges: result.num_super_edges,
       sort_by: result.sort_by,
       top_k: result.top_k,
-      stpgc: isNonPublicAudience(result.stpgc) ? {} : result.stpgc,
+      stpgc: stpgcBlocked ? {} : rawStpgc,
       supernodes,
       super_edges,
-      super_edges_total: result.super_edges_total,
+      super_edges_total: droppedEdge ? super_edges.length : result.super_edges_total,
       global_predicate_pills,
       global_churn_pills,
+      ...(droppedAny ? { degraded: true } : {}),
     },
     result,
   );
 }
 
 function publicAuditResult(result: Record<string, unknown>): Record<string, unknown> | undefined {
+  const { summary: rawSummary, ...auditEnvelope } = result;
+  if (hasRefusedVisibilityRankFilter(auditEnvelope)) return;
   if (typeof result.schema_version !== 'string' || SOFT_CTRL_RE.test(result.schema_version)) return;
   if (result.provenance_tier !== 'DERIVED') return;
   const displayProvenance = sanitizeDisplayProvenance(result.displayProvenance);
   if (!displayProvenance) return;
+  const summaryBlocked =
+    isPlainObj(rawSummary) &&
+    (isNonPublicAudience(rawSummary) || hasRefusedVisibilityRankFilter(rawSummary));
+  const summaryDropped = isPlainObj(rawSummary) && hasRefusedVisibilityRankFilter(rawSummary);
   const out: Record<string, unknown> = {
     schema_version: result.schema_version.slice(0, 128),
     provenance_tier: 'DERIVED',
@@ -858,9 +905,8 @@ function publicAuditResult(result: Record<string, unknown>): Record<string, unkn
     ...(typeof result.truncated_reason === 'string' && !SOFT_CTRL_RE.test(result.truncated_reason)
       ? { truncated_reason: result.truncated_reason.slice(0, 128) }
       : {}),
-    ...(isPlainObj(result.summary) && !isNonPublicAudience(result.summary)
-      ? { summary: result.summary }
-      : {}),
+    ...(summaryDropped ? { degraded: true } : {}),
+    ...(isPlainObj(rawSummary) && !summaryBlocked ? { summary: rawSummary } : {}),
   };
   return fitCompactRecord(withCandor(out, result), (copy) => {
     if (copy.summary !== undefined) {
@@ -874,6 +920,8 @@ function publicAuditResult(result: Record<string, unknown>): Record<string, unkn
 function publicWitnessPackResult(
   result: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
+  const { items: rawItems, ...witnessEnvelope } = result;
+  if (hasRefusedVisibilityRankFilter(witnessEnvelope)) return;
   if (typeof result.schema_version !== 'string' || SOFT_CTRL_RE.test(result.schema_version)) return;
   if (
     typeof result.effective_provenance_tier !== 'string' ||
@@ -882,10 +930,12 @@ function publicWitnessPackResult(
     return;
   }
   const displayProvenance = sanitizeDisplayProvenance(result.displayProvenance);
-  if (!displayProvenance || !Array.isArray(result.items)) return;
-  const items = result.items.filter(
-    (item): item is Record<string, unknown> => isPlainObj(item) && !isNonPublicAudience(item),
+  if (!displayProvenance || !Array.isArray(rawItems)) return;
+  const items = rawItems.filter(
+    (item): item is Record<string, unknown> =>
+      isPlainObj(item) && !isNonPublicAudience(item) && !hasRefusedVisibilityRankFilter(item),
   );
+  const droppedItem = items.length !== rawItems.length;
   const out: Record<string, unknown> = {
     schema_version: result.schema_version.slice(0, 128),
     effective_provenance_tier: result.effective_provenance_tier,
@@ -897,11 +947,13 @@ function publicWitnessPackResult(
       ? { withholdingGate: result.withholdingGate }
       : {}),
     items,
+    ...(droppedItem ? { degraded: true } : {}),
     ...(typeof result.truncated === 'boolean' ? { truncated: result.truncated } : {}),
     ...(typeof result.truncated_reason === 'string' && !SOFT_CTRL_RE.test(result.truncated_reason)
       ? { truncated_reason: result.truncated_reason.slice(0, 128) }
       : {}),
-    ...(typeof result.rendered === 'string' ? { rendered: result.rendered } : {}),
+    // Never return stale rendered markdown/CSV when any item was stripped.
+    ...(!droppedItem && typeof result.rendered === 'string' ? { rendered: result.rendered } : {}),
   };
   return fitCompactRecord(withCandor(out, result), (copy) => {
     if (typeof copy.rendered === 'string' && copy.rendered.length > 0) {

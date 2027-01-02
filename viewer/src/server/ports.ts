@@ -14,6 +14,7 @@ import type {
   NumericHistogramSpec,
   QueryVectorSpaceRef,
   SearchFieldScopeInput,
+  SearchMode,
   SuggestRequestInput,
   TypoMode,
 } from '../lib/search-params';
@@ -125,7 +126,7 @@ export interface SereneDbSearchRequestInput {
   resultMode?: 'ranked' | 'by_collection';
   dataset?: string;
   query?: string;
-  searchMode?: 'interpreted' | 'literal' | 'identifier';
+  searchMode?: SearchMode;
   identifier?: string | null;
   limit?: number;
   page?: number;

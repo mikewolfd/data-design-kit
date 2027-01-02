@@ -298,7 +298,10 @@ function checkBasicSearchFields(request: SereneDbSearchRequestInput) {
   if (matching !== 'all' && matching !== 'any')
     fail('invalid_search_request', 'matching is "all" or "any".');
   if (request.searchMode !== undefined && !isValidSearchMode(request.searchMode))
-    fail('invalid_search_request', 'searchMode must be "interpreted", "literal", or "identifier".');
+    fail(
+      'invalid_search_request',
+      'searchMode must be "interpreted", "literal", "identifier", or "regex".',
+    );
   if (request.typoMode !== undefined && !isValidTypoMode(request.typoMode))
     fail('invalid_search_request', 'typoMode must be "suggest", "off", or "rewrite".');
   if (request.regex !== undefined && !isValidSafeRegex(request.regex))
@@ -369,8 +372,11 @@ function translateV2Request(
   if (qvCheck.hasQueryVector && !caps.has('hybrid')) {
     fail('search_not_supported', 'This catalog does not support hybrid search.', 501);
   }
-  if (request.regex !== undefined && !caps.has('regex')) {
+  if ((request.regex !== undefined || request.searchMode === 'regex') && !caps.has('regex')) {
     fail('search_not_supported', 'This catalog does not support regex search.', 501);
+  }
+  if (request.searchMode === 'regex' && !request.regex) {
+    fail('invalid_search_request', 'searchMode "regex" requires a valid regex pattern.');
   }
   if (asksForDates(request) && !caps.has('dates')) noDates();
   const allowed = new Set(V2_BASE_UNDERSTOOD);
@@ -426,7 +432,8 @@ function translateV2Request(
     request.mode === 'sparse' ||
     identifierOf(request) ||
     request.searchMode === 'literal' ||
-    request.searchMode === 'identifier'
+    request.searchMode === 'identifier' ||
+    request.searchMode === 'regex'
   ) {
     mode = 'sparse';
   }
@@ -618,6 +625,9 @@ function datasetRequiresVisibilityRankZero(
   }
   if (hasVisibilityRankGuard(declaredTableOffer(snapshot, datasetAlias))) return true;
   if (
+    hasVisibilityRankGuard(
+      snapshot.rowSearchTables?.find((entry) => entry.dataset === datasetAlias),
+    ) ||
     hasVisibilityRankGuard(
       rawCatalogRowSearchTables(snapshot).find((entry) => entry.dataset === datasetAlias),
     ) ||
@@ -1217,6 +1227,24 @@ function mergeCandorFields(answers: readonly Record<string, unknown>[]): {
   return out;
 }
 
+function sanitizeSuggestCollectionEntry(raw: unknown):
+  | {
+      prefixAvailable: boolean;
+      vocabSorted: boolean;
+      suggestSource: 'sorted_vocab' | 'unsorted_vocab' | 'unavailable';
+    }
+  | undefined {
+  if (!isObject(raw)) return undefined;
+  return {
+    prefixAvailable: raw.prefixAvailable === true,
+    vocabSorted: raw.vocabSorted === true,
+    suggestSource:
+      raw.suggestSource === 'sorted_vocab' || raw.suggestSource === 'unsorted_vocab'
+        ? raw.suggestSource
+        : 'unavailable',
+  };
+}
+
 function sanitizeSuggestResponse(
   raw: Record<string, unknown>,
   catalogId: string,
@@ -1251,6 +1279,21 @@ function sanitizeSuggestResponse(
     raw.didYouMean !== undefined
       ? sanitizeDidYouMean(raw.didYouMean, WORKER_SUGGEST_MAX_QUERY_CHARS)
       : undefined;
+  const collections: Record<
+    string,
+    {
+      prefixAvailable: boolean;
+      vocabSorted: boolean;
+      suggestSource: 'sorted_vocab' | 'unsorted_vocab' | 'unavailable';
+    }
+  > = {};
+  if (isObject(raw.collections)) {
+    for (const [key, entry] of Object.entries(raw.collections)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      const clean = sanitizeSuggestCollectionEntry(entry);
+      if (clean) collections[key] = clean;
+    }
+  }
   return {
     schema_version: 'ddk-search-graph-v2',
     catalog: catalogId,
@@ -1263,7 +1306,7 @@ function sanitizeSuggestResponse(
     ...(typeof raw.degradedReason === 'string' && sanitizeCardText(raw.degradedReason, 160)
       ? { degradedReason: sanitizeCardText(raw.degradedReason, 160) }
       : {}),
-    ...(isObject(raw.collections) ? { collections: raw.collections } : {}),
+    ...(Object.keys(collections).length > 0 ? { collections } : {}),
     ...extractCoverageCandorResponseFields(raw),
   };
 }
@@ -1608,6 +1651,9 @@ export class RowSearch implements SearchEnginePort {
     if (!isValidSuggestBody(record, { allowCatalogScope: true })) {
       fail('invalid_search_request', 'Suggest request failed validation.');
     }
+    if (options?.snapshots && !options.snapshot) {
+      return this.suggestAcrossCatalogs(request, options.snapshots, options.signal);
+    }
     const snapshot = options?.snapshot;
     const baseUrl = snapshot ? this.targetUrl(snapshot) : undefined;
     if (!snapshot || !baseUrl) {
@@ -1671,6 +1717,152 @@ export class RowSearch implements SearchEnginePort {
       broken();
     }
     return sanitizeSuggestResponse(raw, snapshot.catalog.id);
+  }
+
+  private async suggestAcrossCatalogs(
+    request: SuggestRequestInput,
+    snapshots: readonly SearchSnapshot[],
+    signal?: AbortSignal,
+  ): Promise<Record<string, unknown>> {
+    const publicSnaps = snapshots.filter((snap) => snap.audience === 'public');
+    const targets = publicSnaps.filter((snap) => Boolean(this.targetUrl(snap)));
+    if (!targets.length) {
+      fail('search_not_supported', 'No catalogs with prefix suggest workers are configured.', 501);
+    }
+    const limit = request.limit ?? 10;
+    const perCatalogReq: SuggestRequestInput = {
+      q: request.q,
+      limit,
+      ...(request.dataset !== undefined ? { dataset: request.dataset } : {}),
+      ...(request.collections !== undefined ? { collections: request.collections } : {}),
+    };
+    const MAX_CONCURRENT = 3;
+    const settled: PromiseSettledResult<Record<string, unknown>>[] = new Array(targets.length);
+    let nextIdx = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(MAX_CONCURRENT, targets.length) }, async () => {
+        while (nextIdx < targets.length) {
+          const idx = nextIdx++;
+          const snap = targets[idx]!;
+          try {
+            settled[idx] = {
+              status: 'fulfilled',
+              value: await this.suggest(perCatalogReq, {
+                snapshot: snap,
+                audience: snap.audience,
+                signal,
+              }),
+            };
+          } catch (reason) {
+            settled[idx] = { status: 'rejected', reason };
+          }
+        }
+      }),
+    );
+    signal?.throwIfAborted();
+    for (const res of settled) {
+      if (res.status === 'rejected' && isHttpErrorLike(res.reason) && res.reason.status === 403) {
+        throw res.reason;
+      }
+    }
+    const fulfilled: Array<{ snap: SearchSnapshot; body: Record<string, unknown> }> = [];
+    let failedCount = publicSnaps.length - targets.length;
+    let firstError: unknown;
+    settled.forEach((res, idx) => {
+      if (res.status === 'fulfilled') {
+        fulfilled.push({ snap: targets[idx]!, body: res.value });
+      } else {
+        failedCount += 1;
+        firstError ??= res.reason;
+      }
+    });
+    if (!fulfilled.length) {
+      throw firstError ?? fail(...WORKER_ERROR_REASONS.unsupported);
+    }
+    const mergedTerms = new Map<
+      string,
+      { term: string; bestDf: number; df: number; termId?: number; count: number }
+    >();
+    const collections: Record<
+      string,
+      {
+        prefixAvailable: boolean;
+        vocabSorted: boolean;
+        suggestSource: 'sorted_vocab' | 'unsorted_vocab' | 'unavailable';
+      }
+    > = {};
+    let didYouMean: unknown;
+    let anyDegraded = failedCount > 0;
+    for (const { snap, body } of fulfilled) {
+      if (body.degraded === true) anyDegraded = true;
+      if (didYouMean === undefined && body.didYouMean !== undefined && body.didYouMean !== null) {
+        didYouMean = body.didYouMean;
+      }
+      const source =
+        body.suggestSource === 'sorted_vocab' || body.suggestSource === 'unsorted_vocab'
+          ? body.suggestSource
+          : 'unavailable';
+      collections[snap.id] = {
+        prefixAvailable: body.prefixAvailable === true,
+        vocabSorted: body.vocabSorted === true,
+        suggestSource: source,
+      };
+      const items = Array.isArray(body.suggestions) ? body.suggestions : [];
+      for (const rawItem of items) {
+        if (!isObject(rawItem) || typeof rawItem.term !== 'string') continue;
+        const df =
+          typeof rawItem.df === 'number' && Number.isSafeInteger(rawItem.df) ? rawItem.df : 0;
+        const key = rawItem.term.toLowerCase();
+        const existing = mergedTerms.get(key);
+        if (!existing) {
+          mergedTerms.set(key, {
+            term: rawItem.term,
+            bestDf: df,
+            df,
+            ...(typeof rawItem.termId === 'number' ? { termId: rawItem.termId } : {}),
+            count: 1,
+          });
+        } else {
+          existing.df = Math.min(Number.MAX_SAFE_INTEGER, existing.df + df);
+          existing.count += 1;
+          if (df > existing.bestDf || (df === existing.bestDf && rawItem.term < existing.term)) {
+            existing.term = rawItem.term;
+            existing.bestDf = df;
+          }
+          delete existing.termId;
+        }
+      }
+    }
+    const suggestions = [...mergedTerms.values()]
+      .sort((a, b) => b.df - a.df || (a.term < b.term ? -1 : a.term > b.term ? 1 : 0))
+      .slice(0, limit)
+      .map(({ term, df, termId }) => ({
+        term,
+        df,
+        ...(termId !== undefined ? { termId } : {}),
+      }));
+    const prefixAvailable = fulfilled.some(({ body }) => body.prefixAvailable === true);
+    const vocabSorted = fulfilled.every(({ body }) => body.vocabSorted === true);
+    const suggestSource = vocabSorted
+      ? 'sorted_vocab'
+      : fulfilled.some(
+            ({ body }) => body.suggestSource === 'unsorted_vocab' || suggestions.length > 0,
+          )
+        ? 'unsorted_vocab'
+        : 'unavailable';
+    const candor = mergeCandorFields(fulfilled.map(({ body }) => body));
+    return {
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'all',
+      suggestions,
+      prefixAvailable,
+      vocabSorted,
+      suggestSource,
+      ...(didYouMean !== undefined ? { didYouMean } : {}),
+      ...(anyDegraded ? { degraded: true, degradedReason: 'partial_catalog_suggest' } : {}),
+      collections,
+      ...candor,
+    };
   }
 
   async passages(
@@ -1871,7 +2063,7 @@ export class RowSearch implements SearchEnginePort {
           datasetRequiresVisibilityRankZero(snapshot, entry.alias),
         );
     assertAllowedVisibilityFilter(passageFilters, passageGuarded);
-    if (dataset && passageGuarded && !passageFilters?.[VISIBILITY_RANK_FIELD]) {
+    if (passageGuarded && !passageFilters?.[VISIBILITY_RANK_FIELD]) {
       passageFilters = { ...(passageFilters ?? {}), [VISIBILITY_RANK_FIELD]: ['0'] };
     }
 

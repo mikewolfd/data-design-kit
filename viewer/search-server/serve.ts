@@ -35,6 +35,8 @@ import {
 } from '../src/lib/graph-policy';
 import {
   COMPACT_GRAPH_RESPONSE_BYTES,
+  hasRefusedVisibilityRankFilter,
+  hasRefusedVisibilityRankQueryParam,
   isNonPublicAudience,
   isNonPublicRequestScope,
   isValidDateIntervals,
@@ -49,6 +51,8 @@ import {
   validSearchOptions,
   validateQueryVectorPair,
 } from '../src/lib/search-params';
+
+export { hasRefusedVisibilityRankFilter };
 import {
   emitAcceleratorFallback,
   tryVpackContainerAcceleration,
@@ -448,7 +452,7 @@ function releasePinOf(manifest: AnyRowManifest): string | undefined {
 
 function isQueryResultCacheable(result: unknown): boolean {
   if (!isRecord(result)) return false;
-  if (result.degraded === true || result.unread === true) return false;
+  if (result.degraded === true || result.unread === true || result.truncated === true) return false;
   if (
     result.unreadTables !== undefined &&
     result.unreadTables !== null &&
@@ -1073,6 +1077,7 @@ function isValidSearchV2Request(value: unknown): value is Record<string, unknown
   if (!base) return false;
   if (value.mode !== undefined && value.mode !== 'sparse' && value.mode !== 'hybrid') return false;
   if (value.searchMode !== undefined && !isValidSearchMode(value.searchMode)) return false;
+  if (value.searchMode === 'regex' && value.regex === undefined) return false;
   if (value.typoMode !== undefined && !isValidTypoMode(value.typoMode)) return false;
   if (value.regex !== undefined && !isValidSafeRegex(value.regex)) return false;
   if (value.filters !== undefined && !isStringFilters(value.filters)) return false;
@@ -1117,50 +1122,6 @@ const VISIBILITY_ENVELOPE_KEYS = [
 ] as const;
 
 const isVisibleZeroRankValue = (value: unknown): boolean => Object.is(value, 0) || value === '0';
-
-function hasRefusedVisibilityRankQueryParam(url: URL): boolean {
-  for (const [key, value] of url.searchParams.entries()) {
-    if (key.toLowerCase() === VISIBILITY_RANK_KEY && value !== '0') return true;
-  }
-  return false;
-}
-
-/**
- * Recursively detects any own `visibility_rank` filter/field specifying a value other than `0` or `"0"`
- * (including empty arrays, `null`, booleans, whitespace-padded strings, or depth > `maxDepth`).
- */
-export function hasRefusedVisibilityRankFilter(value: unknown, maxDepth = 8): boolean {
-  const seen = new WeakSet<object>();
-  const walk = (node: unknown, depth: number): boolean => {
-    if (node === null || typeof node !== 'object') return false;
-    if (depth > maxDepth) return true;
-    if (seen.has(node)) return false;
-    seen.add(node);
-    if (Array.isArray(node)) {
-      for (const item of node) {
-        if (item !== null && typeof item === 'object' && walk(item, depth + 1)) return true;
-      }
-      return false;
-    }
-    const rec = node as Record<string, unknown>;
-    for (const key of Object.keys(rec)) {
-      const child = rec[key];
-      if (key.toLowerCase() === VISIBILITY_RANK_KEY) {
-        if (Array.isArray(child)) {
-          if (child.length === 0 || child.some((item) => !isVisibleZeroRankValue(item))) {
-            return true;
-          }
-        } else if (!isVisibleZeroRankValue(child)) {
-          return true;
-        }
-        continue;
-      }
-      if (child !== null && typeof child === 'object' && walk(child, depth + 1)) return true;
-    }
-    return false;
-  };
-  return walk(value, 0);
-}
 
 function isTableVisibilityGuarded(table: unknown): boolean {
   if (!isRecord(table)) return false;
@@ -1376,7 +1337,7 @@ function filterVisibilityRankResult(
   guarded: boolean,
 ): { refused: true } | { refused: false; value: unknown } {
   if (!isRecord(result)) return { refused: false, value: result };
-  // Never leak a graph root node whose envelope carries a non-zero visibility_rank.
+  // Never leak a graph root node or compact graph envelope carrying a non-zero visibility_rank.
   if (route === 'graph_neighbors' || route === 'graph_paths') {
     for (const rootKey of ['node', 'start', 'target'] as const) {
       const rootVal = result[rootKey];
@@ -1386,6 +1347,20 @@ function filterVisibilityRankResult(
       if (vals.length > 0 && !vals.every(isVisibleZeroRankValue)) {
         return { refused: true };
       }
+    }
+  }
+  if (
+    route === 'graph_rpq' ||
+    route === 'graph_macro' ||
+    route === 'graph_audit' ||
+    route === 'graph_witness_pack'
+  ) {
+    const topVals: unknown[] = [];
+    for (const key of Object.keys(result)) {
+      if (key.toLowerCase() === VISIBILITY_RANK_KEY) topVals.push(result[key]);
+    }
+    if (topVals.length > 0 && !topVals.every(isVisibleZeroRankValue)) {
+      return { refused: true };
     }
   }
 
@@ -1412,6 +1387,10 @@ function filterVisibilityRankResult(
     'bindings',
     'cycles',
     'candidates',
+    'supernodes',
+    'super_edges',
+    'global_predicate_pills',
+    'global_churn_pills',
   ] as const) {
     const list = result[listKey];
     if (!Array.isArray(list)) continue;
@@ -1421,6 +1400,40 @@ function filterVisibilityRankResult(
     if (kept.length !== list.length) {
       droppedAny = true;
       setField(listKey, kept);
+    }
+  }
+
+  if (route === 'graph_rpq' && isRecord(result.witness)) {
+    const witness = result.witness;
+    const witnessOk =
+      isObjectVisibilityAllowed(witness, guarded) &&
+      (['nodes', 'edges', 'steps', 'hops'] as const).every((listKey) => {
+        const list = witness[listKey];
+        if (!Array.isArray(list)) return true;
+        return list.every((part) =>
+          isObjectVisibilityAllowed(part, datasetGuardForItem(part, guards, guarded)),
+        );
+      });
+    if (!witnessOk) {
+      droppedAny = true;
+      setField('witness', null);
+      setField('status', 'unmatched');
+      setField('highestTier', null);
+    }
+  }
+
+  if (route === 'graph_macro' && isRecord(result.stpgc)) {
+    if (!isObjectVisibilityAllowed(result.stpgc, guarded)) {
+      droppedAny = true;
+      setField('stpgc', {});
+    }
+  }
+
+  if (route === 'graph_audit' && isRecord(result.summary)) {
+    if (!isObjectVisibilityAllowed(result.summary, guarded)) {
+      droppedAny = true;
+      next ??= { ...result };
+      delete next.summary;
     }
   }
 
@@ -1458,10 +1471,15 @@ function filterVisibilityRankResult(
   }
 
   if (droppedAny && next) {
+    if (route === 'graph_witness_pack') {
+      // Never return stale markdown/CSV rendered from dropped withheld items.
+      delete next.rendered;
+    }
     delete next.total;
     delete next.totalCount;
     delete next.totalMatching;
     delete next.count;
+    delete next.super_edges_total;
     next.degraded = true;
     return { refused: false, value: next };
   }
@@ -2396,6 +2414,7 @@ export function searchGraphEntrypoints(
       const sparseOnly =
         (parsedBody.mode === undefined || parsedBody.mode === 'sparse') &&
         parsedBody.searchMode !== 'identifier' &&
+        parsedBody.searchMode !== 'regex' &&
         parsedBody.regex === undefined &&
         (parsedBody.typoMode === undefined || parsedBody.typoMode === 'off') &&
         (parsedBody.filters === undefined ||
@@ -2448,8 +2467,9 @@ export function searchGraphEntrypoints(
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       }
       if (!engine.searchPassages) return problem('unsupported', 501);
+      const passagesBody = withInjectedVisibilityFilter(parsedBody, visGuarded);
       return replyWithVisibility(
-        await engine.searchPassages(bucket, manifest, parsedBody, workerCtx),
+        await engine.searchPassages(bucket, manifest, passagesBody, workerCtx),
         parsedBody,
       );
     }
@@ -2496,9 +2516,23 @@ export function searchGraphEntrypoints(
       if (isNonPublicAudience(result))
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
       if (route === 'graph_audit' || route === 'graph_witness_pack') {
-        const capped = capCompactGraphResponse(result);
+        // Filter withheld items BEFORE measuring the 64 KiB cap so valid public items are preserved.
+        const checked = filterVisibilityRankResult(result, route, visGuards, visGuarded);
+        if (checked.refused) {
+          if (observe) observe.errorCode = 'disclosure_refused';
+          return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+        }
+        const capped = capCompactGraphResponse(checked.value);
         if (!capped.ok) return problem('broken', 503);
-        return replyWithVisibility(capped.value, body);
+        return sayWithinBudget(
+          capped.value,
+          route,
+          body,
+          subrequestBudget,
+          budget.used,
+          allowCache,
+          observe,
+        );
       }
       return replyWithVisibility(result, body);
     }
