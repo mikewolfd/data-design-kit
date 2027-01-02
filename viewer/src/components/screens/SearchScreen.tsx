@@ -37,6 +37,8 @@ import { hitsIn, RowHits, useRowHits } from './RowHits';
 import { useClosest } from './useClosest';
 import { usePeople } from './usePeople';
 import { useTitle } from './useTitle';
+import { displayCatalogLabel } from '../../lib/screens/brand-labels';
+import type { ViewerDisplayOverrides } from '../../lib/theme';
 import { Site } from './Site';
 import type { Website } from '../../domain/types';
 
@@ -47,6 +49,7 @@ type Props = {
   subjects: SubjectPick[];
   start: string;
   only?: string | undefined;
+  display?: ViewerDisplayOverrides;
 };
 type Answer = { entries: Entry[]; searchable: boolean; ends?: LinkEnds };
 const page = 10;
@@ -69,8 +72,9 @@ function sharedStart(title: string, others: string[]): number {
   return longest >= 60 ? longest : 0;
 }
 
-function Found({ match, query, others }: { match: Match; query: string; others: string[] }) {
+function Found({ match, query, others, display }: { match: Match; query: string; others: string[]; display?: ViewerDisplayOverrides }) {
   const entry = match.entry as Entry;
+  const shownPublisher = displayCatalogLabel(entry.publisher, display);
   const made = madeBy(entry);
   const at = sharedStart(entry.title, others);
   const value = match.within && stateValue(match.within.state, match.within.column);
@@ -91,7 +95,7 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
       <div>
         <h2 className={entry.title.length > 160 ? 'title very' : 'title'}>
           <a href={datasetHref(entry.id)}>{title}</a>
-          {twin && <span className="same"> from {entry.publisher}</span>}
+          {twin && <span className="same"> from {shownPublisher}</span>}
         </h2>
         <p style={{ marginTop: 6 }}>
           {entry.says ? (
@@ -133,7 +137,7 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
         )}
       </div>
       <div className="why quiet">
-        <p>From {entry.publisher}</p>
+        <p>From {shownPublisher}</p>
         {/* Rows that open and values from the original source are what people expect, so only the exceptions are said. */}
         {!entry.rows ? (
           <p>Description only, no rows here</p>
@@ -161,14 +165,14 @@ function Found({ match, query, others }: { match: Match; query: string; others: 
   );
 }
 
-function List({ matches, query }: { matches: Match[]; query: string }) {
+function List({ matches, query, display }: { matches: Match[]; query: string; display?: ViewerDisplayOverrides }) {
   const [shown, setShown] = useState(page);
   const others = matches.map((item) => item.entry.title);
   return (
     <>
       <ol style={{ borderTop: 'var(--line-begin)', marginTop: 16 }}>
         {matches.slice(0, shown).map((match) => (
-          <Found key={match.entry.id} match={match} query={query} others={others} />
+          <Found key={match.entry.id} match={match} query={query} others={others} display={display} />
         ))}
       </ol>
       {matches.length > shown && (
@@ -207,7 +211,7 @@ const Lookouts = ({ items }: { items: Lookout[] }) => (
 const withoutCopies = (list: Match[]) => list.filter(({ entry }) => !(entry as Entry).kept);
 
 /** Finished with nothing, and not finished, are two different answers. They never share a heading, a line or a button. */
-export function SearchScreen({ shelves, subjects, start, only: startOnly }: Props) {
+export function SearchScreen({ shelves, subjects, start, only: startOnly, display }: Props) {
   const [query, setQuery] = useState(start);
   const [only, setOnly] = useState(startOnly ?? '');
   const [rowsOnly, setRowsOnly] = useState(false);
@@ -353,7 +357,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   /* Answers that are held back are not yet an answer of nothing. */
   const looking = held || looks.some((look) => look.state === 'looking');
   const missing = asked.filter((shelf) => found[shelf.id] === 'failed');
-  const names = missing.map((shelf) => shelf.title).join(' and ');
+  const names = missing.map((shelf) => displayCatalogLabel(shelf.title, display)).join(' and ');
   const total = answers.reduce((sum, answer) => sum + answer.entries.filter(counted).length, 0);
   const tried =
     every.length || looking || missing.length || !query
@@ -362,7 +366,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   const near = tried.filter((item) => item.n > 0);
   const nowhere = tried.filter((item) => item.n === 0).map((item) => `“${item.word}”`);
   const shelf = only ? shelves.find(({ id }) => id === only) : undefined;
-  const whose = shelf?.title;
+  const whose = shelf ? displayCatalogLabel(shelf.title, display) : undefined;
   useTitle(searchTitle(query, whose));
   const from = whose ? ` from ${whose}` : '';
   const said = `${query ? ` for “${query}”` : ''}${from}`;
@@ -372,7 +376,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
   const searchable = answered.filter((shelf) => (found[shelf.id] as Answer).searchable);
   const unread = answered
     .filter((shelf) => !(found[shelf.id] as Answer).searchable)
-    .map((shelf) => shelf.title);
+    .map((shelf) => displayCatalogLabel(shelf.title, display));
   const { inside, look } = useRowHits(searchable, query);
   const hits = hitsIn(inside);
   /* The rows are part of the search, so nothing is ruled out until every search inside them has ended. */
@@ -428,7 +432,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
               aria-pressed={only === shelf.id}
               onClick={() => pick(shelf.id)}
             >
-              {shelf.title}
+              {displayCatalogLabel(shelf.title, display)}
               {counts.has(shelf.id) && <span className="quiet">{counts.get(shelf.id)}</span>}
             </button>
           ))}
@@ -557,11 +561,11 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
         <section style={{ marginTop: 24 }}>
           <h2 style={{ fontSize: 'var(--size-record)' }}>The closest tables</h2>
           <p className="quiet read">{closestSays[close.by]}</p>
-          <List key={`close|${query}|${only}|${rowsOnly}`} matches={close.matches} query={query} />
+          <List key={`close|${query}|${only}|${rowsOnly}`} matches={close.matches} query={query} display={display} />
         </section>
       )}
       {main.length > 0 && (
-        <List key={`${query}|${only}|${rowsOnly}`} matches={main} query={query} />
+        <List key={`${query}|${only}|${rowsOnly}`} matches={main} query={query} display={display} />
       )}
       {inState.length > 0 && (
         <section style={{ marginTop: matches.length ? 40 : 12 }}>
@@ -574,7 +578,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             Each has a column for the state. We have not checked which of them have rows for {state}
             .
           </p>
-          <List key={`state|${query}|${only}|${rowsOnly}`} matches={inState} query={query} />
+          <List key={`state|${query}|${only}|${rowsOnly}`} matches={inState} query={query} display={display} />
         </section>
       )}
       {inTitles.length > 0 && (
@@ -590,7 +594,7 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             {behind.length} of the {offered.length} {behind.length === 1 ? 'shows' : 'show'} how
             other data was collected or matched
           </summary>
-          <List key={`behind|${query}|${only}|${rowsOnly}`} matches={behind} query={query} />
+          <List key={`behind|${query}|${only}|${rowsOnly}`} matches={behind} query={query} display={display} />
         </details>
       )}
       {linking.length > 0 && (
@@ -602,22 +606,22 @@ export function SearchScreen({ shelves, subjects, start, only: startOnly }: Prop
             Each row only says that one thing goes with another. The Connections page of a table
             shows what they link.
           </p>
-          <List key={`linking|${query}|${only}|${rowsOnly}`} matches={linking} query={query} />
+          <List key={`linking|${query}|${only}|${rowsOnly}`} matches={linking} query={query} display={display} />
         </details>
       )}
       {older.length > 0 &&
         (main.length === 0 ? (
-          <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
+          <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} display={display} />
         ) : (
           <details className="more" style={{ marginTop: 24 }}>
             <summary>{count(older.length, 'earlier or supporting table')}</summary>
             <p className="quiet read">The publisher lists these, but not as its main data.</p>
-            <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} />
+            <List key={`old|${query}|${only}|${rowsOnly}`} matches={older} query={query} display={display} />
           </details>
         ))}
       {query && !looking && (
         <RowHits
-          shelves={searchable}
+          shelves={searchable.map((s) => ({ ...s, title: displayCatalogLabel(s.title, display) }))}
           inside={inside}
           query={query}
           titles={titles}

@@ -18,9 +18,12 @@ import Facts from './Facts.astro';
 import KnownGaps from './KnownGaps.astro';
 import Notices from './Notices.astro';
 import { Site } from './Site';
+import { configuredViewerTheme } from '../../server/theme';
 interface Props { page: DatasetPage }
 const { page } = Astro.props;
 const { view, container, snapshot, dataset } = page;
+const theme = await configuredViewerTheme(Astro.locals);
+const display = theme.display;
 const said = sourcesView(snapshot, dataset, view);
 const own = await compactById(container, snapshot.id);
 const entries = new Map(own.entries.map((entry) => [entry.id, entry]));
@@ -71,7 +74,7 @@ const groups = [...Map.groupBy([...said.checks].sort((a, b) => order.indexOf(a.s
 
   {snapshot.website && <section class="wrap section" id="website">
     <div class="head"><h2>The publisher’s website</h2></div>
-    <Site site={snapshot.website} />
+    <Site site={snapshot.website} display={display} />
   </section>}
 
   <section class="wrap section" id="facts">

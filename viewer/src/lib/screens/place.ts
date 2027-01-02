@@ -59,10 +59,15 @@ function moveTo(place: HTMLElement, preventScroll: boolean): boolean {
   const target = (isPart(place) && place.querySelector<HTMLElement>('a[href], button')) || place;
   const borrowed = target.tabIndex < 0 && !target.hasAttribute('tabindex');
   if (borrowed) target.tabIndex = -1;
+  const suppressRing = target.tagName === 'H1' && borrowed;
+  if (suppressRing) target.classList.add('programmatic-focus');
   target.focus({ preventScroll });
   const there = document.activeElement === target;
-  if (borrowed) {
-    const giveBack = () => target.removeAttribute('tabindex');
+  if (borrowed || suppressRing) {
+    const giveBack = () => {
+      if (borrowed) target.removeAttribute('tabindex');
+      if (suppressRing) target.classList.remove('programmatic-focus');
+    };
     if (there) target.addEventListener('blur', giveBack, { once: true });
     else giveBack();
   }

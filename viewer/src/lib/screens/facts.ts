@@ -257,12 +257,14 @@ export function factsOf(
     for (const said of [coverage?.geography, coverage?.population, coverage?.inclusion])
       if (said) covers.push(said);
   }
-  /* Only a true range says what the data covers. A sample's ends, or a chosen period's, say less. */
+  /* Only a true range says what the data covers. A sample's ends say less, and a window marks partial coverage. */
   for (const item of version?.coverage ?? [])
-    if (item.bounds && !['not_a_range', 'empty', 'window'].includes(item.kind ?? '')) {
+    if (item.bounds && !['not_a_range', 'empty'].includes(item.kind ?? '')) {
       const label = columnsOf([{ name: item.bounds.field }])[0]!.label;
       covers.push(
-        `${item.kind === 'sampled' ? `In the sample, ${label.toLowerCase()}` : label} runs from ${bound(item.bounds.min)} to ${bound(item.bounds.max)}.`,
+        item.kind === 'window'
+          ? `Covers part of the record (${label.toLowerCase()} from ${bound(item.bounds.min)} to ${bound(item.bounds.max)}).`
+          : `${item.kind === 'sampled' ? `In the sample, ${label.toLowerCase()}` : label} runs from ${bound(item.bounds.min)} to ${bound(item.bounds.max)}.`,
       );
     }
   const leavesOut = [

@@ -25,10 +25,16 @@ import Notices from './Notices.astro';
 import { RowsFront } from './RowsFront';
 import { UseData } from './UseData';
 import { siteName } from '../../lib/websites';
+import { displayCatalogLabel, displayPublicDataUrl } from '../../lib/screens/brand-labels';
+import { configuredViewerTheme } from '../../server/theme';
 import Seat from './Seat.astro';
 interface Props { page: DatasetPage }
 const { page } = Astro.props;
 const { view, container, snapshot } = page;
+const theme = await configuredViewerTheme(Astro.locals);
+const display = theme.display;
+const shownPublisher = displayCatalogLabel(view.publisher, display);
+const hasDownloadFingerprint = view.downloads.some((item) => Boolean(item.sha256));
 const { columns, place } = view;
 const known = columns.map(labelOf);
 /* The names are an extra, so a link that can't be worked out never keeps the page from opening. */
@@ -68,7 +74,7 @@ const unsaid = !view.row && !view.joins && columns.length > 0 && 'The publisher 
 const asks = questionsOf(snapshot, place.dataset).length > 0 || plainQuestions(snapshot, view) !== undefined;
 const choices = view.versions.length > 1 || view.resources.length > 1;
 ---
-<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={view.title} says={[opening, `From ${view.publisher}.`, columns.length && `${count(columns.length, 'column')}.`].filter(Boolean).join(' ')}>
+<Screen prompt={datasetPrompt(view, Astro.url.origin)} title={view.title} says={[opening, `From ${shownPublisher}.`, columns.length && `${count(columns.length, 'column')}.`].filter(Boolean).join(' ')}>
   <DatasetBar page={page} here="About" />
   <Notices view={view} screen="dataset" />
   <div class={size?.includes('longest') ? 'wrap front even' : 'wrap front'}>
@@ -78,7 +84,7 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
       {view.joins && <p>{joinsWords(view.joins.map(({ title }) => title)) || 'A linking table. The publisher has not stated what it joins'}.{' '}<a href={screenHref('connections', place)}>See the connections</a></p>}
       {(unit || view.size || unsaid) && <p>{[unit, view.size && `${view.size}.`, unsaid].filter(Boolean).join(' ')}</p>}
       <Made data={view.made} />
-      <p class="quiet">From <a href={`/find?${new URLSearchParams({ catalog: place.catalog })}`}>{view.publisher}</a>{snapshot.website && <> (<a href={snapshot.website.url}>{siteName(snapshot.website)}</a>)</>}. {view.facts.source.short}. {view.facts.updated.short}.{view.empty ? ' The catalog says it has no rows yet.' : !view.read && !view.rows && (columns.length ? ' Number of rows not stated.' : ' Size not stated.')}</p>
+      <p class="quiet">From <a href={`/find?${new URLSearchParams({ catalog: place.catalog })}`}>{shownPublisher}</a>{snapshot.website && <> (<a href={displayPublicDataUrl(snapshot.website.url, display)}>{siteName({ ...snapshot.website, url: displayPublicDataUrl(snapshot.website.url, display) })}</a>)</>}. {view.facts.source.short}. {view.facts.updated.short}.{view.empty ? ' The catalog says it has no rows yet.' : !view.read && !view.rows && (columns.length ? ' Number of rows not stated.' : ' Size not stated.')}</p>
       <div class="actions">{main && besides && main !== besides ? <FirstStep client:load rows={main} besides={besides} /> : main && <a class="main" href={main.href}>{main.says}</a>}<a class="link" href="#use">Use this data</a><a class="link" href="#covers">See where it came from</a></div>
     </div>
   </div>
@@ -131,7 +137,13 @@ const choices = view.versions.length > 1 || view.resources.length > 1;
       {asks && <li><div><b>Ask it a question</b><br /><span class="quiet">Fill in a sentence, read the answer, then change the SQL behind it</span></div><a class="link strong" href={screenHref('ask', place)}>Ask</a></li>}
       {view.original && <li><div><b>Go to the original</b><br /><span class="quiet">{new URL(view.original).hostname}</span></div><a class="link strong" href={view.original}>Open</a></li>}
     </ul>}
-    <div style="margin-top:32px"><UseData client:visible ways={waysToUse(view, view.page)} origin={Astro.url.origin} /></div>
+    <div style="margin-top:32px"><UseData client:visible ways={waysToUse(view, view.page, { display })} origin={Astro.url.origin} /></div>
+    {!hasDownloadFingerprint && view.fingerprint && (
+      <div class="actions" style="margin-top:16px">
+        <span class="quiet small">Release SHA-256</span>
+        <FileFingerprint sha256={view.fingerprint} />
+      </div>
+    )}
     {!view.read && !file && !view.downloads.length && <p class="quiet" style="margin-top:12px">{view.noRows} This page can help you judge the data, but not fetch it.</p>}
     {choices && (
       <form action="/dataset" class="versions" style="margin-top:32px">

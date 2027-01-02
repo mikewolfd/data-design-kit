@@ -7,10 +7,13 @@ import { datasetView, findDataset, type DatasetView } from '../../lib/screens/da
 import type { Label } from '../../lib/screens/read';
 import { pictureWorth, type Front, type Told } from '../../lib/screens/rows';
 import { frontInTime, openCatalog } from '../../server/screens';
+import { configuredViewerTheme } from '../../server/theme';
 import { count } from '../../lib/screens/names';
 import { RowsFront } from './RowsFront';
 interface Props { atlas: Atlas }
 const { atlas } = Astro.props;
+const theme = await configuredViewerTheme(Astro.locals);
+const display = theme.display;
 const example = new Set(atlas.catalogs.filter((catalog) => catalog.example).map((catalog) => catalog.id));
 const isReal = (id: string) => !example.has(placeOf(id).catalog);
 /* Made-up rows are only worth this space on a site with no real data. */
@@ -20,7 +23,7 @@ const viewOf = async (id: string) => {
   const opened = await openCatalog(Astro.locals, place.catalog);
   if ('status' in opened) return undefined;
   const dataset = findDataset(opened.snapshot, place.dataset);
-  const view = dataset && datasetView(opened.snapshot, dataset, place, Astro.url.origin);
+  const view = dataset && datasetView(opened.snapshot, dataset, place, Astro.url.origin, display);
   return view?.read && !view.empty ? { view, read: view.read, container: opened.container } : undefined;
 };
 const labelsOf = (view: DatasetView) => view.columns.map(({ name, label, type }) => ({ name, label, type }));

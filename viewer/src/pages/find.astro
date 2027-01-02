@@ -5,7 +5,10 @@ import { SearchScreen, type Shelf } from '../components/screens/SearchScreen';
 import { resolveRequestContainer } from '../server/container';
 import { searchTitle } from '../lib/screens/titles';
 import { listing } from '../server/screens';
+import { configuredViewerTheme } from '../server/theme';
 import type { SubjectPick } from '../lib/screens/picks';
+const theme = await configuredViewerTheme(Astro.locals);
+const display = theme.display;
 const query = (Astro.url.searchParams.get('q') ?? '').trim().slice(0, 300);
 const only = Astro.url.searchParams.get('catalog') ?? '';
 let shelves: Shelf[] | undefined;
@@ -23,7 +26,7 @@ if (shelves && only && !known) Astro.response.status = 404;
   : only && !known ? <Trouble title="This site has no publisher by that name" says="You can search everything that is here instead." again={false} />
   : (
     <Screen title={searchTitle(query, shelves.find((shelf) => shelf.id === only)?.title)} here="find" {...(only ? { catalog: only } : {})} says="Search public tables by title, by what one row holds, or by column name.">
-      <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load shelves={shelves} subjects={subjects} start={query} {...(only ? { only } : {})} /></div>
+      <div class="wrap last searching" style="padding-top:24px"><SearchScreen client:load shelves={shelves} subjects={subjects} start={query} {...(display ? { display } : {})} {...(only ? { only } : {})} /></div>
       <noscript><p class="wrap">Search needs JavaScript. You can still <a href="/">browse from the front page</a>.</p></noscript>
     </Screen>
   )}
