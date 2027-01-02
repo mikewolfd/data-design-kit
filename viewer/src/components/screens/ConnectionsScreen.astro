@@ -12,6 +12,7 @@ import { counted, sharedThings } from '../../lib/screens/compact';
 import LinkedThrough from './LinkedThrough.astro';
 import { firstRoute } from '../../lib/screens/routes';
 import Things from './Things.astro';
+import { GraphAnalyticsWorkbench } from './GraphAnalyticsWorkbench';
 import { TrailFinder } from './TrailFinder';
 import Web from './Web.astro';
 interface Props { page?: DatasetPage }
@@ -69,6 +70,15 @@ const joins = atlas.joins.map(({ from, to, fromColumns, toColumns, thing, only }
     <div class="head"><h2>Find data that has both</h2><p class="quiet">The numbers show how many tables would be left</p></div>
     <Both client:visible things={things} names={plainFirst} joins={joins} links={links} start={start} />
   </section>}
+  {atlas.catalogs.length > 0 && (
+    <section class="wrap section">
+      <GraphAnalyticsWorkbench
+        client:visible
+        catalogId={page?.view.place.catalog ?? atlas.catalogs[0]!.id}
+        catalogs={atlas.catalogs.map((item) => ({ id: item.id, title: item.title }))}
+      />
+    </section>
+  )}
   <section class="wrap section last">
     {linked > 0 && total > linked && <p class="read" style="margin-top:16px">{total - linked} of the {total} tables have no listed links. There may be links the publishers haven’t listed.</p>}
   </section>

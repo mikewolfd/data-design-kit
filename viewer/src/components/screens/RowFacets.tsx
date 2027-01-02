@@ -2,6 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { request, RequestError } from '../../lib/client';
 import { columnWords, count } from '../../lib/screens/names';
 
+import type {
+  DateHistogram,
+  FacetResponseV3,
+  NumericHistogram,
+} from '../../lib/browser/wire-contracts';
+import { HistogramCharts } from './HistogramCharts';
+
 export type FacetBucket = { value: string; count: number };
 export type FacetStats = {
   presentCount?: number;
@@ -9,16 +16,9 @@ export type FacetStats = {
   valuesComplete?: boolean;
 };
 
-export type FacetResponse = {
-  catalog: string;
-  dataset: string;
-  totalMatching?: number;
-  facets: Record<string, FacetBucket[]>;
-  facetStats?: Record<string, FacetStats>;
-  queryConditioned?: boolean;
-  matchedDocIds?: number;
-  matchedComplete?: boolean;
-  unavailableShards?: number;
+export type FacetResponse = FacetResponseV3 & {
+  dateHistograms?: Record<string, DateHistogram>;
+  numericHistograms?: Record<string, NumericHistogram>;
 };
 
 export type FacetPanelState =
@@ -199,6 +199,16 @@ export function FacetPanelView({ state, filters, onOpen, onToggle, onClear, onRe
           </div>
         );
       })}
+      {answer && (
+        <HistogramCharts
+          {...(answer.dateHistograms ? { dateHistograms: answer.dateHistograms } : {})}
+          {...(answer.numericHistograms ? { numericHistograms: answer.numericHistograms } : {})}
+          {...(answer.minCellCount !== undefined ? { minCellCount: answer.minCellCount } : {})}
+          {...(answer.suppressedCells !== undefined
+            ? { suppressedCells: answer.suppressedCells }
+            : {})}
+        />
+      )}
       {summaryParts.length > 0 && (
         <p className="quiet small read" role="status" style={{ marginTop: 8 }}>
           {summaryParts.join(' ')}

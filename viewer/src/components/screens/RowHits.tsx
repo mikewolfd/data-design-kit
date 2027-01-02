@@ -1,10 +1,19 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { request } from '../../lib/client';
+import { resolveProvenanceBadge, shouldShowProvenanceBadge } from '../../lib/browser/candor-badges';
+import type {
+  CoverageCandorMeta,
+  DidYouMeanSuggestion,
+  DisplayProvenance,
+  TableNotice,
+} from '../../lib/browser/wire-contracts';
 import { safeLink } from '../../lib/display';
 import { whereOf, trailHref } from '../../lib/screens/follow';
 import { screenHref } from '../../lib/screens/links';
 import { columnWords, count, firstTables } from '../../lib/screens/names';
 import type { Row } from '../../lib/screens/rows';
+import { CoverageCandorBanner } from './CoverageCandorBanner';
+import { ProvenanceBadge } from './ProvenanceBadge';
 import { RowFacets } from './RowFacets';
 import type { Shelf } from './SearchScreen';
 
@@ -42,14 +51,19 @@ export type Hit = {
   source_url?: string;
   snippet?: { text?: string; spans?: Span[]; highlights?: Span[]; redacted?: boolean };
   locator?: { catalogId: string; dataset: string; kind?: 'dataset_overview'; primaryKey?: Row };
+  provenance?: DisplayProvenance;
 };
-type Found = {
+export type Found = {
   results?: Hit[];
   related?: RelatedChip[];
   hasMore?: boolean;
   degraded?: boolean;
   /** Parts of the catalog the search did not get an answer from. */
   skippedCatalogs?: { reason?: string }[];
+  /** Informational routing notes (ddk-6h6j) — never treated as skipped-catalog errors. */
+  tableNotices?: TableNotice[];
+  coverageCandor?: CoverageCandorMeta;
+  didYouMean?: DidYouMeanSuggestion | null;
 };
 export type Inside = Record<string, Found | 'looking' | 'failed'>;
 
@@ -103,28 +117,32 @@ function Around({ snippet }: { snippet: NonNullable<Hit['snippet']> }) {
   );
 }
 
-const STAGE_BADGES: ReadonlyMap<string, { label: string; tone: 'final' | 'proposed' | 'warning' | 'correction' | 'authority' | 'neutral' }> =
-  new Map([
-    ['final rule', { label: 'FINAL', tone: 'final' }],
-    ['final', { label: 'FINAL', tone: 'final' }],
-    ['proposed rule', { label: 'PROPOSED', tone: 'proposed' }],
-    ['proposed', { label: 'PROPOSED', tone: 'proposed' }],
-    ['interim final rule', { label: 'INTERIM FINAL', tone: 'proposed' }],
-    ['withdrawal', { label: 'WITHDRAWN', tone: 'warning' }],
-    ['withdrawn', { label: 'WITHDRAWN', tone: 'warning' }],
-    ['vacated', { label: 'VACATED', tone: 'warning' }],
-    ['correction', { label: 'CORRECTION', tone: 'correction' }],
-    ['notice', { label: 'NOTICE', tone: 'neutral' }],
-    ['statute', { label: 'STATUTE', tone: 'authority' }],
-    ['public law', { label: 'STATUTE', tone: 'authority' }],
-    ['cfr', { label: 'CFR', tone: 'authority' }],
-    ['dataset', { label: 'DATASET', tone: 'neutral' }],
-  ]);
+const STAGE_BADGES: ReadonlyMap<
+  string,
+  { label: string; tone: 'final' | 'proposed' | 'warning' | 'correction' | 'authority' | 'neutral' }
+> = new Map([
+  ['final rule', { label: 'FINAL', tone: 'final' }],
+  ['final', { label: 'FINAL', tone: 'final' }],
+  ['proposed rule', { label: 'PROPOSED', tone: 'proposed' }],
+  ['proposed', { label: 'PROPOSED', tone: 'proposed' }],
+  ['interim final rule', { label: 'INTERIM FINAL', tone: 'proposed' }],
+  ['withdrawal', { label: 'WITHDRAWN', tone: 'warning' }],
+  ['withdrawn', { label: 'WITHDRAWN', tone: 'warning' }],
+  ['vacated', { label: 'VACATED', tone: 'warning' }],
+  ['correction', { label: 'CORRECTION', tone: 'correction' }],
+  ['notice', { label: 'NOTICE', tone: 'neutral' }],
+  ['statute', { label: 'STATUTE', tone: 'authority' }],
+  ['public law', { label: 'STATUTE', tone: 'authority' }],
+  ['cfr', { label: 'CFR', tone: 'authority' }],
+  ['dataset', { label: 'DATASET', tone: 'neutral' }],
+]);
 
 function stageBadge(raw?: string): { label: string; tone: string } | undefined {
   const trimmed = raw?.trim();
   if (!trimmed) return undefined;
-  return STAGE_BADGES.get(trimmed.toLowerCase()) ?? { label: trimmed.toUpperCase(), tone: 'neutral' };
+  return (
+    STAGE_BADGES.get(trimmed.toLowerCase()) ?? { label: trimmed.toUpperCase(), tone: 'neutral' }
+  );
 }
 
 const ISO_DATE_PREFIX_RE = /^\d{4}-\d{2}-\d{2}/;
@@ -248,7 +266,8 @@ function hitHref({ locator, source_url, url }: Hit): string | undefined {
  * Asks each publisher's own row search, once for each question. One that fails is reported, and never counted
  * as empty.
  */
-export function useRowHits(shelves: Shelf[], query: string) {
+export function useRowHits(shelves: Shelf[], query: string, opts: { regexEnabled?: boolean } = {}) {
+  const regexEnabled = Boolean(opts.regexEnabled);
   const [inside, setInside] = useState<Inside>({});
   const turn = useRef<AbortController | null>(null);
   const asked = useRef(new Set<string>());
@@ -259,8 +278,14 @@ export function useRowHits(shelves: Shelf[], query: string) {
       setInside((now) => ({ ...now, [id]: 'looking' }));
       let found: Found | 'failed';
       try {
+        const params = new URLSearchParams({
+          catalogId: id,
+          q: query,
+          limit: String(most),
+          ...(regexEnabled ? { searchMode: 'regex', regex: query.slice(0, 128) } : {}),
+        });
         found = await request<Found>(
-          `/api/search?${new URLSearchParams({ catalogId: id, q: query, limit: String(most) })}`,
+          `/api/search?${params.toString()}`,
           signal,
           undefined,
           undefined,
@@ -272,7 +297,7 @@ export function useRowHits(shelves: Shelf[], query: string) {
       }
       if (!signal.aborted) setInside((now) => ({ ...now, [id]: found }));
     },
-    [query],
+    [query, regexEnabled],
   );
   useEffect(() => {
     const abort = new AbortController();
@@ -280,7 +305,7 @@ export function useRowHits(shelves: Shelf[], query: string) {
     asked.current = new Set();
     setInside({});
     return () => abort.abort();
-  }, [query]);
+  }, [query, regexEnabled]);
   /* Catalogs open one after another, and a search that is already running goes on when the next one opens. */
   useEffect(() => {
     if (!query) return;
@@ -310,6 +335,9 @@ type Props = {
   /** Catalogs that answered but have no row search, so their rows went unread. */
   unread: string[];
   onLook: (id: string) => void;
+  onPickQuery?: (nextQuery: string) => void;
+  citizenMode?: boolean;
+  showUnverifiedLeads?: boolean;
 };
 
 export type FilteredGroupState = {
@@ -360,7 +388,8 @@ export function computeShelfRelated(params: {
       ? groups.find((g) => g.catalogId === anchor.catalogId && g.dataset === anchor.dataset)
       : undefined;
     if (anchorGroup && filteredGroupKeys.has(anchorGroup.key)) continue;
-    if (!anchorGroup && filteredGroupKeys.size > 0 && filteredGroupKeys.size === groups.length) continue;
+    if (!anchorGroup && filteredGroupKeys.size > 0 && filteredGroupKeys.size === groups.length)
+      continue;
     pushUnique(item);
   }
   return collected.filter((item) => !visibleHits.some((hit) => matchesAnchor(hit, item.viaAnchor)));
@@ -378,6 +407,8 @@ function List({
   all,
   onShowAll,
   onFilteredChange,
+  citizenMode = false,
+  showUnverifiedLeads = false,
 }: {
   catalogId: string;
   dataset: string;
@@ -390,6 +421,8 @@ function List({
   all: boolean;
   onShowAll: () => void;
   onFilteredChange: (next: FilteredGroupState | undefined) => void;
+  citizenMode?: boolean;
+  showUnverifiedLeads?: boolean;
 }) {
   const [filters, setFilters] = useState<Record<string, string[]>>({});
   const [filtered, setFiltered] = useState<{
@@ -502,6 +535,15 @@ function List({
       )}
       <ul className="rules begin">
         {visibleHits.map((hit, at) => {
+          if (
+            hit.provenance &&
+            !shouldShowProvenanceBadge(resolveProvenanceBadge(hit.provenance, { citizenMode }), {
+              citizenMode,
+              showUnverifiedLeads,
+            })
+          ) {
+            return null;
+          }
           const to = hitHref(hit);
           const name = hit.title?.trim() || 'A row with no title';
           const badge = stageBadge(hit.stage);
@@ -515,12 +557,19 @@ function List({
           return (
             <li key={at}>
               <b>{to ? <a href={to}>{name}</a> : name}</b>
-              {(badge || agency || dateLabel) && (
+              {(badge || agency || dateLabel || hit.provenance) && (
                 <div className="hit-meta">
                   {badge && (
                     <span className="hit-stage" data-tone={badge.tone}>
                       {badge.label}
                     </span>
+                  )}
+                  {hit.provenance && (
+                    <ProvenanceBadge
+                      provenance={hit.provenance}
+                      citizenMode={citizenMode}
+                      showUnverifiedLeads={showUnverifiedLeads}
+                    />
                   )}
                   {agency && <span className="quiet small hit-agency">{agency}</span>}
                   {dateLabel && <span className="quiet small">{dateLabel}</span>}
@@ -553,11 +602,21 @@ function List({
 }
 
 /** Rows that mention the words, kept apart from datasets that are about them. */
-export function RowHits({ shelves, inside, query, titles, unread, onLook }: Props) {
+export function RowHits({
+  shelves,
+  inside,
+  query,
+  titles,
+  unread,
+  onLook,
+  onPickQuery,
+  citizenMode = false,
+  showUnverifiedLeads = false,
+}: Props) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [filteredState, setFilteredState] = useState<Record<string, FilteredGroupState | undefined>>(
-    {},
-  );
+  const [filteredState, setFilteredState] = useState<
+    Record<string, FilteredGroupState | undefined>
+  >({});
   useEffect(() => {
     setExpanded({});
     setFilteredState({});
@@ -613,8 +672,31 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
   });
   const and = (names: string[]) =>
     names.length < 3 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+  const allTableNotices = read.flatMap((shelf) => {
+    const notices = (inside[shelf.id] as Found).tableNotices;
+    return Array.isArray(notices) ? notices : [];
+  });
+  const firstCandor = read
+    .map((shelf) => (inside[shelf.id] as Found).coverageCandor)
+    .find((item) => Boolean(item));
+  const didYouMean = read
+    .map((shelf) => (inside[shelf.id] as Found).didYouMean)
+    .find((item) => Boolean(item?.suggestedQuery));
   return (
     <>
+      {didYouMean?.suggestedQuery && onPickQuery && (
+        <p className="did-you-mean small" role="status" style={{ marginTop: 12 }}>
+          Did you mean{' '}
+          <button
+            type="button"
+            className="link strong"
+            onClick={() => onPickQuery(didYouMean.suggestedQuery)}
+          >
+            {didYouMean.suggestedQuery}
+          </button>
+          ?
+        </p>
+      )}
       {groups.map((group) => (
         <List
           key={`${query}|${group.key}`}
@@ -627,6 +709,8 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
           href={group.href}
           more={group.more}
           all={Boolean(expanded[group.key])}
+          citizenMode={citizenMode}
+          showUnverifiedLeads={showUnverifiedLeads}
           onShowAll={() => setExpanded((now) => ({ ...now, [group.key]: true }))}
           onFilteredChange={(next) =>
             setFilteredState((now) => {
@@ -636,6 +720,12 @@ export function RowHits({ shelves, inside, query, titles, unread, onLook }: Prop
           }
         />
       ))}
+      {(allTableNotices.length > 0 || firstCandor) && (
+        <CoverageCandorBanner
+          {...(firstCandor ? { coverageCandor: firstCandor } : {})}
+          {...(allTableNotices.length > 0 ? { tableNotices: allTableNotices } : {})}
+        />
+      )}
       {shelfRelated.map((entry) => (
         <section key={`related-${entry.id}`} style={{ marginTop: 20 }}>
           <h3 className="small quiet">Related records from {entry.title}</h3>
