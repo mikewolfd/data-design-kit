@@ -41,7 +41,7 @@ INTEGRITY = (
     "the catalog pins compared for each file. It includes sha256 only where the file was small enough to read in full."
 )
 _MAX_KEY_BYTES = 1 << 30
-_MAX_REQUESTS = 16384
+_MAX_REQUESTS = 65536
 _BATCH_ROWS = 1 << 18
 _RETRY_SECONDS = 1
 _PINS = {"byteSize", "sha256", "footerSha256", "etag"}
@@ -186,8 +186,12 @@ def _tables(graph, sides, profile, files, root):
             reads.subtract(plans.get(url, {}))
             reads.update(charge)
             plans[url] = charge
-            _require(reads["keyColumnBytes"] <= _MAX_KEY_BYTES and reads["plannedRequests"] <= _MAX_REQUESTS,
-                     "Record probes exceeded their key column budget")
+            _require(
+                reads["keyColumnBytes"] <= _MAX_KEY_BYTES and reads["plannedRequests"] <= _MAX_REQUESTS,
+                f"Record probes exceeded their key column budget "
+                f"(keyColumnBytes={reads['keyColumnBytes']}/{_MAX_KEY_BYTES}, "
+                f"plannedRequests={reads['plannedRequests']}/{_MAX_REQUESTS})",
+            )
 
     def project(url):
         usage = {"rangeRequests": 0, "bytesFetched": 0}
@@ -209,7 +213,7 @@ def _tables(graph, sides, profile, files, root):
 
     for url in sources:
         plan(url, [])
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         seen = dict(zip(sources, pool.map(project, sources)))
     del reads["plannedRequests"]
     tables = {

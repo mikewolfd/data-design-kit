@@ -440,16 +440,19 @@ def test_counts_cover_joinable_rows_only(case):
 def test_key_column_budget_is_checked_from_the_footer(case, monkeypatch):
     pair(case)
     planned = case.run()["reads"]["keyColumnBytes"]
-    for name, value in (("_MAX_KEY_BYTES", planned - 1), ("_MAX_REQUESTS", 5)):
+    for name, value, pattern in (
+        ("_MAX_KEY_BYTES", planned - 1, r"budget"),
+        ("_MAX_REQUESTS", 5, r"budget \(keyColumnBytes=\d+/\d+, plannedRequests=\d+/5\)"),
+    ):
         with monkeypatch.context() as patch:
             case.files.requests.clear()
             patch.setattr(probe, name, value)
-            with pytest.raises(ValueError, match="budget"):
+            with pytest.raises(ValueError, match=pattern):
                 case.run()
     with monkeypatch.context() as patch:  # Two requests for each file are certain before any footer is read.
         case.files.requests.clear()
         patch.setattr(probe, "_MAX_REQUESTS", 3)
-        with pytest.raises(ValueError, match="budget"):
+        with pytest.raises(ValueError, match=r"budget \(keyColumnBytes=0/\d+, plannedRequests=4/3\)"):
             case.run()
         assert case.files.requests == []
 
