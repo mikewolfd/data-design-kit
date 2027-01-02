@@ -8,10 +8,11 @@ small one, and a new release rebuilds only the tables that changed.
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import replace
 from decimal import Decimal
 import datetime
+import html
 from importlib import import_module
 from pathlib import Path
 import re
@@ -80,6 +81,21 @@ FORMAT = "ddk-row-search-v1"
 _LONGEST = 8_000
 _SAFE_INTEGER = 2**53 - 1
 _WORD = re.compile(r"[^\W_]+")
+_HTML_TAG_NAMES = (
+    r"p|br|div|span|a|table|thead|tbody|tfoot|tr|td|th|ul|ol|li|h[1-6]|"
+    r"em|strong|b|i|u|s|sup|sub|small|blockquote|pre|code|hr|"
+    r"section|article|header|footer|nav|aside|main|figure|figcaption|"
+    r"dl|dt|dd|img|font|center|label|button|script|style"
+)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_HTML_SKIP_ELEMENT_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_HTML_ATTR = r"""[a-zA-Z_:][\w:.-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?"""
+_HTML_ATTR_WITH_VALUE = r"""[a-zA-Z_:][\w:.-]*\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)"""
+_HTML_TAG_RE = re.compile(
+    rf"</?(?:{_HTML_TAG_NAMES})\s*/?>|"
+    rf"<(?:{_HTML_TAG_NAMES})\s+(?:{_HTML_ATTR_WITH_VALUE})(?:\s+{_HTML_ATTR})*\s*/?>",
+    re.IGNORECASE,
+)
 
 Pack = Callable[[list[str], Path], None]
 
@@ -133,17 +149,45 @@ def _text(value: Any) -> str:
     return " ".join(_values(value)) if isinstance(value, list) else _scalar_text(value)
 
 
+def _strip_html(text: str) -> str:
+    """Strip HTML tags/comments and unescape entities when markup is present, leaving math comparisons intact."""
+    if not text:
+        return text
+    has_angle = "<" in text and ">" in text
+    has_escaped = "&lt;" in text.lower() and "&gt;" in text.lower()
+    if not (has_angle or has_escaped):
+        return text
+    candidate = html.unescape(text)
+    if _HTML_COMMENT_RE.search(candidate) or _HTML_TAG_RE.search(candidate):
+        cleaned = _HTML_COMMENT_RE.sub(" ", candidate)
+        cleaned = _HTML_SKIP_ELEMENT_RE.sub(" ", cleaned)
+        cleaned = _HTML_TAG_RE.sub(" ", cleaned)
+        return " ".join(cleaned.split())
+    return " ".join(candidate.split()) if has_escaped else text
+
+
+def _fallback_title(keys: Sequence[str | int], identifiers: Sequence[str]) -> str:
+    """Choose the first non-empty, non-sentinel identifier or key when a row's title column is empty/NULL."""
+    for candidate in (*identifiers, *(_scalar_text(k) for k in keys)):
+        if candidate and candidate != "NULL":
+            return candidate
+    return ":".join(str(k) for k in keys if str(k))
+
+
 def _search_content(
     row: Mapping[str, Any], keys: Iterable[str | int], title_column: str, text_columns: Iterable[str],
     identifier_columns: Iterable[str],
 ) -> tuple[str, str, str, tuple[str, ...], bool]:
-    title = _scalar_text(row[title_column])
-    body = " · ".join(filter(None, (_text(row[name]) for name in text_columns)))
+    keys_tuple = tuple(keys)
+    identifiers = tuple(dict.fromkeys(item for col in identifier_columns for item in _values(row[col])))
+    title = _strip_html(_scalar_text(row[title_column]))
+    if not title or title == "NULL":
+        title = _fallback_title(keys_tuple, identifiers)
+    body = " · ".join(filter(None, (_strip_html(_text(row[name])) for name in text_columns)))
     long = len(title) + len(body) > _LONGEST
     title = title[:_LONGEST]
     body = body[:_LONGEST - len(title)]
-    identifiers = tuple(dict.fromkeys(item for col in identifier_columns for item in _values(row[col])))
-    variants = other_spellings(" ".join([*map(str, keys), title, body, *identifiers]))
+    variants = other_spellings(" ".join([*map(str, keys_tuple), title, body, *identifiers]))
     spellings = " ".join(filter(None, [variants, *identifiers]))
     return title, body, spellings, identifiers, long
 

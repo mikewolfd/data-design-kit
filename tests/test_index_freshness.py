@@ -789,3 +789,443 @@ def test_cli_json_flag_formats_usage_errors_as_json(tmp_path: Path, capsys: pyte
     err_doc = parse_json(capsys.readouterr().out.encode("utf-8"))
     assert err_doc["decision"] == "error"
     assert err_doc["operationalErrors"][0]["code"] == "CLI-USAGE"
+
+
+def test_sharded_row_search_entries_accepted_only_when_metadata_identical():
+    cat = _catalog_doc()
+    cat_sha = sha256(_bytes(cat)).hexdigest()
+    vessel_entry = {
+        "dataset": "vessels",
+        "datasetId": "urn:example:ds:vessels",
+        "versionId": "urn:example:v:vessels:1",
+        "key": ["vessel_id"],
+        "live": False,
+        "columns": ["vessel_id", "name", "notes", "kind"],
+    }
+    # 3 identical horizontal search shards matching serve.ts:2268 output (no shardId/index).
+    caps_3shards = _capabilities_doc(cat_sha)
+    caps_3shards["tables"]["search"] = [
+        dict(vessel_entry),
+        dict(vessel_entry),
+        dict(vessel_entry),
+        caps_3shards["tables"]["search"][1],
+    ]
+    routes_ok, _ = _wire_routes(cat, caps_3shards)
+    report_ok = check_index_freshness(_profile(), fetch=_mock_fetch(routes_ok))
+    rs_ok = next(o for o in report_ok.offers if o.plane == "rowSearch")
+    assert rs_ok.status == "fresh"
+
+    # Explicit distinct shardId/index metadata also stays fresh.
+    caps_indexed = _capabilities_doc(cat_sha)
+    caps_indexed["tables"]["search"] = [
+        {**vessel_entry, "shardId": 0, "index": "a" * 64},
+        {**vessel_entry, "shardId": 1, "index": "b" * 64},
+        {**vessel_entry, "shardId": 2, "index": "c" * 64},
+        caps_indexed["tables"]["search"][1],
+    ]
+    routes_idx, _ = _wire_routes(cat, caps_indexed)
+    assert next(o for o in check_index_freshness(_profile(), fetch=_mock_fetch(routes_idx)).offers if o.plane == "rowSearch").status == "fresh"
+
+    # Planted negative controls: any conflicting metadata or duplicate shard identity fails closed.
+    bad_variants = [
+        [dict(vessel_entry), {**vessel_entry, "versionId": "urn:example:v:vessels:2"}],
+        [dict(vessel_entry), {**vessel_entry, "live": True}],
+        [dict(vessel_entry), {**vessel_entry, "columns": ["vessel_id", "name"]}],
+        [{**vessel_entry, "shardId": 0, "index": "a" * 64}, {**vessel_entry, "shardId": 0, "index": "b" * 64}],
+        [{**vessel_entry, "shardId": 0, "index": "a" * 64}, {**vessel_entry, "shardId": 1, "index": "a" * 64}],
+    ]
+    for bad_shards in bad_variants:
+        caps_bad = _capabilities_doc(cat_sha)
+        caps_bad["tables"]["search"] = [*bad_shards, caps_bad["tables"]["search"][1]]
+        routes_bad, _ = _wire_routes(cat, caps_bad)
+        rs_bad = next(o for o in check_index_freshness(_profile(), fetch=_mock_fetch(routes_bad)).offers if o.plane == "rowSearch")
+        assert rs_bad.status == "older_index"
+        assert "vessels: duplicate_table" in rs_bad.issues
+
+    # Duplicate exactKeyIndex entries stay forbidden even when identical.
+    caps_dup_ek = _capabilities_doc(cat_sha)
+    caps_dup_ek["tables"]["exactKeys"] = [caps_dup_ek["tables"]["exactKeys"][0], dict(caps_dup_ek["tables"]["exactKeys"][0]), caps_dup_ek["tables"]["exactKeys"][1]]
+    routes_dup_ek, _ = _wire_routes(cat, caps_dup_ek)
+    ek_bad = next(o for o in check_index_freshness(_profile(), fetch=_mock_fetch(routes_dup_ek)).offers if o.plane == "exactKeyIndex")
+    assert ek_bad.status == "catalog_mismatch"
+    assert "vessels: duplicate_table" in ek_bad.issues
+
+
+def test_super_index_drift_checks_fresh_stale_and_missing_metadata():
+    cat = _catalog_doc()
+    cat_sha = sha256(_bytes(cat)).hexdigest()
+    release_digest = "d" * 64
+    base_routes, _ = _wire_routes(cat, _capabilities_doc(cat_sha))
+
+    for shape in ("nested", "top_level"):
+        prof = _profile()
+        prof["superIndex"] = {"url": f"{WORKER}/all-titles", "catalogs": ["harbor"]}
+        super_caps = (
+            {"superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": cat_sha}}}
+            if shape == "nested"
+            else {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": cat_sha}}
+        )
+        routes = {**base_routes, f"{WORKER}/all-titles/capabilities?tables=1": _bytes(super_caps)}
+        report = check_index_freshness(prof, fetch=_mock_fetch(routes))
+        sup = next(o for o in report.offers if o.plane == "superIndex")
+        assert sup.status == "fresh"
+        assert sup.release_digest == release_digest
+        assert "super-index current" in format_freshness_markdown(report)
+        assert exit_code_for_report(report, fail_on_stale=True, strict=True) == 0
+
+    # Stale member SHA -> older_index with exact mismatch issue.
+    prof_list = _profile()
+    prof_list["superIndex"] = [{"catalog": "all-titles", "url": f"{WORKER}/all-titles", "catalogs": ["harbor"]}]
+    stale_caps = {"superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": "1" * 64}}}
+    stale_report = check_index_freshness(
+        prof_list,
+        fetch=_mock_fetch({**base_routes, f"{WORKER}/all-titles/capabilities?tables=1": _bytes(stale_caps)}),
+    )
+    sup_stale = next(o for o in stale_report.offers if o.plane == "superIndex")
+    assert sup_stale.status == "older_index"
+    assert "harbor: catalog_sha256_mismatch" in sup_stale.issues
+    assert exit_code_for_report(stale_report, fail_on_stale=True, strict=False) == 1
+
+    # Missing member entry in memberCatalogShas -> older_index.
+    missing_member_caps = {"releaseDigest": release_digest, "memberCatalogShas": {"other": cat_sha}}
+    missing_member_report = check_index_freshness(
+        prof_list,
+        fetch=_mock_fetch({**base_routes, f"{WORKER}/all-titles/capabilities?tables=1": _bytes(missing_member_caps)}),
+    )
+    sup_missing_member = next(o for o in missing_member_report.offers if o.plane == "superIndex")
+    assert sup_missing_member.status == "older_index"
+    assert "harbor: missing_member_sha256" in sup_missing_member.issues
+
+    # Missing memberCatalogShas -> unknown (fails under --strict).
+    missing_map_caps = {"releaseDigest": release_digest}
+    missing_map_report = check_index_freshness(
+        prof_list,
+        fetch=_mock_fetch({**base_routes, f"{WORKER}/all-titles/capabilities?tables=1": _bytes(missing_map_caps)}),
+    )
+    sup_unknown = next(o for o in missing_map_report.offers if o.plane == "superIndex")
+    assert sup_unknown.status == "unknown"
+    assert sup_unknown.reason == "missing_member_catalog_shas"
+    assert exit_code_for_report(missing_map_report, fail_on_stale=False, strict=True) == 1
+
+    # Invalid releaseDigest -> unknown.
+    bad_digest_caps = {"superIndex": {"releaseDigest": "not-hex", "memberCatalogShas": {"harbor": cat_sha}}}
+    bad_digest_report = check_index_freshness(
+        prof_list,
+        fetch=_mock_fetch({**base_routes, f"{WORKER}/all-titles/capabilities?tables=1": _bytes(bad_digest_caps)}),
+    )
+    assert next(o for o in bad_digest_report.offers if o.plane == "superIndex").status == "unknown"
+
+    # Embedded superIndex metadata inside catalog /capabilities?tables=1 is checked once automatically.
+    emb_caps = {
+        **_capabilities_doc(cat_sha),
+        "superIndex": {"releaseDigest": release_digest, "memberCatalogShas": {"harbor": "2" * 64}},
+    }
+    emb_routes, _ = _wire_routes(cat, emb_caps)
+    emb_report = check_index_freshness(_profile(), fetch=_mock_fetch(emb_routes))
+    emb_sup = [o for o in emb_report.offers if o.plane == "superIndex"]
+    assert len(emb_sup) == 1 and emb_sup[0].status == "older_index"
+    assert "harbor: catalog_sha256_mismatch" in emb_sup[0].issues
+
+    # --index-url all-titles=... checks standalone superIndex even without profile["superIndex"].
+    override_report = check_index_freshness(
+        _profile(),
+        index_url_overrides={"all-titles": f"{WORKER}/all-titles"},
+        fetch=_mock_fetch({
+            **base_routes,
+            f"{WORKER}/all-titles/capabilities?tables=1": _bytes({
+                "releaseDigest": release_digest,
+                "memberCatalogShas": {"harbor": cat_sha},
+            }),
+        }),
+    )
+    assert next(o for o in override_report.offers if o.plane == "superIndex").status == "fresh"
+
+    # --catalog filter fetches member pointer state on demand for superIndex members.
+    filtered_prof = _profile()
+    filtered_prof["catalogs"]["other"] = {"title": "Other", "current": f"{BASE}/other/current.json"}
+    filtered_prof["superIndex"] = {"url": f"{WORKER}/all-titles", "catalogs": ["harbor", "other"]}
+    other_cat = _catalog_doc(vessel_desc="Other catalog.")
+    other_cat_bytes = _bytes(other_cat)
+    other_sha = sha256(other_cat_bytes).hexdigest()
+    other_rm_key = "other/releases/other-rel/catalog/release.manifest.json"
+    other_cat_key = "other/releases/other-rel/catalog/catalog.ddk.json"
+    other_rm_bytes = _bytes({
+        "release_id": "other-rel",
+        "catalog_artifacts": [{"name": "catalog.ddk.json", "remote_key": other_cat_key, "sha256": other_sha}],
+    })
+    other_ptr_bytes = _bytes({
+        "schema_version": "ddk-remote-pointer-v1",
+        "release_id": "other-rel",
+        "release_manifest": {"remote_key": other_rm_key, "sha256": sha256(other_rm_bytes).hexdigest()},
+    })
+    filtered_report = check_index_freshness(
+        filtered_prof,
+        catalogs=["harbor"],
+        fetch=_mock_fetch({
+            **base_routes,
+            f"{BASE}/other/current.json": other_ptr_bytes,
+            f"{BASE}/{other_rm_key}": other_rm_bytes,
+            f"{BASE}/{other_cat_key}": other_cat_bytes,
+            f"{WORKER}/all-titles/capabilities?tables=1": _bytes({
+                "releaseDigest": release_digest,
+                "memberCatalogShas": {"harbor": cat_sha, "other": other_sha},
+            }),
+        }),
+    )
+    assert next(o for o in filtered_report.offers if o.plane == "superIndex").status == "fresh"
+
+
+def _extract_python_heredocs(workflow_text: str) -> list[str]:
+    import re
+    import textwrap
+
+    blocks = re.findall(r"<<'PY'\n(.*?)\n[ \t]*PY", workflow_text, re.DOTALL)
+    return [textwrap.dedent(block) for block in blocks]
+
+
+def test_index_freshness_workflow_uses_strict_and_safe_env():
+    from test_wave2b_scale_and_graph import _extract_yaml_run_blocks
+
+    wf_path = Path(__file__).parents[1] / ".github/workflows/index-freshness.yml"
+    text = wf_path.read_text(encoding="utf-8")
+    for body in _extract_yaml_run_blocks(text):
+        assert "${{" not in body
+    assert "ARGS+=(--strict)" in text
+    assert "ARGS+=(--fail-on-stale)" not in text
+
+
+def test_refresh_workflow_plan_and_live_pointer_staging(tmp_path: Path):
+    import io
+    import json
+    import os
+    import subprocess
+    import sys
+    from ddk.federation import _validated_search_routing_pin
+
+    wf_path = Path(__file__).parents[1] / ".github/workflows/refresh-search-indexes.yml"
+    wf_text = wf_path.read_text(encoding="utf-8")
+    heredocs = _extract_python_heredocs(wf_text)
+    assert len(heredocs) == 4, f"Expected 4 embedded Python heredocs in refresh-search-indexes.yml, found {len(heredocs)}"
+    preflight_src, plan_src, staging_src, _readback_src = heredocs
+
+    # 1. Pre-flight INDEX_BASE_URL guard fails closed on .internal offers when empty.
+    internal_prof = tmp_path / "internal.json"
+    internal_prof.write_text(json_dumps(_profile(worker_url="https://row-search.internal/harbor")), encoding="utf-8")
+    bad_preflight = subprocess.run([sys.executable, "-c", preflight_src, str(internal_prof), "all", ""], text=True, capture_output=True)
+    assert bad_preflight.returncode != 0 and "DDK_ROW_SEARCH_URL" in bad_preflight.stderr
+    ok_preflight = subprocess.run([sys.executable, "-c", preflight_src, str(internal_prof), "all", "https://edge.example"], text=True, capture_output=True)
+    assert ok_preflight.returncode == 0
+    public_prof = tmp_path / "public.json"
+    public_prof.write_text(json_dumps(_profile(worker_url="https://edge.example/harbor")), encoding="utf-8")
+    assert subprocess.run([sys.executable, "-c", preflight_src, str(public_prof), "all", ""], text=True, capture_output=True).returncode == 0
+
+    # 2. Post-freshness plan gate fails closed on unreachable/unknown unless force_rebuild=true.
+    gh_out = tmp_path / "gh_output"
+    sha40 = "a" * 40
+    unreachable_report = tmp_path / "unreach.json"
+    unreachable_report.write_text(json_dumps({
+        "offers": [{"catalog": "harbor", "plane": "rowSearch", "status": "unreachable", "reason": "HTTP 502"}],
+    }), encoding="utf-8")
+    bad_plan = subprocess.run(
+        [sys.executable, "-c", plan_src, str(internal_prof), str(unreachable_report), "all", "false", sha40],
+        env={**os.environ, "GITHUB_OUTPUT": str(gh_out)}, text=True, capture_output=True,
+    )
+    assert bad_plan.returncode != 0 and "unreachable/unknown" in bad_plan.stderr
+
+    # Force rebuild bypasses degraded gate.
+    force_plan = subprocess.run(
+        [sys.executable, "-c", plan_src, str(internal_prof), str(unreachable_report), "all", "true", sha40],
+        env={**os.environ, "GITHUB_OUTPUT": str(gh_out)}, text=True, capture_output=True,
+    )
+    assert force_plan.returncode == 0 and 'stale_catalogs=["harbor"]' in gh_out.read_text(encoding="utf-8")
+
+    # Degraded superIndex fails closed when selected_raw=all.
+    gh_out.write_text("", encoding="utf-8")
+    degraded_super = tmp_path / "deg_super.json"
+    degraded_super.write_text(json_dumps({
+        "offers": [
+            {"catalog": "harbor", "plane": "rowSearch", "status": "fresh", "reason": "ok"},
+            {"catalog": "all-titles", "plane": "superIndex", "status": "unknown", "reason": "missing_member_catalog_shas"},
+        ],
+    }), encoding="utf-8")
+    assert subprocess.run(
+        [sys.executable, "-c", plan_src, str(internal_prof), str(degraded_super), "all", "false", sha40],
+        env={**os.environ, "GITHUB_OUTPUT": str(gh_out)}, text=True, capture_output=True,
+    ).returncode != 0
+
+    # Stale superIndex warns without entering per-catalog matrix; stale harbor is queued.
+    gh_out.write_text("", encoding="utf-8")
+    stale_report = tmp_path / "stale.json"
+    stale_report.write_text(json_dumps({
+        "offers": [
+            {"catalog": "harbor", "plane": "rowSearch", "status": "older_index", "reason": "version_changed"},
+            {"catalog": "all-titles", "plane": "superIndex", "status": "older_index", "reason": "harbor: catalog_sha256_mismatch"},
+        ],
+    }), encoding="utf-8")
+    ok_plan = subprocess.run(
+        [sys.executable, "-c", plan_src, str(internal_prof), str(stale_report), "all", "false", sha40],
+        env={**os.environ, "GITHUB_OUTPUT": str(gh_out)}, text=True, capture_output=True,
+    )
+    assert ok_plan.returncode == 0 and "::warning::superIndex all-titles" in ok_plan.stdout
+    out_text = gh_out.read_text(encoding="utf-8")
+    assert 'stale_catalogs=["harbor"]' in out_text and "stale_count=1" in out_text
+
+    # 3. Live-pointer staging follows current.json, verifies SHAs, updates resolved profile & searchRouting.
+    def run_staging(profile_doc: dict[str, Any], routes: dict[str, bytes], stage_dir: Path, resolved_path: Path):
+        import urllib.request
+
+        class FakeResp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_exc):
+                return False
+
+        class FakeOpener:
+            def open(self, req, timeout=60):
+                url = req.full_url
+                if url not in routes:
+                    raise SystemExit(f"Unexpected or missing mock URL: {url}")
+                return FakeResp(routes[url])
+
+        orig_build_opener = urllib.request.build_opener
+        old_argv = sys.argv
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        prof_path = tmp_path / "stage-profile.json"
+        prof_path.write_text(json_dumps(profile_doc), encoding="utf-8")
+        try:
+            urllib.request.build_opener = lambda *_args, **_kw: FakeOpener()
+            sys.argv = ["stage", str(prof_path), "harbor", str(stage_dir), str(resolved_path)]
+            exec(compile(staging_src, "refresh-staging", "exec"), {"__name__": "__main__"})
+        finally:
+            urllib.request.build_opener = orig_build_opener
+            sys.argv = old_argv
+
+    cat_v2 = _bytes(_catalog_doc(vessel_version="urn:example:v:vessels:2"))
+    routing_v2 = b'{"routes": []}'
+    lock_v2 = _bytes({
+        "extensions": {
+            "urn:ddk:catalog:output-set": [
+                {"path": "catalog.ddk.json", "sha256": sha256(cat_v2).hexdigest()},
+                {"path": "nested/extra.json"},
+            ],
+        },
+    })
+    rel_dir = f"harbor/releases/{'2' * 64}/catalog"
+    rm_v2 = _bytes({
+        "release_id": "r2",
+        "catalog_artifacts": [
+            {"name": "catalog.lock.json", "remote_key": f"{rel_dir}/catalog.lock.json", "sha256": sha256(lock_v2).hexdigest()},
+            {"name": "catalog.ddk.json", "remote_key": f"{rel_dir}/catalog.ddk.json", "sha256": sha256(cat_v2).hexdigest()},
+            {
+                "name": "search-routing.json",
+                "remote_key": f"{rel_dir}/search-routing.json",
+                "sha256": sha256(routing_v2).hexdigest(),
+                "size": len(routing_v2),
+            },
+        ],
+    })
+    ptr_v2 = _bytes({
+        "schema_version": "ddk-remote-pointer-v1",
+        "release_id": "r2",
+        "release_manifest": {"remote_key": f"{rel_dir}/release.manifest.json", "sha256": sha256(rm_v2).hexdigest()},
+    })
+    routes_v2 = {
+        f"{BASE}/harbor/current.json": ptr_v2,
+        f"{BASE}/{rel_dir}/release.manifest.json": rm_v2,
+        f"{BASE}/{rel_dir}/catalog.lock.json": lock_v2,
+        f"{BASE}/{rel_dir}/catalog.ddk.json": cat_v2,
+        f"{BASE}/{rel_dir}/nested/extra.json": b'{"ok": true}',
+    }
+    pinned_profile = {
+        "catalogs": {
+            "harbor": {
+                "title": "Harbor",
+                "url": f"{BASE}/harbor/releases/r1/catalog/catalog.ddk.json",
+                "lockSha256": "0" * 64,
+                "current": f"{BASE}/harbor/current.json",
+                "searchRouting": {
+                    "url": f"{BASE}/harbor/releases/r1/catalog/search-routing.json",
+                    "sha256": "1" * 64,
+                    "size": 10,
+                },
+            },
+        },
+    }
+    stage_ok = tmp_path / "stage_ok"
+    resolved_ok = tmp_path / "resolved_ok.json"
+    run_staging(pinned_profile, routes_v2, stage_ok, resolved_ok)
+    assert (stage_ok / "catalog.lock.json").read_bytes() == lock_v2
+    assert (stage_ok / "catalog.ddk.json").read_bytes() == cat_v2
+    assert (stage_ok / "nested/extra.json").read_bytes() == b'{"ok": true}'
+    resolved_doc = json.loads(resolved_ok.read_text(encoding="utf-8"))
+    spec = resolved_doc["catalogs"]["harbor"]
+    assert spec["url"] == f"{BASE}/{rel_dir}/catalog.ddk.json"
+    assert spec["lockSha256"] == sha256(lock_v2).hexdigest()
+    assert _validated_search_routing_pin(spec["searchRouting"], spec, "harbor") == {
+        "url": f"{BASE}/{rel_dir}/search-routing.json",
+        "sha256": sha256(routing_v2).hexdigest(),
+        "size": len(routing_v2),
+    }
+
+    # Dropping search-routing.json in r2 manifest removes stale pin from resolved profile.
+    rm_no_routing = _bytes({
+        "release_id": "r2",
+        "catalog_artifacts": [
+            {"name": "catalog.lock.json", "remote_key": f"{rel_dir}/catalog.lock.json", "sha256": sha256(lock_v2).hexdigest()},
+            {"name": "catalog.ddk.json", "remote_key": f"{rel_dir}/catalog.ddk.json", "sha256": sha256(cat_v2).hexdigest()},
+        ],
+    })
+    ptr_no_routing = _bytes({
+        "schema_version": "ddk-remote-pointer-v1",
+        "release_id": "r2",
+        "release_manifest": {"remote_key": f"{rel_dir}/release.manifest.json", "sha256": sha256(rm_no_routing).hexdigest()},
+    })
+    resolved_noroute = tmp_path / "resolved_noroute.json"
+    run_staging(
+        pinned_profile,
+        {**routes_v2, f"{BASE}/harbor/current.json": ptr_no_routing, f"{BASE}/{rel_dir}/release.manifest.json": rm_no_routing},
+        tmp_path / "stage_noroute",
+        resolved_noroute,
+    )
+    assert "searchRouting" not in json.loads(resolved_noroute.read_text(encoding="utf-8"))["catalogs"]["harbor"]
+
+    # Planted negative controls: tampered manifest, lock, catalog, path traversal, and non-https URL fail closed.
+    bad_cases = [
+        ("rm", {**routes_v2, f"{BASE}/{rel_dir}/release.manifest.json": b"{}"}),
+        ("lock", {**routes_v2, f"{BASE}/{rel_dir}/catalog.lock.json": b"{}"}),
+        ("cat", {**routes_v2, f"{BASE}/{rel_dir}/catalog.ddk.json": b"{}"}),
+    ]
+    for label, bad_routes in bad_cases:
+        with pytest.raises(SystemExit):
+            run_staging(pinned_profile, bad_routes, tmp_path / f"stage_bad_{label}", tmp_path / f"res_bad_{label}.json")
+
+    traversal_lock = _bytes({"extensions": {"urn:ddk:catalog:output-set": [{"path": "../escape.json"}]}})
+    traversal_rm = _bytes({
+        "release_id": "r2",
+        "catalog_artifacts": [
+            {"name": "catalog.lock.json", "remote_key": f"{rel_dir}/catalog.lock.json", "sha256": sha256(traversal_lock).hexdigest()},
+            {"name": "catalog.ddk.json", "remote_key": f"{rel_dir}/catalog.ddk.json", "sha256": sha256(cat_v2).hexdigest()},
+        ],
+    })
+    traversal_ptr = _bytes({
+        "schema_version": "ddk-remote-pointer-v1",
+        "release_id": "r2",
+        "release_manifest": {"remote_key": f"{rel_dir}/release.manifest.json", "sha256": sha256(traversal_rm).hexdigest()},
+    })
+    with pytest.raises(SystemExit):
+        run_staging(
+            pinned_profile,
+            {
+                **routes_v2,
+                f"{BASE}/harbor/current.json": traversal_ptr,
+                f"{BASE}/{rel_dir}/release.manifest.json": traversal_rm,
+                f"{BASE}/{rel_dir}/catalog.lock.json": traversal_lock,
+            },
+            tmp_path / "stage_bad_traversal",
+            tmp_path / "res_bad_traversal.json",
+        )
+
+    http_profile = {"catalogs": {"harbor": {"title": "Harbor", "current": "http://insecure.example/harbor/current.json"}}}
+    with pytest.raises(SystemExit):
+        run_staging(http_profile, {}, tmp_path / "stage_bad_http", tmp_path / "res_bad_http.json")

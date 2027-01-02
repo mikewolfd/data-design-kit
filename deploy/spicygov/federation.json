@@ -3148,14 +3148,13 @@
           "text": [
             "variable",
             "category",
-            "unit",
-            "publication_id"
+            "unit"
           ],
           "identifiers": [
-            "source_record_id",
-            "publication_id"
+            "source_record_id"
           ],
-          "date": "date",
+          "date": "vintage",
+          "group_by": "variable",
           "facets": [
             "category",
             "unit",
@@ -3169,7 +3168,8 @@
             "unit",
             "value",
             "vintage"
-          ]
+          ],
+          "excludeFromSuperIndex": true
         },
         {
           "dataset": "house-communications",
@@ -3297,12 +3297,10 @@
           "text": [
             "bill_id",
             "title_bill_id",
-            "description",
-            "publication_id"
+            "description"
           ],
           "identifiers": [
             "bill_id",
-            "publication_id",
             "title_bill_id"
           ],
           "date": "pub_date",
@@ -3323,13 +3321,9 @@
           "title": "publication_title",
           "text": [
             "subtitle",
-            "publication_id",
             "publication_context",
             "notes",
             "footnotes"
-          ],
-          "identifiers": [
-            "publication_id"
           ],
           "date": "publication_date",
           "link": "original_publisher_url",
@@ -3354,8 +3348,7 @@
             "us_cite",
             "sct_cite",
             "led_cite",
-            "chief",
-            "law_minor"
+            "chief"
           ],
           "identifiers": [
             "case_id",

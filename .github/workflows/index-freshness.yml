@@ -16,7 +16,7 @@ on:
         default: ''
         type: string
       fail_on_stale:
-        description: Exit non-zero when any live index offer is older_index or catalog_mismatch
+        description: Exit non-zero when any live index offer is stale, unknown, or unreachable
         required: false
         default: true
         type: boolean
@@ -66,7 +66,7 @@ jobs:
             ARGS+=(--index-base-url "$INDEX_BASE_URL")
           fi
           if [[ "$FAIL_ON_STALE_INPUT" != "false" ]]; then
-            ARGS+=(--fail-on-stale)
+            ARGS+=(--strict)
           fi
           set +e
           uv run --no-sync ddk index-freshness "${ARGS[@]}"

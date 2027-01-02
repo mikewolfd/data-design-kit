@@ -287,3 +287,50 @@ def test_planted_negative_controls_fail_closed() -> None:
         assert resolve_row_search(prof["rowSearch"], tbls)[1] == []
         assert resolve_exact_key_index(prof["exactKeyIndex"], tbls)[1] == []
         assert resolve_graph_index(prof["graphIndex"], tbls)[1] == []
+
+
+def test_wave1c_kwb7_schema_hazard_fixes_across_profiles() -> None:
+    profile_names = ("federation.json", "federation.se2.json", "spicygov-index-profile.json")
+    for name in profile_names:
+        prof = _load(DEPLOY_DIR / name)
+        sg_rs = {t["dataset"]: t for t in next(r for r in prof["rowSearch"] if r["catalog"] == "spicygov")["tables"]}
+        sg_ek = {t["dataset"]: t for t in next(r for r in prof["exactKeyIndex"] if r["catalog"] == "spicygov")["tables"]}
+
+        if "cbo-ten-year-budget" in sg_rs:
+            tbl = sg_rs["cbo-ten-year-budget"]
+            assert tbl["date"] == "vintage", name
+            assert tbl["group_by"] == "variable", name
+            assert tbl["excludeFromSuperIndex"] is True, name
+            assert "publication_id" not in tbl["text"], name
+            assert "publication_id" not in tbl.get("identifiers", ()), name
+            assert "publication_id" in tbl["metadataFields"], name
+            assert "cbo-ten-year-budget" in sg_ek, name
+
+        cost = sg_rs["cbo-cost-estimates"]
+        assert cost["date"] == "pub_date", name
+        for bad_col in ("restatements", "report_citations", "bill_number", "publication_id"):
+            assert bad_col not in cost["text"], f"{name}: {bad_col}"
+            assert bad_col not in cost.get("identifiers", ()), f"{name}: {bad_col}"
+        assert "publication_id" in cost["metadataFields"], name
+        assert "cbo-cost-estimates" in sg_ek, name
+        assert any(lk["name"] == "by_publication_id" for lk in sg_ek["cbo-cost-estimates"]["lookupIndexes"]), name
+
+        cards = sg_rs["cbo-estimate-cards"]
+        for bad_col in ("reported_measures", "windows", "answers", "flags", "publication_id"):
+            assert bad_col not in cards["text"], f"{name}: {bad_col}"
+            assert bad_col not in cards.get("identifiers", ()), f"{name}: {bad_col}"
+        assert "publication_id" in cards["metadataFields"], name
+
+        scdb = sg_rs["scdb-cases"]
+        assert "law_minor" not in scdb["text"], name
+
+        crs = sg_rs["crs-reports"]
+        assert crs["group_by"] == "report_id", name
+        assert "topics" not in crs["text"], name
+
+    for name in ("eavs-clc-index-profile.json", "federation.json", "federation.se2.json"):
+        prof = _load(DEPLOY_DIR / name)
+        ec_rs = next(r for r in prof["rowSearch"] if r["catalog"] == "eavs-clc")["tables"]
+        for tbl in ec_rs:
+            if tbl["dataset"].startswith(("mart-2", "mart-3", "mart-4")):
+                assert tbl.get("excludeFromSuperIndex") is True, f"{name}: {tbl['dataset']}"
