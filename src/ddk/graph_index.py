@@ -217,10 +217,19 @@ def _edge_spec_lookup_map(
     return out
 
 
+def _row_is_visibility_rank_zero(row: Mapping[str, Any]) -> bool:
+    if "visibility_rank" not in row:
+        return False
+    val = row["visibility_rank"]
+    return (type(val) is int and val == 0) or val == "0"
+
+
 def graph_row_columns(
     node_tables: Sequence[GraphNodeTableSpec],
     edge_specs: Sequence[GraphEdgeSpec],
     public_columns_by_dataset: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    visibility_guard_datasets: Container[str] = (),
 ) -> dict[str, list[str]]:
     """Return the exact public columns needed per internal node table (for Parquet reads and ``source_files``)."""
     by_dataset: dict[str, list[str]] = {}
@@ -230,6 +239,8 @@ def graph_row_columns(
         cols: list[str] = list(nt.key_columns)
         if nt.label:
             cols.append(nt.label)
+        if nt.dataset in visibility_guard_datasets:
+            cols.append("visibility_rank")
         for es in edge_specs:
             if es.source_node == nt.node_index:
                 cols.extend(es.source_fields)
@@ -732,12 +743,14 @@ def iter_graph_streams(
     edge_cap_opt_in: Container[str] = (),
     conduit_node_indices: Container[int] = (),
     sentinel_codes: Container[int] = (),
+    visibility_guard_datasets: Container[str] = (),
 ) -> tuple[list[GraphNodeRecord], Iterator[GraphEdgeStreamItem]]:
     """Assign dense ``u32`` node IDs and return ``(nodes, lazy_edges_iterator)``."""
     _validate_edge_cap_and_block_shard(edge_cap, max_block_shard_bytes)
     _require(type(max_rows) is int and max_rows > 0, "max_rows must be a positive integer.")
     opt_in = set(edge_cap_opt_in)
     conduit_set = frozenset(conduit_node_indices)
+    vis_guards = frozenset(visibility_guard_datasets)
     mark_hubs = bool(conduit_set)
 
     node_by_key: dict[int, dict[str, int]] = {nt.node_index: {} for nt in node_tables}
@@ -769,7 +782,9 @@ def iter_graph_streams(
         )
         return assigned
 
-    needed_cols_by_ds = graph_row_columns(node_tables, edge_specs)
+    needed_cols_by_ds = graph_row_columns(
+        node_tables, edge_specs, visibility_guard_datasets=vis_guards,
+    )
     # A direct primary-key join can reuse the node registry. Filtered and secondary
     # keys need a separate lookup, with an ordered set only for genuine fan-out.
     target_lookup: dict[int, dict[str, int] | dict[str, int | dict[int, None]]] = {}
@@ -789,7 +804,10 @@ def iter_graph_streams(
         if nt.external:
             continue
         t_edges = target_edges_by_node.get(nt.node_index, ())
+        guard_vis = nt.dataset in vis_guards
         for row in row_loader(nt.dataset, needed_cols_by_ds[nt.dataset]):
+            if guard_vis and not _row_is_visibility_rank_zero(row):
+                continue
             pk_tuple = RowKeyCodec.extract_key_tuple(row, nt.key_columns)
             if pk_tuple is None:
                 continue
@@ -837,9 +855,13 @@ def iter_graph_streams(
                 continue
             stub_cols = list(dict.fromkeys([
                 *nt.key_columns,
+                *(["visibility_rank"] if nt.dataset in vis_guards else []),
                 *(col for es in ext_edges for col in (*es.source_fields, *when_clause_fields(es.source_when))),
             ]))
+            guard_vis = nt.dataset in vis_guards
             for row in row_loader(nt.dataset, stub_cols):
+                if guard_vis and not _row_is_visibility_rank_zero(row):
+                    continue
                 if RowKeyCodec.extract_key_tuple(row, nt.key_columns) is None:
                     continue
                 for es in ext_edges:
@@ -870,7 +892,10 @@ def iter_graph_streams(
             if not s_edges:
                 continue
             enforce_cap = nt.dataset not in opt_in
+            guard_vis = nt.dataset in vis_guards
             for row in row_loader(nt.dataset, needed_cols_by_ds[nt.dataset]):
+                if guard_vis and not _row_is_visibility_rank_zero(row):
+                    continue
                 pk_tuple = RowKeyCodec.extract_key_tuple(row, nt.key_columns)
                 if pk_tuple is None:
                     continue
@@ -963,6 +988,7 @@ def build_graph_streams(
     edge_cap_opt_in: Container[str] = (),
     conduit_node_indices: Container[int] = (),
     sentinel_codes: Container[int] = (),
+    visibility_guard_datasets: Container[str] = (),
 ) -> tuple[list[GraphNodeRecord], list[GraphEdgeStreamItem]]:
     """Assign dense ``u32`` node IDs and return materialized ``(nodes, edges)`` lists."""
     nodes, edges_iter = iter_graph_streams(
@@ -976,6 +1002,7 @@ def build_graph_streams(
         edge_cap_opt_in=edge_cap_opt_in,
         conduit_node_indices=conduit_node_indices,
         sentinel_codes=sentinel_codes,
+        visibility_guard_datasets=visibility_guard_datasets,
     )
     return nodes, list(edges_iter)
 
