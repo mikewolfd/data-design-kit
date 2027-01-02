@@ -213,7 +213,7 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
         "eavs-clc": (12, 26, 186),
         "refspec": (9, 16, 21),
         "spicyentities": (2, 2, 20),
-        "spicygov": (23, 26, 64),
+        "spicygov": (23, 27, 64),
         "spicyregs": (5, 7, 11),
     }
     for name, counts in expected_counts.items():
@@ -580,6 +580,17 @@ def test_rulemaking_and_lobbying_offers_agree_and_exclude_private_or_deferred_so
     assert search["crs-reports"]["group_by"] == "report_id"
     assert "address" not in json.dumps(search["lobbying-filings"]).lower()
     assert search["lobbying-filings"]["excludeFromSuperIndex"] is True
+    assert "filing_uuid" not in search["lobbying-filings"]["text"]
+    assert "filing_uuid" not in search["lobbying-filings"].get("identifiers", ())
+    assert "filing_uuid" in search["lobbying-filings"]["metadataFields"]
+    assert "lobbying-filings" in {t["dataset"] for t in profile["exactKeyIndex"][0]["tables"]}
+    exact_lobbying = next(t for t in profile["exactKeyIndex"][0]["tables"] if t["dataset"] == "lobbying-filings")
+    assert exact_lobbying["hashShardCount"] == 4
+    se2 = json.loads((folder / "federation.se2.json").read_bytes())
+    se2_sg_rs = {t["dataset"]: t for t in next(r for r in se2["rowSearch"] if r["catalog"] == "spicygov")["tables"]}
+    se2_sg_ek = {t["dataset"]: t for t in next(r for r in se2["exactKeyIndex"] if r["catalog"] == "spicygov")["tables"]}
+    assert se2_sg_rs["lobbying-filings"] == search["lobbying-filings"]
+    assert se2_sg_ek["lobbying-filings"] == exact_lobbying
     assert not (search.keys() & {"fec-committees", "agency-stats", "regulatory-agenda-items", "rule-targets", "lobbying-activities", "documents", "comments", "lobbying-activity-lobbyists"})
     graph = profile["graphIndex"][0]
     nodes = [n["dataset"] for n in graph["nodeTables"]]

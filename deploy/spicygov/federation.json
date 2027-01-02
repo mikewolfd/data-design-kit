@@ -3528,14 +3528,10 @@
           "dataset": "lobbying-filings",
           "title": "client_name",
           "text": [
-            "filing_uuid",
             "registrant_name",
             "filing_type_display",
             "filing_period_display",
             "filing_year"
-          ],
-          "identifiers": [
-            "filing_uuid"
           ],
           "date": "dt_posted",
           "link": "url",
@@ -5857,6 +5853,28 @@
             "us_cite",
             "date_decision",
             "chief"
+          ]
+        },
+        {
+          "dataset": "lobbying-filings",
+          "hashShardCount": 4,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "cardinality": "one-to-one",
+              "fields": [
+                "filing_uuid"
+              ],
+              "keyEncoding": "raw",
+              "name": "by_filing_uuid"
+            }
+          ],
+          "payloadFields": [
+            "filing_uuid",
+            "filing_type",
+            "filing_year",
+            "registrant_name",
+            "client_name"
           ]
         }
       ]

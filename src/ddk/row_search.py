@@ -82,6 +82,9 @@ FORMAT = "ddk-row-search-v1"
 _LONGEST = 8_000
 _SAFE_INTEGER = 2**53 - 1
 _WORD = re.compile(r"[^\W_]+")
+_RFC4122_UUID_RE = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+)
 _HTML_KNOWN_TAGS = frozenset({
     "p", "br", "div", "span", "a", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
     "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "em", "strong", "b", "i", "u",
@@ -107,6 +110,8 @@ def other_spellings(text: str) -> str:
     """Spellings a reader may type that differ from the text: no accents, and codes such as 106-hr-3244 in one piece."""
     found = {}
     for token in text.split():
+        if _RFC4122_UUID_RE.fullmatch(token.strip(".,;:()[]{}\"'")):
+            continue
         plain = _WORD.findall(_fold(token))
         if not token.isascii():
             found.update(dict.fromkeys(plain))

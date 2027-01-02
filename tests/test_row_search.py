@@ -325,3 +325,21 @@ def test_strip_html_linear_time_and_adversarial_edge_cases():
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         assert result == ""
         assert elapsed_ms < 250.0, f"Slow HTML stripping ({elapsed_ms:.1f} ms) on {payload[:24]!r}"
+
+
+def test_rfc4122_uuids_skip_cumulative_prefix_explosion():
+    uuid = "a1b2c3d4-e5f6-4789-abcd-0123456789ef"
+    assert row_search.other_spellings(uuid) == ""
+    assert row_search.other_spellings(f"({uuid.upper()}).") == ""
+    assert row_search.other_spellings(f'"{uuid}",') == ""
+    assert row_search.other_spellings(f"106-hr-3244 {uuid} word-part-A-2-B") == "106hr 106hr3244 wordparta2 wordparta2b"
+    assert row_search.other_spellings("EPA-HQ-OLEM-2019-0341") == "epahqolem2019 epahqolem20190341"
+
+    row = {"filing_uuid": uuid, "client_name": "Acme Corp", "note": "Filing on 106-hr-3244"}
+    title, body, spellings, identifiers, long = row_search._search_content(
+        row, [uuid], "client_name", ["note"], (),
+    )
+    assert (title, body, identifiers, long) == ("Acme Corp", "Filing on 106-hr-3244", (), False)
+    assert spellings == "106hr 106hr3244"
+    assert "a1b2c3d4e5f6" not in spellings
+    assert "a1b2c3d4" not in spellings
