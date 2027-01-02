@@ -386,6 +386,15 @@ def _build_synthetic_six_catalog_peers(
                     }
                     src_ds, src_col, dst_ds, dst_col = eavs_spicygov_map[iri]
                     add_import_rel(owner, peer, iri, src_ds, src_col, dst_ds, dst_col)
+                elif owner == "eavs-clc" and peer == "refspec":
+                    eavs_refspec_map = {
+                        "urn:eavs-clc:relationship:bridge-county-2020-2022-to-refspec-county-succession-county-fips-2020":
+                            ("bridge-county-2020-2022", "county_fips_2020", "county-succession", "county_fips"),
+                        "urn:eavs-clc:relationship:courtlistener-purcell-citations-to-refspec-courtlistener-courts-court-id":
+                            ("courtlistener-purcell-citations", "court_id", "courtlistener-courts", "court_id"),
+                    }
+                    src_ds, src_col, dst_ds, dst_col = eavs_refspec_map[iri]
+                    add_import_rel(owner, peer, iri, src_ds, src_col, dst_ds, dst_col)
                 elif ":to:congressional-tech:" in iri:
                     parts = iri.split("urn:spicy-regs:rel:")[1].split(":")
                     add_import_rel(owner, peer, iri, parts[0].replace("_", "-"), parts[1],
@@ -418,7 +427,7 @@ def _build_synthetic_six_catalog_peers(
         })
 
     # Acyclic build order matching federatedImports DAG; keep deriveJoins=True and full 6-hop example.path.
-    build_order = ("congressional-tech", "spicyentities", "spicyregs", "spicygov", "eavs-clc", "refspec")
+    build_order = ("congressional-tech", "spicyentities", "spicyregs", "spicygov", "refspec", "eavs-clc")
     store = LocalFilesystemStorageAdapter(tmp_path / "store")
     test_profile = deepcopy(profile)
     test_profile.pop("feeds", None)
