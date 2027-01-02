@@ -46,8 +46,8 @@ jobs:
           enable-cache: true
           python-version: '3.12'
 
-      - name: Install DDK with S3/R2 storage extra
-        run: uv sync --frozen --extra s3
+      - name: Install DDK with federation (DuckDB), RDF, and S3/R2 storage extras
+        run: uv sync --frozen --extra all
 
       - name: Verify required R2 secrets and endpoint before publish
         if: inputs.publish == true
