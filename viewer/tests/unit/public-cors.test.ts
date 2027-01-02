@@ -12,6 +12,7 @@ const CORS_PATHS = [
   '/api/facets',
   '/api/resolve',
   '/api/graph',
+  '/api/mcp',
 ] as const;
 const CSP = "frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
 
@@ -158,7 +159,7 @@ test('middleware applies public CORS and CSP with cloudflare:workers env and thr
           assert.equal(preflight.status, 204);
           assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), '*');
           assert.equal(preflight.headers.get('Access-Control-Allow-Methods'), 'GET, POST, OPTIONS');
-          assert.equal(preflight.headers.get('Access-Control-Allow-Headers'), 'Content-Type');
+          assert.equal(preflight.headers.get('Access-Control-Allow-Headers'), 'Content-Type, Accept, Mcp-Session-Id');
           assert.equal(preflight.headers.get('Access-Control-Max-Age'), '600');
           assert.equal(preflight.headers.get('X-Content-Type-Options'), 'nosniff');
           assert.equal(preflight.headers.get('Content-Security-Policy'), csp);
@@ -463,7 +464,7 @@ test('middleware fails closed when cloudflare:workers env omits or restricts DDK
           assert.equal(preflight.status, 204);
           assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), '*');
           assert.equal(preflight.headers.get('Access-Control-Allow-Methods'), 'GET, POST, OPTIONS');
-          assert.equal(preflight.headers.get('Access-Control-Allow-Headers'), 'Content-Type');
+          assert.equal(preflight.headers.get('Access-Control-Allow-Headers'), 'Content-Type, Accept, Mcp-Session-Id');
           assert.equal(preflight.headers.get('Access-Control-Max-Age'), '600');
           assert.equal(preflight.headers.get('X-Content-Type-Options'), 'nosniff');
           assert.equal(preflight.headers.get('Content-Security-Policy'), csp);
@@ -480,7 +481,7 @@ test('middleware fails closed when cloudflare:workers env omits or restricts DDK
           assert.equal(res.status, 200);
           assert.equal(res.headers.get('Access-Control-Allow-Origin'), '*');
           assert.equal(res.headers.get('Access-Control-Allow-Methods'), 'GET, POST, OPTIONS');
-          assert.equal(res.headers.get('Access-Control-Allow-Headers'), 'Content-Type');
+          assert.equal(res.headers.get('Access-Control-Allow-Headers'), 'Content-Type, Accept, Mcp-Session-Id');
           assert.equal(res.headers.get('Access-Control-Max-Age'), '600');
           assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
           assert.equal(res.headers.get('Content-Security-Policy'), csp);

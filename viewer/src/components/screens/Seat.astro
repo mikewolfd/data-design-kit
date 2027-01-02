@@ -1,15 +1,19 @@
 ---
 /* Where a dataset sits. It reads every catalog, so the page above it never waits. */
 import { loadAtlas } from '../../server/screens';
+import { displayCatalogLabel } from '../../lib/screens/brand-labels';
+import { configuredViewerTheme } from '../../server/theme';
 import { screenHref, type Place } from '../../lib/screens/links';
 import Map from './Map.astro';
 interface Props { id: string; place: Place; lead?: boolean }
 const { id, place, lead } = Astro.props;
 const atlas = await loadAtlas(Astro.locals);
+const theme = await configuredViewerTheme(Astro.locals);
+const display = theme.display;
 const linked = atlas.entries.get(id)?.joins ?? 0;
 const made = atlas.builtFrom.get(id)?.length ?? 0;
 const listed = atlas.groupInputs.get(id)?.length ?? 0;
-const silent = atlas.silent.map(({ title }) => title).join(' and ');
+const silent = atlas.silent.map(({ title }) => displayCatalogLabel(title, display)).join(' and ');
 ---
 <section class={lead ? 'wrap picture' : 'wrap section'}>
   {linked + made + listed > 0 ? <>

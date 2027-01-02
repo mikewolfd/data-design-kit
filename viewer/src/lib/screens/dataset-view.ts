@@ -36,6 +36,12 @@ import { filesOf } from './open-files';
 import { forComputers, openingOf, sortWords } from './plainly';
 import { rowTotal } from './size';
 import { factsOf, originalOf, versionDate, type FactLine, type TableFacts } from './facts';
+import {
+  displayCatalogLabel,
+  displayCitationText,
+  displayPublicDataUrl,
+} from './brand-labels';
+import type { ViewerDisplayOverrides } from '../theme';
 
 export type Asked = {
   catalog: string;
@@ -117,6 +123,8 @@ export type DatasetView = PlainTitle & {
   /** The catalog says there are no rows in it. */
   empty: boolean;
   downloads: Download[];
+  /** Version or catalog SHA-256 fallback when individual download files omit a per-file hash. */
+  fingerprint?: string;
   /** Whether a browser can open the files behind these rows, so it can make a spreadsheet of all of them. */
   opens: boolean;
   /** The Parquet files behind these rows, where anyone can open every one of them. */
@@ -263,6 +271,7 @@ export function datasetView(
   dataset: CatalogDataset,
   asked: Asked,
   origin: string,
+  display?: ViewerDisplayOverrides,
 ): DatasetView {
   const names = plainTitle(snapshot, dataset);
   const intro = datasetIntroduction(snapshot, dataset);
@@ -446,11 +455,30 @@ export function datasetView(
     (resource?.members?.length ?? 1) <= most.files &&
     bytesOf(resource) <= most.bytes;
 
+  const rawCitation =
+    given && !exactCitation
+      ? given.text
+      : [
+          `${credited.length ? credited.join(', ') : displayCatalogLabel(snapshot.title, display)}.`,
+          `${names.title}.`,
+          ...(facts.updated.stated || version?.dates?.publishedAt
+            ? [`${facts.updated.short}.`]
+            : []),
+          ...(credited.length ? [`From ${displayCatalogLabel(snapshot.title, display)}.`] : []),
+          shortLink.href,
+        ].join(' ');
+  const versionFingerprint = fingerprint(version);
+  const resolvedFingerprint = isSha256(versionFingerprint)
+    ? versionFingerprint
+    : isSha256(snapshot.identity.catalogSha256)
+      ? snapshot.identity.catalogSha256
+      : undefined;
+
   return {
     ...names,
     place,
     key: `${snapshot.id}/${dataset.alias}`,
-    publisher: snapshot.title,
+    publisher: displayCatalogLabel(snapshot.title, display),
     ...(snapshot.mode === 'fixture' || snapshot.exampleData === 'synthetic'
       ? { example: 'Example data. These rows are made up to show how the site works.' }
       : snapshot.exampleData
@@ -537,12 +565,16 @@ export function datasetView(
         : []),
       ...before,
     ],
-    downloads,
+    downloads: downloads.map((item) => ({
+      ...item,
+      url: displayPublicDataUrl(item.url, display),
+    })),
+    ...(resolvedFingerprint ? { fingerprint: resolvedFingerprint } : {}),
     opens: Boolean(snapshot.capabilities.inBrowser && files),
     ...(files
       ? {
           files: {
-            urls: files.urls,
+            urls: files.urls.map((u) => displayPublicDataUrl(u, display)),
             resource: files.file.id,
             ...(files.bytes ? { bytes: files.bytes } : {}),
           },
@@ -559,18 +591,7 @@ export function datasetView(
     page: shortLink.href,
     ...(size.length ? { size: size.join(', ') } : {}),
     ...(exactCitation ? { exactCitation } : {}),
-    citation:
-      given && !exactCitation
-        ? given.text
-        : [
-            `${credited.length ? credited.join(', ') : snapshot.title}.`,
-            `${names.title}.`,
-            ...(facts.updated.stated || version?.dates?.publishedAt
-              ? [`${facts.updated.short}.`]
-              : []),
-            ...(credited.length ? [`From ${snapshot.title}.`] : []),
-            shortLink.href,
-          ].join(' '),
+    citation: displayCitationText(rawCitation, display),
     citationNote: exactCitation
       ? 'The publisher’s own citation names the exact files. It is on the Sources page, under “Exact names and fingerprints”.'
       : given

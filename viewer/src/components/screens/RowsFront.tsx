@@ -4,9 +4,8 @@ import type { ReadRequest, ReadResult } from '../../domain/types';
 import { request } from '../../lib/client';
 import { roundsNumbers } from '../../lib/screens/easy';
 import { count } from '../../lib/screens/names';
-import { codeWords, isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
+import { isTooLarge, largeWords, readFront, type Label } from '../../lib/screens/read';
 import {
-  cell,
   endedEmpty,
   expectsRows,
   lower,
@@ -44,6 +43,19 @@ type Props = {
 };
 const room = 5;
 const noColumns: Front['columns'] = [];
+
+export function shownTableRowsLine(front: Front, shownCount: number, totalRows?: string): string {
+  const isSample = front.rows.length > shownCount;
+  const totalPart = totalRows ? ` of ${totalRows} rows` : ' rows';
+  if (front.newest) {
+    return isSample
+      ? `Showing ${shownCount} newest${totalPart} (from ${front.rows.length} read)`
+      : `Showing ${front.rows.length} newest${totalPart}`;
+  }
+  return isSample
+    ? `Showing first ${shownCount}${totalPart} (from ${front.rows.length} read, file order)`
+    : lookedAt(front);
+}
 
 /** A dataset's first rows, drawn the best way they allow, with some of them written out underneath. */
 export function RowsFront({
@@ -240,16 +252,14 @@ export function RowsFront({
       {picture.kind === 'rows' && (
         <div className="picture-says">
           <p>
-            {lookedAt(front)}
+            {shownTableRowsLine(front, nearRows.length, rows)}
             {picked
               ? ', with the most complete ones shown here'
               : front.end === 'whole'
                 ? ''
                 : front.newest
                   ? ` by ${lower(front.newest.label)}`
-                  : front.filed
-                    ? ', in the order the publisher’s file keeps them'
-                    : ''}
+                  : ''}
             .
           </p>
         </div>

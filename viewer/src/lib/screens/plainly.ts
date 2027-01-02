@@ -18,6 +18,9 @@ const signs = [
   /\bowl:\w+/,
   /\b[\w-]+\.(parquet|csv|tsv|tab|json|sqlite\d?|zip|xml|py)\b/i,
   /\b(fail-closed|schema parity|ODCS|schema declarations?|Arrow)\b/i,
+  /\bredistribut(?:e|ion)\s+(?:clearance|check|checklist|review|approval)\b/i,
+  /\b(?:clearance|internal)\s+checklist\b/i,
+  /\b\[[ xX]\]\s+/,
   /\bL\d\b/,
 ];
 /** Whether a sentence is about files, stored names or checks, and not about what the data says. */

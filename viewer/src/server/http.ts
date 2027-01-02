@@ -11,11 +11,12 @@ export const PUBLIC_CORS_PATHS = new Set([
   '/api/facets',
   '/api/resolve',
   '/api/graph',
+  '/api/mcp',
 ]);
 export const PUBLIC_CORS_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type',
+  'Access-Control-Allow-Headers': 'Content-Type, Accept, Mcp-Session-Id',
   'Access-Control-Expose-Headers': 'Server-Timing, X-DDK-Cache',
   'Timing-Allow-Origin': '*',
   'Access-Control-Max-Age': '600',

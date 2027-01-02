@@ -1,7 +1,9 @@
 ---
 /* Names whose tables are here. Each name opens the search on that publisher alone, with any words already typed. */
+import { displayCatalogLabel } from '../../lib/screens/brand-labels';
 import { resolveRequestContainer } from '../../server/container';
 import { listing, type Listed } from '../../server/screens';
+import { configuredViewerTheme } from '../../server/theme';
 /* The rest of the page comes after this, so a slow list is left out and the page goes on. */
 const late = new Promise<Listed[]>((resolve) => setTimeout(() => resolve([]), 1000));
 const listed = resolveRequestContainer(Astro.locals).then(listing).then(({ catalogs }) => catalogs).catch((error): Listed[] => {
@@ -9,12 +11,14 @@ const listed = resolveRequestContainer(Astro.locals).then(listing).then(({ catal
   return [];
 });
 const publishers = await Promise.race([listed, late]);
+const theme = await configuredViewerTheme(Astro.locals);
+const display = theme.display;
 ---
 {publishers.length > 1 && (
   <div>
     <p class="quiet small" id="one-publisher" style="margin-bottom:8px">Or see one publisher’s tables</p>
     <ul class="tags" aria-labelledby="one-publisher">
-      {publishers.map(({ id, title }) => <li><a class="tag" href={`/find?${new URLSearchParams({ catalog: id })}`}>{title}</a></li>)}
+      {publishers.map(({ id, title }) => <li><a class="tag" href={`/find?${new URLSearchParams({ catalog: id })}`}>{displayCatalogLabel(title, display)}</a></li>)}
     </ul>
     <p class="small" style="margin-top:8px"><a href="#publishers">Who are they?</a></p>
   </div>
