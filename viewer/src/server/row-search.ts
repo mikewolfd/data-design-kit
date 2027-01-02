@@ -1198,6 +1198,142 @@ function buildPageAnchorUrl(
   }
 }
 
+const SAFE_SECTION_CITATION_PATH_RE = /^\/(?:page|passage|v1\/record)\?[^\s#\x00-\x1f\x7f]{1,2048}$/;
+const REFUSED_SECTION_QUERY_PARAM_RE = /[?&](?:audience_?scope|visibility_rank)(?:=|&|$)/i;
+const CITATION_URL_EXACT_LOWER = new Set(['url', 'href', 'link', 'listed_on']);
+const CITATION_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isCitationUrlField(key: string): boolean {
+  const lower = key.toLowerCase();
+  return (
+    CITATION_URL_EXACT_LOWER.has(lower) ||
+    lower.endsWith('_url') ||
+    lower.endsWith('url') ||
+    lower.endsWith('_href') ||
+    lower.endsWith('href')
+  );
+}
+
+function hasRefusedNonCitationVisibilityRank(obj: Record<string, unknown>, skipKey?: string): boolean {
+  for (const key of Object.keys(obj)) {
+    if (skipKey !== undefined && key === skipKey) continue;
+    const val = obj[key];
+    if (key.toLowerCase() === VISIBILITY_RANK_FIELD) {
+      if (hasRefusedVisibilityRankFilter({ [key]: val })) return true;
+    } else if (val !== null && typeof val === 'object' && hasRefusedVisibilityRankFilter(val)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeSafeCitationUrl(raw: unknown): string | undefined {
+  const abs = safeCardUrl(raw);
+  if (abs !== undefined) return abs;
+  if (
+    typeof raw === 'string' &&
+    SAFE_SECTION_CITATION_PATH_RE.test(raw) &&
+    !raw.startsWith('//') &&
+    !raw.includes('\\') &&
+    !REFUSED_SECTION_QUERY_PARAM_RE.test(raw)
+  ) {
+    return raw;
+  }
+  return undefined;
+}
+
+function sanitizePassageCitationEntry(raw: unknown): Record<string, unknown> | undefined {
+  // Check disclosure & visibility_rank across the ENTIRE entry before any field-count truncation.
+  if (!isObject(raw) || isNonPublicAudience(raw) || hasRefusedVisibilityRankFilter(raw)) {
+    return undefined;
+  }
+  const out: Record<string, unknown> = {};
+  let kept = 0;
+  for (const key of Object.keys(raw)) {
+    if (kept >= 32) break;
+    if (
+      !key ||
+      key.length > 64 ||
+      CITATION_FORBIDDEN_KEYS.has(key) ||
+      /[\x00-\x1f\x7f]/.test(key)
+    ) {
+      continue;
+    }
+    if (key.toLowerCase() === VISIBILITY_RANK_FIELD) {
+      continue;
+    }
+    const val = raw[key];
+    if (isCitationUrlField(key)) {
+      const safeUrl = sanitizeSafeCitationUrl(val);
+      if (safeUrl !== undefined) {
+        out[key] = safeUrl;
+        kept += 1;
+      }
+      continue;
+    }
+    if (key === 'text_sha256' || key === 'sourceSha256') {
+      if (typeof val === 'string' && SHA256_HEX_RE.test(val)) {
+        out[key] = val;
+        kept += 1;
+      }
+      continue;
+    }
+    if (typeof val === 'string') {
+      const clean = sanitizeCardText(val, 500);
+      if (clean !== undefined) {
+        out[key] = clean;
+        kept += 1;
+      }
+    } else if (typeof val === 'number') {
+      if (Number.isFinite(val)) {
+        out[key] = val;
+        kept += 1;
+      }
+    } else if (typeof val === 'boolean' || val === null) {
+      out[key] = val;
+      kept += 1;
+    } else if (Array.isArray(val)) {
+      if (key === 'source_segments') {
+        const segs: Array<{ start: number; end: number }> = [];
+        for (let i = 0; i < Math.min(val.length, 64); i += 1) {
+          const seg = val[i];
+          if (
+            isObject(seg) &&
+            typeof seg.start === 'number' &&
+            typeof seg.end === 'number' &&
+            Number.isSafeInteger(seg.start) &&
+            Number.isSafeInteger(seg.end) &&
+            seg.start >= 0 &&
+            seg.end > seg.start
+          ) {
+            segs.push({ start: seg.start, end: seg.end });
+          }
+        }
+        if (segs.length > 0) {
+          out[key] = segs;
+          kept += 1;
+        }
+      } else {
+        const items: Array<string | number> = [];
+        for (let i = 0; i < Math.min(val.length, 64); i += 1) {
+          const item = val[i];
+          if (typeof item === 'string') {
+            const clean = sanitizeCardText(item, 256);
+            if (clean !== undefined) items.push(clean);
+          } else if (typeof item === 'number' && Number.isFinite(item)) {
+            items.push(item);
+          }
+        }
+        if (items.length > 0 || val.length === 0) {
+          out[key] = items;
+          kept += 1;
+        }
+      }
+    }
+  }
+  return kept > 0 ? out : undefined;
+}
+
 function sanitizePassageDoc(doc: unknown): unknown {
   if (!isObject(doc)) return doc;
   const rawCitations = doc.citations;
@@ -1210,7 +1346,9 @@ function sanitizePassageDoc(doc: unknown): unknown {
           Number.isSafeInteger(doc.match_page) &&
           doc.match_page >= 1
         ? doc.match_page
-        : undefined;
+        : typeof doc.page === 'number' && Number.isSafeInteger(doc.page) && doc.page >= 1
+          ? doc.page
+          : undefined;
   const topPageCount =
     typeof doc.pageCount === 'number' && Number.isSafeInteger(doc.pageCount) && doc.pageCount >= 1
       ? doc.pageCount
@@ -1219,20 +1357,51 @@ function sanitizePassageDoc(doc: unknown): unknown {
           doc.page_count >= 1
         ? doc.page_count
         : undefined;
-  if (!isObject(rawCitations)) {
+  const refusedCitationsWrapper =
+    isObject(rawCitations) &&
+    (isNonPublicAudience(rawCitations) ||
+      hasRefusedNonCitationVisibilityRank(
+        rawCitations,
+        Array.isArray(rawCitations.citations) ? 'citations' : undefined,
+      ));
+  if (!isObject(rawCitations) || refusedCitationsWrapper) {
     const next: Record<string, unknown> = { ...doc };
     delete next.pageAnchorUrl;
+    if (refusedCitationsWrapper) delete next.citations;
     if (topPageNumber !== undefined) next.pageNumber = topPageNumber;
     if (topPageCount !== undefined) next.pageCount = topPageCount;
     return next;
   }
-  const sourceUrl = safeCardUrl(rawCitations.sourceUrl);
+  let nestedCitations: Record<string, unknown> | Array<Record<string, unknown>> | undefined;
+  if (Array.isArray(rawCitations.citations)) {
+    const items: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < Math.min(rawCitations.citations.length, 256); i += 1) {
+      const clean = sanitizePassageCitationEntry(rawCitations.citations[i]);
+      if (clean !== undefined) items.push(clean);
+    }
+    nestedCitations = items;
+  } else if (isObject(rawCitations.citations)) {
+    nestedCitations = sanitizePassageCitationEntry(rawCitations.citations);
+  }
+  const nestedObj =
+    nestedCitations && !Array.isArray(nestedCitations) ? nestedCitations : undefined;
+
+  const sourceUrl =
+    safeCardUrl(rawCitations.sourceUrl) ??
+    safeCardUrl(rawCitations.source_url) ??
+    (nestedObj ? (safeCardUrl(nestedObj.source_url) ?? safeCardUrl(nestedObj.sourceUrl)) : undefined);
+  const rawCitePage =
+    typeof rawCitations.page === 'number' &&
+    Number.isSafeInteger(rawCitations.page) &&
+    rawCitations.page >= 1
+      ? rawCitations.page
+      : undefined;
   const pageNumber =
     typeof rawCitations.pageNumber === 'number' &&
     Number.isSafeInteger(rawCitations.pageNumber) &&
     rawCitations.pageNumber >= 1
       ? rawCitations.pageNumber
-      : topPageNumber;
+      : (rawCitePage ?? topPageNumber);
   const pageCount =
     typeof rawCitations.pageCount === 'number' &&
     Number.isSafeInteger(rawCitations.pageCount) &&
@@ -1241,7 +1410,13 @@ function sanitizePassageDoc(doc: unknown): unknown {
       : topPageCount;
   const pageAnchorUrl = buildPageAnchorUrl(sourceUrl, pageNumber);
   const citations: Record<string, unknown> = {};
-  const title = sanitizeCardText(rawCitations.title, 300);
+  const nestedTitleRaw =
+    nestedObj && typeof nestedObj.title === 'string'
+      ? nestedObj.title.slice(0, 300)
+      : undefined;
+  const title =
+    sanitizeCardText(rawCitations.title, 300) ??
+    (nestedTitleRaw !== undefined ? sanitizeCardText(nestedTitleRaw, 300) : undefined);
   if (title !== undefined) citations.title = title;
   if (sourceUrl !== undefined) citations.sourceUrl = sourceUrl;
   if (pageNumber !== undefined) citations.pageNumber = pageNumber;
@@ -1270,6 +1445,28 @@ function sanitizePassageDoc(doc: unknown): unknown {
     SHA256_HEX_RE.test(rawCitations.sourceSha256)
   ) {
     citations.sourceSha256 = rawCitations.sourceSha256;
+  }
+  const sourceField = sanitizeCardText(rawCitations.source_field, 128);
+  if (sourceField !== undefined) {
+    citations.source_field = sourceField;
+  } else if (rawCitations.source_field === null) {
+    citations.source_field = null;
+  }
+  if (
+    typeof rawCitations.text_sha256 === 'string' &&
+    SHA256_HEX_RE.test(rawCitations.text_sha256)
+  ) {
+    citations.text_sha256 = rawCitations.text_sha256;
+  } else if (rawCitations.text_sha256 === null) {
+    citations.text_sha256 = null;
+  }
+  if (rawCitePage !== undefined) {
+    citations.page = rawCitePage;
+  } else if (rawCitations.page === null) {
+    citations.page = null;
+  }
+  if (nestedCitations !== undefined) {
+    citations.citations = nestedCitations;
   }
   const out: Record<string, unknown> = { ...doc, citations };
   delete out.pageAnchorUrl;
@@ -2215,7 +2412,9 @@ export class RowSearch implements SearchEnginePort {
     }
     return {
       ...raw,
-      docs: raw.docs.map(sanitizePassageDoc),
+      docs: raw.docs
+        .filter((doc) => !(isObject(doc) && hasRefusedNonCitationVisibilityRank(doc, 'citations')))
+        .map(sanitizePassageDoc),
       ...extractCoverageCandorResponseFields(raw),
     };
   }

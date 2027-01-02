@@ -1139,3 +1139,285 @@ test('review regressions: resolveExactKey contract, markSegments bounds, unpinne
     (err: any) => err?.status === 409 && err?.code === 'configuration_changed',
   );
 });
+
+test('RowSearch.passages preserves CitationsReader projection + nested citations while stripping unsafe URLs and private entries', async () => {
+  const sha = 'a'.repeat(64);
+  const workerPayload = {
+    docs: [
+      {
+        docId: 42,
+        score: 0.88,
+        bestPassageId: 901,
+        passages: 2,
+        page: 105,
+        pageAt: 2455,
+        charStart: 100,
+        charEnd: 350,
+        fieldId: 0,
+        citations: {
+          source_field: 'body',
+          text_sha256: sha,
+          page: null,
+          citations: {
+            member_key: 'ec3f950b2fe10492',
+            title: 'HOUSING AFFORDABILITY HEARING',
+            source_url: 'https://www.govinfo.gov/content/pkg/CHRG-114hhrg24066.zip',
+            publisher_url: 'javascript:alert(1)',
+            congress: 114,
+            document_date: '2016-05-12',
+            committee_keys: ['hsba00', 'hsba04'],
+            identifiers: ['CHRG-114hhrg24066'],
+          },
+        },
+      },
+      {
+        docId: 43,
+        score: 0.77,
+        bestPassageId: 902,
+        passages: 1,
+        page: 7,
+        citations: {
+          source_field: 'body',
+          text_sha256: sha,
+          page: 7,
+          citations: [
+            {
+              span_start: 10,
+              span_end: 25,
+              matched_text: '26 U.S.C. 32(a)',
+              cited_reference: 'usc:26:32(a)',
+              url: '/page?id=doc-43&page=7&configVersion=v1',
+              source_segments: [
+                { start: 10, end: 25 },
+                { start: 30, end: 20 },
+              ],
+            },
+            {
+              span_start: 40,
+              span_end: 50,
+              matched_text: 'unsafe link',
+              url: 'javascript:alert(2)',
+            },
+            {
+              span_start: 60,
+              span_end: 70,
+              matched_text: 'private leaked',
+              visibility_rank: 1,
+            },
+          ],
+        },
+      },
+    ],
+    passages: [],
+    telemetry: { costUsd: 0 },
+  };
+  const fetcher: typeof fetch = async (input) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes('/capabilities')) {
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'congress',
+        catalogSha256: sha,
+        capabilities: ['sparse', 'passages'],
+        tables: {
+          search: [
+            {
+              dataset: 'documents',
+              datasetId: 'ds-docs',
+              versionId: 'v1',
+              key: ['id'],
+              live: false,
+              columns: ['id', 'title', 'body'],
+              passages: 'congress/passages/passage_manifest.json',
+            },
+          ],
+        },
+      });
+    }
+    return Response.json(workerPayload);
+  };
+  const rowSearch = new RowSearch({} as any, { fetch: fetcher });
+  const snapshot = makeSnapshot('congress', 'https://rows.example/congress');
+  const res = (await rowSearch.passages(
+    { query: 'housing', mode: 'hybrid', limit: 2 },
+    { snapshot },
+  )) as { docs: Array<Record<string, any>> };
+
+  assert.equal(res.docs.length, 2);
+  const d0 = res.docs[0]!;
+  assert.equal(d0.pageNumber, 105);
+  assert.equal(
+    d0.pageAnchorUrl,
+    'https://www.govinfo.gov/content/pkg/CHRG-114hhrg24066.zip#page=105',
+  );
+  assert.equal(d0.citations.source_field, 'body');
+  assert.equal(d0.citations.text_sha256, sha);
+  assert.equal(d0.citations.page, null);
+  assert.equal(d0.citations.title, 'HOUSING AFFORDABILITY HEARING');
+  assert.equal(
+    d0.citations.sourceUrl,
+    'https://www.govinfo.gov/content/pkg/CHRG-114hhrg24066.zip',
+  );
+  assert.equal(d0.citations.citations.member_key, 'ec3f950b2fe10492');
+  assert.equal(d0.citations.citations.congress, 114);
+  assert.deepEqual(d0.citations.citations.committee_keys, ['hsba00', 'hsba04']);
+  assert.equal(d0.citations.citations.publisher_url, undefined);
+
+  const d1 = res.docs[1]!;
+  assert.equal(d1.pageNumber, 7);
+  assert.equal(d1.citations.page, 7);
+  assert.equal(d1.citations.citations.length, 2);
+  assert.equal(d1.citations.citations[0].url, '/page?id=doc-43&page=7&configVersion=v1');
+  assert.deepEqual(d1.citations.citations[0].source_segments, [{ start: 10, end: 25 }]);
+  assert.equal(d1.citations.citations[1].url, undefined);
+
+  // Security & edge-case regressions (Findings 1-8):
+  // - 35th-key visibility_rank: 1, wrapper visibility_rank: 1, doc-level visibility_rank: 1,
+  //   nested source_segments visibility_rank: 1, -0, case-insensitive URL schemes (listed_on/href/link/URL),
+  //   relative source_url fallback to absolute sourceUrl, __proto__ skipping, non-mutation, and 403 audienceScope.
+  const trailing35: Record<string, unknown> = {};
+  for (let i = 0; i < 34; i += 1) trailing35[`k${i}`] = `v${i}`;
+  trailing35.visibility_rank = 1;
+  const protoEntry = JSON.parse(
+    '{"__proto__":{"polluted":true},"constructor":"bad","prototype":"bad","label":"safe","listed_on":"javascript:alert(1)","href":"data:text/html,x","link":"vbscript:msg","URL":"//evil.example/x","Source_Url":"/page?id=1\\\\bad","pageAnchorUrl":"/page?id=1&audienceScope=enclave_private"}',
+  );
+  const sparseArr = new Array(3);
+  sparseArr[1] = 'kept';
+  const longTitle = 'A'.repeat(350);
+  const secPayload = {
+    docs: [
+      {
+        docId: 50,
+        score: 0.9,
+        visibility_rank: 1,
+        citations: { source_field: 'body', text_sha256: sha, page: 1, citations: { title: 'Hidden Doc' } },
+      },
+      {
+        docId: 51,
+        score: 0.85,
+        page: 3,
+        citations: {
+          visibility_rank: 1,
+          source_field: 'body',
+          title: 'Secret Wrapper',
+          sourceUrl: 'https://example.org/secret.pdf',
+          citations: [{ matched_text: 'should be wiped' }],
+        },
+      },
+      {
+        docId: 52,
+        score: 0.8,
+        page: 4,
+        citations: {
+          source_field: null,
+          text_sha256: null,
+          page: null,
+          citations: [
+            trailing35,
+            { matched_text: 'neg-zero', visibility_rank: -0 },
+            { matched_text: 'nested-rank', meta: { visibility_rank: '1' } },
+            { matched_text: 'seg-rank', source_segments: [{ start: 0, end: 5, visibility_rank: 1 }] },
+            protoEntry,
+          ],
+        },
+      },
+      {
+        docId: 53,
+        score: 0.75,
+        page: 8,
+        citations: {
+          source_field: 'body',
+          text_sha256: sha,
+          citations: {
+            title: longTitle,
+            source_url: '/page?id=53&page=8&configVersion=v1',
+            sourceUrl: 'https://example.org/fallback.pdf',
+            tags: sparseArr,
+            empty_list: [],
+            dropped_objs: [{ a: 1 }, { b: 2 }],
+          },
+        },
+      },
+    ],
+    passages: [],
+    telemetry: { costUsd: 0 },
+  };
+  const secSnapshotCopy = JSON.stringify(secPayload);
+  const secFetcher: typeof fetch = async (input) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.includes('/capabilities')) {
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'congress',
+        catalogSha256: sha,
+        capabilities: ['sparse', 'passages'],
+        tables: {
+          search: [
+            {
+              dataset: 'documents',
+              datasetId: 'ds-docs',
+              versionId: 'v1',
+              key: ['id'],
+              live: false,
+              columns: ['id', 'title', 'body'],
+              passages: 'congress/passages/passage_manifest.json',
+            },
+          ],
+        },
+      });
+    }
+    // Send literal -0 on the wire (Response.json/JSON.stringify coerces JS -0 to "0").
+    const rawJson = JSON.stringify(secPayload).replace(
+      '"matched_text":"neg-zero","visibility_rank":0',
+      '"matched_text":"neg-zero","visibility_rank":-0',
+    );
+    return new Response(rawJson, { headers: { 'content-type': 'application/json' } });
+  };
+  const secSearch = new RowSearch({} as any, { fetch: secFetcher });
+  const secRes = (await secSearch.passages(
+    { query: 'security', mode: 'hybrid', limit: 5 },
+    { snapshot },
+  )) as { docs: Array<Record<string, any>> };
+
+  // Doc 50 (doc-level visibility_rank: 1) dropped completely.
+  assert.deepEqual(
+    secRes.docs.map((d) => d.docId),
+    [51, 52, 53],
+  );
+  // Doc 51 (wrapper visibility_rank: 1) has citations and pageAnchorUrl stripped.
+  assert.equal(secRes.docs[0]!.citations, undefined);
+  assert.equal(secRes.docs[0]!.pageAnchorUrl, undefined);
+  // Doc 52 drops trailing35, -0, nested-rank, and seg-rank; keeps only sanitized protoEntry.
+  const d52 = secRes.docs[1]!;
+  assert.equal(d52.citations.source_field, null);
+  assert.equal(d52.citations.text_sha256, null);
+  assert.equal(d52.citations.page, null);
+  assert.equal(d52.citations.citations.length, 1);
+  assert.deepEqual(d52.citations.citations[0], { label: 'safe' });
+  // Doc 53 falls back from relative source_url to absolute sourceUrl, lifts 300-char title, handles sparse/empty/dropped arrays.
+  const d53 = secRes.docs[2]!;
+  assert.equal(d53.citations.sourceUrl, 'https://example.org/fallback.pdf');
+  assert.equal(d53.pageAnchorUrl, 'https://example.org/fallback.pdf#page=8');
+  assert.equal(d53.citations.title, 'A'.repeat(300));
+  assert.deepEqual(d53.citations.citations.tags, ['kept']);
+  assert.deepEqual(d53.citations.citations.empty_list, []);
+  assert.equal(d53.citations.citations.dropped_objs, undefined);
+  // Input payload was not mutated.
+  assert.equal(JSON.stringify(secPayload), secSnapshotCopy);
+
+  // Private audienceScope on worker passage payload fails closed 403.
+  const privSearch = new RowSearch({} as any, {
+    fetch: async (input) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url.includes('/capabilities')) return secFetcher(input);
+      return Response.json({
+        docs: [{ docId: 1, score: 1, citations: { audienceScope: 'enclave_private' } }],
+        passages: [],
+      });
+    },
+  });
+  await assert.rejects(
+    () => privSearch.passages({ query: 'private', mode: 'hybrid' }, { snapshot }),
+    (err: any) => err?.status === 403 && err?.code === 'disclosure_refused',
+  );
+});
