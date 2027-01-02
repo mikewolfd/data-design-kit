@@ -328,6 +328,8 @@ const R2_RANGE_CACHE_PATH_RE = /^\/__r2range\/v1\/(0|[1-9]\d*)\/([1-9]\d*)\/([^/
 const R2_META_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const MAX_R2_META_CACHE_BYTES = 4 * 1024 * 1024;
 export const MAX_R2_RANGE_CACHE_BYTES = 2 * 1024 * 1024;
+export const MAX_ISOLATE_RANGE_LRU_BYTES = 24 * 1024 * 1024;
+export const MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES = 256 * 1024;
 const QUERY_CACHE_SCHEMA_VERSION = 'v1';
 const QUERY_CACHE_PREFIX = `/__query/${QUERY_CACHE_SCHEMA_VERSION}/`;
 const QUERY_CACHE_PATH_RE = /^\/__query\/v1\/([a-f0-9]{64})$/;
@@ -706,13 +708,161 @@ export async function fetchCachedR2MetaObject(
   return syntheticR2Object(res);
 }
 
-/** Fetch an immutable `<= 2 MiB` byte range through a managed `CachedR2Meta` Worker entrypoint binding. */
+export type CachedRangeEntry = {
+  bytes: ArrayBuffer;
+  size: number;
+  etag: string;
+  httpEtag: string;
+};
+
+export type IsolateRangeLru = {
+  get(cacheKey: string): CachedRangeEntry | undefined;
+  set(cacheKey: string, entry: CachedRangeEntry): void;
+  readonly totalBytes: number;
+  readonly count: number;
+};
+
+/** Bounded per-isolate LRU cache for immutable `<= 256 KiB` R2 byte-range slices (`<= 24 MiB` total). */
+export function createIsolateRangeLru(
+  maxBytes = MAX_ISOLATE_RANGE_LRU_BYTES,
+  maxEntryBytes = MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES,
+): IsolateRangeLru {
+  const entries = new Map<string, CachedRangeEntry>();
+  let total = 0;
+  return {
+    get(cacheKey: string): CachedRangeEntry | undefined {
+      const hit = entries.get(cacheKey);
+      if (!hit) return undefined;
+      entries.delete(cacheKey);
+      entries.set(cacheKey, hit);
+      return hit;
+    },
+    set(cacheKey: string, entry: CachedRangeEntry): void {
+      const len = entry.bytes.byteLength;
+      if (len < 1 || len > maxEntryBytes || len > maxBytes) return;
+      const existing = entries.get(cacheKey);
+      if (existing) {
+        total -= existing.bytes.byteLength;
+        entries.delete(cacheKey);
+      }
+      while (total + len > maxBytes && entries.size > 0) {
+        const oldestKey = entries.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = entries.get(oldestKey);
+        entries.delete(oldestKey);
+        if (oldest) total -= oldest.bytes.byteLength;
+      }
+      entries.set(cacheKey, entry);
+      total += len;
+    },
+    get totalBytes() {
+      return total;
+    },
+    get count() {
+      return entries.size;
+    },
+  };
+}
+
+const bucketRangeLrus = new WeakMap<object, IsolateRangeLru>();
+
+/** Returns the bounded L1 immutable range LRU scoped strictly to one `Bucket` binding instance. */
+export function getIsolateRangeLru(bucket: object): IsolateRangeLru {
+  let lru = bucketRangeLrus.get(bucket);
+  if (!lru) {
+    lru = createIsolateRangeLru();
+    bucketRangeLrus.set(bucket, lru);
+  }
+  return lru;
+}
+
+function syntheticR2ObjectFromCachedRange(entry: CachedRangeEntry) {
+  let bodyStream: ReadableStream<Uint8Array<ArrayBuffer>> | undefined;
+  return {
+    etag: entry.etag,
+    httpEtag: entry.httpEtag,
+    size: entry.size,
+    httpMetadata: {} as { contentEncoding?: string; contentType?: string },
+    get body(): ReadableStream<Uint8Array<ArrayBuffer>> {
+      if (!bodyStream) {
+        let offset = 0;
+        const src = new Uint8Array(entry.bytes);
+        bodyStream = new ReadableStream({
+          type: 'bytes',
+          pull(controller) {
+            if (offset >= src.byteLength) {
+              controller.close();
+              return;
+            }
+            const byob = controller.byobRequest;
+            if (byob && byob.view) {
+              const target = new Uint8Array(
+                byob.view.buffer,
+                byob.view.byteOffset,
+                byob.view.byteLength,
+              );
+              const n = Math.min(target.byteLength, src.byteLength - offset);
+              target.set(src.subarray(offset, offset + n));
+              offset += n;
+              byob.respond(n);
+              if (offset >= src.byteLength) controller.close();
+              return;
+            }
+            const chunk = new Uint8Array(entry.bytes.slice(offset));
+            offset = src.byteLength;
+            controller.enqueue(chunk);
+            controller.close();
+          },
+        });
+      }
+      return bodyStream;
+    },
+    async arrayBuffer(): Promise<ArrayBuffer> {
+      return entry.bytes.slice(0);
+    },
+    async text(): Promise<string> {
+      return new TextDecoder('utf-8').decode(entry.bytes);
+    },
+    async json(): Promise<unknown> {
+      return JSON.parse(new TextDecoder('utf-8').decode(entry.bytes));
+    },
+  };
+}
+
+/** True iff both environment `AUDIENCE_SCOPE` and incoming request scope are strictly public. */
+export function isPublicEnvAndRequest(
+  request: Request,
+  env: { AUDIENCE_SCOPE?: string },
+): boolean {
+  if (
+    typeof env.AUDIENCE_SCOPE === 'string' &&
+    env.AUDIENCE_SCOPE.trim() !== '' &&
+    env.AUDIENCE_SCOPE.trim() !== 'public'
+  ) {
+    return false;
+  }
+  let url: URL;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return false;
+  }
+  return !isNonPublicRequestScope(request, url);
+}
+
+/** Fetch an immutable `<= 2 MiB` byte range through L1 isolate LRU + L2 managed `CachedR2Meta`. */
 export async function fetchCachedR2RangeObject(
   binding: CachedR2MetaBinding,
   key: string,
   offset: number,
   length: number,
+  l1Lru?: IsolateRangeLru,
 ): Promise<ReturnType<typeof syntheticR2Object> | null> {
+  const l1Key = l1Lru && length <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES ? `${key}\0${offset}\0${length}` : undefined;
+  if (l1Lru && l1Key) {
+    const hit = l1Lru.get(l1Key);
+    if (hit) return syntheticR2ObjectFromCachedRange(hit);
+  }
   const res = await binding.fetch(
     new Request(
       `${INTERNAL_CACHE_ORIGIN}${R2_RANGE_CACHE_PREFIX}${offset}/${length}/${encodeURIComponent(key)}`,
@@ -730,6 +880,48 @@ export async function fetchCachedR2RangeObject(
   if (res.status !== 200) {
     await res.body?.cancel?.().catch(() => {});
     throw new Error(`CachedR2Meta range returned HTTP ${res.status}`);
+  }
+  if (l1Lru && l1Key) {
+    const ccLower = (res.headers.get('cache-control') ?? '').toLowerCase();
+    const rawSize = res.headers.get('x-r2-size');
+    const fullSize = rawSize && /^\d+$/.test(rawSize) ? Number(rawSize) : undefined;
+    const rawLen = res.headers.get('content-length');
+    const declaredLen = rawLen && /^\d+$/.test(rawLen) ? Number(rawLen) : undefined;
+    const contentEncoding = res.headers.get('x-r2-content-encoding');
+    const strong = strongEtagOf({
+      etag: res.headers.get('x-r2-etag') ?? undefined,
+      httpEtag: res.headers.get('etag') ?? undefined,
+    });
+    if (
+      ccLower.includes('public') &&
+      ccLower.includes('immutable') &&
+      !ccLower.includes('no-store') &&
+      !ccLower.includes('private') &&
+      !contentEncoding &&
+      strong &&
+      fullSize !== undefined &&
+      Number.isSafeInteger(fullSize) &&
+      fullSize > 0 &&
+      (declaredLen === undefined || declaredLen <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES)
+    ) {
+      const bytes = await res.arrayBuffer();
+      if (bytes.byteLength >= 1 && bytes.byteLength <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES) {
+        const entry: CachedRangeEntry = {
+          bytes,
+          size: fullSize,
+          etag: strong.etag,
+          httpEtag: strong.httpEtag,
+        };
+        l1Lru.set(l1Key, entry);
+        return syntheticR2ObjectFromCachedRange(entry);
+      }
+      return syntheticR2ObjectFromCachedRange({
+        bytes,
+        size: fullSize,
+        etag: strong.etag,
+        httpEtag: strong.httpEtag,
+      });
+    }
   }
   return syntheticR2Object(res, true);
 }
@@ -1129,7 +1321,7 @@ function subrequestLimitForRoute(
     : budget.maxSubrequests;
 }
 
-type RequestBudget = { used: number; cachedR2Meta?: CachedR2MetaBinding };
+type RequestBudget = { used: number; cachedR2Meta?: CachedR2MetaBinding; audiencePublic: boolean };
 const requestBudgetStorage = new AsyncLocalStorage<RequestBudget>();
 const stableBuckets = new WeakMap<Bucket, Bucket>();
 
@@ -1138,6 +1330,7 @@ const stableBuckets = new WeakMap<Bucket, Bucket>();
 function getStableCountedBucket(raw: Bucket): Bucket {
   const existing = stableBuckets.get(raw);
   if (existing) return existing;
+  const rangeLru = getIsolateRangeLru(raw);
   const bucket: Bucket = {
     async get(key, options) {
       const store = requestBudgetStorage.getStore();
@@ -1152,6 +1345,7 @@ function getStableCountedBucket(raw: Bucket): Bucket {
             key,
             options.range.offset,
             options.range.length,
+            store.audiencePublic ? rangeLru : undefined,
           );
         }
       }
@@ -1179,7 +1373,11 @@ function withRequestBudget(
   ) => Promise<Response>,
 ) {
   return (request: Request, env: Env, context: unknown) => {
-    const budget: RequestBudget = { used: 0, cachedR2Meta: getCachedR2MetaBinding(context) };
+    const budget: RequestBudget = {
+      used: 0,
+      cachedR2Meta: getCachedR2MetaBinding(context),
+      audiencePublic: isPublicEnvAndRequest(request, env),
+    };
     return requestBudgetStorage.run(budget, dispatch, request, env, context, budget);
   };
 }

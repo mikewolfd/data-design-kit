@@ -9,7 +9,9 @@ import {
   fetchCachedR2MetaObject,
   fetchCachedR2RangeObject,
   getCachedR2MetaBinding,
+  getIsolateRangeLru,
   isCacheableR2Range,
+  isPublicEnvAndRequest,
   isSafeImmutableR2Key,
   type Bucket,
   type CachedR2MetaBinding,
@@ -93,7 +95,12 @@ function derivePrefixFromManifestKey(manifestKey: string): string {
   return slash === -1 ? '' : manifestKey.slice(0, slash);
 }
 
-type ShardBudgetStore = { used: number; limit: number; cachedR2Meta?: CachedR2MetaBinding };
+type ShardBudgetStore = {
+  used: number;
+  limit: number;
+  cachedR2Meta?: CachedR2MetaBinding;
+  audiencePublic: boolean;
+};
 
 const shardBudgetStorage = new AsyncLocalStorage<ShardBudgetStore>();
 const stableBucketProxies = new WeakMap<object, ShardEnv['ROW_SEARCH_BUCKET']>();
@@ -103,6 +110,7 @@ function getStableCountedBucket(
 ): ShardEnv['ROW_SEARCH_BUCKET'] {
   const existing = stableBucketProxies.get(bucket);
   if (existing) return existing;
+  const rangeLru = getIsolateRangeLru(bucket);
   const take = () => {
     const store = shardBudgetStorage.getStore();
     if (!store) {
@@ -127,6 +135,7 @@ function getStableCountedBucket(
             key,
             options.range.offset,
             options.range.length,
+            store.audiencePublic ? rangeLru : undefined,
           );
         }
       }
@@ -363,7 +372,12 @@ export function createMultiplexedShardWorker(
       };
       try {
         return await shardBudgetStorage.run(
-          { used: 0, limit: subrequestCap, cachedR2Meta: getCachedR2MetaBinding(ctx) },
+          {
+            used: 0,
+            limit: subrequestCap,
+            cachedR2Meta: getCachedR2MetaBinding(ctx),
+            audiencePublic: isPublicEnvAndRequest(request, env),
+          },
           () =>
             typeof handler === 'function'
               ? handler(forwarded, shardEnv, ctx, resolved)

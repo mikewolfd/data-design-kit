@@ -19,8 +19,13 @@ import { pathToFileURL } from 'node:url';
 import { RevocationStateUnavailableError } from '../../search-server/delta-ring';
 import {
   createCachedR2MetaHandler,
+  createIsolateRangeLru,
   fetchCachedR2RangeObject,
+  getIsolateRangeLru,
   isCacheableR2Range,
+  isPublicEnvAndRequest,
+  MAX_ISOLATE_RANGE_LRU_BYTES,
+  MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES,
   MAX_R2_RANGE_CACHE_BYTES,
   searchGraphWorker,
   type Bucket,
@@ -1627,4 +1632,91 @@ test('CachedR2Meta /__r2range/v1 caches <=2 MiB immutable slices with full x-r2-
   assert.ok(weakStreamObj?.body);
   await weakStreamObj.body.cancel();
   assert.equal(streamCancelled, true);
+
+  // L1 bounded IsolateRangeLru: zero-I/O repeat hits, buffer clone isolation, LRU eviction, and no-store/oversize bypass.
+  assert.equal(MAX_ISOLATE_RANGE_LRU_BYTES, 24 * 1024 * 1024);
+  assert.equal(MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES, 256 * 1024);
+  const smallLru = createIsolateRangeLru(32, 20);
+  smallLru.set('a', { bytes: new Uint8Array(16).fill(1).buffer, size: 100, etag: 'e', httpEtag: '"e"' });
+  smallLru.set('b', { bytes: new Uint8Array(16).fill(2).buffer, size: 100, etag: 'e', httpEtag: '"e"' });
+  assert.equal(smallLru.totalBytes, 32);
+  assert.equal(smallLru.count, 2);
+  // Touch 'a' so 'b' becomes LRU, then insert 'c' -> 'b' evicted, 'a' + 'c' retained.
+  assert.ok(smallLru.get('a'));
+  smallLru.set('c', { bytes: new Uint8Array(16).fill(3).buffer, size: 100, etag: 'e', httpEtag: '"e"' });
+  assert.equal(smallLru.get('b'), undefined);
+  assert.ok(smallLru.get('a'));
+  assert.ok(smallLru.get('c'));
+  assert.equal(smallLru.totalBytes, 32);
+  // Entry exceeding maxEntryBytes (21 > 20) is ignored cleanly.
+  smallLru.set('oversize', { bytes: new Uint8Array(21).buffer, size: 100, etag: 'e', httpEtag: '"e"' });
+  assert.equal(smallLru.get('oversize'), undefined);
+
+  // End-to-end L1 + L2 integration: second fetch makes ZERO CachedR2Meta fetches and isolates mutated buffers.
+  const liveLru = createIsolateRangeLru();
+  let l2Calls = 0;
+  const countedBinding = {
+    fetch: (req: Request | string) => {
+      l2Calls += 1;
+      return handler(req as Request, env);
+    },
+  };
+  const firstHit = await fetchCachedR2RangeObject(countedBinding, key, 10, 16, liveLru);
+  assert.ok(firstHit);
+  assert.equal(l2Calls, 1);
+  assert.equal(liveLru.count, 1);
+  const mutatedBuf = new Uint8Array(await firstHit.arrayBuffer());
+  assert.deepEqual([...mutatedBuf], [...payload.slice(10, 26)]);
+  mutatedBuf.fill(255); // Mutate caller's copy!
+
+  const secondHit = await fetchCachedR2RangeObject(countedBinding, key, 10, 16, liveLru);
+  assert.ok(secondHit);
+  assert.equal(l2Calls, 1, 'L1 hit must not call L2 CachedR2Meta');
+  assert.equal(secondHit.size, 64);
+  assert.deepEqual([...new Uint8Array(await secondHit.arrayBuffer())], [...payload.slice(10, 26)]);
+
+  // Weak ETag (no-store) must never enter L1 LRU.
+  forceWeak = true;
+  await fetchCachedR2RangeObject(countedBinding, key, 0, 16, liveLru);
+  forceWeak = false;
+  assert.equal(liveLru.count, 1, 'no-store response must never populate L1 LRU');
+
+  // Overwrite accounting, WeakMap bucket isolation, isPublicEnvAndRequest, BYOB stream read, and >256 KiB L1 bypass.
+  smallLru.set('a', { bytes: new Uint8Array(8).fill(9).buffer, size: 100, etag: 'e', httpEtag: '"e"' });
+  assert.equal(smallLru.totalBytes, 24);
+  assert.notEqual(getIsolateRangeLru({}), getIsolateRangeLru({}));
+  assert.equal(isPublicEnvAndRequest(new Request('https://row-search.internal/sea/search'), {}), true);
+  assert.equal(
+    isPublicEnvAndRequest(new Request('https://row-search.internal/sea/search'), {
+      AUDIENCE_SCOPE: 'enclave_private',
+    }),
+    false,
+  );
+  assert.equal(
+    isPublicEnvAndRequest(
+      new Request('https://row-search.internal/sea/search?audienceScope=enclave_private'),
+      {},
+    ),
+    false,
+  );
+  const byobHit = await fetchCachedR2RangeObject(countedBinding, key, 10, 16, liveLru);
+  assert.ok(byobHit?.body);
+  const byobReader = byobHit.body.getReader({ mode: 'byob' });
+  const dst = new Uint8Array(16);
+  const firstRead = await byobReader.read(dst);
+  assert.equal(firstRead.done, false);
+  assert.deepEqual([...firstRead.value!], [...payload.slice(10, 26)]);
+  assert.equal((await byobReader.read(new Uint8Array(1))).done, true);
+  byobReader.releaseLock();
+  // > 256 KiB range bypasses L1 while hitting L2.
+  const l2BeforeBig = l2Calls;
+  await fetchCachedR2RangeObject(
+    countedBinding,
+    key,
+    0,
+    MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES + 1,
+    liveLru,
+  );
+  assert.equal(l2Calls, l2BeforeBig + 1);
+  assert.equal(liveLru.count, 1);
 });
