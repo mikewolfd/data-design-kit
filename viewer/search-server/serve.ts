@@ -498,6 +498,12 @@ export function isSafeImmutableR2Key(key: string): boolean {
   return key.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..');
 }
 
+/** True iff `key` is a safe immutable R2 key containing a 64-hex SHA-256 content-addressed release segment. */
+export function isContentAddressedR2Key(key: string): boolean {
+  if (!isSafeImmutableR2Key(key)) return false;
+  return key.split('/').some((seg) => sha256HexRe.test(seg));
+}
+
 function strongEtagOf(obj: {
   etag?: string;
   httpEtag?: string;
@@ -792,6 +798,7 @@ function syntheticR2ObjectFromCachedRange(entry: CachedRangeEntry) {
           pull(controller) {
             if (offset >= src.byteLength) {
               controller.close();
+              controller.byobRequest?.respond(0);
               return;
             }
             const byob = controller.byobRequest;
@@ -857,12 +864,17 @@ export async function fetchCachedR2RangeObject(
   offset: number,
   length: number,
   l1Lru?: IsolateRangeLru,
+  counters?: { l1Hits?: number; l2Calls?: number },
 ): Promise<ReturnType<typeof syntheticR2Object> | null> {
   const l1Key = l1Lru && length <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES ? `${key}\0${offset}\0${length}` : undefined;
   if (l1Lru && l1Key) {
     const hit = l1Lru.get(l1Key);
-    if (hit) return syntheticR2ObjectFromCachedRange(hit);
+    if (hit) {
+      if (counters) counters.l1Hits = (counters.l1Hits ?? 0) + 1;
+      return syntheticR2ObjectFromCachedRange(hit);
+    }
   }
+  if (counters) counters.l2Calls = (counters.l2Calls ?? 0) + 1;
   const res = await binding.fetch(
     new Request(
       `${INTERNAL_CACHE_ORIGIN}${R2_RANGE_CACHE_PREFIX}${offset}/${length}/${encodeURIComponent(key)}`,
@@ -924,6 +936,69 @@ export async function fetchCachedR2RangeObject(
     }
   }
   return syntheticR2Object(res, true);
+}
+
+/** Direct R2 range fallback populating an isolate-scoped L1 LRU for content-addressed immutable slices. */
+export async function fetchDirectR2RangeWithL1(
+  raw: Bucket,
+  key: string,
+  offset: number,
+  length: number,
+  l1Lru: IsolateRangeLru,
+  counters?: { l1Hits?: number; l2Calls?: number },
+) {
+  const validRange = isCacheableR2Range({ offset, length });
+  const l1Key =
+    validRange && length <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES
+      ? `${key}\0${offset}\0${length}`
+      : undefined;
+  if (l1Key) {
+    const hit = l1Lru.get(l1Key);
+    if (hit) {
+      if (counters) counters.l1Hits = (counters.l1Hits ?? 0) + 1;
+      return syntheticR2ObjectFromCachedRange(hit);
+    }
+  }
+  if (counters) counters.l2Calls = (counters.l2Calls ?? 0) + 1;
+  const obj = await raw.get(key, { range: { offset, length } });
+  if (!obj || !l1Key) return obj;
+  const strong = strongEtagOf(obj);
+  const contentEncoding = obj.httpMetadata?.contentEncoding;
+  const validSize =
+    offset >= 0 &&
+    typeof obj.size === 'number' &&
+    Number.isSafeInteger(obj.size) &&
+    obj.size > 0 &&
+    offset < obj.size;
+  const expectedLen = validSize ? Math.min(length, obj.size! - offset) : undefined;
+  if (
+    validSize &&
+    expectedLen !== undefined &&
+    expectedLen >= 1 &&
+    expectedLen <= MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES &&
+    strong &&
+    !contentEncoding &&
+    typeof obj.arrayBuffer === 'function'
+  ) {
+    const bytes = await obj.arrayBuffer();
+    if (bytes.byteLength === expectedLen) {
+      const entry: CachedRangeEntry = {
+        bytes,
+        size: obj.size!,
+        etag: strong.etag,
+        httpEtag: strong.httpEtag,
+      };
+      l1Lru.set(l1Key, entry);
+      return syntheticR2ObjectFromCachedRange(entry);
+    }
+    return syntheticR2ObjectFromCachedRange({
+      bytes,
+      size: obj.size!,
+      etag: strong.etag,
+      httpEtag: strong.httpEtag,
+    });
+  }
+  return obj;
 }
 
 function applyNoStoreR2Headers(
@@ -1321,7 +1396,14 @@ function subrequestLimitForRoute(
     : budget.maxSubrequests;
 }
 
-type RequestBudget = { used: number; cachedR2Meta?: CachedR2MetaBinding; audiencePublic: boolean };
+type RequestBudget = {
+  used: number;
+  cachedR2Meta?: CachedR2MetaBinding;
+  audiencePublic: boolean;
+  l1RangeLru?: IsolateRangeLru;
+  l1Hits: number;
+  l2Calls: number;
+};
 const requestBudgetStorage = new AsyncLocalStorage<RequestBudget>();
 const stableBuckets = new WeakMap<Bucket, Bucket>();
 
@@ -1330,22 +1412,37 @@ const stableBuckets = new WeakMap<Bucket, Bucket>();
 function getStableCountedBucket(raw: Bucket): Bucket {
   const existing = stableBuckets.get(raw);
   if (existing) return existing;
-  const rangeLru = getIsolateRangeLru(raw);
   const bucket: Bucket = {
     async get(key, options) {
       const store = requestBudgetStorage.getStore();
       if (store) store.used += 1;
-      if (store?.cachedR2Meta && options?.onlyIf === undefined && isSafeImmutableR2Key(key)) {
-        if (options?.range === undefined) {
-          return fetchCachedR2MetaObject(store.cachedR2Meta, key);
-        }
-        if (isCacheableR2Range(options.range)) {
-          return fetchCachedR2RangeObject(
-            store.cachedR2Meta,
+      if (options?.onlyIf === undefined && isSafeImmutableR2Key(key)) {
+        const l1Lru =
+          store?.audiencePublic && store.l1RangeLru && isContentAddressedR2Key(key)
+            ? store.l1RangeLru
+            : undefined;
+        if (store?.cachedR2Meta) {
+          if (options?.range === undefined) {
+            return fetchCachedR2MetaObject(store.cachedR2Meta, key);
+          }
+          if (isCacheableR2Range(options.range)) {
+            return fetchCachedR2RangeObject(
+              store.cachedR2Meta,
+              key,
+              options.range.offset,
+              options.range.length,
+              l1Lru,
+              store,
+            );
+          }
+        } else if (l1Lru && isCacheableR2Range(options?.range)) {
+          return fetchDirectR2RangeWithL1(
+            raw,
             key,
             options.range.offset,
             options.range.length,
-            store.audiencePublic ? rangeLru : undefined,
+            l1Lru,
+            store,
           );
         }
       }
@@ -1364,6 +1461,21 @@ function getStableCountedBucket(raw: Bucket): Bucket {
   return bucket;
 }
 
+function withR2L1Header(
+  res: Response,
+  budget: Pick<RequestBudget, 'l1Hits' | 'l2Calls'>,
+): Response {
+  const total = budget.l1Hits + budget.l2Calls;
+  if (total <= 0 || res.status === 403) return res;
+  const headers = new Headers(res.headers);
+  headers.set('x-row-search-r2-l1', `${budget.l1Hits}/${total}`);
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
 function withRequestBudget(
   dispatch: (
     request: Request,
@@ -1371,12 +1483,16 @@ function withRequestBudget(
     context: unknown,
     budget: RequestBudget,
   ) => Promise<Response>,
+  l1RangeLru?: IsolateRangeLru,
 ) {
   return (request: Request, env: Env, context: unknown) => {
     const budget: RequestBudget = {
       used: 0,
       cachedR2Meta: getCachedR2MetaBinding(context),
       audiencePublic: isPublicEnvAndRequest(request, env),
+      ...(l1RangeLru ? { l1RangeLru } : {}),
+      l1Hits: 0,
+      l2Calls: 0,
     };
     return requestBudgetStorage.run(budget, dispatch, request, env, context, budget);
   };
@@ -2554,6 +2670,7 @@ export function searchGraphEntrypoints(
     nextPin: number;
   };
   const manifests = new WeakMap<Bucket, Map<string, CachedManifest>>();
+  const isolateRangeLru = createIsolateRangeLru();
 
   function closeIfIdle(entry: EngineEntry) {
     if (!entry.retired || entry.active) return;
@@ -3301,7 +3418,7 @@ export function searchGraphEntrypoints(
         observe,
         shaPin: props.shaPin,
       });
-      return withObsHeaders(res, observe, budget.used);
+      return withObsHeaders(withR2L1Header(res, budget), observe, budget.used);
     } catch (error) {
       const res = handleWorkerError(error, {
         route: props.route,
@@ -3318,7 +3435,7 @@ export function searchGraphEntrypoints(
         closeIfIdle(borrowed);
       }
     }
-  });
+  }, isolateRangeLru);
 
   const gatewayFetch = withRequestBudget(async (request, env, context, budget) => {
     const startMs = performance.now();
@@ -3617,7 +3734,7 @@ export function searchGraphEntrypoints(
         observe,
         shaPin,
       });
-      return finish(withCacheHeaders(directRes, 'BYPASS'));
+      return finish(withCacheHeaders(withR2L1Header(directRes, budget), 'BYPASS'));
     } catch (error) {
       return finish(
         handleWorkerError(error, {
@@ -3635,7 +3752,7 @@ export function searchGraphEntrypoints(
         closeIfIdle(borrowed);
       }
     }
-  });
+  }, isolateRangeLru);
 
   return {
     fetch: gatewayFetch,

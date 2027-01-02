@@ -21,8 +21,10 @@ import {
   createCachedR2MetaHandler,
   createIsolateRangeLru,
   fetchCachedR2RangeObject,
+  fetchDirectR2RangeWithL1,
   getIsolateRangeLru,
   isCacheableR2Range,
+  isContentAddressedR2Key,
   isPublicEnvAndRequest,
   MAX_ISOLATE_RANGE_LRU_BYTES,
   MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES,
@@ -1719,4 +1721,135 @@ test('CachedR2Meta /__r2range/v1 caches <=2 MiB immutable slices with full x-r2-
   );
   assert.equal(l2Calls, l2BeforeBig + 1);
   assert.equal(liveLru.count, 1);
+
+  // Content-addressed key gate + direct R2 L1 fallback when CachedR2Meta is absent.
+  assert.equal(isContentAddressedR2Key(`all-titles/${DIGEST_A}/sparse_hi.buckets.bin`), true);
+  assert.equal(isContentAddressedR2Key('all-titles/current.json'), false);
+  assert.equal(isContentAddressedR2Key('all-titles/v1/unhashed.bin'), false);
+  const directLru = createIsolateRangeLru();
+  const readsBeforeDirect = r2Reads;
+  const directCounters = { l1Hits: 0, l2Calls: 0 };
+  const d1 = await fetchDirectR2RangeWithL1(bucket, key, 10, 16, directLru, directCounters);
+  const d2 = await fetchDirectR2RangeWithL1(bucket, key, 10, 16, directLru, directCounters);
+  assert.ok(d1 && d2);
+  assert.equal(r2Reads, readsBeforeDirect + 1, 'second direct range fetch must hit L1 LRU');
+  assert.equal(directCounters.l1Hits, 1);
+  assert.equal(directCounters.l2Calls, 1);
+  assert.equal(d2.size, 64);
+  assert.deepEqual([...new Uint8Array(await d2.arrayBuffer!())], [...payload.slice(10, 26)]);
+
+  // Negative controls on fetchDirectR2RangeWithL1: negative offset, null, oob, 0-byte truncated slice (BYOB EOF must not hang!), weak/encoded, >256 KiB.
+  const negLru = createIsolateRangeLru();
+  await fetchDirectR2RangeWithL1(bucket, key, -1, 16, negLru);
+  assert.equal(negLru.count, 0, 'negative offset must not cache');
+  assert.equal(
+    await fetchDirectR2RangeWithL1(bucket, `all-titles/${DIGEST_A}/missing.bin`, 0, 16, negLru),
+    null,
+  );
+  await fetchDirectR2RangeWithL1(bucket, key, 64, 8, negLru);
+  assert.equal(negLru.count, 0, 'offset >= size must not cache');
+  const zeroSliceBucket: Bucket = {
+    async get() {
+      return {
+        size: 64,
+        etag: 'z0',
+        httpEtag: '"z0"',
+        httpMetadata: {},
+        arrayBuffer: async () => new ArrayBuffer(0),
+        json: async () => ({}),
+      };
+    },
+  };
+  const zeroObj = await fetchDirectR2RangeWithL1(zeroSliceBucket, key, 0, 16, negLru);
+  assert.equal(negLru.count, 0, '0-byte mismatched slice must not populate L1');
+  assert.ok(zeroObj?.body);
+  const zeroByob = zeroObj.body.getReader({ mode: 'byob' });
+  const zeroRead = await zeroByob.read(new Uint8Array(16));
+  assert.equal(zeroRead.done, true);
+  assert.equal(zeroRead.value?.byteLength, 0);
+  zeroByob.releaseLock();
+
+  forceWeak = true;
+  await fetchDirectR2RangeWithL1(bucket, key, 0, 16, negLru);
+  forceWeak = false;
+  forceEncoded = true;
+  await fetchDirectR2RangeWithL1(bucket, key, 0, 16, negLru);
+  forceEncoded = false;
+  await fetchDirectR2RangeWithL1(bucket, key, 0, MAX_ISOLATE_RANGE_LRU_ENTRY_BYTES + 1, negLru);
+  assert.equal(negLru.count, 0, 'weak, encoded, and >256 KiB slices must never populate L1');
+
+  // Entrypoint-scoped L1 persists across fresh per-request Bucket wrappers, emits x-row-search-r2-l1, and preserves budget accounting.
+  let freshBucketRangeReads = 0;
+  const makeFreshBucket = (): Bucket => ({
+    async get(k, options) {
+      if (k === 'sea/current.json') {
+        return {
+          json: async () => ({
+            schema_version: 'ddk-search-graph-v2',
+            catalog: 'urn:sea',
+            releaseDigest: DIGEST_A,
+            capabilities: ['sparse'],
+            planes: { search: [] },
+          }),
+        };
+      }
+      freshBucketRangeReads += 1;
+      const off = options?.range?.offset ?? 0;
+      const len = options?.range?.length ?? payload.length;
+      const slice = payload.slice(off, Math.min(payload.length, off + len));
+      return {
+        size: payload.length,
+        etag: 'ep1',
+        httpEtag: '"ep1"',
+        httpMetadata: {},
+        arrayBuffer: async () => slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength),
+        json: async () => ({}),
+      };
+    },
+  });
+  const epWorker = searchGraphWorker({
+    capabilities: ['sparse'],
+    searchV2: async (b, _m, req) => {
+      const reads = Number(req.query) || 1;
+      for (let i = 0; i < reads; i += 1) {
+        const slice = await b.get(`sea/${DIGEST_A}/part.bin`, { range: { offset: 4, length: 16 } });
+        assert.equal((await slice?.arrayBuffer?.())?.byteLength, 16);
+      }
+      return { schema_version: 'ddk-search-graph-v2', catalog: 'urn:sea', tables: [], rows: [], more: false, unread: false };
+    },
+  });
+  const rEp1 = await epWorker.fetch(
+    new Request('https://row-search.internal/sea/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '1' }),
+    }),
+    { ROW_SEARCH_BUCKET: makeFreshBucket(), MAX_SUBREQUESTS: '3', MAX_FANOUT_SUBREQUESTS: '3' },
+    {},
+  );
+  assert.equal(rEp1.status, 200);
+  assert.equal(rEp1.headers.get('x-row-search-r2-l1'), '0/1');
+  const rEp2 = await epWorker.fetch(
+    new Request('https://row-search.internal/sea/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '1' }),
+    }),
+    { ROW_SEARCH_BUCKET: makeFreshBucket(), MAX_SUBREQUESTS: '3', MAX_FANOUT_SUBREQUESTS: '3' },
+    {},
+  );
+  assert.equal(rEp2.status, 200);
+  assert.equal(rEp2.headers.get('x-row-search-r2-l1'), '1/1');
+  assert.equal(freshBucketRangeReads, 1, 'second request with fresh Bucket wrapper must hit entrypoint L1');
+  // Budget still increments on L1 HITs -> 3 L1 hits + 1 manifest read = 4 > MAX_SUBREQUESTS (3) -> 504!
+  const rEpOver = await epWorker.fetch(
+    new Request('https://row-search.internal/sea/search', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ query: '3' }),
+    }),
+    { ROW_SEARCH_BUCKET: makeFreshBucket(), MAX_SUBREQUESTS: '3', MAX_FANOUT_SUBREQUESTS: '3' },
+    {},
+  );
+  assert.equal(rEpOver.status, 504);
 });

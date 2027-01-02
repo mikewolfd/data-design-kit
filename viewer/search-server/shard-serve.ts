@@ -6,15 +6,18 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  createIsolateRangeLru,
   fetchCachedR2MetaObject,
   fetchCachedR2RangeObject,
+  fetchDirectR2RangeWithL1,
   getCachedR2MetaBinding,
-  getIsolateRangeLru,
   isCacheableR2Range,
+  isContentAddressedR2Key,
   isPublicEnvAndRequest,
   isSafeImmutableR2Key,
   type Bucket,
   type CachedR2MetaBinding,
+  type IsolateRangeLru,
 } from './serve';
 import { isNonPublicAudience, isNonPublicRequestScope } from '../src/lib/search-params';
 
@@ -100,6 +103,7 @@ type ShardBudgetStore = {
   limit: number;
   cachedR2Meta?: CachedR2MetaBinding;
   audiencePublic: boolean;
+  l1RangeLru?: IsolateRangeLru;
 };
 
 const shardBudgetStorage = new AsyncLocalStorage<ShardBudgetStore>();
@@ -110,7 +114,6 @@ function getStableCountedBucket(
 ): ShardEnv['ROW_SEARCH_BUCKET'] {
   const existing = stableBucketProxies.get(bucket);
   if (existing) return existing;
-  const rangeLru = getIsolateRangeLru(bucket);
   const take = () => {
     const store = shardBudgetStorage.getStore();
     if (!store) {
@@ -125,17 +128,31 @@ function getStableCountedBucket(
   const proxy: ShardEnv['ROW_SEARCH_BUCKET'] = {
     async get(key, options) {
       const store = take();
-      if (store.cachedR2Meta && options?.onlyIf === undefined && isSafeImmutableR2Key(key)) {
-        if (options?.range === undefined) {
-          return fetchCachedR2MetaObject(store.cachedR2Meta, key);
-        }
-        if (isCacheableR2Range(options.range)) {
-          return fetchCachedR2RangeObject(
-            store.cachedR2Meta,
+      if (options?.onlyIf === undefined && isSafeImmutableR2Key(key)) {
+        const l1Lru =
+          store.audiencePublic && store.l1RangeLru && isContentAddressedR2Key(key)
+            ? store.l1RangeLru
+            : undefined;
+        if (store.cachedR2Meta) {
+          if (options?.range === undefined) {
+            return fetchCachedR2MetaObject(store.cachedR2Meta, key);
+          }
+          if (isCacheableR2Range(options.range)) {
+            return fetchCachedR2RangeObject(
+              store.cachedR2Meta,
+              key,
+              options.range.offset,
+              options.range.length,
+              l1Lru,
+            );
+          }
+        } else if (l1Lru && isCacheableR2Range(options?.range)) {
+          return fetchDirectR2RangeWithL1(
+            bucket,
             key,
             options.range.offset,
             options.range.length,
-            store.audiencePublic ? rangeLru : undefined,
+            l1Lru,
           );
         }
       }
@@ -238,6 +255,7 @@ async function readBoundedUtf8(request: Request, maxBytes: number): Promise<stri
 export function createMultiplexedShardWorker(
   handler?: ShardRequestHandler | ShardFetchObject,
 ) {
+  const isolateRangeLru = createIsolateRangeLru();
   return {
     async fetch(request: Request, env: ShardEnv, ctx: unknown): Promise<Response> {
       const url = new URL(request.url);
@@ -377,6 +395,7 @@ export function createMultiplexedShardWorker(
             limit: subrequestCap,
             cachedR2Meta: getCachedR2MetaBinding(ctx),
             audiencePublic: isPublicEnvAndRequest(request, env),
+            l1RangeLru: isolateRangeLru,
           },
           () =>
             typeof handler === 'function'
