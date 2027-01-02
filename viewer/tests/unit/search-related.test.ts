@@ -1933,3 +1933,76 @@ test('filters unlabeled raw 64-hex SHA-256 keys from related[] across local, rou
     ['dockets: 3046-AB23'],
   );
 });
+
+test('ddk-a88j: expandSearchRelated preserves distinct agenda_edition neighbors of the same RIN (collapseGroups=false)', async () => {
+  const routing: RoutingSnapshot = {
+    id: 'spicygov',
+    title: 'SpicyGov',
+    audience: 'public',
+    rowSearchUrl: 'https://rows.example/spicygov',
+    graphIndexUrl: 'https://graph.example/spicygov',
+    identity: { catalogSha256: SHA_SG, lockSha256: '2'.repeat(64) },
+    catalog: {
+      id: 'urn:spicy-regs:catalog:public',
+      datasets: [
+        {
+          id: 'urn:spicy-regs:dataset:dockets',
+          alias: 'dockets',
+          versionId: 'v-dk',
+          keyColumns: ['docket_id'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['docket_id', 'title'],
+          withheldColumns: [],
+        },
+        {
+          id: 'urn:spicy-regs:dataset:unified-agenda',
+          alias: 'unified-agenda',
+          versionId: 'v-ua',
+          keyColumns: ['rin', 'agenda_edition'],
+          disclosure: 'disclosed',
+          disclosedColumns: ['rin', 'agenda_edition', 'title'],
+          withheldColumns: [],
+        },
+      ],
+    },
+    fullSnapshot: async () => assert.fail('disclosed RoutingSnapshot must not hydrate'),
+  };
+  const answer = {
+    results: [
+      {
+        title: 'Docket',
+        locator: {
+          catalogId: 'spicygov',
+          dataset: 'dockets',
+          primaryKey: { docket_id: 'CMS-2023-0070' },
+        },
+      },
+    ],
+  };
+  const out = (await expandSearchRelated({ query: 'CMS-2023-0070', page: 1 }, answer, {
+    snapshots: [routing],
+    reach: async () =>
+      Response.json({
+        catalog: routing.catalog.id,
+        neighbors: [
+          {
+            edgeId: 'edge:docket-ua',
+            direction: 'out',
+            target: { dataset: 'unified-agenda', key: ['0938-AU68', '202404'], external: false },
+          },
+          {
+            edgeId: 'edge:docket-ua',
+            direction: 'out',
+            target: { dataset: 'unified-agenda', key: ['0938-AU68', '202410'], external: false },
+          },
+        ],
+      }),
+  })) as { related?: RelatedItem[] };
+  assert.deepEqual(
+    out.related?.map((item) => item.locator.primaryKey),
+    [
+      { rin: '0938-AU68', agenda_edition: '202404' },
+      { rin: '0938-AU68', agenda_edition: '202410' },
+    ],
+  );
+});

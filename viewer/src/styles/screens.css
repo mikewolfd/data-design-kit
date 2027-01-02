@@ -26,6 +26,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.top nav {
+  flex-wrap: wrap;
+}
+.top-links {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s4);
+  padding-left: var(--s4);
+  border-left: var(--line-divide);
+  font-size: var(--size-small);
+}
+@media (max-width: 720px) {
+  .top-links {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
 h1.name {
   max-width: 20ch;
 }
@@ -702,9 +720,11 @@ textarea.code {
   overflow: hidden;
   margin-top: 4px;
 }
+.hit-source-row {
+  margin-top: 4px;
+}
 .hit-source {
   display: inline-block;
-  margin-top: 4px;
 }
 .hit-related {
   display: flex;

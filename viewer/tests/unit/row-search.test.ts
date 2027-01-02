@@ -23,7 +23,11 @@ import {
 } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import { CATALOG_INDEX_OFFERS_EXT } from '../../src/lib/offers';
-import { loadCrossCatalogSnapshots, rowsMentioning } from '../../src/server/cross-catalog';
+import {
+  isImplicitSuperIndexRequest,
+  loadCrossCatalogSnapshots,
+  rowsMentioning,
+} from '../../src/server/cross-catalog';
 import type {
   CatalogServicePort,
   SearchEnginePort,
@@ -197,13 +201,25 @@ test('a table that changed since its index is named, and one that hides a column
       snapshot('sea', ['ships'], true, hides),
       server({ ships: { rows: ships, table } }),
     );
-    return [found.results.length, found.skippedCatalogs?.map(({ reason }) => reason)];
+    return [
+      found.results.length,
+      found.skippedCatalogs?.map(({ reason }) => reason),
+      (found as Record<string, unknown>).tableNotices,
+    ];
   };
-  assert.deepEqual(await reasons({ versionId: 'v0' }), [2, ['ships:older_index']]);
-  assert.deepEqual(await reasons({ live: true }), [2, ['ships:older_index']]);
-  assert.deepEqual(await reasons({ long: 1 }), [2, ['ships:long_rows']]);
-  assert.deepEqual(await reasons({}, 'note'), [0, ['ships:hidden_columns']]);
-  assert.deepEqual(await reasons({ datasetId: 'urn:other' }), [0, ['ships:hidden_columns']]);
+  assert.deepEqual(await reasons({ versionId: 'v0' }), [2, ['ships:older_index'], undefined]);
+  assert.deepEqual(await reasons({ live: true }), [2, ['ships:older_index'], undefined]);
+  assert.deepEqual(await reasons({ long: 1 }), [
+    2,
+    undefined,
+    [{ catalogId: 'sea', reason: 'ships:long_rows' }],
+  ]);
+  assert.deepEqual(await reasons({}, 'note'), [0, ['ships:hidden_columns'], undefined]);
+  assert.deepEqual(await reasons({ datasetId: 'urn:other' }), [
+    0,
+    ['ships:hidden_columns'],
+    undefined,
+  ]);
 });
 
 test('what the row search cannot do is refused, never left out', async () => {
@@ -625,7 +641,7 @@ test('a deploy keeps what the search server needs', () => {
   assert.equal(error, undefined);
   assert.equal(config.compatibility_date, '2026-11-17');
   assert.deepEqual(config.placement, { region: 'aws:us-east-1' });
-  assert.deepEqual(config.limits, { cpu_ms: 5000, subrequests: 260 });
+  assert.deepEqual(config.limits, { cpu_ms: 5000, subrequests: 2000 });
   assert.equal(config.upload_source_maps, true);
   assert.deepEqual(config.cache, { enabled: true, cross_version_cache: true });
   assert.deepEqual(config.exports, {
@@ -639,10 +655,16 @@ test('a deploy keeps what the search server needs', () => {
   assert.deepEqual(config.vars, {
     ENABLE_PAGE_CACHE: 'false',
     MANIFEST_TTL_MS: '30000',
-    MAX_SUBREQUESTS: '120',
-    MAX_FANOUT_SUBREQUESTS: '250',
+    MAX_SUBREQUESTS: '400',
+    MAX_FANOUT_SUBREQUESTS: '1200',
+    TITLES_SHARD_ENABLED: 'true',
+    TITLES_SHARD_COUNT: '16',
+    TITLES_SHARD_TIMEOUT_MS: '800',
+    QUERY_ENCODER_SPACE: 'champion-bge-4l-h384-e256-int8body-emb4-256d-v1',
+    QUERY_ENCODER_DIM: '256',
     ENABLE_AI_RERANK: 'false',
-    VPACK_CONTAINER_ENABLED: 'true',
+    AI_RERANK_MODEL: '@cf/baai/bge-reranker-base',
+    VPACK_CONTAINER_ENABLED: 'false',
     VPACK_CONTAINER_TIMEOUT_MS: '900',
     VERIFY_ETAGS: 'true',
     VERIFY_META_SHA256: 'true',
@@ -664,10 +686,10 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
     { maxSubrequests: 200, maxFanoutSubrequests: 250 },
   );
   for (const vars of [
-    { MAX_SUBREQUESTS: '251' },
+    { MAX_SUBREQUESTS: '2001' },
     { MAX_SUBREQUESTS: '0' },
     { MAX_SUBREQUESTS: '120.5' },
-    { MAX_FANOUT_SUBREQUESTS: '251' },
+    { MAX_FANOUT_SUBREQUESTS: '2001' },
     { MAX_SUBREQUESTS: '150', MAX_FANOUT_SUBREQUESTS: '149' },
     { MAX_FANOUT_SUBREQUESTS: 'abc' },
   ]) {
@@ -741,7 +763,7 @@ test('subrequest budgets fail closed on misconfiguration and cap single-table vs
   assert.equal((await call('/sea/search', { query: 'fanout overflow' })).status, 504);
   // Out-of-range MAX_SUBREQUESTS fails closed with 503.
   assert.equal(
-    (await call('/sea/search', { query: 'fanout ok' }, { MAX_SUBREQUESTS: '251' })).status,
+    (await call('/sea/search', { query: 'fanout ok' }, { MAX_SUBREQUESTS: '2001' })).status,
     503,
   );
 
@@ -998,7 +1020,7 @@ test('one public title index resolves named keys against the active snapshots an
   };
   const rows = [
     card,
-    { ...card, catalog: 'lake', title: 'Ferry' },
+    { ...card, catalog: 'lake', title: 'Ferry', pk: { id: 8 }, key: ['8'] },
     ...[
       { catalog: 'absent' },
       { dataset: 'absent' },
@@ -1615,6 +1637,570 @@ test('implicit super-index falls back to per-catalog fanout on outage and skips 
   assert.ok(!seen.includes('/all-titles/search'));
 });
 
+test('ddk-yp0g: excludeFromSuperIndex omits table from all-titles while keeping catalog-scoped search', async () => {
+  const snap = snapshot('sea', ['public-docs', 'campaign-filings']);
+  snap.catalog.identities = ['public-docs', 'campaign-filings'].map((dataset) => ({
+    dataset,
+    kind: 'key',
+    fields: [{ path: [{ field: 'id' }] }],
+  })) as typeof snap.catalog.identities;
+  snap.catalog.extensions = {
+    ...snap.catalog.extensions,
+    [CATALOG_INDEX_OFFERS_EXT]: {
+      rowSearch: {
+        url: 'https://index.example/sea',
+        tables: [
+          { dataset: 'public-docs', title: 'name', text: ['name'] },
+          {
+            dataset: 'campaign-filings',
+            title: 'name',
+            text: ['name'],
+            excludeFromSuperIndex: true,
+          },
+        ],
+      },
+    },
+  };
+  const fetcher: typeof fetch = async (url) => {
+    if (String(url).endsWith('/all-titles/search')) {
+      return Response.json({
+        catalog: 'all-titles',
+        tables: [
+          describe('public-docs', { catalog: 'sea', text: ['name'] } as Partial<RowTable>),
+          describe('campaign-filings', {
+            catalog: 'sea',
+            text: ['name'],
+            excludeFromSuperIndex: true,
+          } as Partial<RowTable>),
+        ],
+        rows: [
+          { catalog: 'sea', dataset: 'public-docs', key: [1], title: 'Allowed Doc' },
+          { catalog: 'sea', dataset: 'campaign-filings', key: [2], title: 'Excluded Campaign' },
+        ],
+      });
+    }
+    if (String(url).endsWith('/capabilities')) {
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        capabilities: ['sparse'],
+      });
+    }
+    return Response.json({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:sea',
+      tables: [
+        describe('public-docs', { text: ['name'] }),
+        describe('campaign-filings', {
+          text: ['name'],
+          excludeFromSuperIndex: true,
+        } as Partial<RowTable>),
+      ],
+      rows: [
+        { dataset: 'public-docs', key: [1], title: 'Allowed Doc' },
+        { dataset: 'campaign-filings', key: [2], title: 'Excluded Campaign' },
+      ],
+      more: false,
+      unread: false,
+    });
+  };
+  const engine = new RowSearch(
+    none,
+    undefined,
+    fetcher,
+    'https://index.example',
+    undefined,
+    'https://titles.example/all-titles',
+  );
+  const superOut = await engine.searchAll(
+    { query: 'doc', useSuperIndex: true },
+    { snapshots: [snap] },
+  );
+  assert.deepEqual(
+    (superOut.results as Array<{ title: string }>).map((r) => r.title),
+    ['Allowed Doc'],
+  );
+  assert.equal(superOut.degraded, true);
+
+  const localOut = await engine.search({ query: 'doc' }, { snapshot: snap });
+  assert.deepEqual(
+    (localOut.results as Array<{ title: string }>).map((r) => r.title),
+    ['Allowed Doc', 'Excluded Campaign'],
+  );
+});
+
+test('ddk-yp0g: visibility_rank == 0 enforced fail-closed across rowSearch, all-titles, exactKey, facets, and related', async () => {
+  const snap = snapshot('sea', ['entities']);
+  snap.catalog.identities = [
+    { dataset: 'entities', kind: 'key', fields: [{ path: [{ field: 'id' }] }] },
+  ] as typeof snap.catalog.identities;
+  snap.definitions = {
+    entities: {
+      properties: ['id', 'name', 'note', 'visibility_rank'].map((name) => ({
+        name,
+        logicalType: name === 'visibility_rank' ? 'integer' : 'string',
+      })),
+    },
+  } as unknown as typeof snap.definitions;
+  snap.catalog.extensions = {
+    [ASSEMBLY]: {
+      disclosedDefinitionPaths: {
+        entities: ['id', 'name', 'note', 'visibility_rank'].map((field) => [{ field }]),
+      },
+    },
+    [CATALOG_INDEX_OFFERS_EXT]: {
+      rowSearch: {
+        url: 'https://index.example/sea',
+        tables: [
+          {
+            dataset: 'entities',
+            title: 'name',
+            text: ['name'],
+            metadataFields: ['visibility_rank'],
+            suggestFilters: { visibility_rank: ['0'] },
+          },
+        ],
+      },
+    },
+  };
+  const seenFacetFilters: unknown[] = [];
+  const seenSearchFilters: unknown[] = [];
+  const fetcher: typeof fetch = async (url, init) => {
+    const s = String(url);
+    if (s.endsWith('/capabilities')) {
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        capabilities: ['sparse', 'facets', 'exact_resolve', 'graph_neighbors'],
+      });
+    }
+    if (s.endsWith('/facets')) {
+      seenFacetFilters.push(JSON.parse(String(init?.body)).filters);
+      return Response.json({
+        catalog: 'urn:sea',
+        dataset: 'entities',
+        facets: { visibility_rank: [{ value: '0', count: 1 }] },
+      });
+    }
+    if (s.endsWith('/all-titles/search')) {
+      return Response.json({
+        catalog: 'all-titles',
+        tables: [
+          describe('entities', {
+            catalog: 'sea',
+            text: ['name'],
+            metadataFields: ['visibility_rank'],
+            suggestFilters: { visibility_rank: ['0'] },
+          } as Partial<RowTable>),
+        ],
+        rows: [
+          {
+            catalog: 'sea',
+            dataset: 'entities',
+            key: [1],
+            title: 'Public Entity',
+            metadata: { visibility_rank: 0 },
+          },
+          {
+            catalog: 'sea',
+            dataset: 'entities',
+            key: [2],
+            title: 'Hidden Entity',
+            metadata: { visibility_rank: 1 },
+          },
+          { catalog: 'sea', dataset: 'entities', key: [3], title: 'Unstamped Entity' },
+        ],
+      });
+    }
+    if (s.endsWith('/graph/neighbors')) {
+      return Response.json({
+        catalog: 'urn:sea',
+        neighbors: [
+          {
+            edgeId: 'urn:rel:a',
+            direction: 'out',
+            target: {
+              dataset: 'entities',
+              key: [10],
+              label: 'Public Neighbor',
+              metadata: { visibility_rank: 0 },
+            },
+          },
+          {
+            edgeId: 'urn:rel:a',
+            direction: 'out',
+            target: {
+              dataset: 'entities',
+              key: [11],
+              label: 'Hidden Neighbor',
+              metadata: { visibility_rank: 1 },
+            },
+          },
+          {
+            edgeId: 'urn:rel:a',
+            direction: 'out',
+            target: {
+              dataset: 'entities',
+              key: [12],
+              label: 'Unstamped Guarded Neighbor',
+            },
+          },
+          {
+            edgeId: 'urn:rel:ext',
+            direction: 'out',
+            target: {
+              dataset: 'ext-entities',
+              key: [13],
+              external: true,
+              externalCatalog: 'peer-cat',
+              metadata: { visibility_rank: 1 },
+            },
+          },
+        ],
+      });
+    }
+    seenSearchFilters.push(JSON.parse(String(init?.body)).filters);
+    return Response.json({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:sea',
+      tables: [
+        describe('entities', {
+          text: ['name'],
+          metadataFields: ['visibility_rank'],
+          suggestFilters: { visibility_rank: ['0'] },
+        } as Partial<RowTable>),
+      ],
+      rows: [
+        { dataset: 'entities', key: [1], title: 'Public Row', metadata: { visibility_rank: 0 } },
+        { dataset: 'entities', key: [2], title: 'Hidden Row', metadata: { visibility_rank: 1 } },
+        { dataset: 'entities', key: [3], title: 'Missing Rank Row' },
+      ],
+      more: false,
+      unread: false,
+    });
+  };
+  const engine = new RowSearch(
+    none,
+    undefined,
+    fetcher,
+    'https://index.example',
+    undefined,
+    'https://titles.example/all-titles',
+  );
+
+  // Single-catalog rowSearch injects visibility_rank=['0'], post-filters non-zero/missing rows,
+  // and keeps verified visibility_rank == 0 graph neighbors while dropping hidden/unstamped/external-hidden ones.
+  const single = await engine.search(
+    { query: 'public entity', dataset: 'entities' },
+    { snapshot: snap },
+  );
+  assert.deepEqual(seenSearchFilters[0], { visibility_rank: ['0'] });
+  assert.deepEqual(
+    (single.results as Array<{ title: string }>).map((r) => r.title),
+    ['Public Row'],
+  );
+  assert.deepEqual(
+    (
+      single.related as Array<{ locator: { primaryKey: Record<string, unknown> } }> | undefined
+    )?.map((r) => r.locator.primaryKey),
+    [{ id: 10 }],
+  );
+
+  // Calling with visibility_rank=['1'] fails closed with 403 disclosure_refused even on an unguarded snapshot.
+  await assert.rejects(
+    engine.search(
+      { query: 'public', dataset: 'entities', filters: { visibility_rank: ['1'] } },
+      { snapshot: snap },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+  const unguardedSnap = snapshot('plain', ['ships']);
+  await assert.rejects(
+    engine.search(
+      { query: 'swift', dataset: 'ships', filters: { visibility_rank: ['1'] } },
+      { snapshot: unguardedSnap },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+
+  // Facets injects visibility_rank=['0'] and rejects non-zero filter.
+  await engine.facets({ dataset: 'entities', query: 'public' }, { snapshot: snap });
+  assert.deepEqual(seenFacetFilters[0], { visibility_rank: ['0'] });
+  await assert.rejects(
+    engine.facets(
+      { dataset: 'entities', query: 'public', filters: { visibility_rank: ['1'] } },
+      { snapshot: snap },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+
+  // all-titles super-index drops visibility_rank != 0 and unstamped rows.
+  const superOut = await engine.searchAll(
+    { query: 'public', useSuperIndex: true },
+    { snapshots: [snap] },
+  );
+  assert.deepEqual(
+    (superOut.results as Array<{ title: string }>).map((r) => r.title),
+    ['Public Entity'],
+  );
+  assert.equal(superOut.degraded, true);
+
+  // exactKey rows returning visibility_rank != 0 or missing rank also fail closed.
+  const exactEngine = new RowSearch(
+    none,
+    undefined,
+    async (url) => {
+      if (String(url).endsWith('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:sea',
+          capabilities: ['sparse', 'exact_resolve'],
+        });
+      }
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        tables: [
+          {
+            dataset: 'entities',
+            datasetId: 'urn:entities',
+            versionId: 'v1',
+            key: ['id'],
+            lookupIndexes: [
+              { name: 'by_id', fields: ['id'], keyEncoding: 'raw', cardinality: 'one-to-one' },
+            ],
+            payloadFields: ['id', 'name', 'visibility_rank'],
+            suggestFilters: { visibility_rank: ['0'] },
+            index: 'entities-exact',
+            rows: 3,
+          },
+        ],
+        rows: [
+          {
+            dataset: 'entities',
+            key: ['e0'],
+            title: 'Exact Public',
+            metadata: { visibility_rank: 0 },
+          },
+          {
+            dataset: 'entities',
+            key: ['e1'],
+            title: 'Exact Hidden',
+            metadata: { visibility_rank: 1 },
+          },
+          { dataset: 'entities', key: ['e2'], title: 'Exact Unstamped' },
+        ],
+        more: false,
+        unread: false,
+      });
+    },
+    'https://index.example',
+  );
+  const exactOut = await exactEngine.search(
+    { query: 'e0', dataset: 'entities' },
+    { snapshot: snap },
+  );
+  assert.deepEqual(
+    (exactOut.results as Array<{ title: string }>).map((r) => r.title),
+    ['Exact Public'],
+  );
+
+  // When every neighbor is filtered out by visibility_rank == 0, `related` is omitted cleanly.
+  const hiddenOnlyEngine = new RowSearch(
+    none,
+    undefined,
+    async (url) => {
+      const s = String(url);
+      if (s.endsWith('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: 'urn:sea',
+          capabilities: ['sparse', 'facets', 'graph_neighbors'],
+        });
+      }
+      if (s.endsWith('/graph/neighbors')) {
+        return Response.json({
+          catalog: 'urn:sea',
+          neighbors: [
+            {
+              edgeId: 'urn:rel:a',
+              direction: 'out',
+              target: { dataset: 'entities', key: [99], metadata: { visibility_rank: 1 } },
+            },
+          ],
+        });
+      }
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        tables: [
+          describe('entities', {
+            text: ['name'],
+            metadataFields: ['visibility_rank'],
+            suggestFilters: { visibility_rank: ['0'] },
+          } as Partial<RowTable>),
+        ],
+        rows: [
+          { dataset: 'entities', key: [1], title: 'Public Row', metadata: { visibility_rank: 0 } },
+        ],
+        more: false,
+        unread: false,
+      });
+    },
+    'https://index.example',
+  );
+  const noRelatedOut = await hiddenOnlyEngine.search(
+    { query: 'public entity', dataset: 'entities' },
+    { snapshot: snap },
+  );
+  assert.equal('related' in noRelatedOut, false);
+});
+
+test('ddk-yp0g P0-1: wholly disclosed RoutingSnapshot enforces excludeFromSuperIndex and visibility_rank == 0', async () => {
+  const identity = { catalogSha256: 'a'.repeat(64), lockSha256: 'b'.repeat(64) };
+  const full = snapshot('sea', ['campaign-filings', 'entities']);
+  full.identity = { ...identity, reportSha256: 'c'.repeat(64) };
+  full.definitions = {
+    'campaign-filings': {
+      properties: ['id', 'name', 'note'].map((name) => ({ name, logicalType: 'string' })),
+    },
+    entities: {
+      properties: ['id', 'name', 'note', 'visibility_rank'].map((name) => ({
+        name,
+        logicalType: name === 'visibility_rank' ? 'integer' : 'string',
+      })),
+    },
+  } as unknown as typeof full.definitions;
+  full.catalog.extensions = {
+    [ASSEMBLY]: {
+      disclosedDefinitionPaths: {
+        'campaign-filings': ['id', 'name', 'note'].map((field) => [{ field }]),
+        entities: ['id', 'name', 'note', 'visibility_rank'].map((field) => [{ field }]),
+      },
+    },
+    [CATALOG_INDEX_OFFERS_EXT]: {
+      rowSearch: {
+        url: 'https://index.example/sea',
+        tables: [
+          {
+            dataset: 'campaign-filings',
+            title: 'name',
+            text: ['name'],
+            excludeFromSuperIndex: true,
+          },
+          {
+            dataset: 'entities',
+            title: 'name',
+            text: ['name'],
+            metadataFields: ['visibility_rank'],
+            suggestFilters: { visibility_rank: ['0'] },
+          },
+        ],
+      },
+    },
+  };
+  let hydrations = 0;
+  const route = {
+    id: 'sea',
+    title: 'SEA',
+    audience: 'public' as const,
+    rowSearchUrl: 'https://index.example/sea',
+    identity,
+    catalog: {
+      id: 'urn:sea',
+      datasets: [
+        {
+          alias: 'campaign-filings',
+          id: 'urn:campaign-filings',
+          versionId: 'v1',
+          keyColumns: ['id'],
+          disclosedColumns: ['id', 'name', 'note'],
+          withheldColumns: [],
+          disclosure: 'disclosed' as const,
+        },
+        {
+          alias: 'entities',
+          id: 'urn:entities',
+          versionId: 'v1',
+          keyColumns: ['id'],
+          disclosedColumns: ['id', 'name', 'note', 'visibility_rank'],
+          withheldColumns: [],
+          disclosure: 'disclosed' as const,
+        },
+      ],
+    },
+    async fullSnapshot() {
+      hydrations++;
+      return full;
+    },
+  };
+  const engine = new RowSearch(
+    none,
+    undefined,
+    async () =>
+      Response.json({
+        catalog: 'all-titles',
+        tables: [],
+        rows: [
+          { catalog: 'sea', dataset: 'campaign-filings', pk: { id: 'c1' }, title: 'Excluded' },
+          {
+            catalog: 'sea',
+            dataset: 'entities',
+            pk: { id: 'e0' },
+            title: 'Public Entity',
+            metadata: { visibility_rank: 0 },
+          },
+          {
+            catalog: 'sea',
+            dataset: 'entities',
+            pk: { id: 'e1' },
+            title: 'Hidden Entity',
+            metadata: { visibility_rank: 1 },
+          },
+          { catalog: 'sea', dataset: 'entities', pk: { id: 'e2' }, title: 'Unstamped Entity' },
+        ],
+      }),
+    'https://index.example',
+    undefined,
+    'https://titles.example/all-titles',
+  );
+  const out = await engine.searchAll(
+    { query: 'entity', useSuperIndex: true },
+    { snapshots: [route] },
+  );
+  assert.equal(hydrations, 1);
+  assert.deepEqual(
+    (out.results as Array<{ title: string }>).map((r) => r.title),
+    ['Public Entity'],
+  );
+  assert.equal(out.degraded, true);
+});
+
+test('ddk-6h6j: searchAll propagates tableNotices separately from skippedCatalogs', async () => {
+  const pub = snapshot('sea');
+  const fetcher: typeof fetch = async (url) => {
+    if (String(url).endsWith('/capabilities')) {
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: 'urn:sea',
+        capabilities: ['sparse'],
+      });
+    }
+    return Response.json({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:sea',
+      tables: [describe('ships', { long: 3 })],
+      rows: [{ dataset: 'ships', key: [1], title: 'Long Ship' }],
+      more: false,
+      unread: false,
+    });
+  };
+  const engine = new RowSearch(none, undefined, fetcher, 'https://index.example');
+  const out = await engine.searchAll({ query: 'long', catalogIds: ['sea'] }, { snapshots: [pub] });
+  assert.equal(out.skippedCatalogs, undefined);
+  assert.deepEqual(out.tableNotices, [{ catalogId: 'sea', reason: 'ships:long_rows' }]);
+});
+
 test('fs-43ba: H6 card fields pass through disclosed public rows, keep dates distinct, support snippet fallback, and fail closed on invalid/partial rows', async () => {
   const baseWhole = snapshot('sea', ['rules'], true);
   const wholeCols = ['id', 'name', 'note', 'date', 'link'];
@@ -1701,7 +2287,13 @@ test('fs-43ba: H6 card fields pass through disclosed public rows, keep dates dis
       datasetId: 'urn:rules',
       title: 'Object Snippet Row',
       pk: { id: 4 },
-      snippet: { text: 'Matched term appears here.', spans: [[8, 12], [99, 120]] },
+      snippet: {
+        text: 'Matched term appears here.',
+        spans: [
+          [8, 12],
+          [99, 120],
+        ],
+      },
     },
     // Partial/non-whole table with declared mapping must NOT leak unmapped H6 fields.
     {
@@ -1821,7 +2413,15 @@ test('fs-43ba: H6 card fields pass through disclosed public rows, keep dates dis
 
   // Row 5: partial/non-whole table strips all unmapped H6 fields and snippet.
   assert.equal(superHits[4]?.title, 'Partial Row');
-  for (const field of ['stage', 'agency', 'excerpt', 'updatedAt', 'asOfDate', 'dateKind', 'snippet']) {
+  for (const field of [
+    'stage',
+    'agency',
+    'excerpt',
+    'updatedAt',
+    'asOfDate',
+    'dateKind',
+    'snippet',
+  ]) {
     assert.equal(field in superHits[4]!, false, `partial table must not leak ${field}`);
   }
 
@@ -1857,41 +2457,37 @@ test('fs-43ba recheck: local withheld snapshot strips unmapped dates/links/H6, e
   } as unknown as CatalogSnapshot;
 
   // P1-1 negative control: local snapshot with withheldColumns must strip unmapped publication_date, source_url, and H6 fields.
-  const localEngine = new RowSearch(
-    none,
-    undefined,
-    async (url) => {
-      if (String(url).endsWith('/capabilities')) {
-        return Response.json({
-          schema_version: 'ddk-search-graph-v2',
-          catalog: 'urn:local-w',
-          capabilities: ['sparse'],
-        });
-      }
+  const localEngine = new RowSearch(none, undefined, async (url) => {
+    if (String(url).endsWith('/capabilities')) {
       return Response.json({
         schema_version: 'ddk-search-graph-v2',
         catalog: 'urn:local-w',
-        tables: [describe('rules', { text: ['name'], date: undefined, link: undefined })],
-        rows: [
-          {
-            dataset: 'rules',
-            key: [1],
-            title: 'Local Withheld Rule',
-            date: '2025-08-01',
-            link: 'https://www.federalregister.gov/d/2025-1',
-            stage: 'Final Rule',
-            agency: 'Secret Agency',
-            excerpt: 'Should not leak.',
-            updatedAt: '2026-01-01',
-            asOfDate: '2025-07-01',
-            dateKind: 'published',
-          },
-        ],
-        more: false,
-        unread: false,
+        capabilities: ['sparse'],
       });
-    },
-  );
+    }
+    return Response.json({
+      schema_version: 'ddk-search-graph-v2',
+      catalog: 'urn:local-w',
+      tables: [describe('rules', { text: ['name'], date: undefined, link: undefined })],
+      rows: [
+        {
+          dataset: 'rules',
+          key: [1],
+          title: 'Local Withheld Rule',
+          date: '2025-08-01',
+          link: 'https://www.federalregister.gov/d/2025-1',
+          stage: 'Final Rule',
+          agency: 'Secret Agency',
+          excerpt: 'Should not leak.',
+          updatedAt: '2026-01-01',
+          asOfDate: '2025-07-01',
+          dateKind: 'published',
+        },
+      ],
+      more: false,
+      unread: false,
+    });
+  });
   const localOut = await localEngine.search({ query: 'rule' }, { snapshot: localWithheld });
   const localHit = (localOut.results as Array<Record<string, unknown>>)[0]!;
   assert.equal(localHit.title, 'Local Withheld Rule');
@@ -1981,10 +2577,10 @@ test('fs-43ba recheck: local withheld snapshot strips unmapped dates/links/H6, e
   assert.equal(hits[1]?.asOfDate, '2025-Q1');
   assert.equal('publication_date' in hits[1]!, false);
 
-  await assert.rejects(
-    superEngine.search({ query: 'rule' }, { snapshot: pubWhole }),
-    { code: 'disclosure_refused', status: 403 },
-  );
+  await assert.rejects(superEngine.search({ query: 'rule' }, { snapshot: pubWhole }), {
+    code: 'disclosure_refused',
+    status: 403,
+  });
 });
 
 test('H6 explicit scalar-column provenance & synthetic dataset_overview cards (positive + planted negative controls)', async () => {
@@ -2072,7 +2668,15 @@ test('H6 explicit scalar-column provenance & synthetic dataset_overview cards (p
           versionId: 'v1',
           keyColumns: ['id'],
           disclosure: 'partial' as const,
-          disclosedColumns: ['id', 'name', 'abstract', 'doc_type', 'agency_code', 'html_url', 'pub_date'],
+          disclosedColumns: [
+            'id',
+            'name',
+            'abstract',
+            'doc_type',
+            'agency_code',
+            'html_url',
+            'pub_date',
+          ],
           withheldColumns: ['agencies', 'opaque_json'],
         },
       ],
@@ -2124,7 +2728,15 @@ test('H6 explicit scalar-column provenance & synthetic dataset_overview cards (p
               agency: 'FTC',
               excerpt: 'Amends COPPA rule.',
               dateKind: 'published',
-              columns: ['id', 'name', 'abstract', 'doc_type', 'agency_code', 'html_url', 'pub_date'],
+              columns: [
+                'id',
+                'name',
+                'abstract',
+                'doc_type',
+                'agency_code',
+                'html_url',
+                'pub_date',
+              ],
             },
             // Negative 1: same table WITHOUT `columns` survives via declaredRowTable but MUST strip all H6 fields.
             {
@@ -2356,7 +2968,11 @@ test('fs-bha3: sanitizeCardExcerpt and snippet guards strip low-signal, letterle
       `extractH6CardFields must drop ${JSON.stringify(bad)}`,
     );
     const sanitized = sanitizeWireRowCardFields({ title: 'Keep', excerpt: bad });
-    assert.equal('excerpt' in sanitized, false, `sanitizeWireRowCardFields must drop ${JSON.stringify(bad)}`);
+    assert.equal(
+      'excerpt' in sanitized,
+      false,
+      `sanitizeWireRowCardFields must drop ${JSON.stringify(bad)}`,
+    );
     const sanitizedStrSnippet = sanitizeWireRowCardFields({ title: 'Keep', snippet: bad });
     assert.equal(
       'snippet' in sanitizedStrSnippet,
@@ -2442,9 +3058,30 @@ test('fs-bha3: sanitizeCardExcerpt and snippet guards strip low-signal, letterle
           catalog: 'all-titles',
           tables: [],
           rows: [
-            { catalog: 'sea', dataset: 'rules', datasetId: 'urn:rules', title: 'Punct', pk: { id: 1 }, snippet: '?' },
-            { catalog: 'sea', dataset: 'rules', datasetId: 'urn:rules', title: 'Dot', pk: { id: 2 }, snippet: '.' },
-            { catalog: 'sea', dataset: 'rules', datasetId: 'urn:rules', title: 'Edition', pk: { id: 3 }, snippet: '202510' },
+            {
+              catalog: 'sea',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Punct',
+              pk: { id: 1 },
+              snippet: '?',
+            },
+            {
+              catalog: 'sea',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Dot',
+              pk: { id: 2 },
+              snippet: '.',
+            },
+            {
+              catalog: 'sea',
+              dataset: 'rules',
+              datasetId: 'urn:rules',
+              title: 'Edition',
+              pk: { id: 3 },
+              snippet: '202510',
+            },
             {
               catalog: 'sea',
               dataset: 'rules',
@@ -2511,11 +3148,36 @@ test('fs-bha3: sanitizeCardExcerpt and snippet guards strip low-signal, letterle
         tables: [describe('rules', { text: ['name'] })],
         rows: [
           { dataset: 'rules', key: [1], title: 'SinglePunct', snippet: { text: '?', spans: [] } },
-          { dataset: 'rules', key: [2], title: 'SingleEdition', snippet: { text: '202510', spans: [] } },
-          { dataset: 'rules', key: [3], title: 'SinglePlaceholder', snippet: { text: 'None.', spans: [[0, 4]] } },
-          { dataset: 'rules', key: [4], title: 'SingleCtrl', snippet: { text: 'bad\x00text', spans: [] } },
-          { dataset: 'rules', key: [5], title: 'SingleValid', snippet: { text: 'Final rule amending 42 CFR 422.', spans: [[0, 5]] } },
-          { dataset: 'rules', key: [6], title: 'SingleNumericMatch', snippet: { text: '202510', spans: [[0, 6]] } },
+          {
+            dataset: 'rules',
+            key: [2],
+            title: 'SingleEdition',
+            snippet: { text: '202510', spans: [] },
+          },
+          {
+            dataset: 'rules',
+            key: [3],
+            title: 'SinglePlaceholder',
+            snippet: { text: 'None.', spans: [[0, 4]] },
+          },
+          {
+            dataset: 'rules',
+            key: [4],
+            title: 'SingleCtrl',
+            snippet: { text: 'bad\x00text', spans: [] },
+          },
+          {
+            dataset: 'rules',
+            key: [5],
+            title: 'SingleValid',
+            snippet: { text: 'Final rule amending 42 CFR 422.', spans: [[0, 5]] },
+          },
+          {
+            dataset: 'rules',
+            key: [6],
+            title: 'SingleNumericMatch',
+            snippet: { text: '202510', spans: [[0, 6]] },
+          },
         ],
         more: false,
         unread: false,
@@ -2532,8 +3194,16 @@ test('fs-bha3: sanitizeCardExcerpt and snippet guards strip low-signal, letterle
   const hits = out.results as Array<Record<string, unknown>>;
   assert.equal(hits.length, 9);
   for (let i = 0; i < 7; i++) {
-    assert.equal('excerpt' in hits[i]!, false, `hit ${i} (${String(hits[i]?.title)}) must omit garbage excerpt`);
-    assert.equal('snippet' in hits[i]!, false, `hit ${i} (${String(hits[i]?.title)}) must omit garbage snippet`);
+    assert.equal(
+      'excerpt' in hits[i]!,
+      false,
+      `hit ${i} (${String(hits[i]?.title)}) must omit garbage excerpt`,
+    );
+    assert.equal(
+      'snippet' in hits[i]!,
+      false,
+      `hit ${i} (${String(hits[i]?.title)}) must omit garbage snippet`,
+    );
   }
   assert.equal(hits[7]?.excerpt, 'Final rule amending 42 CFR 422.');
   assert.deepEqual(hits[8]?.snippet, { text: '202510', spans: [[0, 6]] });
@@ -2542,8 +3212,359 @@ test('fs-bha3: sanitizeCardExcerpt and snippet guards strip low-signal, letterle
   const singleHits = singleOut.results as Array<Record<string, unknown>>;
   assert.equal(singleHits.length, 6);
   for (let i = 0; i < 4; i++) {
-    assert.equal('snippet' in singleHits[i]!, false, `single hit ${i} (${String(singleHits[i]?.title)}) must omit garbage snippet`);
+    assert.equal(
+      'snippet' in singleHits[i]!,
+      false,
+      `single hit ${i} (${String(singleHits[i]?.title)}) must omit garbage snippet`,
+    );
   }
-  assert.deepEqual(singleHits[4]?.snippet, { text: 'Final rule amending 42 CFR 422.', spans: [[0, 5]] });
+  assert.deepEqual(singleHits[4]?.snippet, {
+    text: 'Final rule amending 42 CFR 422.',
+    spans: [[0, 5]],
+  });
   assert.deepEqual(singleHits[5]?.snippet, { text: '202510', spans: [[0, 6]] });
+});
+
+test('ddk-a88j: searchSuperIndex handles punctuated/spaced identifiers, >20-hit limit=10, mirror dedup, implicit routing, and negative controls', async () => {
+  const wholeCatalog = (id: string, dataset: string, pkCol: string) => ({
+    id,
+    title: id.toUpperCase(),
+    audience: 'public' as const,
+    identity: { catalogSha256: 'a'.repeat(64), lockSha256: 'b'.repeat(64) },
+    catalog: {
+      id: `urn:${id}`,
+      version: '1',
+      project: { id, version: '1' },
+      audience: 'public' as const,
+      datasets: [
+        {
+          id: `urn:${id}:${dataset}`,
+          alias: dataset,
+          title: dataset,
+          role: 'primary',
+          origin: 'official',
+        },
+      ],
+      identities: [{ dataset, kind: 'key', fields: [{ path: [{ field: pkCol }] }] }],
+      versions: [{ dataset, id: 'v1', retention: 'present' }],
+      representations: [{ id: 'r1', version: 'v1', availability: 'available' }],
+      releases: [],
+      selections: [],
+      relationships: [],
+      recipes: [],
+      extensions: {
+        [ASSEMBLY]: {
+          datasetDefinitions: {
+            [dataset]: {
+              properties: [
+                { name: pkCol, logicalType: 'string' },
+                { name: 'title', logicalType: 'string' },
+              ],
+            },
+          },
+          disclosedDefinitionPaths: {
+            [dataset]: [[{ field: pkCol }], [{ field: 'title' }]],
+          },
+        },
+      },
+    },
+    definitions: {
+      [dataset]: {
+        properties: [
+          { name: pkCol, logicalType: 'string' },
+          { name: 'title', logicalType: 'string' },
+        ],
+      },
+    },
+    report: { status: 'not_run' },
+    capabilities: { read: false },
+  }) as unknown as CatalogSnapshot;
+
+  const docketSnap = wholeCatalog('spicygov', 'dockets', 'docket_id');
+  const billSnapA = wholeCatalog('spicygov', 'congress-bills', 'bill_id');
+  const billSnapB = wholeCatalog('congressional-tech', 'bills', 'bill_id');
+
+  // isImplicitSuperIndexRequest alignment for identifier queries
+  assert.equal(isImplicitSuperIndexRequest({ identifier: 'Public Law 117-58' }, true), true);
+  assert.equal(
+    isImplicitSuperIndexRequest(
+      { identifier: 'EPA-HQ-OLEM-2019-0341', searchMode: 'identifier' },
+      true,
+    ),
+    true,
+  );
+  assert.equal(isImplicitSuperIndexRequest({ identifier: 'Public Law 117-58' }, false), false);
+  assert.equal(
+    isImplicitSuperIndexRequest(
+      { identifier: 'EPA-HQ-OLEM-2019-0341', searchMode: 'interpreted' },
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    isImplicitSuperIndexRequest(
+      { identifier: 'EPA-HQ-OLEM-2019-0341', searchMode: 'literal' },
+      true,
+    ),
+    false,
+  );
+  assert.equal(
+    isImplicitSuperIndexRequest(
+      { identifier: 'EPA-HQ-OLEM-2019-0341', dataset: 'dockets' },
+      true,
+    ),
+    false,
+  );
+
+  // 25-hit backing store obeying payload.limit/page (verifies no limit=50 inflation trap!)
+  const backingRows = Array.from({ length: 25 }, (_, i) => ({
+    catalog: 'spicygov',
+    dataset: 'dockets',
+    datasetId: 'urn:spicygov:dockets',
+    versionId: 'v1',
+    key: [i === 0 ? 'EPA-HQ-OLEM-2019-0341' : `EPA-HIT-${i}`],
+    pk: { docket_id: i === 0 ? 'EPA-HQ-OLEM-2019-0341' : `EPA-HIT-${i}` },
+    title: i === 0 ? 'Exact Superfund Docket' : `Related Docket ${i}`,
+    score: 2.5 - i * 0.05,
+  }));
+  const sentPayloads: Array<Record<string, unknown>> = [];
+  let forceOverflow = false;
+  let customRows: Array<Record<string, unknown>> | undefined;
+  const engine = new RowSearch(
+    none,
+    undefined,
+    async (url, init) => {
+      assert.equal(String(url), 'https://titles.example/all-titles/search');
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      sentPayloads.push(body);
+      if (customRows) {
+        return Response.json({
+          catalog: 'all-titles',
+          tables: [],
+          rows: customRows,
+          more: false,
+          unread: false,
+        });
+      }
+      const reqLimit = Number(body.limit ?? 20);
+      const reqPage = Number(body.page ?? 1);
+      const start = (reqPage - 1) * reqLimit;
+      const rows = forceOverflow
+        ? backingRows.slice(0, reqLimit + 1)
+        : backingRows.slice(start, start + reqLimit);
+      return Response.json({
+        catalog: 'all-titles',
+        tables: [],
+        rows,
+        more: start + reqLimit < backingRows.length,
+        unread: false,
+      });
+    },
+    undefined,
+    undefined,
+    'https://titles.example/all-titles',
+  );
+
+  // 1. Punctuated identifier with >20 hits and limit=10 returns 10 rows (zero 503 broken()).
+  const page1 = await engine.searchAll(
+    {
+      catalogIds: 'all',
+      useSuperIndex: true,
+      identifier: 'EPA-HQ-OLEM-2019-0341',
+      limit: 10,
+      page: 1,
+    },
+    { snapshots: [docketSnap] },
+  );
+  assert.equal((page1.results as unknown[]).length, 10);
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.exactMatch, true);
+  assert.equal(sentPayloads[0]?.query, 'EPA-HQ-OLEM-2019-0341');
+  assert.equal(sentPayloads[0]?.identifier, undefined);
+  assert.equal(sentPayloads[0]?.mode, 'sparse');
+  assert.equal(sentPayloads[0]?.searchMode, 'identifier');
+  assert.equal(sentPayloads[0]?.useSuperIndex, true);
+  assert.equal(sentPayloads[0]?.limit, 10);
+  assert.equal(sentPayloads[0]?.page, 1);
+
+  const page2 = await engine.searchAll(
+    {
+      catalogIds: 'all',
+      useSuperIndex: true,
+      identifier: 'EPA-HQ-OLEM-2019-0341',
+      limit: 10,
+      page: 2,
+    },
+    { snapshots: [docketSnap] },
+  );
+  assert.equal((page2.results as unknown[]).length, 10);
+  assert.equal(page2.hasMore, true);
+  assert.equal(sentPayloads[1]?.limit, 10);
+  assert.equal(sentPayloads[1]?.page, 2);
+
+  // 2. Spaced identifier ("Public Law 117-58") works via both explicit and implicit super-index routing.
+  const spacedExplicit = await engine.searchAll(
+    {
+      catalogIds: 'all',
+      useSuperIndex: true,
+      identifier: 'Public Law 117-58',
+      query: 'bridges',
+      limit: 10,
+    },
+    { snapshots: [docketSnap] },
+  );
+  assert.equal((spacedExplicit.results as unknown[]).length, 10);
+  assert.equal(sentPayloads[2]?.query, 'Public Law 117-58 bridges');
+  assert.equal(sentPayloads[2]?.identifier, undefined);
+
+  const spacedImplicit = await engine.searchAll(
+    {
+      catalogIds: 'all',
+      identifier: 'Public Law 117-58',
+      query: 'Public Law 117-58',
+      limit: 5,
+    },
+    { snapshots: [docketSnap] },
+  );
+  assert.equal((spacedImplicit.results as unknown[]).length, 5);
+  assert.equal(sentPayloads[3]?.query, 'Public Law 117-58');
+
+  // 3. Canonical mirror dedup inside searchSuperIndex keeps Tier-0 pinned #1 and collapses duplicates.
+  customRows = [
+    {
+      catalog: 'spicygov',
+      dataset: 'congress-bills',
+      datasetId: 'urn:spicygov:congress-bills',
+      versionId: 'v1',
+      key: ['119-hr-99'],
+      pk: { bill_id: '119-hr-99' },
+      title: 'Higher-Scoring Body Mention',
+      score: 2.9,
+    },
+    {
+      catalog: 'spicygov',
+      dataset: 'congress-bills',
+      datasetId: 'urn:spicygov:congress-bills',
+      versionId: 'v1',
+      key: ['119-hr-1'],
+      pk: { bill_id: '119-hr-1' },
+      title: 'Exact Bill (SpicyGov)',
+      score: 0.7,
+    },
+    {
+      catalog: 'congressional-tech',
+      dataset: 'bills',
+      datasetId: 'urn:congressional-tech:bills',
+      versionId: 'v1',
+      key: ['119-HR-1'],
+      pk: { bill_id: '119-HR-1' },
+      title: 'Exact Bill (Mirror)',
+      score: 0.9,
+    },
+  ];
+  const deduped = await engine.searchAll(
+    { catalogIds: 'all', useSuperIndex: true, identifier: '119-hr-1', limit: 10 },
+    { snapshots: [billSnapA, billSnapB] },
+  );
+  assert.equal(deduped.exactMatch, true);
+  assert.deepEqual(
+    (deduped.results as Array<{ title: string }>).map((r) => r.title),
+    ['Exact Bill (Mirror)', 'Higher-Scoring Body Mention'],
+  );
+  customRows = undefined;
+
+  // 4. Negative controls: limit * page > 100 -> 400; search_fields != null -> 400; visibility_rank/local -> 403; overflow -> 503.
+  await assert.rejects(
+    engine.searchAll(
+      { catalogIds: 'all', useSuperIndex: true, identifier: 'EPA-HQ-OLEM-2019-0341', limit: 40, page: 3 },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        search_fields: { text: ['title'] },
+      },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        filters: { visibility_rank: ['1'] },
+      },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        audienceScope: 'local',
+      } as SereneDbSearchRequestInput,
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'disclosure_refused', status: 403 },
+  );
+  forceOverflow = true;
+  await assert.rejects(
+    engine.searchAll(
+      { catalogIds: 'all', useSuperIndex: true, identifier: 'EPA-HQ-OLEM-2019-0341', limit: 10 },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'search_unavailable', status: 503 },
+  );
+  forceOverflow = false;
+
+  // Malformed hybrid, queryVector/queryVectorSpace, and incompatible searchMode fail closed 400.
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        hybrid: { model: '', exact: 'yes' } as never,
+      },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  await assert.rejects(
+    engine.searchAll(
+      {
+        catalogIds: 'all',
+        useSuperIndex: true,
+        identifier: 'EPA-HQ-OLEM-2019-0341',
+        queryVector: [0.1, 0.2],
+        queryVectorSpace: 'sp1',
+      },
+      { snapshots: [docketSnap] },
+    ),
+    { code: 'invalid_search_request', status: 400 },
+  );
+  for (const badMode of ['interpreted', 'literal'] as const) {
+    await assert.rejects(
+      engine.searchAll(
+        {
+          catalogIds: 'all',
+          useSuperIndex: true,
+          identifier: 'EPA-HQ-OLEM-2019-0341',
+          searchMode: badMode,
+        },
+        { snapshots: [docketSnap] },
+      ),
+      { code: 'invalid_search_request', status: 400 },
+    );
+  }
 });

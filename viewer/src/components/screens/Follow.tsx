@@ -23,9 +23,11 @@ import type { RowSource } from '../../lib/screens/row-source';
 import { cell, type Row, type RowColumn } from '../../lib/screens/rows';
 import type { ViewOffer } from '../../lib/offers';
 import { CombinedRows } from './CombinedRows';
+import { GraphAnalyticsWorkbench } from './GraphAnalyticsWorkbench';
 import { Values } from './OpenRow';
 import { RowNeighborsPanel, RowResolveLookup } from './RowNeighborsPanel';
 import { RowPathFinder } from './RowPathFinder';
+import { nodeRefFromStop } from '../../lib/screens/row-paths';
 import { sourceOf } from './rowSources';
 import { useTitle } from './useTitle';
 
@@ -652,6 +654,25 @@ export function Follow() {
           }}
         />
       )}
+      {top?.source.graph &&
+        trail[0] &&
+        (() => {
+          const seedNode = nodeRefFromStop(trail[0], top.source.keys);
+          return (
+            <details className="more" style={{ marginTop: 24 }}>
+              <summary>
+                Advanced graph analytics workbench (RPQ, macro atlas, Hodge cut, audit)
+              </summary>
+              <GraphAnalyticsWorkbench
+                catalogId={top.source.place.catalog}
+                {...(top.source.graph.catalogSha256
+                  ? { catalogSha256: top.source.graph.catalogSha256 }
+                  : {})}
+                {...(seedNode ? { seedNodeRefs: [seedNode] } : {})}
+              />
+            </details>
+          );
+        })()}
       {top?.source.exactKey && (
         <RowResolveLookup
           key={JSON.stringify(['resolve', top.source.place.catalog])}

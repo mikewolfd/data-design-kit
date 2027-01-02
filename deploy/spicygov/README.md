@@ -1,13 +1,39 @@
 # SpicyGov Federation Index Profiles
 
-This directory holds the six standalone catalog index profiles and the combined federation profiles (`federation.json` live, `federation.se2.json` staged SE2).
+This directory holds the six standalone catalog index profiles and the combined federation profiles (`federation.json` live v1 pins, `federation.se2.json` staged SE2 preview + current live catalog pins).
+
+## Wave 1C Index Hygiene, Rule XXIII & SE2 Alignment
+
+- **Live v1 vs. Staged SE2 identifier alias split:**
+  - `federation.json` and `spicygov-index-profile.json` stay on the live v1 `spicyentities` release (`urn:spicyentities:catalog:public`, `04a4e069`), whose published catalog names the dataset **`entity-identifiers`**.
+  - `federation.se2.json` pins SE2 preview `2026-12-28-preview-63x` (`urn:spicyentities:public-v0:catalog`), whose published `public_v0/catalog/catalog.ddk.json` names the dataset **`identifiers`**. All 27 SE2 references (relationships, `federatedImports`, `exactKeyIndex`, and `graphIndex`) use `identifiers`, with `visibility_rank == 0` guards enforced across `rowSearch`, `exactKeyIndex` (`suggestFilters: {"visibility_rank": ["0"]}` on `identifiers` and `entity-successions`), and `graphIndex` (`sourceWhen` on `entities`, `edges`, and `identifiers`, plus `targetWhen` on `refspec` cross-catalog stubs).
+  - `federation.se2.json` advances `congressional-tech`, `spicygov`, `spicyregs`, `refspec`, and `eavs-clc` to verified current `current.json` pins while leaving `federation.json` on existing live pins for safe cutover sequencing.
+- **Restored `6/6` `graphIndex` & `conduitNodeTables`:** Both `federation.json` and `federation.se2.json` include all six catalogs in `graphIndex` (restoring `refspec` in `federation.se2.json`, plus `executive-order-changes -> executive-orders`) and declare `conduitNodeTables` on all six catalogs.
+- **Rulemaking, CBO, SCDB & CRS enrollment (`ddk-18mc`, `ddk-kwb7`):**
+  - `spicygov` `rowSearch` uses `24/24` slots in `federation.se2.json` and `23/24` slots in live `federation.json` (`spicygov-index-profile.json`): demotes `agency-stats` (`text: []`), `regulatory-agenda-items`, `rule-targets` (bare integer CFR columns), `court-courts`, `lobbying-activities`, `documents`, `roll-call-votes`, and **`fec-committees`** (House Rule XXIII firewall — kept in `exactKeyIndex` only, zero Hill-to-campaign edges). Enrolls `committee-reports`, `sam-exclusion-observations` (`excludeFromSuperIndex: true`), `oira-reviews` (SE2 `e002374e` where `pk: ["review_key"]`; live `federation.json` uses `cbo-ten-year-budget` in slot #9 pending upstream PK), `oira-meetings` (SE2 `e002374e` where `pk: ["meeting_key"]`; deferred from live `federation.json` / `spicygov-index-profile.json` `rowSearch` because pinned `1c306c21` has no PK — kept in `exactKeyIndex`), `gao-decisions`, `cbo-cost-estimates`, `cbo-estimate-cards`, `scdb-cases`, `fjc-judges`, `sec-enforcement-actions`, `opm-plum-positions`, `administration-policy-statements`, `fara-registrants`, and `epa-tri-facilities` (`excludeFromSuperIndex: true`). Sets `group_by: "report_id"` on `crs-reports` and removes `modify_date` from `dockets.date`.
+  - `spicygov` `exactKeyIndex` adds `by_rin`, `by_docket_id`, `by_cfr_ref`, `by_title_and_part` (`colon`), `by_proceeding_id`, `by_comment_period_id`, `by_report_number`, `by_award_key`, `by_uei`, `by_ein`, `by_opportunity_number`, `by_nomination_id`/`by_citation`, `cbo-cost-estimates`, `cbo-ten-year-budget`, and `scdb-cases`.
+  - `federation.se2.json` `spicygov` `graphIndex` adds `federal-register-documents <-> federal-register` (`graphIndexOnly: true`, `Date32` vs `Utf8`), `state-program-approvals -> federal-register` (`graphIndexOnly: true`, `Date32` vs `Utf8`), `fr-docket-links -> dockets`/`federal-register`, `oira-reviews -> regulatory-agenda-items`, `rulemaking-lifecycles -> agency-stats`, and `cbo-cost-estimates -> congress-bills`.
+  - `spicygov` `court-dockets -> court-courts` edges carry `sourceWhen: {"field": "blocked", "equals": false}` to block withheld dockets.
+- **`eavs-clc`, `refspec`, `congressional-tech`, `spicyregs`:**
+  - `eavs-clc` `rowSearch` (`12/24`) demotes ZIP/geo lookup dimensions (`usps-fast-facility-routing-2026`, `dim-state`, `dim-county-2020/2022`, `dim-cd-119`, all kept in `exactKeyIndex`), promotes `scotus-shadow-docket-elections`, `policy-survey`, `vra-sec203`, `openfema-disasters` (using `fema_declaration_string`, never bare `disaster_number`), and `dim-vcu-jurisdiction`, and marks micro-grain tables (`verified-voting-2024`, `timeseries`, `dim-vcu-jurisdiction`) `excludeFromSuperIndex: true`. `exactKeyIndex` (`26` tables) adds `dim-vcu-jurisdiction`, `verified-voting-dre-audit-2024-state`, `transparency-scorecard-state`, `mart-1..9`, and `eavs-geo-bridge`.
+  - `refspec` drops `notations_json` and `source_release` from `atlas-concepts`, promotes `cfr-parts`, `omb-control-numbers`, `executive-orders`, `agency-registry-aliases`, `agency-registry-components`, `usc-section-names` (`excludeFromSuperIndex: true`), plus `naics`, `psc`, and `courtlistener-courts` (all `excludeFromSuperIndex: true`) in `federation.se2.json` (`12/24`), and adds bidirectional `usc-section-moves` and CFR/OMB/EO lookups to `exactKeyIndex`.
+  - `congressional-tech` promotes `meetings`, `committees`, `nominations`, and `videos` (`8/24`), marking `witnesses`, `bills`, and `videos` `excludeFromSuperIndex: true`.
+  - `spicyregs` narrows `rowSearch` to its 5 unique/FCC tables (`state-actions`, `state-stages`, `state-comments`, `fcc-proceedings`, `fcc-filings`), dropping all `*_json` strings and `modify_date`.
+- **`derivedConcepts` (`15 -> 35`):** Both federation files enroll 35 schema-verified identifier concept URNs declared in the live catalogs (including `rin`, `federal-register-document-number`, `cfr-reference`, `usc-section`, `public-law`, `omb-control-number`, `executive-order-number`, `sec-cik`, `lei`, `cd-120`, `ccn`, `npi`, `committee-code`, `event-id`, `amendment-id`, `nomination-id`, `roll-call-id`, `witness-key`, `package-id`, and `candidate-id`).
+- **Pending upstream schema items (not yet added to profiles so `check_index_hygiene` stays fail-closed):**
+  - `spicyentities-v2:entities` `public_aliases[]` is pending upstream schema addition (currently only `canonical_name`, `normalized_name`, `entity_subtype`, and `entity_id` are present).
+  - `refspec:usc-popular-names` remains out of `rowSearch` until an upstream primary key is declared (`pk: []`).
+  - `spicygov:oira-reviews` and `spicygov:oira-meetings` enter `rowSearch` in `federation.se2.json` (`pk: ["review_key"]` / `["meeting_key"]`) and remain deferred from live `federation.json` `rowSearch` (`pk: []` on pinned `1c306c21`; `oira-meetings` stays in `exactKeyIndex`).
+  - Staged-cutover upstream `federatedImports` dependency: pinned `refspec` (`95faae82`), `spicygov` (`e002374e`), and `eavs-clc` (`a9bf3162`) still emit pre-SE2 `spicyentities` relationship IRIs (`organization-crosswalk` / `entity-identifiers`), so live `build_federation` on `federation.se2.json` awaits upstream catalog republishing targeting SE2 `identifiers`.
+  - `spicygov:court-opinion-clusters` remains out of `rowSearch` pending the clean `blocked=FALSE` projection (`ss-t5cr`).
+- **Runtime coverage & truncation notices (`ddk-6h6j`):** Informational truncation notices (`<dataset>:long_rows`) are emitted dynamically by the viewer in `tableNotices` rather than stored as a profile key. UI/API surfaces should continue disclosing OIRA-exempt independent agencies, sampled HCRIS rows, excluded `blocked=TRUE` court opinions/dockets, and House Rule XXIII campaign-finance separation at query time.
 
 ## `spicyregs` vs. `spicygov` Overlap
 
 - `spicyregs` exposes **31 datasets** and **17/17 live `federation.json` links** — all 31 datasets and all 17 links remain intact.
 - **28 datasets** overlap with `spicygov` (canonical federal rulemaking, Congress, FEC, SAM, court docket, and report tables).
 - **3 datasets** are unique to `spicyregs` and serve state-level regulatory workflows: `state-comments`, `state-stages`, and `state-actions`.
-- The `spicygov` profile now searches 18 tables. It includes abstracts, agency slugs, docket IDs and rule identifiers. The eight `spicyregs` search tables still include the overlapping rulemaking sources pending publication and caller migration. The profiles retain all 31 datasets and 17 federation links.
+- `spicygov` `rowSearch` searches 23 canonical federal tables in live `federation.json` / `spicygov-index-profile.json` and 24 in staged `federation.se2.json` (including abstracts, agency slugs, docket IDs, rule identifiers, CBO, SCDB, GAO decisions, and rulemaking tables; `oira-reviews` and `oira-meetings` enter `rowSearch` in SE2 where primary keys are declared). `spicyregs` `rowSearch` focuses on its 5 unique state-rulemaking and FCC tables (`state-actions`, `state-stages`, `state-comments`, `fcc-proceedings`, `fcc-filings`) while preserving all 31 datasets and 17 federation links.
 
 ## `spicygov` Graph & Cross-Catalog Join Stubs
 
@@ -115,7 +141,10 @@ The count uses the catalog lock with SHA-256 `d5b5f265c823389056e53de35d6f1d3b2e
 
 ## `congressional-tech` Bounded Facets
 
-- `witnesses`: `facets: ["source", "witness_type", "match_basis"]` (verified low cardinality on 186,088 live rows: `source` = 4 values, `witness_type` = 11 values, `match_basis` = 13 values).
+- `witnesses`: `facets: ["source", "witness_type", "match_basis"]` (`excludeFromSuperIndex: true`; verified low cardinality on 186,088 live rows: `source` = 4 values, `witness_type` = 11 values, `match_basis` = 13 values).
 - `people`: `facets: ["grouping_basis"]` (verified low cardinality on 101,890 live rows: 4 values, 100% populated).
-- `organizations`: `facets: ["kind"]`.
-- `bills`: `facets: ["policy_area"]`.
+- `organizations`: `facets: ["kind", "taxonomy_category"]`.
+- `bills`: `facets: ["policy_area", "stage"]` (`excludeFromSuperIndex: true`).
+- `meetings`: `facets: ["chamber", "meeting_type", "status"]`.
+- `committees`: `facets: ["chamber", "committee_type"]`.
+- `videos`: `facets: ["handle"]` (`excludeFromSuperIndex: true`).

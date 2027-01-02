@@ -1,8 +1,10 @@
 """Offline cutover verifier for staged deploy/spicygov/federation.se2.json and dd-5kt6 live edges."""
 
 from copy import deepcopy
+from datetime import date
 import json
 from pathlib import Path
+import re
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -106,6 +108,8 @@ def _arrow_type(kind: str):
         return pa.int64()
     if kind == "boolean":
         return pa.bool_()
+    if kind == "date":
+        return pa.date32()
     return pa.string()
 
 
@@ -114,6 +118,8 @@ def _sample_value(kind: str):
         return 1
     if kind == "boolean":
         return False
+    if kind == "date":
+        return date(2026, 1, 1)
     return "x"
 
 
@@ -147,7 +153,7 @@ def _build_real_catalog(
             prop: dict = {
                 "name": c,
                 "logicalType": k,
-                "physicalType": "int64" if k == "integer" else k,
+                "physicalType": "int64" if k == "integer" else "date32" if k == "date" else k,
                 "required": True,
             }
             if name in ("spicygov", "spicyregs") and alias == "agency-stats" and c == "agency_code":
@@ -214,7 +220,7 @@ def _build_synthetic_six_catalog_peers(
     tmp_path: Path,
     profile: dict,
     *,
-    se2_identifier_alias: str = "entity-identifiers",
+    se2_identifier_alias: str = "identifiers",
 ) -> tuple[dict, dict[str, Path]]:
     schemas: dict[str, dict[str, dict[str, str]]] = {name: {} for name in profile["catalogs"]}
 
@@ -243,6 +249,8 @@ def _build_synthetic_six_catalog_peers(
             for field, kind in zip(side["fields"], types):
                 if side["dataset"] == "cfr-parts" and field == "cfr_title":
                     kind = "integer"
+                elif side["dataset"] in ("federal-register-documents", "state-program-approvals") and field == "publication_date":
+                    kind = "date"
                 ensure_col(side["catalog"], side["dataset"], field, kind)
             for col in side.get("select", ()):
                 ensure_col(side["catalog"], side["dataset"], col)
@@ -276,6 +284,19 @@ def _build_synthetic_six_catalog_peers(
     for pick in profile["picks"]["rowsToFollow"]:
         for col in pick["row"]:
             ensure_col(pick["catalog"], pick["dataset"], col)
+    for gi in profile.get("graphIndex", ()):
+        for edge in gi["edgeTypes"]:
+            for side in ("source", "target"):
+                when = edge[side + "When"]
+                node = gi["nodeTables"][edge[side + "Node"]]
+                if when and not node["external"]:
+                    clauses = when["all"] if set(when) == {"all"} else [when]
+                    for clause in clauses:
+                        ensure_col(gi["catalog"], node["dataset"], clause["field"], _logical_type_for_when(clause["equals"]))
+        for node in gi["nodeTables"]:
+            if not node["external"]:
+                for col in [*node["key"], *([node["label"]] if "label" in node else [])]:
+                    schemas[gi["catalog"]].setdefault(node["dataset"], {}).setdefault(col, "string")
     for search in profile.get("rowSearch", ()):
         for tbl in search["tables"]:
             for col in (
@@ -289,7 +310,8 @@ def _build_synthetic_six_catalog_peers(
                 *tbl.get("metadataFields", ()),
                 *(tbl.get("suggestFilters") or {}).keys(),
             ):
-                schemas[search["catalog"]].setdefault(tbl["dataset"], {}).setdefault(col, "string")
+                kind = "integer" if col == "visibility_rank" else "string"
+                schemas[search["catalog"]].setdefault(tbl["dataset"], {}).setdefault(col, kind)
     for ek in profile.get("exactKeyIndex", ()):
         for tbl in ek["tables"]:
             for col in (
@@ -297,19 +319,10 @@ def _build_synthetic_six_catalog_peers(
                 *(f for lk in tbl["lookupIndexes"] for f in lk["fields"]),
                 *([tbl["statusField"]] if tbl.get("statusField") else []),
                 *([tbl["successorField"]] if tbl.get("successorField") else []),
+                *(tbl.get("suggestFilters") or {}).keys(),
             ):
-                schemas[ek["catalog"]].setdefault(tbl["dataset"], {}).setdefault(col, "string")
-    for gi in profile.get("graphIndex", ()):
-        for edge in gi["edgeTypes"]:
-            for side in ("source", "target"):
-                when = edge[side + "When"]
-                node = gi["nodeTables"][edge[side + "Node"]]
-                if when and not node["external"]:
-                    ensure_col(gi["catalog"], node["dataset"], when["field"], _logical_type_for_when(when["equals"]))
-        for node in gi["nodeTables"]:
-            if not node["external"]:
-                for col in [*node["key"], *([node["label"]] if "label" in node else [])]:
-                    schemas[gi["catalog"]].setdefault(node["dataset"], {}).setdefault(col, "string")
+                kind = "integer" if col == "visibility_rank" else "string"
+                schemas[ek["catalog"]].setdefault(tbl["dataset"], {}).setdefault(col, kind)
     for view_def in profile["combinedViews"]:
         view = CombinedView(view_def)
         for cat, inputs in view.inputs.items():
@@ -346,32 +359,32 @@ def _build_synthetic_six_catalog_peers(
         })
         extra_peers_by_owner[owner].add(peer)
 
-    # For negative control ("identifiers" alias mismatch), emit the matching dataset in the
-    # synthetic peer catalog only if it exists, otherwise keep the target referencing "entity-identifiers"
+    # For negative control ("entity-identifiers" alias mismatch), emit the matching dataset in the
+    # synthetic peer catalog only if it exists, otherwise keep the target referencing "identifiers"
     # so federation compilation fails closed on the real catalog alias mismatch.
     for owner, peers_map in profile["federatedImports"].items():
         for peer, iris in peers_map.items():
             for iri in iris:
-                if iri.endswith(":agency-registry-organizations:slug:spicyentities:entity-identifiers"):
-                    if se2_identifier_alias == "entity-identifiers":
+                if iri.endswith(":agency-registry-organizations:slug:spicyentities:identifiers"):
+                    if se2_identifier_alias == "identifiers":
                         add_import_rel(owner, peer, iri, "agency-registry-organizations", "slug",
-                                       "entity-identifiers", "identifier_value",
+                                       "identifiers", "identifier_value",
                                        {"field": "scheme", "equals": "federal_agencies"})
-                elif iri.endswith(":to:spicyentities:entity-identifiers:identifier_value"):
-                    if se2_identifier_alias == "entity-identifiers":
+                elif iri.endswith(":to:spicyentities:identifiers:identifier_value"):
+                    if se2_identifier_alias == "identifiers":
                         src_table, src_col = iri.split("urn:spicy-regs:rel:")[1].split(":")[:2]
                         add_import_rel(owner, peer, iri, src_table.replace("_", "-"), src_col,
-                                       "entity-identifiers", "identifier_value",
+                                       "identifiers", "identifier_value",
                                        {"field": "scheme", "equals": IMPORT_SCHEMES[src_table]})
                 elif owner == "eavs-clc" and peer == "spicyentities":
-                    if se2_identifier_alias == "entity-identifiers":
+                    if se2_identifier_alias == "identifiers":
                         src_ds = (
                             "irs-990-election-grants-2021-2025"
                             if "election-grants" in iri
                             else "irs-990-funder-filings-summary"
                         )
                         add_import_rel(owner, peer, iri, src_ds, "funder_ein",
-                                       "entity-identifiers", "identifier_value",
+                                       "identifiers", "identifier_value",
                                        {"field": "scheme", "equals": "ein"})
                 elif owner == "eavs-clc" and peer == "spicygov":
                     eavs_spicygov_map = {
@@ -532,17 +545,21 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     for rel_id, expected_scheme in EXPECTED_SE2_REL_SCHEMES.items():
         rel = se2_rels[rel_id]
         side = rel["source"] if rel["source"]["catalog"] == "spicyentities" else rel["target"]
-        assert side["dataset"] == "entity-identifiers"
+        assert side["dataset"] == "identifiers"
         assert side["fields"] == ["identifier_value"]
         assert side["when"] == {"field": "scheme", "equals": expected_scheme}
         validate_when_clause(side["when"], code="CATALOG-FEDERATION")
 
+    se2_without_eavs_urns = deepcopy(se2)
+    se2_without_eavs_urns["federatedImports"]["eavs-clc"]["spicyentities"] = []
+    assert "entity-identifiers" not in json.dumps(se2_without_eavs_urns)
+    assert '"dataset": "entity-identifiers"' not in json.dumps(se2)
     assert se2["federatedImports"]["refspec"]["spicyentities"] == [
-        "urn:refspec:rel:agency-registry-organizations:slug:spicyentities:entity-identifiers"
+        "urn:refspec:rel:agency-registry-organizations:slug:spicyentities:identifiers"
     ]
     gov_se2_imports = se2["federatedImports"]["spicygov"]["spicyentities"]
     assert len(gov_se2_imports) == 9
-    assert all(u.endswith(":to:spicyentities:entity-identifiers:identifier_value") for u in gov_se2_imports)
+    assert all(u.endswith(":to:spicyentities:identifiers:identifier_value") for u in gov_se2_imports)
     assert se2["federatedImports"]["eavs-clc"] == live["federatedImports"]["eavs-clc"]
 
     assert se2["picks"]["tablesToOpen"][4]["dataset"] == "entities"
@@ -551,6 +568,8 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
     assert se2["example"]["path"][0] == {"id": "urn:ddk:viewer:spicygov:agency-id", "direction": "reverse"}
     assert RETIRED_SE2_CROSSWALK_DERIVED_ID not in json.dumps(se2)
     assert REMOVED_GAO_NAME_JOIN_ID not in {r["id"] for r in se2["relationships"]}
+    assert len(se2["derivedConcepts"]) == 35
+    assert se2["derivedConcepts"] == live["derivedConcepts"]
 
     for key in live:
         if key in ("catalogs", "relationships", "federatedImports", "example", "picks", "rowSearch", "exactKeyIndex", "graphIndex"):
@@ -560,46 +579,55 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
         published = {entry["catalog"]: entry for entry in live[key]}
         staged = {entry["catalog"]: entry for entry in se2[key]}
         assert sorted(published) == sorted(live["catalogs"])
-        # A registry graph that still links to the retired entity crosswalk cannot serve SE2.
-        if key == "graphIndex":
-            assert any(n.get("catalog") == "spicyentities" and n["dataset"] == "organization-crosswalk"
-                       for n in published["refspec"]["nodeTables"])
-            del published["refspec"]
-        assert staged.keys() == published.keys()
+        # All 6/6 catalogs are present in SE2 rowSearch, exactKeyIndex, and graphIndex (refspec restored!).
+        assert sorted(staged) == sorted(published)
         for name, entry in published.items():
-            if name == "spicyentities":
-                continue
-            if key == "graphIndex" and name == "spicygov":
-                # Live spicygov graphIndex includes v1 spicyentities source_identifier stubs;
-                # staged SE2 keeps all CT/refspec/eavs-clc stubs and drops only v1-only tokens.
-                assert any(
-                    n.get("catalog") == "spicyentities" and n["key"] == ["source_identifier"]
-                    for n in entry["nodeTables"]
-                )
-                assert all(
-                    not (n.get("catalog") == "spicyentities" and n["key"] == ["source_identifier"])
-                    for n in staged[name]["nodeTables"]
-                )
-                # Later internal tables survive the removal of the three v1-only nodes.
-                omitted = {"usaspending-recipients", "sec-dera-form345-owners", "entity-identifiers"}
-                kept = [n for n in entry["nodeTables"] if n["dataset"] not in omitted]
-                remap = {n["nodeIndex"]: i for i, n in enumerate(kept)}
-                assert staged[name]["nodeTables"] == [dict(n, nodeIndex=i) for i, n in enumerate(kept)]
-                edges = [e for e in entry["edgeTypes"] if e["sourceNode"] in remap and e["targetNode"] in remap]
-                assert staged[name]["edgeTypes"] == [
-                    dict(e, edgeTypeId=i, sourceNode=remap[e["sourceNode"]], targetNode=remap[e["targetNode"]])
-                    for i, e in enumerate(edges)
-                ]
-                assert staged[name]["maxBlockShardBytes"] == entry["maxBlockShardBytes"]
+            if name in ("spicyentities", "spicygov", "refspec"):
                 continue
             assert staged[name] == entry
         assert staged["spicyentities"] != published["spicyentities"]
-    assert {k: v for k, v in se2["catalogs"].items() if k != "spicyentities"} == {
-        k: v for k, v in live["catalogs"].items() if k != "spicyentities"
+        assert all(g.get("conduitNodeTables") for g in se2["graphIndex"])
+    # SE2 spicygov graphIndex retains rulemaking/CBO spines and drops v1 entity-identifiers stubs.
+    sg_staged = next(g for g in se2["graphIndex"] if g["catalog"] == "spicygov")
+    sg_nodes = {n["dataset"] for n in sg_staged["nodeTables"]}
+    assert {"federal-register-documents", "fr-docket-links", "oira-reviews", "rulemaking-lifecycles", "state-program-approvals", "cbo-cost-estimates"} <= sg_nodes
+    assert all(
+        not (n.get("catalog") == "spicyentities" and n["key"] == ["source_identifier"])
+        for n in sg_staged["nodeTables"]
+    )
+    # SE2 refspec graphIndex links to SE2 identifiers (never retired organization-crosswalk) with visibility_rank==0.
+    rs_staged = next(g for g in se2["graphIndex"] if g["catalog"] == "refspec")
+    assert any(
+        n.get("catalog") == "spicyentities" and n["dataset"] == "identifiers"
+        for n in rs_staged["nodeTables"]
+    )
+    assert all(
+        not (n.get("catalog") == "spicyentities" and n["dataset"] == "organization-crosswalk")
+        for n in rs_staged["nodeTables"]
+    )
+    assert rs_staged["edgeTypes"][0]["targetWhen"] == {
+        "all": [
+            {"field": "scheme", "equals": "federal_agencies"},
+            {"field": "visibility_rank", "equals": 0},
+        ]
     }
-    assert [r for r in se2["relationships"] if r["id"] not in EXPECTED_SE2_REL_SCHEMES] == [
-        r for r in live["relationships"] if r["id"] not in EXPECTED_SE2_REL_SCHEMES
-    ]
+    assert sorted(se2["catalogs"]) == sorted(live["catalogs"])
+    for cat_name, spec in se2["catalogs"].items():
+        assert re.fullmatch(r"[0-9a-f]{64}", spec["lockSha256"]), f"Invalid lockSha256 for {cat_name}"
+    assert se2["catalogs"]["spicyentities"]["id"] == "urn:spicyentities:public-v0:catalog"
+    # Live non-SE2 relationships stay preserved; SE2 adds 7 rulemaking/CBO spine relationships.
+    live_non_se_ids = {r["id"] for r in live["relationships"] if r["id"] not in EXPECTED_SE2_REL_SCHEMES}
+    se2_non_se_ids = {r["id"] for r in se2["relationships"] if r["id"] not in EXPECTED_SE2_REL_SCHEMES}
+    assert live_non_se_ids <= se2_non_se_ids
+    assert se2_non_se_ids - live_non_se_ids == {
+        "urn:ddk:viewer:spicygov:spicygov-federal-register-documents-federal-register",
+        "urn:ddk:viewer:spicygov:spicygov-fr-docket-links-dockets",
+        "urn:ddk:viewer:spicygov:spicygov-fr-docket-links-federal-register",
+        "urn:ddk:viewer:spicygov:spicygov-oira-reviews-regulatory-agenda-items",
+        "urn:ddk:viewer:spicygov:spicygov-rulemaking-lifecycles-agency-stats",
+        "urn:ddk:viewer:spicygov:spicygov-state-program-approvals-federal-register",
+        "urn:ddk:viewer:spicygov:spicygov-cbo-cost-estimates-congress-bills",
+    }
     assert se2["picks"]["lead"] == live["picks"]["lead"]
     assert se2["picks"]["openingCharts"] == live["picks"]["openingCharts"]
     assert se2["picks"]["questions"] == live["picks"]["questions"]
@@ -611,7 +639,7 @@ def test_se2_profile_migrates_all_23_surfaces_with_exact_parity():
 
 def test_se2_profile_compiles_offline_and_rejects_identifiers_alias_mismatch(tmp_path):
     se2 = _load(SE2_PROFILE_PATH)
-    ok_profile, ok_peers = _build_synthetic_six_catalog_peers(tmp_path / "ok", se2, se2_identifier_alias="entity-identifiers")
+    ok_profile, ok_peers = _build_synthetic_six_catalog_peers(tmp_path / "ok", se2, se2_identifier_alias="identifiers")
     files = build_federation(ok_profile, ok_peers, strict_byte_sizes=True)
     fed_doc = json.loads(next(v for k, v in files.items() if k.endswith("/federation.json")))
     graph_doc = json.loads(next(v for k, v in files.items() if k.endswith("/record-graph.json")))
@@ -621,8 +649,18 @@ def test_se2_profile_compiles_offline_and_rejects_identifiers_alias_mismatch(tmp
     edge_ids = {e["id"] for e in graph_doc["edges"]}
     assert EXPECTED_AGENCY_STATS_DERIVED_ID in edge_ids
     assert RETIRED_SE2_CROSSWALK_DERIVED_ID not in edge_ids
-    assert len(graph_doc["edges"]) >= len(se2["relationships"]) + 11
+    assert "urn:ddk:viewer:spicygov:spicygov-federal-register-documents-federal-register" not in edge_ids
+    assert "urn:ddk:viewer:spicygov:spicygov-state-program-approvals-federal-register" not in edge_ids
+    assert len(graph_doc["edges"]) >= len(se2["relationships"]) + 7
 
-    bad_profile, bad_peers = _build_synthetic_six_catalog_peers(tmp_path / "bad", se2, se2_identifier_alias="identifiers")
+    # Planted negative control: dropping graphIndexOnly on Date32 vs Utf8 FR join must fail closed.
+    bad_fr = deepcopy(ok_profile)
+    for rel in bad_fr["relationships"]:
+        if rel["id"] == "urn:ddk:viewer:spicygov:spicygov-federal-register-documents-federal-register":
+            rel.pop("graphIndexOnly", None)
+    with pytest.raises(CodedError, match="Unresolved or undisclosed federation keys"):
+        build_federation(bad_fr, ok_peers, strict_byte_sizes=True)
+
+    bad_profile, bad_peers = _build_synthetic_six_catalog_peers(tmp_path / "bad", se2, se2_identifier_alias="entity-identifiers")
     with pytest.raises(CodedError, match="Missing or unusable federated imports|Unresolved or undisclosed"):
         build_federation(bad_profile, bad_peers, strict_byte_sizes=True)

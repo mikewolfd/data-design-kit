@@ -183,7 +183,15 @@ function createV2Harness(overrides: Partial<SearchGraphWorkerEngine> = {}) {
     },
     graphPaths: async (_bucket, _manifest, request) => {
       graphRequests.push(request);
-      return contract.wire_examples.graph_paths_response;
+      const response = structuredClone(contract.wire_examples.graph_paths_response) as {
+        paths: Array<{ hops: Array<{ target: Record<string, unknown> }> }>;
+      };
+      for (const path of response.paths) {
+        for (const hop of path.hops) {
+          if (hop.target.dataset === 'vessels') hop.target.visibility_rank = 0;
+        }
+      }
+      return response;
     },
     ...overrides,
   };
@@ -887,7 +895,16 @@ test('GraphQueryClient preserves external stubs, drops withheld local targets, a
 
   // An answer that was cut off says so in words. A whole one has no such note.
   assert.ok(!('note' in paths) && !('note' in filteredNbr));
-  const cutOff = { ...contract.wire_examples.graph_paths_response, unread: true };
+  const cutOff = structuredClone(contract.wire_examples.graph_paths_response) as {
+    unread: boolean;
+    paths: Array<{ hops: Array<{ target: Record<string, unknown> }> }>;
+  };
+  cutOff.unread = true;
+  for (const path of cutOff.paths) {
+    for (const hop of path.hops) {
+      if (hop.target.dataset === 'vessels') hop.target.visibility_rank = 0;
+    }
+  }
   for (const [answer, words] of [
     [
       { ...cutOff, paths: [] },
@@ -2424,7 +2441,10 @@ test('query encoder binding reaches only the engine context and extended options
   ])
     assert.equal((await ask(invalid)).status, 400);
   assert.equal(h.getManifestReads(), 0);
-  assert.deepEqual(await (await ask({})).json(), body);
+  assert.deepEqual(await (await ask({})).json(), {
+    ...body,
+    filters: { visibility_rank: ['0'] },
+  });
   assert.equal(
     (
       await ask(
@@ -2645,6 +2665,11 @@ test('the block adapter derives legacy capabilities, isolates catalog keys and d
   assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, [
     'graph_paths',
     ...analyticsCases.map(({ cap }) => cap),
+    'graph_rpq',
+    'graph_macro',
+    'graph_audit',
+    'graph_witness_pack',
+    'graph_hodge_cut',
   ]);
   for (const name of ['harbor', 'cove', 'harbor']) {
     const key = name + '/' + (name === 'harbor' ? 'a' : 'b').repeat(64) + '/graph_manifest.json';
@@ -2667,7 +2692,10 @@ test('the block adapter requires shards and respects explicit capability limits'
   const h = blockHarness();
   const legacy = h.manifests.get('harbor')!;
   delete legacy.planes.graph!.blockShards;
-  assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, ['graph_paths']);
+  assert.deepEqual((await (await h.ask('harbor')).json()).capabilities, [
+    'graph_paths',
+    'graph_hodge_cut',
+  ]);
   assert.equal((await h.ask('harbor', analyticsCases[0])).status, 501);
   legacy.capabilities.push('graph_sparql');
   assert.equal((await h.ask('harbor', analyticsCases[0])).status, 501);
@@ -3141,8 +3169,9 @@ test('POST /<catalog>/graph/hodge-cut validates raw/directed schemas, fails clos
     graphHodgeCut: async () => validHodgeResult,
   });
   assert.equal(
-    (await (await capOmitted.fetcher('https://index.example/harbor/capabilities')).json())
-      .capabilities.includes('graph_hodge_cut'),
+    (
+      await (await capOmitted.fetcher('https://index.example/harbor/capabilities')).json()
+    ).capabilities.includes('graph_hodge_cut'),
     false,
   );
   assert.equal((await postHodge(capOmitted.fetcher, validRawBody)).status, 501);
@@ -3153,8 +3182,9 @@ test('POST /<catalog>/graph/hodge-cut validates raw/directed schemas, fails clos
   });
   delete noGraphPlane.manifest.planes.graph;
   assert.equal(
-    (await (await noGraphPlane.fetcher('https://index.example/harbor/capabilities')).json())
-      .capabilities.includes('graph_hodge_cut'),
+    (
+      await (await noGraphPlane.fetcher('https://index.example/harbor/capabilities')).json()
+    ).capabilities.includes('graph_hodge_cut'),
     false,
   );
   assert.equal((await postHodge(noGraphPlane.fetcher, validRawBody)).status, 501);
@@ -3260,7 +3290,8 @@ test('POST /<catalog>/graph/hodge-cut validates raw/directed schemas, fails clos
     capabilities: ['graph_hodge_cut'],
     graphHodgeCut: async () => validHodgeResult,
   });
-  (privateManifest.manifest as unknown as Record<string, unknown>).audienceScope = 'enclave_private';
+  (privateManifest.manifest as unknown as Record<string, unknown>).audienceScope =
+    'enclave_private';
   const privCaps = await privateManifest.fetcher('https://index.example/harbor/capabilities');
   assert.equal(privCaps.status, 403);
   assert.deepEqual(await privCaps.json(), { problem: 'unsupported', code: 'disclosure_refused' });
@@ -3342,12 +3373,20 @@ test('POST /<catalog>/graph/hodge-cut validates raw/directed schemas, fails clos
   assert.equal(hitRes.headers.get('x-row-search-cache'), 'HIT');
   assert.equal(cachedEngineCalls, 1);
 
-  // withBlockGraph never synthesizes graph_hodge_cut onto a legacy block-graph engine.
+  // withBlockGraph bridges graph_hodge_cut onto the staged block handler and forwards manifest key.
   const bh = blockHarness();
   assert.equal(
     (await (await bh.ask('harbor')).json()).capabilities.includes('graph_hodge_cut'),
-    false,
+    true,
   );
+  const blockHodge = await bh.ask('harbor', {
+    cap: 'graph_hodge_cut',
+    path: 'hodge-cut',
+    body: validRawBody,
+    answer: validHodgeResult,
+  } as never);
+  assert.equal(blockHodge.status, 200);
+  assert.equal(bh.calls.at(-1)?.path, '/harbor/graph/hodge-cut');
   bh.dispose();
 });
 
@@ -3360,9 +3399,7 @@ test('/api/graph and /api/mcp unwrap exact-number { $number } floats for raw gra
     cyclic_fraction: 0.11,
     method_used: 'exact_cholesky',
     warnings: [],
-    cuts: [
-      { edge_idx: 0, u: 0, v: 1, leverage: 0.5, energy_drop: 0.25, drop_fraction: 1.0 },
-    ],
+    cuts: [{ edge_idx: 0, u: 0, v: 1, leverage: 0.5, energy_drop: 0.25, drop_fraction: 1.0 }],
   };
   const h = createV2Harness({
     capabilities: ['graph_hodge_cut'],
@@ -3475,4 +3512,98 @@ test('/api/graph and /api/mcp unwrap exact-number { $number } floats for raw gra
     setTestPlatformContainer(undefined);
   }
   assert.equal(received.length, 2);
+});
+
+test('ddk-yp0g P0-3: ExactResolveClient.resolve enforces visibility_rank == 0 fail-closed', async () => {
+  const snap = harborSnapshot();
+  snap.definitions = {
+    entities: {
+      properties: ['entity_id', 'canonical_name', 'visibility_rank'].map((name) => ({
+        name,
+        logicalType: name === 'visibility_rank' ? 'integer' : 'string',
+      })),
+    },
+  } as unknown as typeof snap.definitions;
+  snap.catalog.datasets.push({
+    ...snap.catalog.datasets[0]!,
+    id: 'urn:entities',
+    alias: 'entities',
+  });
+  snap.catalog.versions.push({
+    ...snap.catalog.versions[0]!,
+    id: 'v1',
+    dataset: 'entities',
+  });
+  const ext = (snap.catalog.extensions ??= {}) as Record<string, unknown>;
+  const assembly = ((ext['urn:ddk:catalog:assembly'] as Record<string, unknown> | undefined) ??
+    {}) as Record<string, unknown>;
+  const paths = ((assembly.disclosedDefinitionPaths as Record<string, unknown> | undefined) ??
+    {}) as Record<string, unknown>;
+  ext['urn:ddk:catalog:assembly'] = {
+    ...assembly,
+    disclosedDefinitionPaths: {
+      ...paths,
+      entities: ['entity_id', 'canonical_name', 'visibility_rank'].map((field) => [{ field }]),
+    },
+  };
+  const client = new ExactResolveClient({
+    fetchImpl: async (url) => {
+      if (String(url).includes('/capabilities')) {
+        return Response.json({
+          schema_version: 'ddk-search-graph-v2',
+          catalog: snap.catalog.id,
+          capabilities: ['exact_resolve'],
+        });
+      }
+      return Response.json({
+        schema_version: 'ddk-search-graph-v2',
+        catalog: snap.catalog.id,
+        tables: [
+          {
+            dataset: 'entities',
+            datasetId: 'urn:entities',
+            versionId: 'v1',
+            key: ['entity_id'],
+            lookupIndexes: [
+              {
+                name: 'by_entity_id',
+                fields: ['entity_id'],
+                keyEncoding: 'raw',
+                cardinality: 'one-to-one',
+              },
+            ],
+            payloadFields: ['entity_id', 'canonical_name', 'visibility_rank'],
+            suggestFilters: { visibility_rank: ['0'] },
+          },
+        ],
+        matches: [
+          {
+            dataset: 'entities',
+            primaryKey: ['e0'],
+            payload: { entity_id: 'e0', canonical_name: 'Public Co', visibility_rank: 0 },
+          },
+          {
+            dataset: 'entities',
+            primaryKey: ['e1'],
+            payload: { entity_id: 'e1', canonical_name: 'Hidden Co', visibility_rank: 1 },
+          },
+          {
+            dataset: 'entities',
+            primaryKey: ['e2'],
+            payload: { entity_id: 'e2', canonical_name: 'Unstamped Co' },
+          },
+        ],
+        more: false,
+        unread: false,
+      });
+    },
+  });
+  const out = await client.resolve(
+    { catalogId: snap.id, dataset: 'entities', indexName: 'by_entity_id', key: 'e0', limit: 10 },
+    { snapshot: snap },
+  );
+  assert.deepEqual(
+    (out.matches as Array<{ primaryKey: string[] }>).map((m) => m.primaryKey),
+    [['e0']],
+  );
 });

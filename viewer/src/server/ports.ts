@@ -9,7 +9,15 @@ import type {
 import type { FsgxPolicy } from '../lib/graph-policy';
 import type { Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
-import type { QueryVectorSpaceRef, SearchFieldScopeInput } from '../lib/search-params';
+import type {
+  DateInterval,
+  NumericHistogramSpec,
+  QueryVectorSpaceRef,
+  SearchFieldScopeInput,
+  SearchMode,
+  SuggestRequestInput,
+  TypoMode,
+} from '../lib/search-params';
 import type { FederationOntologyLoader } from './selected-federation';
 import type { AnalyticsEngineDatasetLike } from './worker-telemetry';
 
@@ -118,7 +126,7 @@ export interface SereneDbSearchRequestInput {
   resultMode?: 'ranked' | 'by_collection';
   dataset?: string;
   query?: string;
-  searchMode?: 'interpreted' | 'literal' | 'identifier';
+  searchMode?: SearchMode;
   identifier?: string | null;
   limit?: number;
   page?: number;
@@ -141,6 +149,11 @@ export interface SereneDbSearchRequestInput {
   groupCollapseStage?: 'edition_collapse' | 'window_rollup';
   useSuperIndex?: boolean;
   mode?: 'sparse' | 'hybrid';
+  typoMode?: TypoMode;
+  regex?: string;
+  minCellCount?: number;
+  dateIntervals?: Record<string, DateInterval>;
+  numericHistograms?: Record<string, NumericHistogramSpec>;
   search_fields?: SearchFieldScopeInput | null;
   queryVector?: number[];
   queryVectorSpace?: QueryVectorSpaceRef | null;
@@ -155,6 +168,7 @@ export interface SereneDbSearchRequestInput {
 export interface PassagesSearchRequestInput {
   catalogId?: string;
   dataset?: string;
+  mode?: 'hybrid' | 'fulltext';
   query: string;
   limit?: number;
   topK?: number;
@@ -163,8 +177,19 @@ export interface PassagesSearchRequestInput {
   queryVectorSpace?: QueryVectorSpaceRef | null;
   bm25Passages?: Array<{ passageId: number; score: number }> | null;
   tokenIds?: number[] | null;
+  filters?: Record<string, string[]>;
   audienceScope?: string;
   audience_scope?: string;
+}
+
+export interface PassageSectionRequestInput {
+  catalogId?: string;
+  url: string;
+}
+
+export interface PassageSectionResult {
+  payload: Record<string, unknown>;
+  cacheControl: string;
 }
 
 // Search never consumes the qualification report. A routing file grants only
@@ -225,10 +250,23 @@ export interface SearchEnginePort {
     request: SereneDbSearchRequestInput,
     options?: { snapshot?: SearchSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
+  suggest?(
+    request: SuggestRequestInput,
+    options?: {
+      snapshot?: SearchSnapshot;
+      snapshots?: readonly SearchSnapshot[];
+      audience?: CatalogAudience;
+      signal?: AbortSignal;
+    },
+  ): Promise<Record<string, unknown>>;
   passages?(
     request: PassagesSearchRequestInput,
     options?: { snapshot?: SearchSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
   ): Promise<Record<string, unknown>>;
+  passageSection?(
+    request: PassageSectionRequestInput,
+    options?: { snapshot?: SearchSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<PassageSectionResult>;
   record(
     recordId: string,
     options?: {

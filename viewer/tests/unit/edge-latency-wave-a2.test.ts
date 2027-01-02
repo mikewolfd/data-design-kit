@@ -123,23 +123,33 @@ test('row search binds the private shard and encoder services and leaves its all
   assert.equal(shard.keep_vars, true);
   assert.equal(shard.compatibility_date, '2026-11-17');
   assert.deepEqual(shard.placement, { region: 'aws:us-east-1' });
-  assert.deepEqual(shard.limits, { cpu_ms: 5000, subrequests: 260 });
+  assert.deepEqual(shard.limits, { cpu_ms: 5000, subrequests: 2000 });
+  assert.deepEqual(shard.cache, { enabled: true, cross_version_cache: true });
+  assert.deepEqual(shard.exports, {
+    default: { type: 'worker', cache: { enabled: false } },
+    CachedR2Meta: { type: 'worker', cache: { enabled: true } },
+  });
   assert.equal(shard.upload_source_maps, true);
   assert.equal(shard.vars.MAX_SUBREQUESTS, '120');
   assert.equal(Object.hasOwn(shard.vars, 'SHARD_MANIFEST_ALLOWLIST_JSON'), false);
   assert.equal(config('').keep_vars, true);
   assert.equal(config('').compatibility_date, '2026-11-17');
   assert.deepEqual(config('').placement, { region: 'aws:us-east-1' });
-  assert.deepEqual(config('').limits, { cpu_ms: 5000, subrequests: 260 });
+  assert.deepEqual(config('').limits, { cpu_ms: 5000, subrequests: 2000 });
   assert.deepEqual(config('').cache, { enabled: true, cross_version_cache: true });
   assert.deepEqual(config('').exports, {
     default: { type: 'worker', cache: { enabled: false } },
     CachedR2Meta: { type: 'worker', cache: { enabled: true } },
     CachedQuery: { type: 'worker', cache: { enabled: true } },
   });
-  assert.equal(config('').vars.MAX_SUBREQUESTS, '120');
-  assert.equal(config('').vars.MAX_FANOUT_SUBREQUESTS, '250');
+  assert.equal(config('').vars.MAX_SUBREQUESTS, '400');
+  assert.equal(config('').vars.MAX_FANOUT_SUBREQUESTS, '1200');
+  assert.equal(config('').vars.TITLES_SHARD_ENABLED, 'true');
+  assert.equal(config('').vars.TITLES_SHARD_COUNT, '16');
+  assert.equal(config('').vars.TITLES_SHARD_TIMEOUT_MS, '800');
+  assert.equal(config('').vars.VPACK_CONTAINER_ENABLED, 'false');
   assert.equal(config('').vars.ENABLE_AI_RERANK, 'false');
+  assert.equal(config('').vars.AI_RERANK_MODEL, '@cf/baai/bge-reranker-base');
   for (const folder of ['', 'query-encoder/', 'query-server/']) {
     const settings = parse(
       readFileSync(new URL('../../' + folder + 'wrangler.jsonc', import.meta.url), 'utf8'),
@@ -150,6 +160,11 @@ test('row search binds the private shard and encoder services and leaves its all
   assert.deepEqual(config('').services, [
     { binding: 'SHARD_WORKERS', service: shard.name },
     { binding: 'QUERY_ENCODER', service: 'ddk-query-encoder' },
+    { binding: 'VPACK_CONTAINER', service: 'ddk-vpack-container' },
+    ...Array.from({ length: 16 }, (_, i) => ({
+      binding: `TITLES_SHARD_${i}`,
+      service: `ddk-titles-shard-${i}`,
+    })),
   ]);
 });
 
@@ -1151,4 +1166,139 @@ test('PCA basis accepts bare or tagged SHA-256 digests and rejects malformed pin
     assert.equal(isValidQueryVectorSpace({ projectionBasis: 'pca', pcaBasisSha256 }), true);
   for (const pcaBasisSha256 of ['sha256:bad', 'sha1:' + hex, null, 42])
     assert.equal(isValidQueryVectorSpace({ projectionBasis: 'pca', pcaBasisSha256 }), false);
+});
+
+test('GET/POST /api/search refuse non-zero visibility_rank with 403 before snapshot reads, and titleMetadata preserves wholly disclosed catalogs on 409 capabilities pin lag', async () => {
+  let snapshotCalls = 0;
+  const service = {
+    list: async () => {
+      snapshotCalls += 1;
+      return { catalogs: [] };
+    },
+    searchSnapshot: async () => {
+      snapshotCalls += 1;
+      throw new Error('must not be called on 403');
+    },
+  } as unknown as Parameters<typeof setup>[0];
+  setup(service, async () => {
+    snapshotCalls += 1;
+    return Response.json({});
+  });
+
+  const get403 = await get('catalogIds=all&q=vessels&visibility_rank=1');
+  assert.equal(get403.status, 403);
+  assert.equal((await get403.json()).error?.code, 'disclosure_refused');
+
+  const postQuery403 = await search({
+    request: new Request('https://site.example/api/search?visibility_rank=1', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ catalogIds: 'all', query: 'vessels' }),
+    }),
+    locals: {},
+  } as Parameters<typeof search>[0]);
+  assert.equal(postQuery403.status, 403);
+
+  const postBody403 = await post(search, {
+    catalogIds: 'all',
+    query: 'vessels',
+    filters: { visibility_rank: ['1'] },
+  });
+  assert.equal(postBody403.status, 403);
+  assert.equal((await postBody403.json()).error?.code, 'disclosure_refused');
+  assert.equal(snapshotCalls, 0, '403 disclosure_refused must happen before any catalog/worker I/O');
+
+  // Wholly disclosed RoutingSnapshot survives 409 per-catalog capabilities lag while 403 fails closed.
+  const pin = 'e'.repeat(64);
+  const internalHarborUrl = rowSearchUrl;
+  const wholeFull = {
+    id: 'harbor',
+    audience: 'public' as const,
+    rowSearchUrl: internalHarborUrl,
+    identity: { catalogSha256: pin, lockSha256: 'f'.repeat(64), reportSha256: '0'.repeat(64) },
+    catalog: {
+      id: catalogId,
+      version: '1',
+      project: { id: 'Harbor', version: '1' },
+      audience: 'public' as const,
+      datasets: [{ id: 'urn:vessels', alias: 'vessels' }],
+      identities: [{ dataset: 'vessels', kind: 'key', fields: [{ path: [{ field: 'id' }] }] }],
+      versions: [{ dataset: 'vessels', id: 'v1', retention: 'present' }],
+      representations: [{ id: 'file', version: 'v1', availability: 'available' }],
+      releases: [],
+      selections: [],
+      relationships: [],
+      recipes: [],
+      extensions: {
+        [ASSEMBLY]: {
+          datasetDefinitions: {
+            vessels: {
+              properties: [
+                { name: 'id', logicalType: 'string' },
+                { name: 'name', logicalType: 'string' },
+              ],
+            },
+          },
+          disclosedDefinitionPaths: { vessels: [[{ field: 'id' }], [{ field: 'name' }]] },
+        },
+      },
+    },
+    definitions: {
+      vessels: {
+        properties: [
+          { name: 'id', logicalType: 'string' },
+          { name: 'name', logicalType: 'string' },
+        ],
+      },
+    },
+  };
+  const routingSnap = {
+    id: 'harbor',
+    audience: 'public' as const,
+    rowSearchUrl: internalHarborUrl,
+    identity: wholeFull.identity,
+    catalog: {
+      id: catalogId,
+      datasets: [
+        {
+          id: 'urn:vessels',
+          alias: 'vessels',
+          versionId: 'v1',
+          keyColumns: ['id'],
+          disclosure: 'disclosed' as const,
+          disclosedColumns: ['id', 'name'],
+          withheldColumns: [],
+        },
+      ],
+    },
+    fullSnapshot: async () => wholeFull,
+  };
+  for (const capStatus of [409, 403] as const) {
+    const c = setup(service, async (url) => {
+      const href = String(url);
+      if (href.endsWith('/all-titles/search')) {
+        return Response.json({
+          tables: [],
+          rows: [{ catalog: 'harbor', dataset: 'vessels', key: ['1'], title: 'Swift' }],
+        });
+      }
+      if (href.includes('/harbor/capabilities?tables=titles')) {
+        return Response.json(
+          { problem: capStatus === 403 ? 'unsupported' : 'missing' },
+          { status: capStatus },
+        );
+      }
+      return Response.json({ problem: 'missing' }, { status: 404 });
+    });
+    const out = await c.rowSearch!.searchAll!(
+      { catalogIds: 'all', query: 'swift', useSuperIndex: true },
+      { snapshots: [routingSnap as never] },
+    );
+    assert.equal(
+      (out.results as unknown[]).length,
+      capStatus === 409 ? 1 : 0,
+      `capStatus=${capStatus}`,
+    );
+    assert.equal(out.degraded, capStatus === 409 ? undefined : true, `capStatus=${capStatus}`);
+  }
 });

@@ -166,7 +166,11 @@ test('fs-43ba: renders stage badge, agency, honest date labels, escaped 2-line e
         title: 'OIRA Meeting EO 12866',
         relation: 'Related review',
         locator: { catalogId: 'a', dataset: 'oira', primaryKey: { rin: '0938-AU68' } },
-        viaAnchor: { catalogId: 'a', dataset: 'cases', primaryKey: { document_number: 'collapsed-row' } },
+        viaAnchor: {
+          catalogId: 'a',
+          dataset: 'cases',
+          primaryKey: { document_number: 'collapsed-row' },
+        },
       },
     ],
   });
@@ -283,7 +287,10 @@ test('fs-43ba recheck: unresolved external/synthetic chips link to dataset scree
   // Synthetic key_0/key_1 and external-without-datasetId MUST link to dataset screen, never /follow.
   assert.doesNotMatch(html, /key_0/);
   assert.doesNotMatch(html, /href="\/follow[^"]*483/);
-  assert.match(html, /href="\/dataset\?catalog=refspec&amp;dataset=cfr-parts"[^>]*><span>42 CFR Part 483<\/span>/);
+  assert.match(
+    html,
+    /href="\/dataset\?catalog=refspec&amp;dataset=cfr-parts"[^>]*><span>42 CFR Part 483<\/span>/,
+  );
   assert.match(
     html,
     /href="\/dataset\?catalog=refspec&amp;dataset=cfr-parts"[^>]*><span>External Without DatasetId<\/span>/,
@@ -318,9 +325,12 @@ test('fs-43ba recheck: unresolved external/synthetic chips link to dataset scree
   };
   const group = { key: 'a/cases', catalogId: 'a', dataset: 'cases', hits: rows };
   assert.deepEqual(
-    computeShelfRelated({ groups: [group], baseRelated: [row5Chip], expanded: {}, filteredState: {} }).map(
-      (c) => c.title,
-    ),
+    computeShelfRelated({
+      groups: [group],
+      baseRelated: [row5Chip],
+      expanded: {},
+      filteredState: {},
+    }).map((c) => c.title),
     ['Row 5 Related'],
   );
   assert.deepEqual(
@@ -340,5 +350,28 @@ test('fs-43ba recheck: unresolved external/synthetic chips link to dataset scree
       filteredState: { 'a/cases': { hits: [rows[0]!], related: [filteredChip] } },
     }).map((c) => c.title),
     ['Filtered Related'],
+  );
+});
+
+test('RowHits separates title and Official source with whitespace and block wrapper even when excerpt/meta are absent', () => {
+  const html = said({
+    results: [
+      {
+        title: 'Medicare Part D Drug Spending Groups',
+        source_url: 'https://data.cms.gov/summary-statistics-on-use-and-payments',
+        locator: {
+          catalogId: 'a',
+          dataset: 'cases',
+          primaryKey: { id: '42' },
+        },
+      },
+    ],
+  });
+  const plainText = html.replace(/<[^>]+>/g, '');
+  assert.doesNotMatch(plainText, /GroupsOfficial source/);
+  assert.match(plainText, /Groups\s+Official source \(data\.cms\.gov\)/);
+  assert.match(
+    html,
+    /<div class="hit-source-row"><a class="small hit-source" href="https:\/\/data\.cms\.gov\/summary-statistics-on-use-and-payments" rel="noopener noreferrer">Official source \(data\.cms\.gov\)<\/a><\/div>/,
   );
 });

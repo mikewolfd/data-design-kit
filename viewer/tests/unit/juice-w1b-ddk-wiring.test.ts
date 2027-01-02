@@ -189,7 +189,10 @@ function createHarness(
     },
     searchPassages: async (_bucket, _manifest, req) => {
       lastPassagesReq = req;
-      return { docs: [{ docId: 7, score: 0.91 }], telemetry: { totalSubrequests: 2 } };
+      return {
+        docs: [{ docId: 7, score: 0.91, visibility_rank: 0 }],
+        telemetry: { totalSubrequests: 2 },
+      };
     },
     ...overrides,
   };
@@ -373,9 +376,13 @@ test('serve.ts enforces 403 disclosure_refused before 400 validation and R2 read
   assert.equal(h.getManifestReads(), 0);
 });
 
-test('serve.ts does not stub unimplemented /suggest, /graph/audit, or /graph/witness-pack routes', async () => {
+test('serve.ts wires /suggest, /graph/audit, and /graph/witness-pack validation and returns 404 for unknown routes', async () => {
   const h = createHarness();
   for (const path of ['/harbor/suggest', '/harbor/graph/audit', '/harbor/graph/witness-pack']) {
+    const res = await h.fetcher(jsonPost(`https://index.example${path}`, { query: 'test' }));
+    assert.equal(res.status, 400, `expected 400 validation error for wired route ${path}`);
+  }
+  for (const path of ['/harbor/graph/unimplemented', '/harbor/unknown-route']) {
     const res = await h.fetcher(jsonPost(`https://index.example${path}`, { query: 'test' }));
     assert.equal(res.status, 404, `expected 404 for unimplemented ${path}`);
   }
@@ -527,7 +534,7 @@ test('/api/search, /api/facets, and /api/passages enforce 403-before-400, valida
     } as never);
     assert.equal(okRes.status, 200);
     assert.deepEqual(((await okRes.json()) as { docs: unknown[] }).docs, [
-      { docId: 7, score: 0.91 },
+      { docId: 7, score: 0.91, visibility_rank: 0 },
     ]);
     assert.equal(h.getLastPassagesReq()?.dataset, 'vessels');
     assert.deepEqual(h.getLastPassagesReq()?.queryVector, vector512);

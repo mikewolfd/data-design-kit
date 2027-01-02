@@ -5,13 +5,26 @@
  * imports while `shard-worker.ts` supplies `engineMod.shardSearchHandler` at deploy time.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { Bucket } from './serve';
+import {
+  createIsolateRangeLru,
+  fetchCachedR2MetaObject,
+  fetchCachedR2RangeObject,
+  fetchDirectR2RangeWithL1,
+  getCachedR2MetaBinding,
+  isCacheableR2Range,
+  isContentAddressedR2Key,
+  isPublicEnvAndRequest,
+  isSafeImmutableR2Key,
+  type Bucket,
+  type CachedR2MetaBinding,
+  type IsolateRangeLru,
+} from './serve';
 import { isNonPublicAudience, isNonPublicRequestScope } from '../src/lib/search-params';
 
 export const SHARD_SEARCH_PATH = '/v1/shard/search';
 export const MAX_SHARD_REQUEST_BYTES = 256 * 1024;
 const DEFAULT_SHARD_SUBREQUESTS = 120;
-const MAX_SHARD_SUBREQUESTS = 250;
+const MAX_SHARD_SUBREQUESTS = 2000;
 const SHARD_REQUEST_SCHEMA = 'fast-search/shard-search-request';
 const SHARD_PROTOCOL_VERSION = 1;
 const SAFE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
@@ -85,7 +98,13 @@ function derivePrefixFromManifestKey(manifestKey: string): string {
   return slash === -1 ? '' : manifestKey.slice(0, slash);
 }
 
-type ShardBudgetStore = { used: number; limit: number };
+type ShardBudgetStore = {
+  used: number;
+  limit: number;
+  cachedR2Meta?: CachedR2MetaBinding;
+  audiencePublic: boolean;
+  l1RangeLru?: IsolateRangeLru;
+};
 
 const shardBudgetStorage = new AsyncLocalStorage<ShardBudgetStore>();
 const stableBucketProxies = new WeakMap<object, ShardEnv['ROW_SEARCH_BUCKET']>();
@@ -104,10 +123,39 @@ function getStableCountedBucket(
       throw new ShardSubrequestBudgetError(store.limit);
     }
     store.used += 1;
+    return store;
   };
   const proxy: ShardEnv['ROW_SEARCH_BUCKET'] = {
     async get(key, options) {
-      take();
+      const store = take();
+      if (options?.onlyIf === undefined && isSafeImmutableR2Key(key)) {
+        const l1Lru =
+          store.audiencePublic && store.l1RangeLru && isContentAddressedR2Key(key)
+            ? store.l1RangeLru
+            : undefined;
+        if (store.cachedR2Meta) {
+          if (options?.range === undefined) {
+            return fetchCachedR2MetaObject(store.cachedR2Meta, key);
+          }
+          if (isCacheableR2Range(options.range)) {
+            return fetchCachedR2RangeObject(
+              store.cachedR2Meta,
+              key,
+              options.range.offset,
+              options.range.length,
+              l1Lru,
+            );
+          }
+        } else if (l1Lru && isCacheableR2Range(options?.range)) {
+          return fetchDirectR2RangeWithL1(
+            bucket,
+            key,
+            options.range.offset,
+            options.range.length,
+            l1Lru,
+          );
+        }
+      }
       return bucket.get(key, options);
     },
     ...(typeof bucket.head === 'function'
@@ -207,6 +255,7 @@ async function readBoundedUtf8(request: Request, maxBytes: number): Promise<stri
 export function createMultiplexedShardWorker(
   handler?: ShardRequestHandler | ShardFetchObject,
 ) {
+  const isolateRangeLru = createIsolateRangeLru();
   return {
     async fetch(request: Request, env: ShardEnv, ctx: unknown): Promise<Response> {
       const url = new URL(request.url);
@@ -340,14 +389,30 @@ export function createMultiplexedShardWorker(
         r2Prefix: expectedPrefix,
       };
       try {
-        return await shardBudgetStorage.run({ used: 0, limit: subrequestCap }, () =>
-          typeof handler === 'function'
-            ? handler(forwarded, shardEnv, ctx, resolved)
-            : handler.fetch(forwarded, shardEnv, ctx),
+        return await shardBudgetStorage.run(
+          {
+            used: 0,
+            limit: subrequestCap,
+            cachedR2Meta: getCachedR2MetaBinding(ctx),
+            audiencePublic: isPublicEnvAndRequest(request, env),
+            l1RangeLru: isolateRangeLru,
+          },
+          () =>
+            typeof handler === 'function'
+              ? handler(forwarded, shardEnv, ctx, resolved)
+              : handler.fetch(forwarded, shardEnv, ctx),
         );
       } catch (err) {
         if (err instanceof ShardSubrequestBudgetError) {
           return json({ problem: 'interrupted', code: 'shard_subrequest_budget' }, 504);
+        }
+        if (
+          err &&
+          typeof err === 'object' &&
+          (err as { status?: unknown }).status === 403 &&
+          (err as { code?: unknown }).code === 'disclosure_refused'
+        ) {
+          return json({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
         }
         return json({ problem: 'broken', code: 'search_unavailable' }, 503);
       }

@@ -21,6 +21,34 @@
       ],
       "tables": [
         {
+          "dataset": "meetings",
+          "title": "title",
+          "text": [
+            "chamber",
+            "meeting_type",
+            "status",
+            "outcome",
+            "subject_keys"
+          ],
+          "identifiers": [
+            "event_id"
+          ],
+          "date": "meeting_date",
+          "facets": [
+            "chamber",
+            "meeting_type",
+            "status"
+          ],
+          "metadataFields": [
+            "event_id",
+            "congress",
+            "chamber",
+            "meeting_type",
+            "status",
+            "meeting_date"
+          ]
+        },
+        {
           "dataset": "witnesses",
           "title": "name",
           "text": [
@@ -28,6 +56,15 @@
             "position",
             "on_behalf_of",
             "location",
+            "package_id",
+            "credentials",
+            "display_name",
+            "bioguide_id"
+          ],
+          "identifiers": [
+            "witness_key",
+            "bioguide_id",
+            "event_id",
             "package_id"
           ],
           "link": "page_url",
@@ -35,44 +72,160 @@
             "source",
             "witness_type",
             "match_basis"
-          ]
+          ],
+          "metadataFields": [
+            "witness_key",
+            "event_id",
+            "bioguide_id",
+            "source",
+            "witness_type"
+          ],
+          "excludeFromSuperIndex": true
         },
         {
           "dataset": "people",
           "title": "name",
           "text": [
             "organization",
+            "organizations",
+            "positions",
+            "name_variants",
             "credentials",
+            "bioguide_id"
+          ],
+          "identifiers": [
+            "person_key",
             "bioguide_id"
           ],
           "date": "last_seen_date",
           "facets": [
             "grouping_basis"
+          ],
+          "metadataFields": [
+            "person_key",
+            "bioguide_id",
+            "grouping_basis",
+            "last_seen_date"
           ]
         },
         {
           "dataset": "organizations",
           "title": "display_name",
           "text": [
-            "kind"
+            "kind",
+            "string_keys",
+            "taxonomy_category",
+            "taxonomy_parent"
+          ],
+          "identifiers": [
+            "org_id"
           ],
           "facets": [
-            "kind"
+            "kind",
+            "taxonomy_category"
+          ],
+          "metadataFields": [
+            "org_id",
+            "kind",
+            "taxonomy_category"
           ]
         },
         {
           "dataset": "bills",
           "title": "title",
           "text": [
+            "bill_id",
             "short_title",
             "public_law_number",
             "policy_area",
-            "latest_action_text"
+            "subjects",
+            "latest_action_text",
+            "stage"
+          ],
+          "identifiers": [
+            "bill_id",
+            "public_law_number"
           ],
           "date": "latest_action_date",
           "facets": [
-            "policy_area"
+            "policy_area",
+            "stage"
+          ],
+          "metadataFields": [
+            "bill_id",
+            "stage",
+            "policy_area",
+            "latest_action_date"
+          ],
+          "excludeFromSuperIndex": true
+        },
+        {
+          "dataset": "committees",
+          "title": "name",
+          "text": [
+            "system_code",
+            "chamber",
+            "committee_type",
+            "parent_system_code"
+          ],
+          "identifiers": [
+            "system_code"
+          ],
+          "link": "website",
+          "facets": [
+            "chamber",
+            "committee_type"
+          ],
+          "metadataFields": [
+            "system_code",
+            "chamber",
+            "committee_type",
+            "is_current"
           ]
+        },
+        {
+          "dataset": "nominations",
+          "title": "description",
+          "text": [
+            "nomination_id",
+            "organization",
+            "latest_action_text",
+            "committees"
+          ],
+          "identifiers": [
+            "nomination_id"
+          ],
+          "date": "received",
+          "metadataFields": [
+            "nomination_id",
+            "organization",
+            "received",
+            "latest_action_date"
+          ]
+        },
+        {
+          "dataset": "videos",
+          "title": "title",
+          "text": [
+            "handle",
+            "system_code",
+            "source_description"
+          ],
+          "identifiers": [
+            "video_key",
+            "system_code"
+          ],
+          "date": "video_published_at",
+          "facets": [
+            "handle"
+          ],
+          "metadataFields": [
+            "video_key",
+            "handle",
+            "system_code",
+            "video_published_at"
+          ],
+          "excludeFromSuperIndex": true
         }
       ]
     }
@@ -210,6 +363,51 @@
             "event",
             "release"
           ]
+        },
+        {
+          "dataset": "meetings",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_event_id",
+              "fields": [
+                "event_id"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "event_id",
+            "title",
+            "chamber",
+            "meeting_type",
+            "meeting_date",
+            "status"
+          ]
+        },
+        {
+          "dataset": "committees",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_system_code",
+              "fields": [
+                "system_code"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "system_code",
+            "name",
+            "chamber",
+            "committee_type",
+            "is_current"
+          ]
         }
       ]
     }
@@ -220,52 +418,421 @@
       "url": "https://row-search.internal/congressional-tech",
       "schemaVersion": "ddk-graph-index-v1",
       "nodeTables": [
-        {"nodeIndex": 0, "external": false, "dataset": "detail", "key": ["link_key"]},
-        {"nodeIndex": 1, "external": false, "dataset": "meetings", "key": ["event_id"]},
-        {"nodeIndex": 2, "external": false, "dataset": "bills", "key": ["bill_id"]},
-        {"nodeIndex": 3, "external": false, "dataset": "nominations", "key": ["nomination_id"]},
-        {"nodeIndex": 4, "external": false, "dataset": "roll-call-votes", "key": ["vote_id"]},
-        {"nodeIndex": 5, "external": false, "dataset": "committee-records", "key": ["record_key"]},
-        {"nodeIndex": 6, "external": false, "dataset": "committees", "key": ["system_code"]},
-        {"nodeIndex": 7, "external": false, "dataset": "members", "key": ["bioguide_id"]},
-        {"nodeIndex": 8, "external": false, "dataset": "people", "key": ["person_key"]},
-        {"nodeIndex": 9, "external": false, "dataset": "organizations", "key": ["org_id"]},
-        {"nodeIndex": 10, "external": false, "dataset": "witnesses", "key": ["witness_key"]},
-        {"nodeIndex": 11, "external": false, "dataset": "videos", "key": ["video_key"]},
-        {"nodeIndex": 12, "external": false, "dataset": "recordings", "key": ["video_key"]},
-        {"nodeIndex": 13, "external": false, "dataset": "channels", "key": ["handle"]},
-        {"nodeIndex": 14, "external": false, "dataset": "rosters", "key": ["congress", "system_code", "bioguide_id"]},
-        {"nodeIndex": 15, "external": false, "dataset": "witness-organizations", "key": ["witness_key", "field"]},
-        {"nodeIndex": 16, "external": false, "dataset": "recording-matches", "key": ["match_id"]}
+        {
+          "nodeIndex": 0,
+          "external": false,
+          "dataset": "detail",
+          "key": [
+            "link_key"
+          ]
+        },
+        {
+          "nodeIndex": 1,
+          "external": false,
+          "dataset": "meetings",
+          "key": [
+            "event_id"
+          ]
+        },
+        {
+          "nodeIndex": 2,
+          "external": false,
+          "dataset": "bills",
+          "key": [
+            "bill_id"
+          ]
+        },
+        {
+          "nodeIndex": 3,
+          "external": false,
+          "dataset": "nominations",
+          "key": [
+            "nomination_id"
+          ]
+        },
+        {
+          "nodeIndex": 4,
+          "external": false,
+          "dataset": "roll-call-votes",
+          "key": [
+            "vote_id"
+          ]
+        },
+        {
+          "nodeIndex": 5,
+          "external": false,
+          "dataset": "committee-records",
+          "key": [
+            "record_key"
+          ]
+        },
+        {
+          "nodeIndex": 6,
+          "external": false,
+          "dataset": "committees",
+          "key": [
+            "system_code"
+          ]
+        },
+        {
+          "nodeIndex": 7,
+          "external": false,
+          "dataset": "members",
+          "key": [
+            "bioguide_id"
+          ]
+        },
+        {
+          "nodeIndex": 8,
+          "external": false,
+          "dataset": "people",
+          "key": [
+            "person_key"
+          ]
+        },
+        {
+          "nodeIndex": 9,
+          "external": false,
+          "dataset": "organizations",
+          "key": [
+            "org_id"
+          ]
+        },
+        {
+          "nodeIndex": 10,
+          "external": false,
+          "dataset": "witnesses",
+          "key": [
+            "witness_key"
+          ]
+        },
+        {
+          "nodeIndex": 11,
+          "external": false,
+          "dataset": "videos",
+          "key": [
+            "video_key"
+          ]
+        },
+        {
+          "nodeIndex": 12,
+          "external": false,
+          "dataset": "recordings",
+          "key": [
+            "video_key"
+          ]
+        },
+        {
+          "nodeIndex": 13,
+          "external": false,
+          "dataset": "channels",
+          "key": [
+            "handle"
+          ]
+        },
+        {
+          "nodeIndex": 14,
+          "external": false,
+          "dataset": "rosters",
+          "key": [
+            "congress",
+            "system_code",
+            "bioguide_id"
+          ]
+        },
+        {
+          "nodeIndex": 15,
+          "external": false,
+          "dataset": "witness-organizations",
+          "key": [
+            "witness_key",
+            "field"
+          ]
+        },
+        {
+          "nodeIndex": 16,
+          "external": false,
+          "dataset": "recording-matches",
+          "key": [
+            "match_id"
+          ]
+        }
       ],
       "edgeTypes": [
-        {"edgeTypeId": 0, "id": "urn:congressional-tech:relationship:bills_committees", "origin": "catalog", "sourceNode": 2, "targetNode": 6, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 1, "id": "urn:congressional-tech:relationship:meeting_bills", "origin": "catalog", "sourceNode": 1, "targetNode": 2, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 2, "id": "urn:congressional-tech:relationship:meeting_nominations", "origin": "catalog", "sourceNode": 1, "targetNode": 3, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 3, "id": "urn:congressional-tech:relationship:nomination_transcript_documents", "origin": "catalog", "sourceNode": 3, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 4, "id": "urn:congressional-tech:relationship:nominations_committees", "origin": "catalog", "sourceNode": 3, "targetNode": 6, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 5, "id": "urn:congressional-tech:relationship:person_witnesses", "origin": "catalog", "sourceNode": 8, "targetNode": 10, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 6, "id": "urn:congressional-tech:relationship:recording_meetings", "origin": "catalog", "sourceNode": 12, "targetNode": 1, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 7, "id": "urn:congressional-tech:relationship:witness_transcript_documents", "origin": "catalog", "sourceNode": 10, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 8, "id": "urn:congressional-tech:relationship:bill_sponsor", "origin": "catalog", "sourceNode": 2, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 9, "id": "urn:congressional-tech:relationship:channel_committee", "origin": "catalog", "sourceNode": 13, "targetNode": 6, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 10, "id": "urn:congressional-tech:relationship:committee_parent", "origin": "catalog", "sourceNode": 6, "targetNode": 6, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 11, "id": "urn:congressional-tech:relationship:committee_record_meeting", "origin": "catalog", "sourceNode": 5, "targetNode": 1, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 12, "id": "urn:congressional-tech:relationship:committee_record_sponsor", "origin": "catalog", "sourceNode": 5, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 13, "id": "urn:congressional-tech:relationship:match_meeting", "origin": "catalog", "sourceNode": 16, "targetNode": 1, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 14, "id": "urn:congressional-tech:relationship:match_recording", "origin": "catalog", "sourceNode": 16, "targetNode": 11, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 15, "id": "urn:congressional-tech:relationship:organization_parent", "origin": "catalog", "sourceNode": 9, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 16, "id": "urn:congressional-tech:relationship:person_member", "origin": "catalog", "sourceNode": 8, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 17, "id": "urn:congressional-tech:relationship:roll_call_bill", "origin": "catalog", "sourceNode": 4, "targetNode": 2, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 18, "id": "urn:congressional-tech:relationship:roster_committee", "origin": "catalog", "sourceNode": 14, "targetNode": 6, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 19, "id": "urn:congressional-tech:relationship:roster_member", "origin": "catalog", "sourceNode": 14, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 20, "id": "urn:congressional-tech:relationship:video_channel", "origin": "catalog", "sourceNode": 11, "targetNode": 13, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 21, "id": "urn:congressional-tech:relationship:witness_matched_member", "origin": "catalog", "sourceNode": 10, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 22, "id": "urn:congressional-tech:relationship:witness_meeting", "origin": "catalog", "sourceNode": 10, "targetNode": 1, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 23, "id": "urn:congressional-tech:relationship:witness_member", "origin": "catalog", "sourceNode": 10, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 24, "id": "urn:congressional-tech:relationship:witness_organization_links", "origin": "catalog", "sourceNode": 15, "targetNode": 10, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 25, "id": "urn:congressional-tech:relationship:witness_organization_org", "origin": "catalog", "sourceNode": 15, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 26, "id": "urn:congressional-tech:relationship:witness_person", "origin": "catalog", "sourceNode": 10, "targetNode": 8, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null}
+        {
+          "edgeTypeId": 0,
+          "id": "urn:congressional-tech:relationship:bills_committees",
+          "origin": "catalog",
+          "sourceNode": 2,
+          "targetNode": 6,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 1,
+          "id": "urn:congressional-tech:relationship:meeting_bills",
+          "origin": "catalog",
+          "sourceNode": 1,
+          "targetNode": 2,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 2,
+          "id": "urn:congressional-tech:relationship:meeting_nominations",
+          "origin": "catalog",
+          "sourceNode": 1,
+          "targetNode": 3,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 3,
+          "id": "urn:congressional-tech:relationship:nomination_transcript_documents",
+          "origin": "catalog",
+          "sourceNode": 3,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 4,
+          "id": "urn:congressional-tech:relationship:nominations_committees",
+          "origin": "catalog",
+          "sourceNode": 3,
+          "targetNode": 6,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 5,
+          "id": "urn:congressional-tech:relationship:person_witnesses",
+          "origin": "catalog",
+          "sourceNode": 8,
+          "targetNode": 10,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 6,
+          "id": "urn:congressional-tech:relationship:recording_meetings",
+          "origin": "catalog",
+          "sourceNode": 12,
+          "targetNode": 1,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 7,
+          "id": "urn:congressional-tech:relationship:witness_transcript_documents",
+          "origin": "catalog",
+          "sourceNode": 10,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 8,
+          "id": "urn:congressional-tech:relationship:bill_sponsor",
+          "origin": "catalog",
+          "sourceNode": 2,
+          "targetNode": 7,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 9,
+          "id": "urn:congressional-tech:relationship:channel_committee",
+          "origin": "catalog",
+          "sourceNode": 13,
+          "targetNode": 6,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 10,
+          "id": "urn:congressional-tech:relationship:committee_parent",
+          "origin": "catalog",
+          "sourceNode": 6,
+          "targetNode": 6,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 11,
+          "id": "urn:congressional-tech:relationship:committee_record_meeting",
+          "origin": "catalog",
+          "sourceNode": 5,
+          "targetNode": 1,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 12,
+          "id": "urn:congressional-tech:relationship:committee_record_sponsor",
+          "origin": "catalog",
+          "sourceNode": 5,
+          "targetNode": 7,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 13,
+          "id": "urn:congressional-tech:relationship:match_meeting",
+          "origin": "catalog",
+          "sourceNode": 16,
+          "targetNode": 1,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 14,
+          "id": "urn:congressional-tech:relationship:match_recording",
+          "origin": "catalog",
+          "sourceNode": 16,
+          "targetNode": 11,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 15,
+          "id": "urn:congressional-tech:relationship:organization_parent",
+          "origin": "catalog",
+          "sourceNode": 9,
+          "targetNode": 9,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 16,
+          "id": "urn:congressional-tech:relationship:person_member",
+          "origin": "catalog",
+          "sourceNode": 8,
+          "targetNode": 7,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 17,
+          "id": "urn:congressional-tech:relationship:roll_call_bill",
+          "origin": "catalog",
+          "sourceNode": 4,
+          "targetNode": 2,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 18,
+          "id": "urn:congressional-tech:relationship:roster_committee",
+          "origin": "catalog",
+          "sourceNode": 14,
+          "targetNode": 6,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 19,
+          "id": "urn:congressional-tech:relationship:roster_member",
+          "origin": "catalog",
+          "sourceNode": 14,
+          "targetNode": 7,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 20,
+          "id": "urn:congressional-tech:relationship:video_channel",
+          "origin": "catalog",
+          "sourceNode": 11,
+          "targetNode": 13,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 21,
+          "id": "urn:congressional-tech:relationship:witness_matched_member",
+          "origin": "catalog",
+          "sourceNode": 10,
+          "targetNode": 7,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 22,
+          "id": "urn:congressional-tech:relationship:witness_meeting",
+          "origin": "catalog",
+          "sourceNode": 10,
+          "targetNode": 1,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 23,
+          "id": "urn:congressional-tech:relationship:witness_member",
+          "origin": "catalog",
+          "sourceNode": 10,
+          "targetNode": 7,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 24,
+          "id": "urn:congressional-tech:relationship:witness_organization_links",
+          "origin": "catalog",
+          "sourceNode": 15,
+          "targetNode": 10,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 25,
+          "id": "urn:congressional-tech:relationship:witness_organization_org",
+          "origin": "catalog",
+          "sourceNode": 15,
+          "targetNode": 9,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 26,
+          "id": "urn:congressional-tech:relationship:witness_person",
+          "origin": "catalog",
+          "sourceNode": 10,
+          "targetNode": 8,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        }
+      ],
+      "conduitNodeTables": [
+        "meetings",
+        "committees"
       ]
     }
   ]

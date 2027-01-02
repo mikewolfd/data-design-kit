@@ -153,9 +153,10 @@ test('vpack-container wrangler.jsonc validates cleanly against Wrangler config-s
   });
   assert.deepEqual(cfg.migrations, [{ tag: 'v1', new_sqlite_classes: ['VpackContainer'] }]);
 
-  // search-server binds VPACK_CONTAINER, enables VPACK_CONTAINER_ENABLED="true", and sets VPACK_CONTAINER_TIMEOUT_MS="900".
+  // Stage 4a zero-container burn-in: search-server keeps VPACK_CONTAINER bound for instant rollback,
+  // disables VPACK_CONTAINER_ENABLED="false", and retains VPACK_CONTAINER_TIMEOUT_MS="900".
   const rowSearchCfg = readJsonc('../../search-server/wrangler.jsonc');
-  assert.equal((rowSearchCfg.vars as Record<string, unknown>).VPACK_CONTAINER_ENABLED, 'true');
+  assert.equal((rowSearchCfg.vars as Record<string, unknown>).VPACK_CONTAINER_ENABLED, 'false');
   assert.equal((rowSearchCfg.vars as Record<string, unknown>).VPACK_CONTAINER_TIMEOUT_MS, '900');
 });
 

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import {
@@ -164,4 +166,25 @@ test('sheetFile avoids dangling trailing conjunctions and RowsFront reports show
     shownTableRowsLine(front, 5, '61,642'),
     'Showing first 5 of 61,642 rows (from 100 read, file order)',
   );
+});
+
+test('wrangler theme config supplies ecosystem return links and rules host rewrite while Screen.astro stays vendor-neutral', () => {
+  const wranglerRaw = readFileSync(join(process.cwd(), 'wrangler.jsonc'), 'utf8');
+  const match = wranglerRaw.match(/"DDK_VIEWER_THEME_JSON":\s*("(?:\\.|[^"\\])*")/);
+  assert.ok(match?.[1], 'DDK_VIEWER_THEME_JSON must exist in wrangler.jsonc');
+  const theme = parseViewerTheme(JSON.parse(JSON.parse(match[1])));
+
+  assert.deepEqual(theme.links, [
+    { label: 'GovData Atlas', href: 'https://govdataatlas.com/' },
+    { label: 'Congress', href: 'https://congress.govdataatlas.com/' },
+    { label: 'Rules', href: 'https://rules.govdataatlas.com/' },
+  ]);
+  assert.equal(
+    displayPublicDataUrl('https://app.spicy-regs.dev/rules/2025-14600', theme.display),
+    'https://rules.govdataatlas.com/rules/2025-14600',
+  );
+
+  const screenSource = readFileSync(join(process.cwd(), 'src/layouts/Screen.astro'), 'utf8');
+  assert.match(screenSource, /theme\.links/);
+  assert.doesNotMatch(screenSource, /govdataatlas\.com/i);
 });

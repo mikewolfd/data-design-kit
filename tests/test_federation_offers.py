@@ -165,6 +165,7 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
                     *(f for lk in tbl["lookupIndexes"] for f in lk["fields"]),
                     *([tbl["statusField"]] if tbl.get("statusField") else []),
                     *([tbl["successorField"]] if tbl.get("successorField") else []),
+                    *(tbl.get("suggestFilters") or {}).keys(),
                 }
                 prev = tables.setdefault((entry["catalog"], tbl["dataset"]), ({"alias": tbl["dataset"]}, {}))
                 prev[1].update(dict.fromkeys(cols))
@@ -180,7 +181,9 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
                     when = edge[side + "When"]
                     node = entry["nodeTables"][edge[side + "Node"]]
                     if when and not node["external"]:
-                        tables[entry["catalog"], node["dataset"]][1][when["field"]] = None
+                        clauses = when["all"] if set(when) == {"all"} else [when]
+                        for cl in clauses:
+                            tables[entry["catalog"], node["dataset"]][1][cl["field"]] = None
         return tables
 
     live = json.loads((deploy_dir / "federation.json").read_bytes())
@@ -194,27 +197,24 @@ def test_live_and_staged_federation_offers_stay_safe_and_complete():
         assert sorted(profile["catalogs"]) == expected_catalogs
         tables = _collect_tables(profile["rowSearch"], profile["exactKeyIndex"], profile["graphIndex"])
         for key, resolve in planes.items():
-            expected = expected_catalogs
-            if profile is se2 and key == "graphIndex":
-                # The live registry graph still targets the retired v1 crosswalk.
-                expected = [name for name in expected_catalogs if name != "refspec"]
             entries = profile[key]
-            assert sorted(e["catalog"] for e in entries) == expected
+            assert sorted(e["catalog"] for e in entries) == expected_catalogs
             assert resolve(entries, tables) == (entries, [])
             for offer in entries:
                 assert offer["url"] == f"https://row-search.internal/{offer['catalog']}"
                 if key == "graphIndex":
                     assert offer["edgeTypes"]
+                    assert offer.get("conduitNodeTables")
                     assert all("datasetId" not in node for node in offer["nodeTables"])
 
-    # Independent counts from the six published indexes, in search, exact-key, edge-type order.
+    # Independent counts from the six published live indexes, in search, exact-key, edge-type order.
     expected_counts = {
-        "congressional-tech": (4, 6, 27),
-        "eavs-clc": (12, 13, 186),
-        "refspec": (3, 6, 21),
+        "congressional-tech": (8, 8, 27),
+        "eavs-clc": (12, 26, 186),
+        "refspec": (9, 16, 21),
         "spicyentities": (2, 2, 20),
-        "spicygov": (18, 8, 64),
-        "spicyregs": (8, 4, 11),
+        "spicygov": (23, 27, 64),
+        "spicyregs": (5, 7, 11),
     }
     for name, counts in expected_counts.items():
         standalone = json.loads((deploy_dir / f"{name}-index-profile.json").read_bytes())
@@ -418,6 +418,7 @@ def test_spicygov_index_profiles_declare_facets_and_no_dead_workers_dev_urls():
                     *(f for lk in tbl["lookupIndexes"] for f in lk["fields"]),
                     *([tbl["statusField"]] if tbl.get("statusField") else []),
                     *([tbl["successorField"]] if tbl.get("successorField") else []),
+                    *(tbl.get("suggestFilters") or {}).keys(),
                 }
                 prev = tables.setdefault((catalog_name, tbl["dataset"]), ({"alias": tbl["dataset"]}, {}))
                 prev[1].update(dict.fromkeys(cols))
@@ -429,10 +430,13 @@ def test_spicygov_index_profiles_declare_facets_and_no_dead_workers_dev_urls():
     ct = json.loads((deploy_dir / "congressional-tech-index-profile.json").read_text(encoding="utf-8"))
     facets = {t["dataset"]: t["facets"] for t in ct["rowSearch"][0]["tables"] if t.get("facets")}
     assert facets == {
+        "meetings": ["chamber", "meeting_type", "status"],
         "witnesses": ["source", "witness_type", "match_basis"],
         "people": ["grouping_basis"],
-        "organizations": ["kind"],
-        "bills": ["policy_area"],
+        "organizations": ["kind", "taxonomy_category"],
+        "bills": ["policy_area", "stage"],
+        "committees": ["chamber", "committee_type"],
+        "videos": ["handle"],
     }
 
 
@@ -564,18 +568,34 @@ def test_rulemaking_and_lobbying_offers_agree_and_exclude_private_or_deferred_so
     for kind in ("rowSearch", "graphIndex"):
         assert profile[kind] == [offer for offer in federation[kind] if offer["catalog"] == "spicygov"]
     search = {t["dataset"]: t for t in profile["rowSearch"][0]["tables"]}
-    assert len(search) == 18
-    assert {"abstract", "agency_slugs", "docket_ids"} <= set(search["federal-register"]["text"])
+    assert len(search) == 23
+    assert "oira-meetings" not in search
+    assert "oira-meetings" in {t["dataset"] for t in profile["exactKeyIndex"][0]["tables"]}
+    assert {"abstract", "agency_slugs", "docket_ids", "topics", "action"} <= set(search["federal-register"]["text"])
     assert search["federal-register"]["identifiers"] == ["document_number", "docket_ids", "regulation_id_numbers", "rin"]
     assert "abstract" in search["dockets"]["text"]
+    assert "date" not in search["dockets"]
     assert search["dockets"]["identifiers"] == ["docket_id", "rin"]
     assert search["unified-agenda"]["group_by"] == "rin"
+    assert search["crs-reports"]["group_by"] == "report_id"
     assert "address" not in json.dumps(search["lobbying-filings"]).lower()
-    assert {"documents", "lobbying-activities"} <= search.keys()
+    assert search["lobbying-filings"]["excludeFromSuperIndex"] is True
+    assert "filing_uuid" not in search["lobbying-filings"]["text"]
+    assert "filing_uuid" not in search["lobbying-filings"].get("identifiers", ())
+    assert "filing_uuid" in search["lobbying-filings"]["metadataFields"]
+    assert "lobbying-filings" in {t["dataset"] for t in profile["exactKeyIndex"][0]["tables"]}
+    exact_lobbying = next(t for t in profile["exactKeyIndex"][0]["tables"] if t["dataset"] == "lobbying-filings")
+    assert exact_lobbying["hashShardCount"] == 4
+    se2 = json.loads((folder / "federation.se2.json").read_bytes())
+    se2_sg_rs = {t["dataset"]: t for t in next(r for r in se2["rowSearch"] if r["catalog"] == "spicygov")["tables"]}
+    se2_sg_ek = {t["dataset"]: t for t in next(r for r in se2["exactKeyIndex"] if r["catalog"] == "spicygov")["tables"]}
+    assert se2_sg_rs["lobbying-filings"] == search["lobbying-filings"]
+    assert se2_sg_ek["lobbying-filings"] == exact_lobbying
+    assert not (search.keys() & {"fec-committees", "agency-stats", "regulatory-agenda-items", "rule-targets", "lobbying-activities", "documents", "comments", "lobbying-activity-lobbyists"})
     graph = profile["graphIndex"][0]
     nodes = [n["dataset"] for n in graph["nodeTables"]]
-    assert not (set(nodes) | search.keys()) & {"comments", "oira-reviews"}
-    assert "lobbying-activity-lobbyists" not in search
+    assert "comments" not in nodes
+    assert "lobbying-activity-lobbyists" not in nodes
     pairs = {(nodes[e["sourceNode"]], nodes[e["targetNode"]]) for e in graph["edgeTypes"]}
     assert {("documents", "dockets"), ("documents", "federal-register"), ("dockets", "regulatory-agenda-items"),
             ("lobbying-activities", "lobbying-filings"), ("lobbying-filings", "lobbying-registrants"),
@@ -589,7 +609,7 @@ def test_rulemaking_graph_uses_part_grain_and_excludes_e840():
         graph = next(g for g in profile["graphIndex"] if g["catalog"] == "spicygov")
         assert graph["hasExtMeta"] is True
         assert graph["conduitOptOut"] == ["fec-committees"]
-        assert graph["conduitNodeTables"] == ["agency-stats"]
+        assert graph["conduitNodeTables"] == ["agency-stats", "regulatory-agenda-items"]
         nodes = graph["nodeTables"]
         assert next(n for n in nodes if n["dataset"] == "regulatory-agenda-items")["key"] == ["rin"]
         links = {r["id"]: r for r in profile["relationships"]}

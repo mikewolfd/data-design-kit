@@ -3,7 +3,11 @@ import { isObject } from '../../domain/exact';
 import {
   isNonPublicAudience,
   isNonPublicRequestScope,
+  isValidDateIntervals,
+  isValidMinCellCount,
+  isValidNumericHistograms,
   isValidSearchFields,
+  normalizeNumericHistogramFloats,
 } from '../../lib/search-params';
 import { resolveRequestContainer } from '../../server/container';
 import { body, json, withApi } from '../../server/http';
@@ -31,7 +35,7 @@ export const POST: APIRoute = ({ request, locals }) =>
         403,
       );
     }
-    const payload = rawPayload as SereneDbSearchRequestInput;
+    const payload = normalizeNumericHistogramFloats(rawPayload) as SereneDbSearchRequestInput;
     const catalogId =
       typeof payload.catalogId === 'string' && payload.catalogId.trim()
         ? payload.catalogId.trim()
@@ -48,18 +52,54 @@ export const POST: APIRoute = ({ request, locals }) =>
       );
     }
     if (
-      rawPayload.search_fields !== undefined &&
-      rawPayload.search_fields !== null &&
-      !isValidSearchFields(rawPayload.search_fields)
+      payload.search_fields !== undefined &&
+      payload.search_fields !== null &&
+      !isValidSearchFields(payload.search_fields)
     ) {
       fail('invalid_search_request', 'search_fields failed validation.', 400);
+    }
+    if (payload.minCellCount !== undefined && !isValidMinCellCount(payload.minCellCount)) {
+      fail('invalid_search_request', 'minCellCount must be an integer from 1 to 10000.', 400);
+    }
+    if (payload.dateIntervals !== undefined && !isValidDateIntervals(payload.dateIntervals)) {
+      fail(
+        'invalid_search_request',
+        'dateIntervals must map up to 4 field names to year, quarter, month, week, or day.',
+        400,
+      );
+    }
+    if (
+      payload.numericHistograms !== undefined &&
+      !isValidNumericHistograms(payload.numericHistograms)
+    ) {
+      fail(
+        'invalid_search_request',
+        'numericHistograms must map up to 4 field names to { bins?: 1..64, min?, max? }.',
+        400,
+      );
     }
     const container = await resolveRequestContainer(locals);
     const snapshot = await prepareSearchSnapshot(
       container.catalogService,
       catalogId,
       request.signal,
-      rawPayload,
+      {
+        ...rawPayload,
+        ...payload,
+        ...(payload.dateIntervals || payload.numericHistograms
+          ? {
+              filters: {
+                ...(isObject(payload.filters) ? payload.filters : {}),
+                ...Object.fromEntries(
+                  [
+                    ...Object.keys(payload.dateIntervals ?? {}),
+                    ...Object.keys(payload.numericHistograms ?? {}),
+                  ].map((col) => [col, [] as string[]]),
+                ),
+              },
+            }
+          : {}),
+      },
     );
     const engine =
       snapshot.rowSearchUrl && container.rowSearch ? container.rowSearch : container.searchEngine;

@@ -42,6 +42,8 @@ FRESHNESS_STATUSES = ("fresh", "older_index", "catalog_mismatch", "unknown", "un
 STALE_STATUSES = frozenset({"older_index", "catalog_mismatch"})
 DEGRADED_STATUSES = frozenset({"unknown", "unreachable"})
 _ROW_SEARCH_UNKNOWN_REASONS = frozenset({"invalid_table_metadata", "invalid_column_metadata"})
+_ROW_SEARCH_SHARD_VOLATILE_KEYS = frozenset({"index", "shardId", "rows", "long"})
+DEFAULT_SUPER_INDEX_ALIAS = "all-titles"
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,7 @@ class OfferFreshness:
     index_catalog_sha256: str | None = None
     current_catalog_sha256: str | None = None
     current_release_id: str | None = None
+    release_digest: str | None = None
     facets_status: str | None = None
     tables: tuple[TableFreshness, ...] = ()
     issues: tuple[str, ...] = ()
@@ -113,6 +116,7 @@ class OfferFreshness:
             ("indexCatalogSha256", self.index_catalog_sha256),
             ("currentCatalogSha256", self.current_catalog_sha256),
             ("currentReleaseId", self.current_release_id),
+            ("releaseDigest", self.release_digest),
             ("facetsStatus", self.facets_status),
         ):
             if value is not None:
@@ -518,6 +522,7 @@ def _offer_result(
     reason: str,
     catalog_state: CatalogPointerState | None = None,
     caps_doc: Mapping[str, Any] | None = None,
+    release_digest: str | None = None,
     facets_status: str | None = None,
     tables: Sequence[TableFreshness] = (),
     issues: Sequence[str] = (),
@@ -534,10 +539,40 @@ def _offer_result(
         index_catalog_sha256=caps.get("catalogSha256") if _is_hex64(caps.get("catalogSha256")) else None,
         current_catalog_sha256=catalog_state.catalog_sha256 if catalog_state else None,
         current_release_id=catalog_state.release_id if catalog_state else None,
+        release_digest=release_digest if _is_hex64(release_digest) else None,
         facets_status=facets_status,
         tables=tuple(tables),
         issues=tuple(issues),
     )
+
+
+def _collapse_sharded_search_entries(matches: Sequence[Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """Return a representative entry when multiple rowSearch entries are identical horizontal shards."""
+    if not matches:
+        return None
+    if len(matches) == 1:
+        return matches[0]
+    first = matches[0]
+    first_identity = {k: v for k, v in first.items() if k not in _ROW_SEARCH_SHARD_VOLATILE_KEYS}
+    for entry in matches[1:]:
+        entry_identity = {k: v for k, v in entry.items() if k not in _ROW_SEARCH_SHARD_VOLATILE_KEYS}
+        if not _exact_json_equal(first_identity, entry_identity):
+            return None
+    if any("shardId" in entry for entry in matches):
+        shard_ids: set[int] = set()
+        for entry in matches:
+            sid = entry.get("shardId")
+            if type(sid) is not int or sid < 0 or sid in shard_ids:
+                return None
+            shard_ids.add(sid)
+    if any("index" in entry for entry in matches):
+        digests: set[str] = set()
+        for entry in matches:
+            digest = entry.get("index")
+            if not _is_hex64(digest) or digest in digests:
+                return None
+            digests.add(digest)
+    return first
 
 
 def _index_tables_by_dataset(entries: Sequence[Any]) -> dict[str, list[Mapping[str, Any]]]:
@@ -586,15 +621,26 @@ def _compare_table_plane(
     any_stale = any_unknown = any_facets_refused = False
     for name in target_names:
         matches = by_dataset.get(name, [])
-        if len(matches) != 1:
-            reason = "missing_table" if not matches else "duplicate_table"
-            table_results.append(TableFreshness(name, stale_status, reason, facets_would_refuse=True if has_facets else None))
+        if not matches:
+            table_results.append(TableFreshness(name, stale_status, "missing_table", facets_would_refuse=True if has_facets else None))
             any_stale, any_facets_refused = True, any_facets_refused or has_facets
-            issues.append(f"{name}: {reason}")
+            issues.append(f"{name}: missing_table")
+            continue
+        selected_entry: Mapping[str, Any] | None
+        if len(matches) == 1:
+            selected_entry = matches[0]
+        elif is_search:
+            selected_entry = _collapse_sharded_search_entries(matches)
+        else:
+            selected_entry = None
+        if selected_entry is None:
+            table_results.append(TableFreshness(name, stale_status, "duplicate_table", facets_would_refuse=True if has_facets else None))
+            any_stale, any_facets_refused = True, any_facets_refused or has_facets
+            issues.append(f"{name}: duplicate_table")
             continue
         reason, idx_ver, cur_ver, live = _check_table_entry(
             None if same_digest else catalog_doc,
-            matches[0],
+            selected_entry,
             dataset_name=name,
             check_columns=is_search and not same_digest,
         )
@@ -812,8 +858,183 @@ def _collect_offer_specs(
             seen_catalogs.add(catalog)
     for catalog, url in sorted(index_url_overrides.items()):
         if (selected_catalogs is None or catalog in selected_catalogs) and catalog not in seen_catalogs:
+            if catalog == DEFAULT_SUPER_INDEX_ALIAS and catalog not in (profile.get("catalogs") or {}):
+                continue
             specs.append({"catalog": catalog, "plane": "auto", "url": url, "tables": [], "capabilities": []})
     return specs
+
+
+def _collect_super_index_specs(
+    profile: Mapping[str, Any],
+    *,
+    all_catalogs: Sequence[str],
+    selected_catalogs: set[str] | None,
+    index_url_overrides: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    specs: list[dict[str, Any]] = []
+    seen_aliases: set[str] = set()
+    raw = profile.get("superIndex")
+    entries = [raw] if isinstance(raw, Mapping) else (raw if isinstance(raw, list) else ())
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        url = entry.get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        alias_raw = entry.get("catalog")
+        alias = alias_raw if isinstance(alias_raw, str) and alias_raw else DEFAULT_SUPER_INDEX_ALIAS
+        raw_members = entry.get("catalogs")
+        members = (
+            tuple(m for m in raw_members if isinstance(m, str) and m)
+            if isinstance(raw_members, list) and all(isinstance(m, str) for m in raw_members)
+            else tuple(all_catalogs)
+        )
+        if selected_catalogs is not None and alias not in selected_catalogs and not (selected_catalogs & set(members)):
+            continue
+        specs.append({"catalog": alias, "url": url, "members": members})
+        seen_aliases.add(alias)
+    override_url = index_url_overrides.get(DEFAULT_SUPER_INDEX_ALIAS)
+    if (
+        override_url
+        and DEFAULT_SUPER_INDEX_ALIAS not in seen_aliases
+        and DEFAULT_SUPER_INDEX_ALIAS not in (profile.get("catalogs") or {})
+        and (selected_catalogs is None or DEFAULT_SUPER_INDEX_ALIAS in selected_catalogs or bool(selected_catalogs & set(all_catalogs)))
+    ):
+        specs.append({"catalog": DEFAULT_SUPER_INDEX_ALIAS, "url": override_url, "members": tuple(all_catalogs)})
+    return specs
+
+
+def _extract_super_index_containers(caps_doc: Mapping[str, Any]) -> list[tuple[str, bool, Any, bool, Any]]:
+    """Extract every present superIndex metadata container without mixing fields across containers."""
+    containers: list[tuple[str, bool, Any, bool, Any]] = []
+    if "releaseDigest" in caps_doc or "memberCatalogShas" in caps_doc:
+        containers.append((
+            "top_level",
+            "releaseDigest" in caps_doc,
+            caps_doc.get("releaseDigest"),
+            "memberCatalogShas" in caps_doc,
+            caps_doc.get("memberCatalogShas"),
+        ))
+    super_obj = caps_doc.get("superIndex")
+    if isinstance(super_obj, Mapping):
+        containers.append((
+            "superIndex",
+            "releaseDigest" in super_obj,
+            super_obj.get("releaseDigest"),
+            "memberCatalogShas" in super_obj,
+            super_obj.get("memberCatalogShas"),
+        ))
+    planes = caps_doc.get("planes")
+    planes_super = planes.get("superIndex") if isinstance(planes, Mapping) else None
+    if isinstance(planes_super, Mapping) and ("releaseDigest" in planes_super or "memberCatalogShas" in planes_super):
+        containers.append((
+            "planes.superIndex",
+            "releaseDigest" in planes_super,
+            planes_super.get("releaseDigest"),
+            "memberCatalogShas" in planes_super,
+            planes_super.get("memberCatalogShas"),
+        ))
+    return containers
+
+
+def _has_super_index_metadata(caps_doc: Mapping[str, Any]) -> bool:
+    planes = caps_doc.get("planes")
+    planes_super = planes.get("superIndex") if isinstance(planes, Mapping) else None
+    return (
+        isinstance(caps_doc.get("superIndex"), Mapping)
+        or (isinstance(planes_super, Mapping) and ("releaseDigest" in planes_super or "memberCatalogShas" in planes_super))
+        or ("releaseDigest" in caps_doc and "memberCatalogShas" in caps_doc)
+    )
+
+
+def _compare_super_index_offer(
+    *,
+    alias: str,
+    offer_url: str,
+    resolved_url: str,
+    caps_doc: Mapping[str, Any],
+    expected_members: Sequence[str],
+    get_catalog_state: Callable[[str], CatalogPointerState | None],
+) -> OfferFreshness:
+    containers = _extract_super_index_containers(caps_doc)
+    if not containers:
+        return _offer_result(
+            catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
+            status="unknown", reason="missing_release_digest", caps_doc=caps_doc,
+            issues=(f"{alias}: missing_release_digest",),
+        )
+    if len(containers) > 1:
+        _, ref_has_d, ref_d, ref_has_m, ref_m = containers[0]
+        for _, has_d, d_val, has_m, m_val in containers[1:]:
+            if (
+                has_d != ref_has_d
+                or has_m != ref_has_m
+                or not _exact_json_equal(d_val, ref_d)
+                or not _exact_json_equal(m_val, ref_m)
+            ):
+                return _offer_result(
+                    catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
+                    status="unknown", reason="conflicting_super_index_metadata", caps_doc=caps_doc,
+                    issues=(f"{alias}: conflicting_super_index_metadata",),
+                )
+    _, has_digest, release_digest, has_members, member_shas = containers[0]
+    if not has_digest or not _is_hex64(release_digest):
+        reason = "missing_release_digest" if (not has_digest or release_digest is None) else "invalid_release_digest"
+        return _offer_result(
+            catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
+            status="unknown", reason=reason, caps_doc=caps_doc, issues=(f"{alias}: {reason}",),
+        )
+    if not has_members or not isinstance(member_shas, Mapping) or not member_shas:
+        return _offer_result(
+            catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
+            status="unknown", reason="missing_member_catalog_shas", caps_doc=caps_doc,
+            release_digest=release_digest, issues=(f"{alias}: missing_member_catalog_shas",),
+        )
+
+    members = sorted(set(expected_members) | {str(m) for m in member_shas})
+    issues: list[str] = []
+    any_stale = any_unknown = any_unreachable = False
+    for member in members:
+        state = get_catalog_state(member)
+        if state is None:
+            issues.append(f"{member}: unknown_member_catalog")
+            any_unknown = True
+            continue
+        if state.status != "ok" or not state.catalog_sha256:
+            issues.append(f"{member}: catalog_{state.reason}")
+            if state.status == "unreachable":
+                any_unreachable = True
+            else:
+                any_unknown = True
+            continue
+        if member not in member_shas:
+            issues.append(f"{member}: missing_member_sha256")
+            any_stale = True
+            continue
+        recorded_sha = member_shas[member]
+        if not _is_hex64(recorded_sha):
+            issues.append(f"{member}: invalid_member_sha256")
+            any_unknown = True
+            continue
+        if recorded_sha != state.catalog_sha256:
+            issues.append(f"{member}: catalog_sha256_mismatch")
+            any_stale = True
+
+    if any_stale:
+        status = "older_index"
+        reason = "super_index_stale" if len(issues) > 1 else issues[0].split(": ", 1)[1]
+    elif any_unknown:
+        status = "unknown"
+        reason = "super_index_unknown" if len(issues) > 1 else issues[0].split(": ", 1)[1]
+    elif any_unreachable:
+        status = "unreachable"
+        reason = "super_index_unreachable" if len(issues) > 1 else issues[0].split(": ", 1)[1]
+    else:
+        status, reason = "fresh", "super_index_matches_current_releases"
+    return _offer_result(
+        catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
+        status=status, reason=reason, caps_doc=caps_doc, release_digest=release_digest, issues=issues,
+    )
 
 
 def _overall_status(offers: Sequence[OfferFreshness]) -> str:
@@ -873,12 +1094,55 @@ def check_index_freshness(
                 caps_cache[resolved_url] = (doc, "ok", "ok") if (doc is not None and not err) else (None, "unknown", err or "invalid capabilities response")
         return caps_cache[resolved_url]
 
+    def _get_catalog_state(alias: str) -> CatalogPointerState | None:
+        if alias not in catalog_states:
+            if alias not in catalogs_map:
+                return None
+            entry = catalogs_map[alias]
+            if isinstance(entry, Mapping):
+                state, raw = _fetch_catalog_state(alias, entry, http_fetch, timeout)
+                catalog_states[alias], prefetched_bytes[alias] = state, raw
+            else:
+                catalog_states[alias] = CatalogPointerState(alias, "unknown", "invalid catalog entry", "missing", "")
+                prefetched_bytes[alias] = None
+        return catalog_states[alias]
+
     def _get_catalog_doc(alias: str) -> tuple[dict[str, Any] | None, str, str]:
         if alias not in catalog_docs:
             catalog_docs[alias] = _fetch_catalog_document(catalog_states[alias], prefetched_bytes.get(alias), http_fetch, timeout)
         return catalog_docs[alias]
 
     results: list[OfferFreshness] = []
+    checked_super_urls: set[str] = set()
+    all_catalogs = sorted(catalogs_map)
+
+    for super_spec in _collect_super_index_specs(
+        profile, all_catalogs=all_catalogs, selected_catalogs=selected, index_url_overrides=overrides,
+    ):
+        alias, offer_url = super_spec["catalog"], super_spec["url"]
+        resolved_url, resolve_err = _resolve_endpoint_url(
+            alias, offer_url, index_base_url=index_base_url, index_url_overrides=overrides,
+        )
+        if resolve_err is not None or resolved_url is None:
+            results.append(_offer_result(
+                catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=None,
+                status="unreachable", reason=resolve_err or "unresolved_endpoint",
+            ))
+            continue
+        checked_super_urls.add(resolved_url)
+        caps_doc, caps_status, caps_reason = _get_caps(resolved_url)
+        if caps_doc is None:
+            results.append(_offer_result(
+                catalog=alias, plane="superIndex", offer_url=offer_url, resolved_url=resolved_url,
+                status=caps_status, reason=caps_reason,
+            ))
+            continue
+        results.append(_compare_super_index_offer(
+            alias=alias, offer_url=offer_url, resolved_url=resolved_url,
+            caps_doc=caps_doc, expected_members=super_spec["members"],
+            get_catalog_state=_get_catalog_state,
+        ))
+
     for spec in _collect_offer_specs(profile, selected_catalogs=selected, index_url_overrides=overrides):
         alias, plane, offer_url = spec["catalog"], spec["plane"], spec["url"]
         cat_state = catalog_states.get(alias)
@@ -947,6 +1211,12 @@ def check_index_freshness(
                     catalog_alias=alias, offer_url=offer_url, resolved_url=resolved_url,
                     caps_doc=caps_doc, catalog_state=cat_state, catalog_doc=cat_doc,
                 ))
+        if resolved_url not in checked_super_urls and _has_super_index_metadata(caps_doc):
+            checked_super_urls.add(resolved_url)
+            results.append(_compare_super_index_offer(
+                alias=alias, offer_url=offer_url, resolved_url=resolved_url,
+                caps_doc=caps_doc, expected_members=(), get_catalog_state=_get_catalog_state,
+            ))
 
     counts = {status: sum(1 for offer in results if offer.status == status) for status in FRESHNESS_STATUSES}
     return FreshnessReport(_overall_status(results), checked_at, counts, tuple(catalog_states.values()), tuple(results))
@@ -993,6 +1263,8 @@ def format_freshness_markdown(report: FreshnessReport) -> str:
 
 def _format_offer_detail(offer: OfferFreshness) -> str:
     if offer.status == "fresh":
+        if offer.plane == "superIndex":
+            return "super-index current"
         return f"{len(offer.tables)} internal node tables current" if offer.plane == "graphIndex" else f"{len(offer.tables)}/{len(offer.tables)} tables current"
     if offer.issues:
         shown = ", ".join(offer.issues[:3]) + (f", +{len(offer.issues) - 3} more" if len(offer.issues) > 3 else "")

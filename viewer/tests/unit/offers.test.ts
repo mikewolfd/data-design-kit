@@ -113,6 +113,79 @@ test('readCatalogIndexOffers reads self-declared catalog offers and rejects fore
   assert.equal(offers.rowSearch?.url, 'https://rows.example/sea');
   assert.equal(offers.exactKeyIndex?.catalog, 'sea');
 
+  // Preserve excludeFromSuperIndex on rowSearch and suggestFilters on exactKeyIndex (and reject malformed values).
+  const preserved = readOffers({
+    rowSearch: [
+      {
+        catalog: 'sea',
+        url: 'https://rows.example/sea',
+        tables: [
+          {
+            dataset: 'campaign-filings',
+            title: 'name',
+            text: ['name'],
+            excludeFromSuperIndex: true,
+          },
+        ],
+      },
+    ],
+    exactKeyIndex: [
+      {
+        catalog: 'sea',
+        url: 'https://rows.example/sea',
+        tables: [
+          {
+            dataset: 'entities',
+            lookupIndexes: [
+              {
+                name: 'by_id',
+                fields: ['entity_id'],
+                keyEncoding: 'raw',
+                cardinality: 'one-to-one',
+              },
+            ],
+            suggestFilters: { visibility_rank: ['0'] },
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(preserved.rowSearch[0]?.tables?.[0]?.excludeFromSuperIndex, true);
+  assert.deepEqual(preserved.exactKeyIndex[0]?.tables[0]?.suggestFilters, {
+    visibility_rank: ['0'],
+  });
+  const badFlags = readOffers({
+    rowSearch: [
+      {
+        catalog: 'sea',
+        url: 'https://rows.example/sea',
+        tables: [{ dataset: 'x', excludeFromSuperIndex: 'yes' }],
+      },
+    ],
+    exactKeyIndex: [
+      {
+        catalog: 'sea',
+        url: 'https://rows.example/sea',
+        tables: [
+          {
+            dataset: 'entities',
+            lookupIndexes: [
+              {
+                name: 'by_id',
+                fields: ['entity_id'],
+                keyEncoding: 'raw',
+                cardinality: 'one-to-one',
+              },
+            ],
+            suggestFilters: { visibility_rank: [0] },
+          },
+        ],
+      },
+    ],
+  });
+  assert.deepEqual(badFlags.rowSearch, []);
+  assert.deepEqual(badFlags.exactKeyIndex, []);
+
   const foreign = {
     id: 'urn:example:sea',
     extensions: {

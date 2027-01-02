@@ -3,6 +3,8 @@ import { loadCrossCatalogSnapshots } from '../../server/cross-catalog';
 import type { APIRoute } from 'astro';
 import { isObject } from '../../domain/exact';
 import {
+  hasRefusedVisibilityRankFilter,
+  hasRefusedVisibilityRankQueryParam,
   isNonPublicAudience,
   isNonPublicRequestScope,
   isValidSearchFields,
@@ -118,7 +120,7 @@ function readSearchMode(params: URLSearchParams): Pick<SereneDbSearchRequestInpu
   if (values.length > 1 || !isValidSearchMode(values[0])) {
     fail(
       'invalid_search_request',
-      'searchMode must be "interpreted", "literal", or "identifier".',
+      'searchMode must be "interpreted", "literal", "identifier", or "regex".',
       400,
     );
   }
@@ -127,13 +129,13 @@ function readSearchMode(params: URLSearchParams): Pick<SereneDbSearchRequestInpu
 
 function readIndexOptions(params: URLSearchParams): Partial<SereneDbSearchRequestInput> {
   const options: Record<string, unknown> = {};
-  for (const key of ['mode', 'collapseGroups', 'groupCollapseStage', 'useSuperIndex', 'queryVector', 'queryVectorSpace']) {
+  for (const key of ['mode', 'typoMode', 'regex', 'collapseGroups', 'groupCollapseStage', 'useSuperIndex', 'queryVector', 'queryVectorSpace']) {
     const values = params.getAll(key);
     if (!values.length) continue;
     if (values.length > 1) fail('invalid_search_request', 'Specify each search option once.', 400);
     const value = values[0]!;
     if (value.length > SEARCH_QUERY_BYTES_CAP) fail('invalid_search_request', 'Search option too large.', 413);
-    if (key === 'mode' || key === 'groupCollapseStage' || (key === 'queryVectorSpace' && !value.startsWith('{'))) {
+    if (key === 'mode' || key === 'typoMode' || key === 'regex' || key === 'groupCollapseStage' || (key === 'queryVectorSpace' && !value.startsWith('{'))) {
       options[key] = value;
     } else {
       try { options[key] = JSON.parse(value); }
@@ -142,7 +144,7 @@ function readIndexOptions(params: URLSearchParams): Partial<SereneDbSearchReques
   }
   if (isNonPublicAudience(options)) fail('disclosure_refused', 'This index is private.', 403);
   if (!validSearchOptions(options) || !validateQueryVectorPair(options).ok) {
-    fail('invalid_search_request', 'Check grouping, index and vector options.', 400);
+    fail('invalid_search_request', 'Check grouping, index, typoMode, regex and vector options.', 400);
   }
   return options;
 }
@@ -176,7 +178,7 @@ export const GET: APIRoute = ({ url, request, locals }) =>
     let telemetryCatalog = 'unknown';
     let telemetryMode = 'sparse';
     try {
-    if (isNonPublicRequestScope(request, url)) {
+    if (isNonPublicRequestScope(request, url) || hasRefusedVisibilityRankQueryParam(url)) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
@@ -410,7 +412,16 @@ export const POST: APIRoute = ({ request, locals }) =>
     let telemetryCatalog = 'unknown';
     let telemetryMode = 'sparse';
     try {
-    if (isNonPublicRequestScope(request)) {
+    let parsedUrl: URL | undefined;
+    try {
+      parsedUrl = new URL(request.url);
+    } catch {
+      parsedUrl = undefined;
+    }
+    if (
+      isNonPublicRequestScope(request, parsedUrl) ||
+      (parsedUrl && hasRefusedVisibilityRankQueryParam(parsedUrl))
+    ) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
@@ -421,7 +432,7 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (!isObject(rawPayload)) {
       fail('invalid_search_request', 'Search request body must be a JSON object.', 400);
     }
-    if (isNonPublicAudience(rawPayload)) {
+    if (isNonPublicAudience(rawPayload) || hasRefusedVisibilityRankFilter(rawPayload)) {
       fail(
         'disclosure_refused',
         'Access to this index resource was refused by disclosure policy.',
@@ -469,7 +480,7 @@ export const POST: APIRoute = ({ request, locals }) =>
     if (payload.searchMode !== undefined && !isValidSearchMode(payload.searchMode)) {
       fail(
         'invalid_search_request',
-        'searchMode must be "interpreted", "literal", or "identifier".',
+        'searchMode must be "interpreted", "literal", "identifier", or "regex".',
         400,
       );
     }

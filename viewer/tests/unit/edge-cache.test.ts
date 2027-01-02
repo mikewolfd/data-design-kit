@@ -391,13 +391,13 @@ test('request eligibility and write guards fail closed on every planted negative
   assert.equal(pinsFromSnapshots([makeSnapshot('alpha')], 1), undefined);
   assert.equal(pinsFromSnapshots([]), undefined);
 
-  // Write guards allow deterministic manifest `*:long_rows` notices only when nothing else failed.
+  // Write guards allow informational `tableNotices` entries only when nothing else failed.
   assert.equal(isCacheablePayload({ results: [] }), true);
   assert.equal(
     isCacheablePayload({
       results: [{ title: 'CMS-2442-F' }],
       degraded: false,
-      skippedCatalogs: [
+      tableNotices: [
         { catalogId: 'spicygov', reason: 'federal-register:long_rows' },
         { catalogId: 'spicygov', reason: 'gao-reports:long_rows' },
         { catalogId: 'spicygov', reason: 'rule-targets:long_rows' },
@@ -405,14 +405,15 @@ test('request eligibility and write guards fail closed on every planted negative
     }),
     true,
   );
-  // Write guards reject degraded, non-deterministic skippedCatalogs, unread, unreadTables, truncated, and non-public payloads.
+  // Write guards reject degraded, ANY non-empty skippedCatalogs (incl. legacy :long_rows), malformed tableNotices, unread, unreadTables, truncated, and non-public payloads.
   for (const bad of [
     null,
     { degraded: true },
     {
       degraded: true,
-      skippedCatalogs: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
+      tableNotices: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
     },
+    { skippedCatalogs: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }] },
     { skippedCatalogs: [{ catalogId: 'a', reason: 'timeout' }] },
     { skippedCatalogs: [{ catalogId: 'spicygov', reason: 'search_unavailable' }] },
     {
@@ -427,21 +428,24 @@ test('request eligibility and write guards fail closed on every planted negative
         { catalogId: 'spicyregs', reason: 'dockets:older_index' },
       ],
     },
-    { skippedCatalogs: [{ catalogId: 'spicygov', reason: ':long_rows' }] },
-    { skippedCatalogs: [{ catalogId: 'spicygov', reason: 'a:b:long_rows' }] },
-    { skippedCatalogs: [{ catalogId: '', reason: 'federal-register:long_rows' }] },
+    { tableNotices: [{ catalogId: '', reason: 'federal-register:long_rows' }] },
+    { tableNotices: [{ catalogId: 'spicygov', reason: '' }] },
+    { tableNotices: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows\nfake' }] },
+    { tableNotices: [{ catalogId: 'spicy\x00gov', reason: 'federal-register:long_rows' }] },
+    { tableNotices: ['federal-register:long_rows'] },
+    { tableNotices: 'spicygov:long_rows' },
     { skippedCatalogs: ['federal-register:long_rows'] },
     {
       unread: true,
-      skippedCatalogs: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
+      tableNotices: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
     },
     {
       unreadTables: ['federal-register'],
-      skippedCatalogs: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
+      tableNotices: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
     },
     {
       truncated: true,
-      skippedCatalogs: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
+      tableNotices: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
     },
     { unread: true },
     { unreadTables: ['items'] },
@@ -656,7 +660,7 @@ test('POST /api/graph caches neighbors/paths with synthetic GET keys and enforce
   assert.equal(counters.graphCalls, 2);
 });
 
-test('GET /api/search caches deterministic *:long_rows notices (MISS -> HIT) while bypassing mixed errors', async (t) => {
+test('GET /api/search caches informational tableNotices (MISS -> HIT) while bypassing skippedCatalogs errors', async (t) => {
   withPublicEnv(t);
   const fake = installFakeCache(t);
   const counters = setupContainer({
@@ -665,7 +669,7 @@ test('GET /api/search caches deterministic *:long_rows notices (MISS -> HIT) whi
       results: [{ title: 'CMS-2442-F' }],
       hasMore: false,
       degraded: false,
-      skippedCatalogs: [
+      tableNotices: [
         { catalogId: 'spicygov', reason: 'federal-register:long_rows' },
         { catalogId: 'spicygov', reason: 'gao-reports:long_rows' },
         { catalogId: 'spicygov', reason: 'rule-targets:long_rows' },
@@ -692,7 +696,7 @@ test('GET /api/search caches deterministic *:long_rows notices (MISS -> HIT) whi
   assert.equal(counters.searchCalls, 1);
   assert.equal(fake.putKeys.length, 1);
 
-  // Mixed deterministic long_rows + transient error must still bypass without caching.
+  // tableNotices combined with a genuine skippedCatalogs entry must bypass without caching.
   const putsBefore = fake.putKeys.length;
   setupContainer({
     snapshots: { spicygov: makeSnapshot('spicygov', SHA_B) },
@@ -700,10 +704,8 @@ test('GET /api/search caches deterministic *:long_rows notices (MISS -> HIT) whi
       results: [],
       hasMore: false,
       degraded: false,
-      skippedCatalogs: [
-        { catalogId: 'spicygov', reason: 'federal-register:long_rows' },
-        { catalogId: 'spicygov', reason: 'search_unavailable' },
-      ],
+      tableNotices: [{ catalogId: 'spicygov', reason: 'federal-register:long_rows' }],
+      skippedCatalogs: [{ catalogId: 'spicygov', reason: 'search_unavailable' }],
     }),
   });
   const mixed = (await searchGet({
@@ -715,9 +717,13 @@ test('GET /api/search caches deterministic *:long_rows notices (MISS -> HIT) whi
   assert.equal(mixed.headers.get('X-DDK-Cache'), 'BYPASS');
   assert.equal(fake.putKeys.length, putsBefore);
 
-  // Non-array malformed skippedCatalogs or unreadTables must fail closed.
+  // Non-array malformed skippedCatalogs, tableNotices, or unreadTables must fail closed.
   assert.equal(isCacheablePayload({ results: [], skippedCatalogs: 'spicygov:long_rows' }), false);
-  assert.equal(isCacheablePayload({ results: [], skippedCatalogs: { catalogId: 'spicygov' } }), false);
+  assert.equal(
+    isCacheablePayload({ results: [], skippedCatalogs: { catalogId: 'spicygov' } }),
+    false,
+  );
+  assert.equal(isCacheablePayload({ results: [], tableNotices: 'spicygov:long_rows' }), false);
   assert.equal(isCacheablePayload({ results: [], unreadTables: 'federal-register' }), false);
   assert.equal(isCacheablePayload({ results: [], unreadTables: true }), false);
 });

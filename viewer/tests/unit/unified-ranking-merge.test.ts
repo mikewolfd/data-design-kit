@@ -5,8 +5,11 @@ import type { RowTable, SearchGraphManifestV2 } from '../../search-server/rows';
 import { searchGraphWorker } from '../../search-server/serve';
 import type { CatalogSnapshot } from '../../src/domain/types';
 import {
+  canonicalMirrorFamily,
   canonicalRecordIdentity,
   computeRecencyBoost,
+  deduplicateCanonicalMirrors,
+  identityKeys,
   mergeCrossCatalogResults,
   normalizeCrossCatalogScore,
   normalizeTitleKey,
@@ -1443,4 +1446,480 @@ test('secondary IDs, prior tiers and collapsed groups cannot damp the next title
     [title, equal],
   ])
     assert.deepEqual(mergeCrossCatalogResults([{ results }]).results, [title, equal]);
+});
+
+test('ddk-a88j: canonical mirror aliasKeys collapse domain-typed mirror families and damp identical titles while keeping generic { id } separate', () => {
+  const positivePairs: Array<{
+    name: string;
+    left: Hit;
+    right: Hit;
+    family: string;
+    collapseGroups?: boolean;
+  }> = [
+    {
+      name: 'bills',
+      family: 'typed:bill_id',
+      left: makeHit('spicygov', 'congress-bills', { bill_id: '119-HR-1' }, 'Bill A', {
+        score: 0.8,
+        datasetId: 'urn:spicygov:congress-bills',
+      }),
+      right: makeHit('congressional-tech', 'bills', { bill_id: '119_hr_1' }, 'Bill B', {
+        score: 1.1,
+        datasetId: 'urn:ct:bills',
+      }),
+    },
+    {
+      name: 'cfr-parts vs atlas-concepts (urn)',
+      family: 'typed:cfr_part',
+      left: makeHit('refspec', 'cfr-parts', { cfr_title: 42, cfr_part: '0438' }, '42 CFR Part 438', {
+        score: 0.9,
+        datasetId: 'urn:refspec:cfr-parts',
+      }),
+      right: makeHit(
+        'refspec',
+        'atlas-concepts',
+        { resource: 'urn:refspec:cfr:title-42:part-438' },
+        'Managed Care Concept',
+        { score: 1.2, datasetId: 'urn:refspec:atlas-concepts' },
+      ),
+    },
+    {
+      name: 'cfr-parts vs atlas-concepts (url)',
+      family: 'typed:cfr_part',
+      left: makeHit('refspec', 'cfr-parts', { cfr_title: '40', cfr_part: '262' }, '40 CFR 262', {
+        score: 1.0,
+        datasetId: 'urn:refspec:cfr-parts',
+      }),
+      right: makeHit(
+        'refspec',
+        'atlas-concepts',
+        { resource: 'https://refspec.example/cfr/40/262' },
+        'Generator Standards',
+        { score: 0.7, datasetId: 'urn:refspec:atlas-concepts' },
+      ),
+    },
+    {
+      name: 'dockets',
+      family: 'typed:docket_id',
+      left: makeHit('spicygov', 'dockets', { docket_id: 'EPA-HQ-OLEM-2019-0341' }, 'Docket A', {
+        score: 0.7,
+        datasetId: 'urn:spicygov:dockets',
+      }),
+      right: makeHit('spicyregs', 'dockets', { docket_id: 'epa-hq-olem-2019-0341' }, 'Docket B', {
+        score: 1.3,
+        datasetId: 'urn:spicyregs:dockets',
+      }),
+    },
+    {
+      name: 'federal-register composite vs single (collapseGroups=true)',
+      family: 'typed:document_number',
+      collapseGroups: true,
+      left: makeHit(
+        'spicygov',
+        'federal-register',
+        { document_number: '2024-08363', publication_date: '2024-04-22' },
+        'FR Rule A',
+        { score: 0.9, datasetId: 'urn:spicygov:federal-register' },
+      ),
+      right: makeHit(
+        'spicyregs',
+        'federal-register',
+        { document_number: '2024-08363' },
+        'FR Rule B',
+        { score: 1.0, datasetId: 'urn:spicyregs:federal-register' },
+      ),
+    },
+    {
+      name: 'unified-agenda vs regulatory-agenda-items (collapseGroups=true)',
+      family: 'typed:rin',
+      collapseGroups: true,
+      left: makeHit(
+        'spicygov',
+        'unified-agenda',
+        { rin: '0938-AU68', agenda_edition: '202410' },
+        'Agenda A',
+        { score: 0.85, datasetId: 'urn:spicygov:unified-agenda' },
+      ),
+      right: makeHit('spicyregs', 'regulatory-agenda-items', { rin: '0938-au68' }, 'Agenda B', {
+        score: 1.05,
+        datasetId: 'urn:spicyregs:regulatory-agenda-items',
+      }),
+    },
+    {
+      name: 'fcc-filings',
+      family: 'typed:id_submission',
+      left: makeHit('spicygov', 'fcc-filings', { id_submission: '10482910' }, 'FCC A', {
+        score: 0.8,
+        datasetId: 'urn:spicygov:fcc-filings',
+      }),
+      right: makeHit('spicyregs', 'fcc-filings', { id_submission: '10482910' }, 'FCC B', {
+        score: 0.95,
+        datasetId: 'urn:spicyregs:fcc-filings',
+      }),
+    },
+    {
+      name: 'lobbying-filings',
+      family: 'typed:filing_uuid',
+      left: makeHit(
+        'spicygov',
+        'lobbying-filings',
+        { filing_uuid: 'ABCD-1234-5678' },
+        'Lobby A',
+        { score: 1.0, datasetId: 'urn:spicygov:lobbying-filings' },
+      ),
+      right: makeHit(
+        'spicyregs',
+        'lobbying-filings',
+        { filing_uuid: 'abcd-1234-5678' },
+        'Lobby B',
+        { score: 0.6, datasetId: 'urn:spicyregs:lobbying-filings' },
+      ),
+    },
+    {
+      name: 'state-comments',
+      family: 'typed:state_comment',
+      left: makeHit(
+        'spicygov',
+        'state-comments',
+        { jurisdiction: 'CA', comment_id: 'CMT-42' },
+        'Comment A',
+        { score: 0.7, datasetId: 'urn:spicygov:state-comments' },
+      ),
+      right: makeHit(
+        'spicyregs',
+        'state-comments',
+        { jurisdiction: 'ca', comment_id: 'cmt-42' },
+        'Comment B',
+        { score: 1.1, datasetId: 'urn:spicyregs:state-comments' },
+      ),
+    },
+    {
+      name: 'members',
+      family: 'typed:bioguide_id',
+      left: makeHit('spicygov', 'members', { bioguide_id: 'D000191' }, 'Member A', {
+        score: 0.8,
+        datasetId: 'urn:spicygov:members',
+      }),
+      right: makeHit('congressional-tech', 'members', { bioguide_id: 'd000191' }, 'Member B', {
+        score: 1.2,
+        datasetId: 'urn:ct:members',
+      }),
+    },
+  ];
+
+  for (const { name, left, right, family, collapseGroups = false } of positivePairs) {
+    assert.ok(left.locator && right.locator, `${name} locators`);
+    assert.equal(
+      canonicalMirrorFamily(
+        left.locator.catalogId,
+        left.locator.dataset,
+        undefined,
+        left.locator.primaryKey,
+        collapseGroups,
+      ),
+      family,
+      `${name} left family`,
+    );
+    assert.equal(
+      canonicalMirrorFamily(
+        right.locator.catalogId,
+        right.locator.dataset,
+        undefined,
+        right.locator.primaryKey,
+        collapseGroups,
+      ),
+      family,
+      `${name} right family`,
+    );
+    const merged = mergeCrossCatalogResults(
+      [
+        { catalogId: left.locator.catalogId, results: [left] },
+        { catalogId: right.locator.catalogId, results: [right] },
+      ],
+      { collapseGroups },
+    );
+    assert.equal(merged.deduplicatedCount, 1, `${name} should collapse`);
+    assert.equal(merged.results.length, 1, `${name} single winner`);
+    const expectedWinner = (left.score ?? 0) >= (right.score ?? 0) ? left.title : right.title;
+    assert.equal(merged.results[0]?.title, expectedWinner, `${name} keeps highest-ranked copy`);
+  }
+
+  // Exact Tier-0 pin beats higher-scoring body mirror copy.
+  const pinMerged = mergeCrossCatalogResults([
+    {
+      catalogId: 'spicygov',
+      exactMatch: true,
+      results: [makeHit('spicygov', 'congress-bills', { bill_id: '119-hr-7' }, 'Pinned Bill', { score: 0.5 })],
+    },
+    {
+      catalogId: 'congressional-tech',
+      results: [makeHit('congressional-tech', 'bills', { bill_id: '119-hr-7' }, 'Body Mirror', { score: 2.0 })],
+    },
+  ]);
+  assert.equal(pinMerged.deduplicatedCount, 1);
+  assert.equal(pinMerged.exactCount, 1);
+  assert.deepEqual(
+    pinMerged.results.map((r) => r.title),
+    ['Pinned Bill'],
+  );
+
+  // groupTitleKey damps unmerged identical-title mirrors across catalog/dataset names.
+  const damped = mergeCrossCatalogResults([
+    {
+      catalogId: 'spicygov',
+      results: [
+        makeHit('spicygov', 'congress-bills', { bill_id: '119-hr-10' }, 'Clean Water Act', {
+          score: 1.0,
+        }),
+      ],
+    },
+    {
+      catalogId: 'congressional-tech',
+      results: [
+        makeHit('congressional-tech', 'bills', { bill_id: '118-hr-10' }, 'Clean Water Act', {
+          score: 0.95,
+        }),
+        makeHit('congressional-tech', 'bills', { bill_id: '118-hr-11' }, 'Safe Drinking Water', {
+          score: 0.85,
+        }),
+      ],
+    },
+  ]);
+  assert.deepEqual(
+    damped.results.map((r) => r.title),
+    ['Clean Water Act', 'Safe Drinking Water', 'Clean Water Act'],
+  );
+
+  // Negative controls: generic { id }, non-CFR concepts, CFR sections, 3-key composites, mismatched jurisdiction.
+  const negatives: Array<[string, Hit, Hit]> = [
+    [
+      'generic { id } across documents',
+      makeHit('catalog-a', 'documents', { id: 'DOC-1' }, 'Doc A', {
+        score: 1.0,
+        datasetId: 'urn:a:documents',
+      }),
+      makeHit('catalog-b', 'documents', { id: 'DOC-1' }, 'Doc B', {
+        score: 0.9,
+        datasetId: 'urn:b:documents',
+      }),
+    ],
+    [
+      'non-CFR concept vs cfr-part',
+      makeHit('refspec', 'cfr-parts', { cfr_title: 42, cfr_part: 438 }, '42 CFR 438', { score: 1.0 }),
+      makeHit(
+        'refspec',
+        'atlas-concepts',
+        { resource: 'urn:refspec:topic:clean-air' },
+        'Clean Air Concept',
+        { score: 0.9 },
+      ),
+    ],
+    [
+      'CFR section vs cfr-part',
+      makeHit('refspec', 'cfr-parts', { cfr_title: 42, cfr_part: 438 }, '42 CFR 438', { score: 1.0 }),
+      makeHit('refspec', 'atlas-concepts', { resource: '42 CFR 438.6' }, 'Section 438.6', {
+        score: 0.9,
+      }),
+    ],
+    [
+      '3-column child table vs federal-register',
+      makeHit(
+        'spicygov',
+        'federal-register',
+        { document_number: '2024-08363', publication_date: '2024-04-22' },
+        'FR Rule',
+        { score: 1.0 },
+      ),
+      makeHit(
+        'spicygov',
+        'federal-register-cfr-references',
+        { document_number: '2024-08363', publication_date: '2024-04-22', idx: 1 },
+        'CFR Ref',
+        { score: 0.9 },
+      ),
+    ],
+    [
+      'state-comments different jurisdiction',
+      makeHit(
+        'spicygov',
+        'state-comments',
+        { jurisdiction: 'CA', comment_id: 'CMT-42' },
+        'CA Comment',
+        { score: 1.0 },
+      ),
+      makeHit(
+        'spicyregs',
+        'state-comments',
+        { jurisdiction: 'NY', comment_id: 'CMT-42' },
+        'NY Comment',
+        { score: 0.9 },
+      ),
+    ],
+  ];
+  for (const [label, left, right] of negatives) {
+    assert.ok(left.locator && right.locator, `${label} locators`);
+    const out = mergeCrossCatalogResults([
+      { catalogId: left.locator.catalogId, results: [left] },
+      { catalogId: right.locator.catalogId, results: [right] },
+    ]);
+    assert.equal(out.deduplicatedCount, 0, `${label} must NOT collapse`);
+    assert.equal(out.results.length, 2, `${label} must stay separate`);
+  }
+  assert.deepEqual(
+    identityKeys(makeHit('catalog-a', 'documents', { id: 'DOC-1' }, 'Doc A')).aliasKeys,
+    [],
+  );
+  assert.equal(
+    canonicalMirrorFamily('catalog-a', 'documents', undefined, { id: 'DOC-1' }),
+    undefined,
+  );
+
+  // Finding 1 regression: collapseGroups=false preserves distinct agenda_edition rows of same RIN.
+  const edition1 = makeHit(
+    'spicygov',
+    'unified-agenda',
+    { rin: '0938-AU68', agenda_edition: '202404' },
+    'Spring Edition',
+    { score: 0.9, datasetId: 'urn:spicygov:unified-agenda' },
+  );
+  const edition2 = makeHit(
+    'spicygov',
+    'unified-agenda',
+    { rin: '0938-AU68', agenda_edition: '202410' },
+    'Fall Edition',
+    { score: 0.8, datasetId: 'urn:spicygov:unified-agenda' },
+  );
+  const mergeEditions = mergeCrossCatalogResults([{ results: [edition1, edition2] }], {
+    collapseGroups: false,
+  });
+  assert.equal(mergeEditions.deduplicatedCount, 0);
+  assert.equal(mergeEditions.results.length, 2);
+  const dedupEditions = deduplicateCanonicalMirrors([edition1, edition2], {
+    collapseGroups: false,
+  });
+  assert.equal(dedupEditions.deduplicatedCount, 0);
+  assert.equal(dedupEditions.results.length, 2);
+
+  // Finding 2 regression: deduplicateCanonicalMirrors honors isExact even with calibrated rank.tier > 0
+  // and breaks non-exact ties by rank.effectiveScore rather than raw top-level score.
+  const calibratedPin = {
+    ...makeHit('spicygov', 'congress-bills', { bill_id: '119-hr-42' }, 'Pinned Bill', {
+      score: 0.1,
+    }),
+    rank: {
+      scoreScale: 'calibrated_v1' as const,
+      tier: 1,
+      score: 0.2,
+      effectiveScore: 0.2,
+      rawScore: 0.1,
+      plane: 'dense' as const,
+      authorityWeight: 1,
+    },
+  };
+  const bodyMirror = {
+    ...makeHit('congressional-tech', 'bills', { bill_id: '119-hr-42' }, 'Body Mirror', {
+      score: 9.9,
+    }),
+    rank: {
+      scoreScale: 'calibrated_v1' as const,
+      tier: 2,
+      score: 0.95,
+      effectiveScore: 0.95,
+      rawScore: 9.9,
+      plane: 'hybrid' as const,
+      authorityWeight: 1,
+    },
+  };
+  const pinDedup = deduplicateCanonicalMirrors([bodyMirror, calibratedPin], {
+    isExact: (item) => item.title === 'Pinned Bill',
+  });
+  assert.equal(pinDedup.exactCount, 1);
+  assert.equal(pinDedup.deduplicatedCount, 1);
+  assert.deepEqual(
+    pinDedup.results.map((r) => r.title),
+    ['Pinned Bill'],
+  );
+
+  const highRawLowEffective = {
+    ...makeHit('spicygov', 'dockets', { docket_id: 'EPA-1' }, 'High Raw Low Eff', { score: 20.0 }),
+    rank: {
+      scoreScale: 'calibrated_v1' as const,
+      tier: 1,
+      score: 0.3,
+      effectiveScore: 0.3,
+      rawScore: 20.0,
+      plane: 'sparse' as const,
+      authorityWeight: 1,
+    },
+  };
+  const lowRawHighEffective = {
+    ...makeHit('spicyregs', 'dockets', { docket_id: 'EPA-1' }, 'Low Raw High Eff', { score: 0.5 }),
+    rank: {
+      scoreScale: 'calibrated_v1' as const,
+      tier: 1,
+      score: 0.85,
+      effectiveScore: 0.85,
+      rawScore: 0.5,
+      plane: 'dense' as const,
+      authorityWeight: 1,
+    },
+  };
+  const effDedup = deduplicateCanonicalMirrors([highRawLowEffective, lowRawHighEffective]);
+  assert.equal(effDedup.deduplicatedCount, 1);
+  assert.deepEqual(
+    effDedup.results.map((r) => r.title),
+    ['Low Raw High Eff'],
+  );
+
+  // Finding 5 regression: deduplicateCanonicalMirrors collapses shared urnKey across distinct catalogIds.
+  const urnDedup = deduplicateCanonicalMirrors([
+    makeHit('cat-a', 'records', { id: 'R-1' }, 'Copy A', {
+      datasetId: 'urn:shared:records',
+      score: 0.6,
+    }),
+    makeHit('cat-b', 'records', { id: 'R-1' }, 'Copy B', {
+      datasetId: 'urn:shared:records',
+      score: 1.4,
+    }),
+  ]);
+  assert.equal(urnDedup.deduplicatedCount, 1);
+  assert.deepEqual(
+    urnDedup.results.map((r) => r.title),
+    ['Copy B'],
+  );
+
+  // Finding 6 regression: invalid CFR title 51 and unrelated /guidance/cfr/40/262 path do NOT alias.
+  assert.equal(
+    canonicalMirrorFamily('refspec', 'cfr-parts', undefined, { cfr_title: 51, cfr_part: 10 }),
+    undefined,
+  );
+  assert.deepEqual(
+    identityKeys(makeHit('refspec', 'atlas-concepts', { resource: '51 CFR 10' }, 'Title 51'))
+      .aliasKeys,
+    [],
+  );
+  const badCfrPath = mergeCrossCatalogResults([
+    {
+      catalogId: 'refspec',
+      results: [
+        makeHit('refspec', 'cfr-parts', { cfr_title: 40, cfr_part: 262 }, '40 CFR 262', {
+          score: 1.0,
+        }),
+      ],
+    },
+    {
+      catalogId: 'other',
+      results: [
+        makeHit(
+          'other',
+          'atlas-concepts',
+          { resource: 'https://example.org/guidance/cfr/40/262' },
+          'Unrelated Guidance URL',
+          { score: 0.9 },
+        ),
+      ],
+    },
+  ]);
+  assert.equal(badCfrPath.deduplicatedCount, 0);
+  assert.equal(badCfrPath.results.length, 2);
 });
