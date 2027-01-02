@@ -3,6 +3,7 @@ import {
   graphAnalytics,
   analyticsBody,
   HODGE_CUT_REQUEST_BYTES,
+  resolveGraphEngineMethod,
   validAnalytics,
   type GraphCapability,
 } from '../src/lib/graph-analytics';
@@ -33,11 +34,18 @@ import {
   isGraphEdgeIds,
 } from '../src/lib/graph-policy';
 import {
+  COMPACT_GRAPH_RESPONSE_BYTES,
   isNonPublicAudience,
   isNonPublicRequestScope,
+  isValidDateIntervals,
+  isValidMinCellCount,
+  isValidNumericHistograms,
   isValidPassagesBody,
+  isValidSafeRegex,
   isValidSearchFields,
   isValidSearchMode,
+  isValidSuggestBody,
+  isValidTypoMode,
   validSearchOptions,
   validateQueryVectorPair,
 } from '../src/lib/search-params';
@@ -160,6 +168,12 @@ export interface SearchGraphWorkerEngine {
     request: Record<string, unknown>,
     context: SearchGraphWorkerContext,
   ) => Promise<unknown>;
+  suggest?: (
+    bucket: Bucket,
+    manifest: AnyRowManifest,
+    request: Record<string, unknown>,
+    context: SearchGraphWorkerContext,
+  ) => Promise<unknown>;
   searchPassages?: (
     bucket: Bucket,
     manifest: AnyRowManifest,
@@ -192,9 +206,18 @@ export interface SearchGraphWorkerEngine {
   ) => Promise<unknown>;
   graphSparql?: SearchGraphWorkerEngine['graphPaths'];
   graphFourCycle?: SearchGraphWorkerEngine['graphPaths'];
+  fourCycle?: SearchGraphWorkerEngine['graphPaths'];
   graphScoutSplits?: SearchGraphWorkerEngine['graphPaths'];
+  splits?: SearchGraphWorkerEngine['graphPaths'];
   graphScoutLinks?: SearchGraphWorkerEngine['graphPaths'];
   graphHodgeCut?: SearchGraphWorkerEngine['graphPaths'];
+  graphRpq?: SearchGraphWorkerEngine['graphPaths'];
+  graphMacro?: SearchGraphWorkerEngine['graphPaths'];
+  macro?: SearchGraphWorkerEngine['graphPaths'];
+  graphAudit?: SearchGraphWorkerEngine['graphPaths'];
+  audit?: SearchGraphWorkerEngine['graphPaths'];
+  graphWitnessPack?: SearchGraphWorkerEngine['graphPaths'];
+  witnessPack?: SearchGraphWorkerEngine['graphPaths'];
   dispose?: () => void;
 }
 
@@ -262,6 +285,7 @@ function effectiveAiRerankModel(env: Env): string {
 const CACHEABLE_ROUTES = new Set<string>([
   'search_v1',
   'search_v2',
+  'suggest',
   'passages',
   'facets',
   'resolve',
@@ -920,6 +944,7 @@ function routeTelemetryMode(route: MatchedRoute['route'], parsedBody: unknown): 
   if (route === 'graph_paths') return 'paths';
   if (
     route === 'capabilities' ||
+    route === 'suggest' ||
     route === 'passages' ||
     route === 'facets' ||
     route === 'resolve'
@@ -1048,6 +1073,8 @@ function isValidSearchV2Request(value: unknown): value is Record<string, unknown
   if (!base) return false;
   if (value.mode !== undefined && value.mode !== 'sparse' && value.mode !== 'hybrid') return false;
   if (value.searchMode !== undefined && !isValidSearchMode(value.searchMode)) return false;
+  if (value.typoMode !== undefined && !isValidTypoMode(value.typoMode)) return false;
+  if (value.regex !== undefined && !isValidSafeRegex(value.regex)) return false;
   if (value.filters !== undefined && !isStringFilters(value.filters)) return false;
   if (value.dateRange !== undefined && value.dateRange !== null && !isDateRange(value.dateRange))
     return false;
@@ -1089,8 +1116,7 @@ const VISIBILITY_ENVELOPE_KEYS = [
   'payload',
 ] as const;
 
-const isVisibleZeroRankValue = (value: unknown): boolean =>
-  Object.is(value, 0) || value === '0';
+const isVisibleZeroRankValue = (value: unknown): boolean => Object.is(value, 0) || value === '0';
 
 function hasRefusedVisibilityRankQueryParam(url: URL): boolean {
   for (const [key, value] of url.searchParams.entries()) {
@@ -1200,7 +1226,13 @@ function isRequestVisibilityGuarded(
       ? guards.guardedDatasets.has(body.dataset)
       : guards.exactAnyGuarded;
   }
-  if (route === 'search_v1' || route === 'search_v2' || route === 'facets' || route === 'passages') {
+  if (
+    route === 'search_v1' ||
+    route === 'search_v2' ||
+    route === 'facets' ||
+    route === 'passages' ||
+    route === 'suggest'
+  ) {
     return typeof body.dataset === 'string'
       ? guards.guardedDatasets.has(body.dataset)
       : guards.searchAnyGuarded;
@@ -1215,7 +1247,11 @@ function isRequestVisibilityGuarded(
   }
   for (const refKey of ['node', 'start', 'target'] as const) {
     const ref = body[refKey];
-    if (isRecord(ref) && typeof ref.dataset === 'string' && guards.guardedDatasets.has(ref.dataset)) {
+    if (
+      isRecord(ref) &&
+      typeof ref.dataset === 'string' &&
+      guards.guardedDatasets.has(ref.dataset)
+    ) {
       return true;
     }
   }
@@ -1368,6 +1404,8 @@ function filterVisibilityRankResult(
     'records',
     'docs',
     'passages',
+    'suggestions',
+    'items',
     'neighbors',
     'nodes',
     'edges',
@@ -1444,6 +1482,10 @@ function isValidFacetsRequest(value: unknown): value is Record<string, unknown> 
     return false;
   if (value.filters !== undefined && !isStringFilters(value.filters)) return false;
   if (value.facets !== undefined && !isStringList(value.facets, 64)) return false;
+  if (value.minCellCount !== undefined && !isValidMinCellCount(value.minCellCount)) return false;
+  if (value.dateIntervals !== undefined && !isValidDateIntervals(value.dateIntervals)) return false;
+  if (value.numericHistograms !== undefined && !isValidNumericHistograms(value.numericHistograms))
+    return false;
   if (
     value.search_fields !== undefined &&
     value.search_fields !== null &&
@@ -1567,6 +1609,7 @@ type MatchedRoute = {
     | 'capabilities'
     | 'search_v1'
     | 'search_v2'
+    | 'suggest'
     | 'passages'
     | 'facets'
     | 'resolve'
@@ -1577,7 +1620,7 @@ type MatchedRoute = {
 
 function matchRoute(pathname: string): MatchedRoute | undefined {
   const match =
-    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|passages\/search|facets|resolve|graph\/[a-z-]+(?:\/[a-z-]+)?))?$/.exec(
+    /^\/([a-z0-9][a-z0-9-]{0,63})(?:\/(capabilities|search|suggest|passages\/search|facets|resolve|graph\/[a-z-]+(?:\/[a-z-]+)?))?$/.exec(
       pathname,
     );
   if (!match) return undefined;
@@ -1586,6 +1629,7 @@ function matchRoute(pathname: string): MatchedRoute | undefined {
   if (!tail) return { catalog, route: 'search_v1' };
   if (tail === 'capabilities') return { catalog, route: 'capabilities' };
   if (tail === 'search') return { catalog, route: 'search_v2' };
+  if (tail === 'suggest') return { catalog, route: 'suggest' };
   if (tail === 'passages/search') return { catalog, route: 'passages' };
   if (tail === 'facets') return { catalog, route: 'facets' };
   if (tail === 'resolve') return { catalog, route: 'resolve' };
@@ -1691,6 +1735,10 @@ function capabilitiesPayload(
     (!hasExplicitCaps || engineCaps.has('passages') || engineCaps.has('hybrid'));
   if (allowsPassages) supported.add('passages');
   if (engine.facets && searchTables.length > 0) supported.add('facets');
+  if (engine.suggest && searchTables.length > 0) supported.add('suggest');
+  if (engineCaps.has('regex') && engine.searchV2 && searchTables.length > 0) {
+    supported.add('regex');
+  }
   if (engine.resolve && (manifest.planes.exactKeys?.length ?? 0) > 0) {
     supported.add('exact_resolve');
   }
@@ -1698,7 +1746,9 @@ function capabilitiesPayload(
   if (engine.graphPaths && manifest.planes.graph) supported.add('graph_paths');
 
   for (const { method, capability } of graphAnalytics) {
-    if (engine[method] && manifest.planes.graph) supported.add(capability);
+    if (resolveGraphEngineMethod(engine, method) && manifest.planes.graph) {
+      supported.add(capability);
+    }
   }
   // Older packers describe the block graph but predate per-query capability names.
   const declared = [...manifest.capabilities];
@@ -1733,13 +1783,23 @@ function capabilitiesPayload(
   ) {
     capabilities.push('passages');
   }
+  if (
+    !(hasExplicitCaps && engineCaps.size === 0) &&
+    manifestIsPublic &&
+    searchTables.length > 0 &&
+    engine.suggest &&
+    (!hasExplicitCaps || engineCaps.has('suggest')) &&
+    !capabilities.includes('suggest')
+  ) {
+    capabilities.push('suggest');
+  }
   // graph_hodge_cut evaluates caller-supplied public edges with zero R2 graph reads,
   // so advertise it on public v2 graph manifests whenever the engine exposes graphHodgeCut.
   if (
     !(hasExplicitCaps && engineCaps.size === 0) &&
     manifestIsPublic &&
     manifest.planes.graph &&
-    engine.graphHodgeCut &&
+    resolveGraphEngineMethod(engine, 'graphHodgeCut') &&
     (!hasExplicitCaps || engineCaps.has('graph_hodge_cut')) &&
     !capabilities.includes('graph_hodge_cut')
   ) {
@@ -1790,15 +1850,90 @@ function problemFromError(error: unknown): RowProblemKind | undefined {
 
 function isValidRouteBody(route: MatchedRoute['route'], parsedBody: unknown): boolean {
   const analytics = graphAnalytics.find(({ capability }) => capability === route);
-  if (analytics && (!isRecord(parsedBody) || !validAnalytics(analytics, parsedBody))) return false;
+  if (analytics) {
+    if (!isRecord(parsedBody) || !validAnalytics(analytics, parsedBody)) return false;
+    // Subgraph expansion runs in GraphQueryClient.analytics before calling the Worker.
+    if (route === 'graph_hodge_cut' && parsedBody.mode === 'subgraph') return false;
+  }
   if (route === 'search_v1' && !questionOf(parsedBody)) return false;
   if (route === 'search_v2' && !isValidSearchV2Request(parsedBody)) return false;
+  if (route === 'suggest' && !isValidSuggestBody(parsedBody, { allowCatalogScope: false })) {
+    return false;
+  }
   if (route === 'passages' && !isValidPassagesRequest(parsedBody)) return false;
   if (route === 'facets' && !isValidFacetsRequest(parsedBody)) return false;
   if (route === 'resolve' && !isValidResolveRequest(parsedBody)) return false;
   if (route === 'graph_neighbors' && !isValidNeighborsRequest(parsedBody)) return false;
   if (route === 'graph_paths' && !isValidPathsRequest(parsedBody)) return false;
   return true;
+}
+
+const SUGGEST_GET_PARAMS = new Set([
+  'q',
+  'limit',
+  'dataset',
+  'collections',
+  'audienceScope',
+  'audience_scope',
+]);
+
+function parseSuggestQueryParams(url: URL): Record<string, unknown> | undefined {
+  const out: Record<string, unknown> = {};
+  for (const key of url.searchParams.keys()) {
+    if (!SUGGEST_GET_PARAMS.has(key)) return undefined;
+    if (url.searchParams.getAll(key).length > 1) return undefined;
+  }
+  const q = url.searchParams.get('q');
+  if (q === null) return undefined;
+  out.q = q;
+  const rawLimit = url.searchParams.get('limit');
+  if (rawLimit !== null) {
+    if (!/^\d+$/.test(rawLimit)) return undefined;
+    out.limit = Number(rawLimit);
+  }
+  const dataset = url.searchParams.get('dataset');
+  if (dataset !== null) out.dataset = dataset;
+  const collections = url.searchParams.get('collections');
+  if (collections !== null) {
+    out.collections =
+      collections === 'all'
+        ? 'all'
+        : collections
+            .split(',')
+            .map((item) => item.trim())
+            .filter(Boolean);
+  }
+  const audienceScope = url.searchParams.get('audienceScope');
+  if (audienceScope !== null) out.audienceScope = audienceScope;
+  const audience_scope = url.searchParams.get('audience_scope');
+  if (audience_scope !== null) out.audience_scope = audience_scope;
+  return out;
+}
+
+function capCompactGraphResponse(result: unknown): { ok: true; value: unknown } | { ok: false } {
+  const enc = new TextEncoder();
+  const byteLen = (val: unknown) => enc.encode(JSON.stringify(val)).byteLength;
+  if (byteLen(result) <= COMPACT_GRAPH_RESPONSE_BYTES) return { ok: true, value: result };
+  if (!isRecord(result)) return { ok: false };
+  const copy: Record<string, unknown> = { ...result };
+  for (let i = 0; i < 64; i += 1) {
+    let changed = false;
+    if (typeof copy.rendered === 'string' && copy.rendered.length > 0) {
+      copy.rendered = copy.rendered.slice(0, Math.floor(copy.rendered.length / 2));
+      changed = true;
+    } else if (Array.isArray(copy.items) && copy.items.length > 0) {
+      copy.items = copy.items.slice(0, Math.floor(copy.items.length / 2));
+      changed = true;
+    } else if (copy.summary !== undefined) {
+      delete copy.summary;
+      changed = true;
+    }
+    if (!changed) break;
+    copy.truncated = true;
+    copy.truncated_reason = 'response_budget';
+    if (byteLen(copy) <= COMPACT_GRAPH_RESPONSE_BYTES) return { ok: true, value: copy };
+  }
+  return byteLen(copy) <= COMPACT_GRAPH_RESPONSE_BYTES ? { ok: true, value: copy } : { ok: false };
 }
 
 function isValidCachedQueryProps(props: unknown, env: Env): props is CachedQueryProps {
@@ -2261,6 +2396,8 @@ export function searchGraphEntrypoints(
       const sparseOnly =
         (parsedBody.mode === undefined || parsedBody.mode === 'sparse') &&
         parsedBody.searchMode !== 'identifier' &&
+        parsedBody.regex === undefined &&
+        (parsedBody.typoMode === undefined || parsedBody.typoMode === 'off') &&
         (parsedBody.filters === undefined ||
           Object.keys(parsedBody.filters as object).length === 0) &&
         (parsedBody.dateRange === undefined || parsedBody.dateRange === null) &&
@@ -2291,6 +2428,16 @@ export function searchGraphEntrypoints(
         parsedBody,
         accel.fallbackHeaders,
       );
+    }
+
+    if (route === 'suggest') {
+      if (!engine.suggest) return problem('unsupported', 501);
+      const suggestResult = await engine.suggest(bucket, manifest, parsedBody, workerCtx);
+      if (isNonPublicAudience(suggestResult, MANIFEST_AUDIENCE_MAX_DEPTH)) {
+        if (observe) observe.errorCode = 'disclosure_refused';
+        return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      }
+      return replyWithVisibility(suggestResult, parsedBody);
     }
 
     if (route === 'passages') {
@@ -2332,7 +2479,10 @@ export function searchGraphEntrypoints(
     }
 
     if (analytics) {
-      const query = engine[analytics.method];
+      const query = resolveGraphEngineMethod<
+        SearchGraphWorkerEngine,
+        SearchGraphWorkerEngine['graphPaths']
+      >(engine, analytics.method);
       if (
         !query ||
         manifest.schema_version !== 'ddk-search-graph-v2' ||
@@ -2345,6 +2495,11 @@ export function searchGraphEntrypoints(
       const result = await query.call(engine, bucket, manifest, body, workerCtx);
       if (isNonPublicAudience(result))
         return say({ problem: 'unsupported', code: 'disclosure_refused' }, 403);
+      if (route === 'graph_audit' || route === 'graph_witness_pack') {
+        const capped = capCompactGraphResponse(result);
+        if (!capped.ok) return problem('broken', 503);
+        return replyWithVisibility(capped.value, body);
+      }
       return replyWithVisibility(result, body);
     }
 
@@ -2545,7 +2700,8 @@ export function searchGraphEntrypoints(
       const subrequests = Math.max(budget.used, observe.subrequests);
       const status = response.status;
       const errorCode =
-        observe.errorCode ?? (status >= 500 ? 'worker_error' : status >= 400 ? `http_${status}` : 'none');
+        observe.errorCode ??
+        (status >= 500 ? 'worker_error' : status >= 400 ? `http_${status}` : 'none');
       recordWorkerMetric(env.SEARCH_ANALYTICS, {
         worker: 'ddk-row-search',
         route,
@@ -2594,8 +2750,14 @@ export function searchGraphEntrypoints(
       return response;
     };
 
-    const expectedMethod = route === 'capabilities' ? 'GET' : 'POST';
-    if (request.method !== expectedMethod) return finish(problem('question', 405));
+    const methodAllowed =
+      route === 'capabilities'
+        ? request.method === 'GET'
+        : route === 'suggest'
+          ? request.method === 'GET' || request.method === 'POST'
+          : request.method === 'POST';
+    if (!methodAllowed) return finish(problem('question', 405));
+    const expectedMethod = request.method;
 
     // Fail closed with 403 disclosure_refused strictly before body 413, shaPin 400, schema 400, or any R2 read.
     if (
@@ -2654,6 +2816,9 @@ export function searchGraphEntrypoints(
         return finish(problem('question', 400));
       }
       telemetryMode = routeTelemetryMode(route, parsedBody);
+    } else if (route === 'suggest') {
+      parsedBody = parseSuggestQueryParams(url);
+      if (!parsedBody) return finish(problem('question', 400));
     }
 
     // Fail closed with 403 disclosure_refused before shaPin 400, schema 400, or any R2 read.

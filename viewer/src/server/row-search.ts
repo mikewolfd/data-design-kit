@@ -22,15 +22,28 @@ import {
 import { isObject } from '../domain/exact';
 import { CATALOG_INDEX_OFFERS_EXT, isRowSearchUrl, readCatalogIndexOffers } from '../lib/offers';
 import {
+  extractCoverageCandorResponseFields,
   isNonPublicAudience,
+  isValidDateIntervals,
+  isValidMinCellCount,
+  isValidNumericHistograms,
   isValidPassagesBody,
+  isValidSafeRegex,
   isValidSearchFields,
   isValidSearchMode,
+  isValidSuggestBody,
+  isValidTypoMode,
+  sanitizeDidYouMean,
   validSearchOptions,
   isWithinJsonByteCap,
   SEARCH_QUERY_BYTES_CAP,
   searchFieldTextColumns,
   validateQueryVectorPair,
+  WORKER_SUGGEST_MAX_QUERY_CHARS,
+  type CoverageCandorMeta,
+  type CoverageNotice,
+  type Rule23FirewallState,
+  type SuggestRequestInput,
 } from '../lib/search-params';
 import { publicRanking, validRanking } from '../lib/search-rank';
 import { mergeCrossCatalogResults } from '../lib/unified-merge';
@@ -176,7 +189,7 @@ const V1_UNDERSTOOD = new Set(
 );
 
 const V2_BASE_UNDERSTOOD = new Set(
-  'catalogId catalogIds dataset query identifier limit page matching mode searchMode search_fields audienceScope audience_scope collapseGroups groupCollapseStage useSuperIndex'.split(
+  'catalogId catalogIds dataset query identifier limit page matching mode searchMode typoMode regex search_fields audienceScope audience_scope collapseGroups groupCollapseStage useSuperIndex'.split(
     ' ',
   ),
 );
@@ -242,6 +255,9 @@ const FACETS_UNDERSTOOD = new Set([
   'filters',
   'field',
   'limit',
+  'minCellCount',
+  'dateIntervals',
+  'numericHistograms',
   'search_fields',
   'audienceScope',
   'audience_scope',
@@ -283,6 +299,13 @@ function checkBasicSearchFields(request: SereneDbSearchRequestInput) {
     fail('invalid_search_request', 'matching is "all" or "any".');
   if (request.searchMode !== undefined && !isValidSearchMode(request.searchMode))
     fail('invalid_search_request', 'searchMode must be "interpreted", "literal", or "identifier".');
+  if (request.typoMode !== undefined && !isValidTypoMode(request.typoMode))
+    fail('invalid_search_request', 'typoMode must be "suggest", "off", or "rewrite".');
+  if (request.regex !== undefined && !isValidSafeRegex(request.regex))
+    fail(
+      'invalid_search_request',
+      'regex must be 1 to 128 characters, valid syntax, and contain no backreferences or lookarounds.',
+    );
   return { query, limit, page, matching };
 }
 
@@ -345,6 +368,9 @@ function translateV2Request(
   }
   if (qvCheck.hasQueryVector && !caps.has('hybrid')) {
     fail('search_not_supported', 'This catalog does not support hybrid search.', 501);
+  }
+  if (request.regex !== undefined && !caps.has('regex')) {
+    fail('search_not_supported', 'This catalog does not support regex search.', 501);
   }
   if (asksForDates(request) && !caps.has('dates')) noDates();
   const allowed = new Set(V2_BASE_UNDERSTOOD);
@@ -429,7 +455,12 @@ function translateV2Request(
     query,
     mode,
     matching,
+    ...(request.useSuperIndex === true && identifierOf(request)
+      ? { identifier: identifierOf(request) }
+      : {}),
     ...(request.searchMode !== undefined ? { searchMode: request.searchMode } : {}),
+    ...(request.typoMode !== undefined ? { typoMode: request.typoMode } : {}),
+    ...(request.regex !== undefined ? { regex: request.regex } : {}),
     ...(datasetAlias ? { dataset: datasetAlias } : {}),
     ...(filters ? { filters } : {}),
     ...(dateRange ? { dateRange } : {}),
@@ -976,20 +1007,32 @@ async function disclosedTitle(
   const allowH6 = whole || (Boolean(declaredRowTable) && hasVerifiedColumns);
   const h6 = allowH6 ? extractH6CardFields(hit) : {};
   let snippetOut: { text: string; spans: [number, number][] } | undefined;
-  if (allowH6 && (hit.excerpt === undefined || hit.excerpt === null)) {
+  if (allowH6 && rawSnippet !== undefined && rawSnippet !== null) {
     if (typeof rawSnippet === 'string') {
-      const fallbackExcerpt = sanitizeCardExcerpt(rawSnippet);
-      if (fallbackExcerpt !== undefined) h6.excerpt = fallbackExcerpt;
-    } else if (rawSnippet !== undefined && rawSnippet !== null) {
+      if (hit.excerpt === undefined || hit.excerpt === null) {
+        const fallbackExcerpt = sanitizeCardExcerpt(rawSnippet);
+        if (fallbackExcerpt !== undefined) h6.excerpt = fallbackExcerpt;
+      }
+    } else {
       snippetOut = sanitizeCardSnippet(rawSnippet);
     }
   }
+  const projectedFacets =
+    allowH6 && declaredRowTable && isObject(hit.facets)
+      ? projectDisclosedMap(hit.facets, declaredRowTable.facets, columns)
+      : undefined;
+  const projectedMetadata =
+    allowH6 && declaredRowTable && isObject(hit.metadata)
+      ? projectDisclosedMap(hit.metadata, declaredRowTable.metadataFields, columns)
+      : undefined;
   return {
     title: row.title,
     ...(publicationDate ? { publication_date: publicationDate } : {}),
     ...(sourceUrl ? { source_url: sourceUrl } : {}),
     ...h6,
     ...(snippetOut ? { snippet: snippetOut } : {}),
+    ...(projectedFacets ? { facets: projectedFacets } : {}),
+    ...(projectedMetadata ? { metadata: projectedMetadata } : {}),
     ...(row.score !== undefined ? { score: row.score } : {}),
     ...publicRanking(row),
     ...(row.recencyPolicy === 'none' || declaredRowTable?.recencyPolicy === 'none'
@@ -1005,6 +1048,223 @@ async function disclosedTitle(
         ? { kind: 'dataset_overview' as const }
         : { primaryKey: Object.fromEntries(keys.map((k, i) => [k, row.key[i]!])) }),
     },
+  };
+}
+
+function buildPageAnchorUrl(
+  sourceUrl: string | undefined,
+  pageNumber: number | undefined,
+): string | undefined {
+  if (
+    !sourceUrl ||
+    pageNumber === undefined ||
+    !Number.isSafeInteger(pageNumber) ||
+    pageNumber < 1
+  ) {
+    return undefined;
+  }
+  try {
+    const parsed = new URL(sourceUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined;
+    if (parsed.hash) {
+      const cleanedHash = parsed.hash
+        .replace(/^#/, '')
+        .split('&')
+        .filter((part) => !/^page=\d+$/i.test(part))
+        .join('&');
+      parsed.hash = cleanedHash ? `#${cleanedHash}` : '';
+    }
+    const base = parsed.href.replace(/#$/, '');
+    return `${base}${parsed.hash ? '&' : '#'}page=${pageNumber}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizePassageDoc(doc: unknown): unknown {
+  if (!isObject(doc)) return doc;
+  const rawCitations = doc.citations;
+  const topPageNumber =
+    typeof doc.pageNumber === 'number' &&
+    Number.isSafeInteger(doc.pageNumber) &&
+    doc.pageNumber >= 1
+      ? doc.pageNumber
+      : typeof doc.match_page === 'number' &&
+          Number.isSafeInteger(doc.match_page) &&
+          doc.match_page >= 1
+        ? doc.match_page
+        : undefined;
+  const topPageCount =
+    typeof doc.pageCount === 'number' && Number.isSafeInteger(doc.pageCount) && doc.pageCount >= 1
+      ? doc.pageCount
+      : typeof doc.page_count === 'number' &&
+          Number.isSafeInteger(doc.page_count) &&
+          doc.page_count >= 1
+        ? doc.page_count
+        : undefined;
+  if (!isObject(rawCitations)) {
+    const next: Record<string, unknown> = { ...doc };
+    delete next.pageAnchorUrl;
+    if (topPageNumber !== undefined) next.pageNumber = topPageNumber;
+    if (topPageCount !== undefined) next.pageCount = topPageCount;
+    return next;
+  }
+  const sourceUrl = safeCardUrl(rawCitations.sourceUrl);
+  const pageNumber =
+    typeof rawCitations.pageNumber === 'number' &&
+    Number.isSafeInteger(rawCitations.pageNumber) &&
+    rawCitations.pageNumber >= 1
+      ? rawCitations.pageNumber
+      : topPageNumber;
+  const pageCount =
+    typeof rawCitations.pageCount === 'number' &&
+    Number.isSafeInteger(rawCitations.pageCount) &&
+    rawCitations.pageCount >= 1
+      ? rawCitations.pageCount
+      : topPageCount;
+  const pageAnchorUrl = buildPageAnchorUrl(sourceUrl, pageNumber);
+  const citations: Record<string, unknown> = {};
+  const title = sanitizeCardText(rawCitations.title, 300);
+  if (title !== undefined) citations.title = title;
+  if (sourceUrl !== undefined) citations.sourceUrl = sourceUrl;
+  if (pageNumber !== undefined) citations.pageNumber = pageNumber;
+  if (pageCount !== undefined) citations.pageCount = pageCount;
+  if (pageAnchorUrl !== undefined) citations.pageAnchorUrl = pageAnchorUrl;
+  if (
+    typeof rawCitations.charStart === 'number' &&
+    Number.isSafeInteger(rawCitations.charStart) &&
+    rawCitations.charStart >= 0
+  ) {
+    citations.charStart = rawCitations.charStart;
+  }
+  if (
+    typeof rawCitations.charEnd === 'number' &&
+    Number.isSafeInteger(rawCitations.charEnd) &&
+    rawCitations.charEnd >= 0
+  ) {
+    citations.charEnd = rawCitations.charEnd;
+  }
+  const section = sanitizeCardText(rawCitations.section, 256);
+  if (section !== undefined) citations.section = section;
+  const snippet = sanitizeCardText(rawCitations.snippet, 640);
+  if (snippet !== undefined) citations.snippet = snippet;
+  if (
+    typeof rawCitations.sourceSha256 === 'string' &&
+    SHA256_HEX_RE.test(rawCitations.sourceSha256)
+  ) {
+    citations.sourceSha256 = rawCitations.sourceSha256;
+  }
+  const out: Record<string, unknown> = { ...doc, citations };
+  delete out.pageAnchorUrl;
+  if (pageNumber !== undefined) out.pageNumber = pageNumber;
+  if (pageCount !== undefined) out.pageCount = pageCount;
+  if (pageAnchorUrl !== undefined) out.pageAnchorUrl = pageAnchorUrl;
+  return out;
+}
+
+function mergeCandorFields(answers: readonly Record<string, unknown>[]): {
+  blocked_excluded_count?: number;
+  rule23Firewall?: Rule23FirewallState;
+  coverageCandor?: CoverageCandorMeta;
+} {
+  let totalBlocked = 0;
+  let sawBlocked = false;
+  let rule23Firewall: Rule23FirewallState | undefined;
+  const noticeMap = new Map<string, CoverageNotice>();
+  for (const ans of answers) {
+    const c = extractCoverageCandorResponseFields(ans);
+    if (c.blocked_excluded_count !== undefined) {
+      sawBlocked = true;
+      totalBlocked += c.blocked_excluded_count;
+    }
+    if (c.rule23Firewall) {
+      if (!rule23Firewall || c.rule23Firewall.mode === 'campaign_opt_in') {
+        rule23Firewall = c.rule23Firewall;
+      }
+    }
+    if (
+      c.coverageCandor?.blocked_excluded_count !== undefined &&
+      c.blocked_excluded_count === undefined
+    ) {
+      sawBlocked = true;
+      totalBlocked += c.coverageCandor.blocked_excluded_count;
+    }
+    if (c.coverageCandor?.rule23Firewall) {
+      if (!rule23Firewall || c.coverageCandor.rule23Firewall.mode === 'campaign_opt_in') {
+        rule23Firewall = c.coverageCandor.rule23Firewall;
+      }
+    }
+    for (const notice of c.coverageCandor?.notices ?? []) {
+      const key = `${notice.code}\0${notice.label}`;
+      if (!noticeMap.has(key) && noticeMap.size < 16) noticeMap.set(key, notice);
+    }
+  }
+  const out: {
+    blocked_excluded_count?: number;
+    rule23Firewall?: Rule23FirewallState;
+    coverageCandor?: CoverageCandorMeta;
+  } = {};
+  if (sawBlocked) out.blocked_excluded_count = totalBlocked;
+  if (rule23Firewall) out.rule23Firewall = rule23Firewall;
+  if (noticeMap.size > 0 || sawBlocked || rule23Firewall) {
+    const candor: CoverageCandorMeta = {
+      ...(sawBlocked ? { blocked_excluded_count: totalBlocked } : {}),
+      ...(rule23Firewall ? { rule23Firewall } : {}),
+      ...(noticeMap.size > 0 ? { notices: [...noticeMap.values()] } : {}),
+    };
+    if (Object.keys(candor).length > 0) out.coverageCandor = candor;
+  }
+  return out;
+}
+
+function sanitizeSuggestResponse(
+  raw: Record<string, unknown>,
+  catalogId: string,
+): Record<string, unknown> {
+  const suggestions = Array.isArray(raw.suggestions)
+    ? raw.suggestions.flatMap((item) => {
+        if (!isObject(item)) return [];
+        const term = sanitizeCardText(item.term, WORKER_SUGGEST_MAX_QUERY_CHARS);
+        if (
+          term === undefined ||
+          typeof item.df !== 'number' ||
+          !Number.isSafeInteger(item.df) ||
+          item.df < 0
+        ) {
+          return [];
+        }
+        const termId =
+          typeof item.termId === 'number' &&
+          Number.isSafeInteger(item.termId) &&
+          item.termId >= 0 &&
+          item.termId <= 0xffffffff
+            ? item.termId
+            : undefined;
+        return [{ term, df: item.df, ...(termId !== undefined ? { termId } : {}) }];
+      })
+    : [];
+  const suggestSource =
+    raw.suggestSource === 'sorted_vocab' || raw.suggestSource === 'unsorted_vocab'
+      ? raw.suggestSource
+      : 'unavailable';
+  const didYouMean =
+    raw.didYouMean !== undefined
+      ? sanitizeDidYouMean(raw.didYouMean, WORKER_SUGGEST_MAX_QUERY_CHARS)
+      : undefined;
+  return {
+    schema_version: 'ddk-search-graph-v2',
+    catalog: catalogId,
+    suggestions,
+    prefixAvailable: raw.prefixAvailable === true,
+    vocabSorted: raw.vocabSorted === true,
+    suggestSource,
+    ...(didYouMean !== undefined ? { didYouMean } : {}),
+    ...(raw.degraded === true ? { degraded: true } : {}),
+    ...(typeof raw.degradedReason === 'string' && sanitizeCardText(raw.degradedReason, 160)
+      ? { degradedReason: sanitizeCardText(raw.degradedReason, 160) }
+      : {}),
+    ...(isObject(raw.collections) ? { collections: raw.collections } : {}),
+    ...extractCoverageCandorResponseFields(raw),
   };
 }
 
@@ -1208,6 +1468,40 @@ export class RowSearch implements SearchEnginePort {
     if (!Number.isInteger(limit) || limit < 1 || limit > limits.pageRows)
       fail('invalid_search_request', `Ask for 1 to ${limits.pageRows} facet values.`);
 
+    if (request.minCellCount !== undefined && !isValidMinCellCount(request.minCellCount)) {
+      fail('invalid_search_request', 'minCellCount must be an integer from 1 to 10000.');
+    }
+    if (request.dateIntervals !== undefined) {
+      if (!isValidDateIntervals(request.dateIntervals)) {
+        fail(
+          'invalid_search_request',
+          'dateIntervals must map up to 4 field names to year, quarter, month, week, or day.',
+        );
+      }
+      if (disclosed && Object.keys(request.dateIntervals).some((col) => !disclosed.has(col))) {
+        fail(
+          'disclosure_refused',
+          'Requested dateIntervals column is withheld from this catalog view.',
+          403,
+        );
+      }
+    }
+    if (request.numericHistograms !== undefined) {
+      if (!isValidNumericHistograms(request.numericHistograms)) {
+        fail(
+          'invalid_search_request',
+          'numericHistograms must map up to 4 field names to { bins?: 1..64, min?, max? }.',
+        );
+      }
+      if (disclosed && Object.keys(request.numericHistograms).some((col) => !disclosed.has(col))) {
+        fail(
+          'disclosure_refused',
+          'Requested numericHistograms column is withheld from this catalog view.',
+          403,
+        );
+      }
+    }
+
     const ask = (pin?: string) =>
       this.callPost(
         `${baseUrl}/facets`,
@@ -1216,6 +1510,11 @@ export class RowSearch implements SearchEnginePort {
           ...(request.query ? { query: request.query } : {}),
           ...(filters ? { filters } : {}),
           ...(requestedFacets ? { facets: requestedFacets } : {}),
+          ...(request.minCellCount !== undefined ? { minCellCount: request.minCellCount } : {}),
+          ...(request.dateIntervals !== undefined ? { dateIntervals: request.dateIntervals } : {}),
+          ...(request.numericHistograms !== undefined
+            ? { numericHistograms: request.numericHistograms }
+            : {}),
           ...(request.search_fields !== undefined && request.search_fields !== null
             ? { search_fields: request.search_fields }
             : {}),
@@ -1245,6 +1544,12 @@ export class RowSearch implements SearchEnginePort {
     const filteredFacetStats = isObject(raw.facetStats)
       ? projectDisclosedMap(raw.facetStats, undefined, disclosed)
       : undefined;
+    const filteredDateHistograms = isObject(raw.dateHistograms)
+      ? projectDisclosedMap(raw.dateHistograms, undefined, disclosed)
+      : undefined;
+    const filteredNumericHistograms = isObject(raw.numericHistograms)
+      ? projectDisclosedMap(raw.numericHistograms, undefined, disclosed)
+      : undefined;
     return {
       schema_version:
         typeof raw.schema_version === 'string' ? raw.schema_version : 'ddk-search-graph-v2',
@@ -1253,6 +1558,14 @@ export class RowSearch implements SearchEnginePort {
       ...(typeof raw.totalMatching === 'number' ? { totalMatching: raw.totalMatching } : {}),
       facets: filteredFacets,
       ...(filteredFacetStats ? { facetStats: filteredFacetStats } : {}),
+      ...(isValidMinCellCount(raw.minCellCount) ? { minCellCount: raw.minCellCount } : {}),
+      ...(typeof raw.suppressedCells === 'number' &&
+      Number.isSafeInteger(raw.suppressedCells) &&
+      raw.suppressedCells >= 0
+        ? { suppressedCells: raw.suppressedCells }
+        : {}),
+      ...(filteredDateHistograms ? { dateHistograms: filteredDateHistograms } : {}),
+      ...(filteredNumericHistograms ? { numericHistograms: filteredNumericHistograms } : {}),
       ...(typeof raw.queryConditioned === 'boolean'
         ? { queryConditioned: raw.queryConditioned }
         : {}),
@@ -1268,7 +1581,96 @@ export class RowSearch implements SearchEnginePort {
         ? { unavailableShards: raw.unavailableShards }
         : {}),
       ...(typeof raw.subrequests === 'number' ? { subrequests: raw.subrequests } : {}),
+      ...extractCoverageCandorResponseFields(raw),
     };
+  }
+
+  async suggest(
+    request: SuggestRequestInput,
+    options?: {
+      snapshot?: SearchSnapshot;
+      snapshots?: readonly SearchSnapshot[];
+      audience?: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<Record<string, unknown>> {
+    if (!isObject(request)) {
+      fail('invalid_search_request', 'Suggest request body must be a JSON object.');
+    }
+    const record = request as unknown as Record<string, unknown>;
+    if (isNonPublicAudience(record)) {
+      fail(
+        'disclosure_refused',
+        'Access to this index resource was refused by disclosure policy.',
+        403,
+      );
+    }
+    if (!isValidSuggestBody(record, { allowCatalogScope: true })) {
+      fail('invalid_search_request', 'Suggest request failed validation.');
+    }
+    const snapshot = options?.snapshot;
+    const baseUrl = snapshot ? this.targetUrl(snapshot) : undefined;
+    if (!snapshot || !baseUrl) {
+      fail(
+        'search_not_supported',
+        'This catalog does not have a prefix suggest worker configured.',
+        501,
+      );
+    }
+    const dataset =
+      typeof request.dataset === 'string'
+        ? findDatasetByAliasOrId(snapshot, request.dataset)
+        : undefined;
+    if (request.dataset !== undefined && !dataset) fail(...WORKER_ERROR_REASONS.missing);
+    if (dataset) {
+      const cols = disclosedDatasetColumns(snapshot, dataset.id, true);
+      if (cols && cols.size === 0) {
+        fail('disclosure_refused', 'No columns of this dataset are disclosed.', 403);
+      }
+    }
+    const caps = await this.negotiateCapabilities(baseUrl, options?.signal);
+    if (caps.version !== 'v2' || !caps.capabilities.has('suggest')) {
+      fail(
+        'search_not_supported',
+        "This catalog's search worker does not support prefix suggestions.",
+        501,
+      );
+    }
+    const payload = {
+      q: request.q,
+      ...(request.limit !== undefined ? { limit: request.limit } : {}),
+      ...(dataset ? { dataset: dataset.alias } : {}),
+      ...(request.collections !== undefined ? { collections: request.collections } : {}),
+    };
+    const ask = (pin?: string) =>
+      this.callPost(
+        `${baseUrl}/suggest`,
+        payload,
+        options?.signal,
+        pin ? { 'x-ddk-catalog-sha256': pin } : undefined,
+      );
+    const snapshotPin =
+      caps.catalogSha256 &&
+      typeof snapshot.identity?.catalogSha256 === 'string' &&
+      SHA256_HEX_RE.test(snapshot.identity.catalogSha256)
+        ? snapshot.identity.catalogSha256
+        : undefined;
+    const raw = await (dataset && caps.catalogSha256
+      ? this.pins.ask(
+          baseUrl,
+          snapshot,
+          { plane: 'search', dataset: dataset.alias },
+          ask,
+          options?.signal,
+        )
+      : ask(snapshotPin));
+    if (!isObject(raw) || isNonPublicAudience(raw)) {
+      if (isObject(raw) && isNonPublicAudience(raw)) {
+        fail('disclosure_refused', 'Access to this index resource was refused.', 403);
+      }
+      broken();
+    }
+    return sanitizeSuggestResponse(raw, snapshot.catalog.id);
   }
 
   async passages(
@@ -1446,9 +1848,37 @@ export class RowSearch implements SearchEnginePort {
       }
     }
 
+    let passageFilters = request.filters ? checkedStringFilters(request.filters) : undefined;
+    if (passageFilters && Object.keys(passageFilters).length > 0) {
+      if (dataset && datasetDisclosed) {
+        if (Object.keys(passageFilters).some((col) => !datasetDisclosed.has(col))) {
+          fail('disclosure_refused', 'Filter column is withheld from this catalog view.', 403);
+        }
+      } else if (!dataset) {
+        const filterCols = Object.keys(passageFilters);
+        const permitted = snapshot.catalog.datasets.some((entry) => {
+          const cols = disclosedDatasetColumns(snapshot, entry.id, true);
+          return !cols || (cols.size > 0 && filterCols.every((col) => cols.has(col)));
+        });
+        if (!permitted) {
+          fail('disclosure_refused', 'Filter column is withheld from all disclosed datasets.', 403);
+        }
+      }
+    }
+    const passageGuarded = dataset
+      ? datasetRequiresVisibilityRankZero(snapshot, dataset.alias)
+      : snapshot.catalog.datasets.some((entry) =>
+          datasetRequiresVisibilityRankZero(snapshot, entry.alias),
+        );
+    assertAllowedVisibilityFilter(passageFilters, passageGuarded);
+    if (dataset && passageGuarded && !passageFilters?.[VISIBILITY_RANK_FIELD]) {
+      passageFilters = { ...(passageFilters ?? {}), [VISIBILITY_RANK_FIELD]: ['0'] };
+    }
+
     const payload = {
       ...record,
       ...(dataset ? { dataset: dataset.alias } : {}),
+      ...(passageFilters ? { filters: passageFilters } : {}),
     };
     if (!isWithinJsonByteCap(payload, SEARCH_QUERY_BYTES_CAP)) {
       fail(
@@ -1481,7 +1911,14 @@ export class RowSearch implements SearchEnginePort {
         )
       : ask(snapshotPin));
     if (!isObject(raw) || !Array.isArray(raw.docs)) broken();
-    return raw;
+    if (isNonPublicAudience(raw)) {
+      fail('disclosure_refused', 'Access to this index resource was refused.', 403);
+    }
+    return {
+      ...raw,
+      docs: raw.docs.map(sanitizePassageDoc),
+      ...extractCoverageCandorResponseFields(raw),
+    };
   }
 
   async record(
@@ -1701,6 +2138,11 @@ export class RowSearch implements SearchEnginePort {
     if (single) {
       const only = found[0]!;
       const exactCount = only.exactMatch && (only.results?.length ?? 0) > 0 ? 1 : 0;
+      const onlyRec = only as unknown as Record<string, unknown>;
+      const didYouMean =
+        onlyRec.didYouMean !== undefined
+          ? sanitizeDidYouMean(onlyRec.didYouMean, limits.query)
+          : undefined;
       const answer: Record<string, unknown> = {
         results: only.results ?? [],
         hasMore: Boolean(only.hasMore),
@@ -1709,6 +2151,8 @@ export class RowSearch implements SearchEnginePort {
         ...(exactCount > 0 || knowsExact ? { exactMatch: exactCount > 0 } : {}),
         ...(only.degraded ? { degraded: true } : {}),
         ...(only.pageLimitReached ? { pageLimitReached: true } : {}),
+        ...(didYouMean !== undefined ? { didYouMean } : {}),
+        ...extractCoverageCandorResponseFields(onlyRec),
         ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
         ...(tableNotices.length ? { tableNotices } : {}),
       };
@@ -1728,7 +2172,14 @@ export class RowSearch implements SearchEnginePort {
           },
         ];
       }),
+      { collapseGroups: request.collapseGroups === true },
     );
+    const mergedCandor = mergeCandorFields(found as unknown as Record<string, unknown>[]);
+    const firstDidYouMean = found
+      .map((item) => (item as unknown as Record<string, unknown>).didYouMean)
+      .find((value) => value !== undefined && value !== null);
+    const didYouMean =
+      firstDidYouMean !== undefined ? sanitizeDidYouMean(firstDidYouMean, limits.query) : undefined;
     const answer: Record<string, unknown> = {
       results: merged.results.slice(until - limit, until),
       hasMore: found.some(({ hasMore }) => hasMore) || merged.results.length > until,
@@ -1737,6 +2188,8 @@ export class RowSearch implements SearchEnginePort {
       ...(merged.exactCount > 0 || knowsExact ? { exactMatch: merged.exactCount > 0 } : {}),
       ...(found.some(({ degraded }) => degraded) ? { degraded: true } : {}),
       ...(found.some(({ pageLimitReached }) => pageLimitReached) ? { pageLimitReached: true } : {}),
+      ...(didYouMean !== undefined ? { didYouMean } : {}),
+      ...mergedCandor,
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),
       ...(tableNotices.length ? { tableNotices } : {}),
     };
@@ -1749,8 +2202,9 @@ export class RowSearch implements SearchEnginePort {
   ): Promise<Record<string, unknown>> {
     const url = this.titleIndexUrl(options.snapshots);
     if (!url) fail('search_not_supported', 'No public title index is configured.', 501);
-    if (request.search_fields != null || identifierOf(request))
-      fail('invalid_search_request', 'Title search does not support column or identifier filters.');
+    if (request.search_fields != null)
+      fail('invalid_search_request', 'Title search does not support column filters.');
+    const identifier = identifierOf(request);
     if (request.filters !== undefined && Object.keys(request.filters).length > 0) {
       const checkedFilters = checkedStringFilters(request.filters);
       const anyGuarded = options.snapshots.some((snap) =>
@@ -1761,14 +2215,17 @@ export class RowSearch implements SearchEnginePort {
       assertAllowedVisibilityFilter(checkedFilters, anyGuarded);
     }
     const defaultMode: 'sparse' | 'hybrid' =
-      request.searchMode === 'literal' || request.searchMode === 'identifier' ? 'sparse' : 'hybrid';
+      identifier || request.searchMode === 'literal' || request.searchMode === 'identifier'
+        ? 'sparse'
+        : 'hybrid';
     const {
       payload,
       asked: { limit, page },
     } = translateV2Request(
       {
         ...request,
-        mode: request.mode === undefined ? defaultMode : request.mode,
+        ...(identifier ? { searchMode: 'identifier' as const, mode: 'sparse' as const } : {}),
+        ...(identifier ? {} : { mode: request.mode === undefined ? defaultMode : request.mode }),
         useSuperIndex: true,
       },
       new Set(['hybrid']),
@@ -1803,11 +2260,31 @@ export class RowSearch implements SearchEnginePort {
       ),
     );
     const results = cards.filter((card) => card !== undefined);
+    const idLower = identifier.toLowerCase();
+    const superExactMatch =
+      identifier !== ''
+        ? results.some((card) => {
+            const rank = (card as { rank?: { tier?: number; plane?: string } }).rank;
+            if (rank?.tier === 0 && rank.plane === 'exact') return true;
+            const pk = (card as { locator?: { primaryKey?: Record<string, unknown> } }).locator
+              ?.primaryKey;
+            if (!pk) return false;
+            const vals = Object.values(pk);
+            return vals.length === 1 && String(vals[0]).toLowerCase() === idLower;
+          })
+        : undefined;
+    const superDidYouMean =
+      answer.didYouMean !== undefined
+        ? sanitizeDidYouMean(answer.didYouMean, limits.query)
+        : undefined;
     const superAnswer: Record<string, unknown> = {
       results,
       page,
       limit,
       hasMore: answer.more === true || (answer.unread === true && results.length > 0),
+      ...(superExactMatch !== undefined ? { exactMatch: superExactMatch } : {}),
+      ...(superDidYouMean !== undefined ? { didYouMean: superDidYouMean } : {}),
+      ...extractCoverageCandorResponseFields(answer),
       ...(answer.degraded === true || results.length !== answer.rows.length
         ? { degraded: true }
         : {}),
@@ -2085,6 +2562,11 @@ export class RowSearch implements SearchEnginePort {
       !answer.unreadTables?.length &&
       !answer.degraded &&
       skippedCatalogs.length === 0;
+    const rawAnswerRec = answer as unknown as Record<string, unknown>;
+    const didYouMean =
+      rawAnswerRec.didYouMean !== undefined
+        ? sanitizeDidYouMean(rawAnswerRec.didYouMean, limits.query)
+        : undefined;
     return {
       results: shownRows,
       ...(identifier && (exactMatch || readAll) ? { exactMatch } : {}),
@@ -2094,6 +2576,8 @@ export class RowSearch implements SearchEnginePort {
         ((answer.unread || cutShort.length > 0) && results.length > 0),
       page,
       limit,
+      ...(didYouMean !== undefined ? { didYouMean } : {}),
+      ...extractCoverageCandorResponseFields(rawAnswerRec),
       ...(answer.nextCursor !== undefined ? { nextCursor: answer.nextCursor } : {}),
       ...(answer.degraded !== undefined ? { degraded: answer.degraded } : {}),
       ...(skippedCatalogs.length ? { skippedCatalogs } : {}),

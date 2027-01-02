@@ -50,7 +50,19 @@ import {
   normalizeAnalyticsFloatFields,
   validAnalytics,
 } from '../../lib/graph-analytics';
-import { isNonPublicAudience } from '../../lib/search-params';
+import {
+  isNonPublicAudience,
+  isValidDateIntervals,
+  isValidMinCellCount,
+  isValidNumericHistograms,
+  isValidPassagesBody,
+  isValidSafeRegex,
+  isValidTypoMode,
+  isWithinJsonByteCap,
+  normalizeNumericHistogramFloats,
+  PASSAGE_LIMITS,
+  SEARCH_QUERY_BYTES_CAP,
+} from '../../lib/search-params';
 import {
   graphClocks,
   validGraphClocks,
@@ -87,6 +99,7 @@ import type {
   GraphNeighborsRequestInput,
   GraphPathsRequestInput,
   GraphQueryPort,
+  PassagesSearchRequestInput,
   SearchEnginePort,
   SereneDbSearchRequestInput,
 } from '../../server/ports';
@@ -1214,6 +1227,8 @@ export const MCP_SEARCH_TOOLS = [
           description:
             'Optional semantic citation roles to prioritize when filtering by cited_reference.',
         },
+        typoMode: { type: 'string', enum: ['suggest', 'off', 'rewrite'] },
+        regex: { type: 'string', minLength: 1, maxLength: 128 },
         configVersion: { type: ['string', 'null'] },
       },
       additionalProperties: false,
@@ -1223,7 +1238,7 @@ export const MCP_SEARCH_TOOLS = [
     name: 'catalog_facets',
     annotations: readsOnly,
     description:
-      'Compute faceted value distributions for a SereneDB full-text search query across disclosed catalog fields.',
+      'Compute faceted value distributions for a SereneDB full-text search query across disclosed catalog fields, with optional minCellCount suppression and date/numeric histograms.',
     inputSchema: {
       type: 'object' as const,
       required: ['catalogId'],
@@ -1246,8 +1261,35 @@ export const MCP_SEARCH_TOOLS = [
         prefix: { type: 'string' },
         after: { type: ['string', 'null'] },
         include_values: { type: 'boolean' },
+        minCellCount: { type: 'integer', minimum: 1, maximum: 10000 },
+        dateIntervals: { type: 'object' },
+        numericHistograms: { type: 'object' },
         limit: { type: 'integer', minimum: 1, maximum: 50 },
         configVersion: { type: ['string', 'null'] },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'catalog_passages',
+    annotations: readsOnly,
+    description:
+      'Search inside document passages across PDFs and long texts, returning sanitized #page=N anchor URLs and disclosed citation metadata.',
+    inputSchema: {
+      type: 'object' as const,
+      required: ['catalogId', 'query'],
+      properties: {
+        catalogId: { type: 'string', pattern: '\\S' },
+        dataset: { type: 'string', pattern: '\\S' },
+        query: { type: 'string', minLength: 1, maxLength: PASSAGE_LIMITS.maxQuery },
+        topK: { type: 'integer', minimum: 1, maximum: PASSAGE_LIMITS.maxTopK },
+        limit: { type: 'integer', minimum: 1, maximum: PASSAGE_LIMITS.maxTopK },
+        nprobe: {
+          type: 'integer',
+          minimum: PASSAGE_LIMITS.minNprobe,
+          maximum: PASSAGE_LIMITS.maxNprobe,
+        },
+        filters: { type: 'object' },
       },
       additionalProperties: false,
     },
@@ -1552,6 +1594,26 @@ async function readWhatFits(deps: McpDeps, request: Parameters<McpDeps['access']
 
 /** Past this, an answer crowds out the rest of a chat. */
 const mostInAnswer = 60_000;
+
+function capPassageMcpOutput(answer: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...answer };
+  for (let i = 0; i < 64; i += 1) {
+    let changed = false;
+    if (Array.isArray(copy.docs) && copy.docs.length > 0) {
+      copy.docs = copy.docs.slice(0, Math.floor(copy.docs.length / 2));
+      changed = true;
+    }
+    if (Array.isArray(copy.passages) && copy.passages.length > 0) {
+      copy.passages = copy.passages.slice(0, Math.floor(copy.passages.length / 2));
+      changed = true;
+    }
+    if (!changed) break;
+    copy.truncated = true;
+    copy.truncated_reason = 'response_budget';
+    if (utf8ByteLength(JSON.stringify(copy)) <= 65_536) return copy;
+  }
+  return copy;
+}
 
 /** Cuts the longest texts in the rows of an answer that is too long for a chat, and says how to read the rest. */
 export function withShortValues(answer: Record<string, unknown>): Record<string, unknown> {
@@ -2106,6 +2168,19 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         }
         return resultBudget(response);
       } else if (toolName === 'catalog_search') {
+        if (isNonPublicAudience(args)) {
+          fail('disclosure_refused', 'Access to this index resource was refused.', 403);
+        }
+        if (args.typoMode !== undefined && !isValidTypoMode(args.typoMode)) {
+          fail('invalid_search_request', 'typoMode must be "suggest", "off", or "rewrite".', 400);
+        }
+        if (args.regex !== undefined && !isValidSafeRegex(args.regex)) {
+          fail(
+            'invalid_search_request',
+            'regex must be 1 to 128 characters, valid syntax, and contain no backreferences or lookarounds.',
+            400,
+          );
+        }
         if (!deps.searchEngine?.isConfigured() && !deps.rowSearch) {
           fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
         }
@@ -2240,10 +2315,38 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           );
         }
       } else if (toolName === 'catalog_facets') {
+        if (isNonPublicAudience(args)) {
+          fail('disclosure_refused', 'Access to this index resource was refused.', 403);
+        }
+        const facetArgs = normalizeNumericHistogramFloats(args);
+        if (facetArgs.minCellCount !== undefined && !isValidMinCellCount(facetArgs.minCellCount)) {
+          fail('invalid_search_request', 'minCellCount must be an integer from 1 to 10000.', 400);
+        }
+        if (
+          facetArgs.dateIntervals !== undefined &&
+          !isValidDateIntervals(facetArgs.dateIntervals)
+        ) {
+          fail(
+            'invalid_search_request',
+            'dateIntervals must map up to 4 field names to year, quarter, month, week, or day.',
+            400,
+          );
+        }
+        if (
+          facetArgs.numericHistograms !== undefined &&
+          !isValidNumericHistograms(facetArgs.numericHistograms)
+        ) {
+          fail(
+            'invalid_search_request',
+            'numericHistograms must map up to 4 field names to { bins?: 1..64, min?, max? }.',
+            400,
+          );
+        }
         if (!deps.searchEngine?.isConfigured() && !deps.rowSearch) {
           fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
         }
-        const rawCatalogId = typeof args.catalogId === 'string' ? args.catalogId.trim() : '';
+        const rawCatalogId =
+          typeof facetArgs.catalogId === 'string' ? facetArgs.catalogId.trim() : '';
         if (!rawCatalogId) {
           fail('invalid_search_request', 'catalogId is required for catalog_facets.', 400);
         }
@@ -2254,10 +2357,51 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
         if (!engine?.isConfigured()) {
           fail('search_unavailable', 'SereneDB search is not configured on this instance.', 503);
         }
-        toolOutput = await engine.facets(args as SereneDbSearchRequestInput, {
+        toolOutput = await engine.facets(facetArgs as SereneDbSearchRequestInput, {
           snapshot: targetSnap,
           audience: targetSnap.audience,
         });
+      } else if (toolName === 'catalog_passages') {
+        // Fail closed 403 disclosure_refused strictly before validation or catalog lookup.
+        if (isNonPublicAudience(args)) {
+          fail('disclosure_refused', 'Access to this index resource was refused.', 403);
+        }
+        const { catalogId: rawCatalogIdValue, ...passageArgs } = args;
+        if (!isWithinJsonByteCap(passageArgs, SEARCH_QUERY_BYTES_CAP)) {
+          fail(
+            'invalid_search_request',
+            `catalog_passages request exceeds the ${SEARCH_QUERY_BYTES_CAP}-byte limit.`,
+            413,
+          );
+        }
+        const rawCatalogId = typeof rawCatalogIdValue === 'string' ? rawCatalogIdValue.trim() : '';
+        if (!rawCatalogId) {
+          fail('invalid_search_request', 'catalogId is required for catalog_passages.', 400);
+        }
+        if (!isValidPassagesBody(passageArgs)) {
+          fail('invalid_search_request', 'Passages request failed validation.', 400);
+        }
+        const resolved = await resolveCatalogSnapshot(deps, rawCatalogId);
+        const targetSnap =
+          resolved.snapshot ?? (await deps.store.snapshot(rawCatalogId, deps.signal));
+        const engine =
+          targetSnap.rowSearchUrl && deps.rowSearch ? deps.rowSearch : deps.searchEngine;
+        if (typeof engine?.passages !== 'function') {
+          fail(
+            'search_not_supported',
+            "This catalog's search engine does not support passage search.",
+            501,
+          );
+        }
+        const passagesRaw = await engine.passages(
+          passageArgs as unknown as PassagesSearchRequestInput,
+          {
+            snapshot: targetSnap,
+            audience: targetSnap.audience,
+            signal: deps.signal,
+          },
+        );
+        toolOutput = withLimits(passagesRaw);
       } else if (toolName === 'catalog_resolve_key') {
         if (!deps.exactResolve) {
           fail(
@@ -2335,12 +2479,18 @@ export function createCatalogMcpServer(deps: McpDeps): Server {
           : (toolOutput as Record<string, unknown>);
 
       const told =
-        toolName === 'catalog_read' || toolName === 'catalog_query'
+        toolName === 'catalog_read' ||
+        toolName === 'catalog_query' ||
+        toolName === 'catalog_passages'
           ? withShortValues(structured)
           : structured;
+      const finalTold =
+        toolName === 'catalog_passages' && utf8ByteLength(JSON.stringify(told ?? null)) > 65_536
+          ? capPassageMcpOutput(told)
+          : told;
       const result = {
-        content: [{ type: 'text' as const, text: JSON.stringify(told) }],
-        structuredContent: told,
+        content: [{ type: 'text' as const, text: JSON.stringify(finalTold) }],
+        structuredContent: finalTold,
       };
       return result;
     } catch (error) {

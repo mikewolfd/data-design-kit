@@ -9,7 +9,14 @@ import type {
 import type { FsgxPolicy } from '../lib/graph-policy';
 import type { Offers } from '../lib/offers';
 import type { Picks } from '../lib/screens/picks';
-import type { QueryVectorSpaceRef, SearchFieldScopeInput } from '../lib/search-params';
+import type {
+  DateInterval,
+  NumericHistogramSpec,
+  QueryVectorSpaceRef,
+  SearchFieldScopeInput,
+  SuggestRequestInput,
+  TypoMode,
+} from '../lib/search-params';
 import type { FederationOntologyLoader } from './selected-federation';
 import type { AnalyticsEngineDatasetLike } from './worker-telemetry';
 
@@ -141,6 +148,11 @@ export interface SereneDbSearchRequestInput {
   groupCollapseStage?: 'edition_collapse' | 'window_rollup';
   useSuperIndex?: boolean;
   mode?: 'sparse' | 'hybrid';
+  typoMode?: TypoMode;
+  regex?: string;
+  minCellCount?: number;
+  dateIntervals?: Record<string, DateInterval>;
+  numericHistograms?: Record<string, NumericHistogramSpec>;
   search_fields?: SearchFieldScopeInput | null;
   queryVector?: number[];
   queryVectorSpace?: QueryVectorSpaceRef | null;
@@ -163,6 +175,7 @@ export interface PassagesSearchRequestInput {
   queryVectorSpace?: QueryVectorSpaceRef | null;
   bm25Passages?: Array<{ passageId: number; score: number }> | null;
   tokenIds?: number[] | null;
+  filters?: Record<string, string[]>;
   audienceScope?: string;
   audience_scope?: string;
 }
@@ -224,6 +237,15 @@ export interface SearchEnginePort {
   facets(
     request: SereneDbSearchRequestInput,
     options?: { snapshot?: SearchSnapshot; audience?: CatalogAudience; signal?: AbortSignal },
+  ): Promise<Record<string, unknown>>;
+  suggest?(
+    request: SuggestRequestInput,
+    options?: {
+      snapshot?: SearchSnapshot;
+      snapshots?: readonly SearchSnapshot[];
+      audience?: CatalogAudience;
+      signal?: AbortSignal;
+    },
   ): Promise<Record<string, unknown>>;
   passages?(
     request: PassagesSearchRequestInput,

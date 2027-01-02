@@ -1,6 +1,37 @@
 import { fsgxPolicySchema, isFsgxPolicy, observedSchema } from './graph-policy';
 import { validateJsonSchema, type JsonSchemaObject } from './json-schema';
-import { exactNumberToJs } from './search-params';
+import {
+  COMPACT_GRAPH_RESPONSE_BYTES,
+  exactNumberToJs,
+  extractCoverageCandorResponseFields,
+  isNonPublicAudience,
+  type DisplayProvenance,
+} from './search-params';
+
+export { COMPACT_GRAPH_RESPONSE_BYTES };
+
+/** Legacy `ddk_engine_core.mjs` method aliases mapped from canonical `graphAnalytics[].method` names. */
+export const GRAPH_METHOD_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  graphFourCycle: 'fourCycle',
+  graphScoutSplits: 'splits',
+  graphMacro: 'macro',
+  graphAudit: 'audit',
+  graphWitnessPack: 'witnessPack',
+  graphHodgeCut: 'graphHodgeCut',
+  graphRpq: 'graphRpq',
+});
+
+/** Resolves a graph method on a Worker engine object, falling back to its `ddk_engine_core.mjs` alias. */
+export function resolveGraphEngineMethod<T extends object, F = unknown>(
+  engine: T,
+  method: string,
+): F | undefined {
+  const rec = engine as Record<string, unknown>;
+  if (typeof rec[method] === 'function') return rec[method] as F;
+  const alias = GRAPH_METHOD_ALIASES[method];
+  if (alias && typeof rec[alias] === 'function') return rec[alias] as F;
+  return undefined;
+}
 
 const node = { type: 'integer', minimum: 0, maximum: 0xffffffff } as const;
 const nodes = (maxItems: number) => ({
@@ -32,11 +63,88 @@ const HODGE_MAX_WARNING_CHARS = 512;
 const HODGE_METHODS = new Set(['empty', 'exact_cholesky', 'jl_pcg', 'hybrid']);
 const HODGE_RAW_EDGE_KEYS = ['u', 'v', 'flow', 'weight'] as const;
 const HODGE_DIRECTED_EDGE_KEYS = ['src', 'dst', 'weight_q16', 'is_conflict'] as const;
+const RPQ_TIERS = ['asserted', 'derived', 'hypothesis'] as const;
+const RPQ_TIER_SET = new Set<string>(RPQ_TIERS);
+const MACRO_SORT_BY = [
+  'bridge',
+  'conflict',
+  'curl',
+  'curl_per_edge',
+  'density',
+  'k_core',
+  'size',
+  'surprise',
+  'temporal_burst',
+] as const;
+const MACRO_SORT_SET = new Set<string>(MACRO_SORT_BY);
+const MACRO_ATLAS_SOURCES = new Set(['fsma_macro_atlas', 'fsga_macro_atlas']);
+const DISPLAY_PROVENANCE_TIERS = new Set(['ASSERTED', 'DERIVED', 'HYPOTHESIS_SIGNAL']);
+const WITNESS_EFFECTIVE_TIERS = new Set(['ASSERTED', 'DERIVED', 'HYPOTHESIS_SIGNAL', 'REVOKED']);
+const U64_HEX_RE = /^0x[0-9a-fA-F]{1,16}$/;
+const PRED_KEY_RE = /^(?:0|[1-9]\d{0,3})$/;
+const SOFT_CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+const UTF8_ENCODER = new TextEncoder();
+
+const keyPartSchema = {
+  anyOf: [
+    { type: 'string', minLength: 1 },
+    {
+      type: 'integer',
+      minimum: Number.MIN_SAFE_INTEGER,
+      maximum: Number.MAX_SAFE_INTEGER,
+    },
+  ],
+} as const;
+
+const graphNodeRefSchema = schema(['dataset', 'key'], {
+  dataset: { type: 'string', pattern: '\\S' },
+  key: {
+    type: 'array',
+    items: keyPartSchema,
+    minItems: 1,
+    maxItems: 16,
+  },
+});
+
+const rpqPredIntSchema = { type: 'integer', minimum: 0, maximum: 4095 } as const;
+const rpqStepObjectSchema = schema([], {
+  predicate: rpqPredIntSchema,
+  predicates: {
+    type: 'array',
+    items: rpqPredIntSchema,
+    minItems: 1,
+    maxItems: 16,
+  },
+  quantifier: { enum: ['one', 'opt', 'star', 'plus'] },
+});
+
+const witnessTargetObjectSchema = schema(['dataset', 'key'], {
+  dataset: { type: 'string', pattern: '\\S' },
+  key: {
+    anyOf: [
+      keyPartSchema,
+      {
+        type: 'array',
+        items: keyPartSchema,
+        minItems: 1,
+        maxItems: 16,
+      },
+    ],
+  },
+});
+
+const epochWindowSchema = schema(['start', 'end'], {
+  start: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER },
+  end: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+});
 
 const isUintBelow = (value: unknown, limit: number): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value < limit;
 
-function hasExactKeys(value: unknown, expected: readonly string[]): value is Record<string, unknown> {
+function hasExactKeys(
+  value: unknown,
+  expected: readonly string[],
+): value is Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const keys = Object.keys(value);
   return (
@@ -206,18 +314,119 @@ export const graphAnalytics = [
     capability: 'graph_hodge_cut',
     method: 'graphHodgeCut',
     path: 'hodge-cut',
-    description:
-      `Pinpoint cyclic conflict edges via discrete Hodge decomposition over caller-supplied public edges (${HODGE_CUT_REQUEST_BYTES / 1024} KiB HTTP request body limit). Supply raw edges ({u, v, flow, weight}) when mode is "raw" or directed edges ({src, dst, weight_q16, is_conflict}) when mode is "directed".`,
-    schema: schema(['mode', 'nodes', 'edges', 'method', 'top_k'], {
-      mode: { enum: ['raw', 'directed'] },
+    description: `Pinpoint cyclic conflict edges via discrete Hodge decomposition over caller-supplied public edges (${HODGE_CUT_REQUEST_BYTES / 1024} KiB HTTP request body limit) or a bounded disclosed nodeRefs subgraph. Supply raw edges ({u, v, flow, weight}) when mode is "raw", directed edges ({src, dst, weight_q16, is_conflict}) when mode is "directed", or nodeRefs (2..32) when mode is "subgraph".`,
+    schema: schema(['mode', 'method', 'top_k'], {
+      mode: { enum: ['raw', 'directed', 'subgraph'] },
       nodes: { type: 'integer', minimum: 0, maximum: HODGE_MAX_NODES },
       edges: {
         type: 'array',
         maxItems: HODGE_MAX_EDGES,
         items: { oneOf: [hodgeRawEdgeSchema, hodgeDirectedEdgeSchema] },
       },
+      nodeRefs: {
+        type: 'array',
+        minItems: 2,
+        maxItems: 32,
+        items: graphNodeRefSchema,
+      },
+      maxHops: { enum: [1, 2] },
+      edgeIds: {
+        type: 'array',
+        items: { type: 'string', pattern: '\\S' },
+        maxItems: 64,
+      },
       method: { enum: ['auto', 'exact', 'jl'] },
       top_k: { type: 'integer', minimum: 0, maximum: 0xffffffff },
+      audienceScope: { enum: ['public'] },
+      audience_scope: { enum: ['public'] },
+    }),
+  },
+  {
+    capability: 'graph_rpq',
+    method: 'graphRpq',
+    path: 'rpq',
+    description:
+      'Evaluate a bounded <=8-state Regular Path Query (ThermometerRPQ) between two public node IDs with provenance-tier filtering (never revoked) and optional epoch windows.',
+    schema: schema(['startNode', 'targetNode'], {
+      startNode: node,
+      targetNode: node,
+      chainPredicates: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 7,
+        items: { anyOf: [rpqPredIntSchema, rpqStepObjectSchema] },
+      },
+      numStates: { type: 'integer', minimum: 1, maximum: 8 },
+      startMask: { type: 'integer', minimum: 1, maximum: 255 },
+      acceptMask: { type: 'integer', minimum: 1, maximum: 255 },
+      transitions: {
+        type: 'object',
+        minProperties: 1,
+        maxProperties: 64,
+        additionalProperties: { type: 'string', pattern: '^0x[0-9a-fA-F]{1,16}$' },
+      },
+      minTier: { enum: [...RPQ_TIERS] },
+      epochWindow: epochWindowSchema,
+      enforceEpochs: { type: 'boolean' },
+      currentOnly: { type: 'boolean' },
+      asOfYear: traversal.year,
+      minHops: { type: 'integer', minimum: 0, maximum: 16 },
+      maxHops: { type: 'integer', minimum: 0, maximum: 16 },
+      revokedNodes: { type: 'array', maxItems: 256, items: node },
+      includeQuarantined: { type: 'boolean' },
+      maxWaves: { type: 'integer', minimum: 1, maximum: 64 },
+      audienceScope: { enum: ['public'] },
+      audience_scope: { enum: ['public'] },
+    }),
+  },
+  {
+    capability: 'graph_macro',
+    method: 'graphMacro',
+    path: 'macro',
+    description:
+      'Scan macro community supernodes, STPGC cycles, and anomaly pills from the FSMA0001 atlas. Outputs are hypothesis signals and require verification before citing as fact.',
+    schema: schema([], {
+      mode: { enum: ['scan', 'hotspots'] },
+      sort_by: { enum: [...MACRO_SORT_BY] },
+      top_k: { type: 'integer', minimum: 1, maximum: 256 },
+      include_global_pills: { type: 'boolean' },
+      audienceScope: { enum: ['public'] },
+      audience_scope: { enum: ['public'] },
+    }),
+  },
+  {
+    capability: 'graph_audit',
+    method: 'graphAudit',
+    path: 'audit',
+    description:
+      'Return a compact (<= 64 KiB) graph integrity audit reporting sheaf conflict cycles, bitemporal gluing obstructions, and provenance summary.',
+    schema: schema([], {
+      audience: { enum: ['default', 'citizen'] },
+      audienceScope: { enum: ['public'] },
+      audience_scope: { enum: ['public'] },
+    }),
+  },
+  {
+    capability: 'graph_witness_pack',
+    method: 'graphWitnessPack',
+    path: 'witness-pack',
+    description:
+      'Assemble a compact (<= 64 KiB) citation-ready witness pack for 1..32 public graph nodes with provenance semiring and withholding gate metadata.',
+    schema: schema(['targets'], {
+      targets: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 32,
+        items: { anyOf: [node, witnessTargetObjectSchema] },
+      },
+      budgetTokens: { type: 'integer', minimum: 1, maximum: 4096 },
+      maxHops: { type: 'integer', minimum: 1, maximum: 2 },
+      maxEdges: { type: 'integer', minimum: 1, maximum: 1024 },
+      maxHubDegree: { type: 'integer', minimum: 1, maximum: 4096 },
+      format: { enum: ['json', 'markdown', 'csv'] },
+      audience: { enum: ['default', 'citizen'] },
+      observed: observedSchema,
+      audienceScope: { enum: ['public'] },
       audience_scope: { enum: ['public'] },
     }),
   },
@@ -302,6 +511,15 @@ export function validAnalytics(tool: GraphAnalytics, body: Record<string, unknow
       return true;
     case 'graph_hodge_cut': {
       const mode = body.mode;
+      if (mode === 'subgraph') {
+        if (body.nodes !== undefined || body.edges !== undefined) return false;
+        return (
+          Array.isArray(body.nodeRefs) && body.nodeRefs.length >= 2 && body.nodeRefs.length <= 32
+        );
+      }
+      if (body.nodeRefs !== undefined || body.maxHops !== undefined || body.edgeIds !== undefined) {
+        return false;
+      }
       const nodeCount = body.nodes;
       const edges = body.edges;
       if (
@@ -313,7 +531,390 @@ export function validAnalytics(tool: GraphAnalytics, body: Record<string, unknow
         return false;
       return edges.every((edge) => isValidHodgeEdge(edge, mode, nodeCount));
     }
+    case 'graph_rpq': {
+      if (body.minTier !== undefined && !RPQ_TIER_SET.has(String(body.minTier))) return false;
+      const hasChain = body.chainPredicates !== undefined;
+      const nfaFields = [body.numStates, body.startMask, body.acceptMask, body.transitions];
+      const hasAnyNfa = nfaFields.some((v) => v !== undefined);
+      const hasAllNfa = nfaFields.every((v) => v !== undefined);
+      if (hasChain === hasAnyNfa) return false;
+      if (hasChain) {
+        const steps = body.chainPredicates as unknown[];
+        for (const step of steps) {
+          if (typeof step === 'number') continue;
+          if (!step || typeof step !== 'object' || Array.isArray(step)) return false;
+          const rec = step as Record<string, unknown>;
+          const hasSingle = rec.predicate !== undefined;
+          const hasMulti = rec.predicates !== undefined;
+          if (hasSingle === hasMulti) return false;
+        }
+      } else {
+        if (!hasAllNfa) return false;
+        const maxMask = (1 << (body.numStates as number)) - 1;
+        if ((body.startMask as number) > maxMask || (body.acceptMask as number) > maxMask) {
+          return false;
+        }
+        const transitions = body.transitions as Record<string, string>;
+        for (const [predKey, maskHex] of Object.entries(transitions)) {
+          if (!PRED_KEY_RE.test(predKey) || Number(predKey) > 4095 || !U64_HEX_RE.test(maskHex)) {
+            return false;
+          }
+        }
+      }
+      if (body.epochWindow !== undefined) {
+        const ew = body.epochWindow as { start: number; end: number };
+        if (ew.start >= ew.end) return false;
+      }
+      if (
+        body.minHops !== undefined &&
+        body.maxHops !== undefined &&
+        (body.minHops as number) > (body.maxHops as number)
+      ) {
+        return false;
+      }
+      return true;
+    }
+    case 'graph_macro':
+    case 'graph_audit':
+    case 'graph_witness_pack':
+      return true;
   }
+}
+
+function isPlainObj(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function jsonByteLength(value: unknown): number {
+  return UTF8_ENCODER.encode(JSON.stringify(value)).byteLength;
+}
+
+function sanitizeDisplayProvenance(raw: unknown): DisplayProvenance | undefined {
+  if (!isPlainObj(raw) || isNonPublicAudience(raw)) return undefined;
+  if (typeof raw.tier !== 'string' || !DISPLAY_PROVENANCE_TIERS.has(raw.tier)) return undefined;
+  if (
+    typeof raw.badgeLabel !== 'string' ||
+    SOFT_CTRL_RE.test(raw.badgeLabel) ||
+    typeof raw.label !== 'string' ||
+    SOFT_CTRL_RE.test(raw.label) ||
+    typeof raw.showInDefaultCitizenUi !== 'boolean' ||
+    typeof raw.publishableAsFact !== 'boolean' ||
+    typeof raw.caveat !== 'string' ||
+    SOFT_CTRL_RE.test(raw.caveat) ||
+    !Number.isSafeInteger(raw.hypothesisBleedCount) ||
+    (raw.hypothesisBleedCount as number) < 0
+  ) {
+    return undefined;
+  }
+  const out: DisplayProvenance = {
+    tier: raw.tier as DisplayProvenance['tier'],
+    badgeLabel: raw.badgeLabel.slice(0, 128),
+    label: raw.label.slice(0, 256),
+    showInDefaultCitizenUi: raw.showInDefaultCitizenUi,
+    publishableAsFact: raw.publishableAsFact,
+    caveat: raw.caveat.slice(0, 512),
+    hypothesisBleedCount: raw.hypothesisBleedCount as number,
+  };
+  if (typeof raw.calibratedFdr === 'boolean') out.calibratedFdr = raw.calibratedFdr;
+  if (typeof raw.scoringMode === 'string' && !SOFT_CTRL_RE.test(raw.scoringMode)) {
+    out.scoringMode = raw.scoringMode.slice(0, 64);
+  }
+  return out;
+}
+
+const isSafeNonNegInt = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+
+function sanitizeFiniteNumberFields(
+  raw: Record<string, unknown>,
+  keys: readonly string[],
+): Record<string, number> | undefined {
+  const out: Record<string, number> = {};
+  for (const key of keys) {
+    const val = raw[key];
+    if (typeof val !== 'number' || !Number.isFinite(val)) return undefined;
+    out[key] = val;
+  }
+  return out;
+}
+
+function withCandor(
+  output: Record<string, unknown>,
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const candor = extractCoverageCandorResponseFields(raw);
+  return Object.keys(candor).length > 0 ? { ...output, ...candor } : output;
+}
+
+function fitCompactRecord(
+  record: Record<string, unknown>,
+  onTruncate: (next: Record<string, unknown>) => boolean,
+): Record<string, unknown> | undefined {
+  if (jsonByteLength(record) <= COMPACT_GRAPH_RESPONSE_BYTES) return record;
+  const copy = { ...record };
+  for (let i = 0; i < 64; i += 1) {
+    if (!onTruncate(copy)) break;
+    copy.truncated = true;
+    copy.truncated_reason = 'response_budget';
+    if (jsonByteLength(copy) <= COMPACT_GRAPH_RESPONSE_BYTES) return copy;
+  }
+  return jsonByteLength(copy) <= COMPACT_GRAPH_RESPONSE_BYTES ? copy : undefined;
+}
+
+function publicRpqResult(result: Record<string, unknown>): Record<string, unknown> | undefined {
+  const status = result.status;
+  if (status !== 'matched' && status !== 'unmatched' && status !== 'truncated') return;
+  const highestTier = result.highestTier;
+  if (highestTier !== null && (typeof highestTier !== 'string' || !RPQ_TIER_SET.has(highestTier))) {
+    return;
+  }
+  let witness: Record<string, unknown> | null = null;
+  if (result.witness !== null && result.witness !== undefined) {
+    if (!isPlainObj(result.witness)) return;
+    const w = result.witness;
+    if (
+      !Array.isArray(w.nodeIds) ||
+      !w.nodeIds.every((n) => isSafeNonNegInt(n) && n <= 0xffffffff) ||
+      !Array.isArray(w.edgePreds) ||
+      !w.edgePreds.every((p) => isSafeNonNegInt(p) && p <= 4095) ||
+      !Array.isArray(w.edgeTiers) ||
+      !w.edgeTiers.every((t) => typeof t === 'string' && RPQ_TIER_SET.has(t)) ||
+      typeof w.witnessTier !== 'string' ||
+      !RPQ_TIER_SET.has(w.witnessTier) ||
+      !isSafeNonNegInt(w.hopCount) ||
+      typeof w.truncated !== 'boolean'
+    ) {
+      return;
+    }
+    let epochIntersection: { start: number; end: number } | null = null;
+    if (w.epochIntersection !== null && w.epochIntersection !== undefined) {
+      if (
+        !isPlainObj(w.epochIntersection) ||
+        !isSafeNonNegInt(w.epochIntersection.start) ||
+        !isSafeNonNegInt(w.epochIntersection.end)
+      ) {
+        return;
+      }
+      epochIntersection = { start: w.epochIntersection.start, end: w.epochIntersection.end };
+    }
+    witness = {
+      nodeIds: w.nodeIds,
+      edgePreds: w.edgePreds,
+      edgeTiers: w.edgeTiers,
+      witnessTier: w.witnessTier,
+      hopCount: w.hopCount,
+      epochIntersection,
+      truncated: w.truncated,
+    };
+  }
+  if (typeof result.truncated !== 'boolean') return;
+  const counts = sanitizeFiniteNumberFields(result, [
+    'visitedStates',
+    'assertedEvictions',
+    'droppedLowTier',
+    'revokedMasked',
+    'edgesScanned',
+    'wavesExpanded',
+    'dirGets',
+    'adjGets',
+  ]);
+  if (!counts) return;
+  return withCandor(
+    {
+      status,
+      highestTier,
+      witness,
+      truncated: result.truncated,
+      ...counts,
+    },
+    result,
+  );
+}
+
+const MACRO_NODE_NUM_FIELDS = [
+  'comm_id',
+  'node_count',
+  'internal_edges',
+  'cut_edges',
+  'ext_super_neighbors',
+  'max_k_core',
+  'mean_k_core',
+  'conflict_edges',
+  'conflict_density',
+  'curl_energy',
+  'curl_energy_per_edge',
+  'curl_all_frac',
+  'bridge_entropy',
+  'temporal_burst',
+  'surprise_score',
+  'density',
+  'flags',
+] as const;
+
+function publicMacroResult(result: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (
+    result.provenance_tier !== 'HYPOTHESIS_SIGNAL' ||
+    typeof result.atlas_source !== 'string' ||
+    !MACRO_ATLAS_SOURCES.has(result.atlas_source) ||
+    typeof result.atlas_live_compatible !== 'boolean' ||
+    typeof result.stpgc_beta1_invariant !== 'boolean' ||
+    !isSafeNonNegInt(result.nodes) ||
+    !isSafeNonNegInt(result.edges) ||
+    !isSafeNonNegInt(result.num_supernodes) ||
+    !isSafeNonNegInt(result.num_super_edges) ||
+    typeof result.sort_by !== 'string' ||
+    !MACRO_SORT_SET.has(result.sort_by) ||
+    !isSafeNonNegInt(result.top_k) ||
+    !isPlainObj(result.stpgc) ||
+    !Array.isArray(result.supernodes) ||
+    result.supernodes.length > 256 ||
+    !Array.isArray(result.super_edges) ||
+    result.super_edges.length > 200 ||
+    !isSafeNonNegInt(result.super_edges_total) ||
+    !Array.isArray(result.global_predicate_pills) ||
+    !Array.isArray(result.global_churn_pills)
+  ) {
+    return;
+  }
+  const supernodes: Record<string, unknown>[] = [];
+  for (const raw of result.supernodes) {
+    if (!isPlainObj(raw)) return;
+    const nums = sanitizeFiniteNumberFields(raw, MACRO_NODE_NUM_FIELDS);
+    if (
+      !nums ||
+      !Array.isArray(raw.sample_nodes) ||
+      raw.sample_nodes.length > 3 ||
+      !raw.sample_nodes.every((n) => isSafeNonNegInt(n) && n <= 0xffffffff)
+    ) {
+      return;
+    }
+    supernodes.push({ ...nums, sample_nodes: raw.sample_nodes });
+  }
+  const super_edges: Record<string, number>[] = [];
+  for (const raw of result.super_edges) {
+    if (!isPlainObj(raw)) return;
+    const nums = sanitizeFiniteNumberFields(raw, ['src_comm', 'dst_comm', 'edge_count', 'flags']);
+    if (!nums) return;
+    super_edges.push(nums);
+  }
+  const global_predicate_pills = result.global_predicate_pills
+    .slice(0, 64)
+    .filter(
+      (pill): pill is Record<string, unknown> =>
+        isPlainObj(pill) &&
+        !isNonPublicAudience(pill) &&
+        isSafeNonNegInt(pill.predicate) &&
+        isSafeNonNegInt(pill.count),
+    );
+  const global_churn_pills = result.global_churn_pills
+    .slice(0, 64)
+    .filter(
+      (pill): pill is Record<string, unknown> =>
+        isPlainObj(pill) &&
+        !isNonPublicAudience(pill) &&
+        Array.isArray(pill.sample_nodes) &&
+        pill.sample_nodes.length <= 16 &&
+        pill.sample_nodes.every((n) => isSafeNonNegInt(n) && n <= 0xffffffff),
+    );
+  return withCandor(
+    {
+      provenance_tier: 'HYPOTHESIS_SIGNAL',
+      atlas_source: result.atlas_source,
+      atlas_live_compatible: result.atlas_live_compatible,
+      stpgc_beta1_invariant: result.stpgc_beta1_invariant,
+      nodes: result.nodes,
+      edges: result.edges,
+      num_supernodes: result.num_supernodes,
+      num_super_edges: result.num_super_edges,
+      sort_by: result.sort_by,
+      top_k: result.top_k,
+      stpgc: isNonPublicAudience(result.stpgc) ? {} : result.stpgc,
+      supernodes,
+      super_edges,
+      super_edges_total: result.super_edges_total,
+      global_predicate_pills,
+      global_churn_pills,
+    },
+    result,
+  );
+}
+
+function publicAuditResult(result: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (typeof result.schema_version !== 'string' || SOFT_CTRL_RE.test(result.schema_version)) return;
+  if (result.provenance_tier !== 'DERIVED') return;
+  const displayProvenance = sanitizeDisplayProvenance(result.displayProvenance);
+  if (!displayProvenance) return;
+  const out: Record<string, unknown> = {
+    schema_version: result.schema_version.slice(0, 128),
+    provenance_tier: 'DERIVED',
+    displayProvenance,
+    ...(isSafeNonNegInt(result.sheafConflictCycles)
+      ? { sheafConflictCycles: result.sheafConflictCycles }
+      : {}),
+    ...(isSafeNonNegInt(result.bitemporalGluingObstructions)
+      ? { bitemporalGluingObstructions: result.bitemporalGluingObstructions }
+      : {}),
+    ...(typeof result.truncated === 'boolean' ? { truncated: result.truncated } : {}),
+    ...(typeof result.truncated_reason === 'string' && !SOFT_CTRL_RE.test(result.truncated_reason)
+      ? { truncated_reason: result.truncated_reason.slice(0, 128) }
+      : {}),
+    ...(isPlainObj(result.summary) && !isNonPublicAudience(result.summary)
+      ? { summary: result.summary }
+      : {}),
+  };
+  return fitCompactRecord(withCandor(out, result), (copy) => {
+    if (copy.summary !== undefined) {
+      delete copy.summary;
+      return true;
+    }
+    return false;
+  });
+}
+
+function publicWitnessPackResult(
+  result: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (typeof result.schema_version !== 'string' || SOFT_CTRL_RE.test(result.schema_version)) return;
+  if (
+    typeof result.effective_provenance_tier !== 'string' ||
+    !WITNESS_EFFECTIVE_TIERS.has(result.effective_provenance_tier)
+  ) {
+    return;
+  }
+  const displayProvenance = sanitizeDisplayProvenance(result.displayProvenance);
+  if (!displayProvenance || !Array.isArray(result.items)) return;
+  const items = result.items.filter(
+    (item): item is Record<string, unknown> => isPlainObj(item) && !isNonPublicAudience(item),
+  );
+  const out: Record<string, unknown> = {
+    schema_version: result.schema_version.slice(0, 128),
+    effective_provenance_tier: result.effective_provenance_tier,
+    displayProvenance,
+    ...(isPlainObj(result.provenanceSemiring) && !isNonPublicAudience(result.provenanceSemiring)
+      ? { provenanceSemiring: result.provenanceSemiring }
+      : {}),
+    ...(isPlainObj(result.withholdingGate) && !isNonPublicAudience(result.withholdingGate)
+      ? { withholdingGate: result.withholdingGate }
+      : {}),
+    items,
+    ...(typeof result.truncated === 'boolean' ? { truncated: result.truncated } : {}),
+    ...(typeof result.truncated_reason === 'string' && !SOFT_CTRL_RE.test(result.truncated_reason)
+      ? { truncated_reason: result.truncated_reason.slice(0, 128) }
+      : {}),
+    ...(typeof result.rendered === 'string' ? { rendered: result.rendered } : {}),
+  };
+  return fitCompactRecord(withCandor(out, result), (copy) => {
+    if (typeof copy.rendered === 'string' && copy.rendered.length > 0) {
+      const nextLen = Math.floor(copy.rendered.length / 2);
+      copy.rendered = nextLen > 0 ? copy.rendered.slice(0, nextLen) : '';
+      return true;
+    }
+    if (Array.isArray(copy.items) && copy.items.length > 0) {
+      copy.items = copy.items.slice(0, Math.floor(copy.items.length / 2));
+      return true;
+    }
+    return false;
+  });
 }
 
 /** Never forward an engine's free-form metadata, labels, or hidden row values. */
@@ -321,6 +922,10 @@ export function publicGraphResult(
   capability: GraphCapability,
   result: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
+  if (capability === 'graph_rpq') return publicRpqResult(result);
+  if (capability === 'graph_macro') return publicMacroResult(result);
+  if (capability === 'graph_audit') return publicAuditResult(result);
+  if (capability === 'graph_witness_pack') return publicWitnessPackResult(result);
   if (capability === 'graph_hodge_cut') {
     if (
       ![
@@ -365,15 +970,18 @@ export function publicGraphResult(
         drop_fraction: raw.drop_fraction,
       });
     }
-    return {
-      total_energy: result.total_energy,
-      cyclic_energy: result.cyclic_energy,
-      frustration_energy: result.frustration_energy,
-      cyclic_fraction: result.cyclic_fraction,
-      method_used: result.method_used,
-      warnings: [...result.warnings],
-      cuts,
-    };
+    return withCandor(
+      {
+        total_energy: result.total_energy,
+        cyclic_energy: result.cyclic_energy,
+        frustration_energy: result.frustration_energy,
+        cyclic_fraction: result.cyclic_fraction,
+        method_used: result.method_used,
+        warnings: [...result.warnings],
+        cuts,
+      },
+      result,
+    );
   }
   const output: Record<string, unknown> = {};
   const ids = (v: unknown, min: number, max: number) =>
@@ -446,5 +1054,5 @@ export function publicGraphResult(
     }
     output.candidates = candidates;
   }
-  return output;
+  return withCandor(output, result);
 }
