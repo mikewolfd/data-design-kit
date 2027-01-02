@@ -16,6 +16,7 @@
       "capabilities": [
         "sparse",
         "facets",
+        "dates",
         "cursors"
       ],
       "tables": [
@@ -23,16 +24,18 @@
           "dataset": "atlas-concepts",
           "title": "pref_label",
           "text": [
-            "definition",
-            "notations_json"
+            "definition"
+          ],
+          "identifiers": [
+            "resource"
           ],
           "facets": [
-            "scheme",
-            "source_release"
+            "scheme"
           ],
           "metadataFields": [
-            "source_record",
-            "notations_json"
+            "resource",
+            "scheme",
+            "source_record"
           ]
         },
         {
@@ -40,9 +43,17 @@
           "title": "name",
           "text": [
             "short_name",
-            "slug"
+            "slug",
+            "regulations_gov_codes",
+            "current_successors"
+          ],
+          "identifiers": [
+            "slug",
+            "fr_id",
+            "regulations_gov_codes"
           ],
           "metadataFields": [
+            "slug",
             "fr_id",
             "parent"
           ]
@@ -54,12 +65,158 @@
             "concept",
             "description"
           ],
+          "identifiers": [
+            "name",
+            "concept"
+          ],
           "facets": [
             "multiplicity"
           ],
           "metadataFields": [
             "pattern"
           ]
+        },
+        {
+          "dataset": "cfr-parts",
+          "title": "heading",
+          "text": [
+            "citation",
+            "authority_note",
+            "subtitle",
+            "chapter",
+            "subchapter"
+          ],
+          "identifiers": [
+            "citation",
+            "resource"
+          ],
+          "link": "url",
+          "facets": [
+            "state",
+            "edition"
+          ],
+          "metadataFields": [
+            "cfr_title",
+            "cfr_part",
+            "citation",
+            "state",
+            "edition"
+          ]
+        },
+        {
+          "dataset": "omb-control-numbers",
+          "title": "title",
+          "text": [
+            "control_number",
+            "agency_code",
+            "request_status"
+          ],
+          "identifiers": [
+            "control_number",
+            "agency_code"
+          ],
+          "link": "url",
+          "facets": [
+            "agency_code",
+            "request_status"
+          ],
+          "metadataFields": [
+            "control_number",
+            "agency_code",
+            "request_status",
+            "approved_through"
+          ]
+        },
+        {
+          "dataset": "executive-orders",
+          "title": "title",
+          "text": [
+            "executive_order",
+            "name",
+            "president",
+            "citation",
+            "state"
+          ],
+          "identifiers": [
+            "executive_order",
+            "citation"
+          ],
+          "date": "signed_on",
+          "link": "url",
+          "facets": [
+            "president",
+            "state"
+          ],
+          "metadataFields": [
+            "executive_order",
+            "president",
+            "state",
+            "signed_on",
+            "citation"
+          ]
+        },
+        {
+          "dataset": "agency-registry-aliases",
+          "title": "target_publisher_name",
+          "text": [
+            "name_key",
+            "fr_publisher_name",
+            "reasoning"
+          ],
+          "identifiers": [
+            "alias_id",
+            "name_key"
+          ],
+          "facets": [
+            "fr_relation"
+          ],
+          "metadataFields": [
+            "alias_id",
+            "name_key",
+            "fr_relation"
+          ]
+        },
+        {
+          "dataset": "agency-registry-components",
+          "title": "name",
+          "text": [
+            "regulations_gov_code",
+            "former_name",
+            "parent"
+          ],
+          "identifiers": [
+            "regulations_gov_code",
+            "resource_iri"
+          ],
+          "date": "renamed_on",
+          "metadataFields": [
+            "resource_iri",
+            "regulations_gov_code",
+            "parent",
+            "renamed_on"
+          ]
+        },
+        {
+          "dataset": "usc-section-names",
+          "title": "heading",
+          "text": [
+            "citation",
+            "state"
+          ],
+          "identifiers": [
+            "citation"
+          ],
+          "link": "url",
+          "facets": [
+            "state"
+          ],
+          "metadataFields": [
+            "title",
+            "section",
+            "citation",
+            "state"
+          ],
+          "excludeFromSuperIndex": true
         }
       ]
     }
@@ -216,6 +373,307 @@
             "usc_title",
             "usc_section"
           ]
+        },
+        {
+          "dataset": "cfr-parts",
+          "hashShardCount": 2,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_title_and_part",
+              "fields": [
+                "cfr_title",
+                "cfr_part"
+              ],
+              "keyEncoding": "colon",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "cfr_title",
+            "cfr_part",
+            "citation",
+            "heading",
+            "state",
+            "edition"
+          ]
+        },
+        {
+          "dataset": "cfr-part-authorities",
+          "hashShardCount": 4,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_title_and_part",
+              "fields": [
+                "cfr_title",
+                "cfr_part"
+              ],
+              "keyEncoding": "colon",
+              "cardinality": "one-to-many"
+            },
+            {
+              "name": "by_usc_title_and_section",
+              "fields": [
+                "usc_title",
+                "usc_section"
+              ],
+              "keyEncoding": "colon",
+              "cardinality": "one-to-many"
+            },
+            {
+              "name": "by_law",
+              "fields": [
+                "law"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            },
+            {
+              "name": "by_executive_order",
+              "fields": [
+                "executive_order"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "cfr_title",
+            "cfr_part",
+            "law",
+            "usc_title",
+            "usc_section",
+            "executive_order",
+            "basis"
+          ]
+        },
+        {
+          "dataset": "cfr-part-agencies",
+          "hashShardCount": 2,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_title_and_part",
+              "fields": [
+                "cfr_title",
+                "cfr_part"
+              ],
+              "keyEncoding": "colon",
+              "cardinality": "one-to-many"
+            },
+            {
+              "name": "by_agency",
+              "fields": [
+                "agency"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "cfr_title",
+            "cfr_part",
+            "ecfr_agency",
+            "agency",
+            "match_basis"
+          ]
+        },
+        {
+          "dataset": "omb-control-numbers",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_control_number",
+              "fields": [
+                "control_number"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            },
+            {
+              "name": "by_agency_code",
+              "fields": [
+                "agency_code"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "control_number",
+            "title",
+            "agency_code",
+            "request_status",
+            "approved_through"
+          ]
+        },
+        {
+          "dataset": "executive-orders",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_executive_order",
+              "fields": [
+                "executive_order"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-one"
+            }
+          ],
+          "payloadFields": [
+            "executive_order",
+            "name",
+            "title",
+            "signed_on",
+            "president",
+            "citation",
+            "state"
+          ]
+        },
+        {
+          "dataset": "executive-order-changes",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_later_order",
+              "fields": [
+                "later_order"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            },
+            {
+              "name": "by_earlier_order",
+              "fields": [
+                "earlier_order"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "later_order",
+            "earlier_order",
+            "change"
+          ]
+        },
+        {
+          "dataset": "usc-section-moves",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_former_title_and_section",
+              "fields": [
+                "former_title",
+                "former_section"
+              ],
+              "keyEncoding": "colon",
+              "cardinality": "one-to-many"
+            },
+            {
+              "name": "by_current_title_and_section",
+              "fields": [
+                "title",
+                "section"
+              ],
+              "keyEncoding": "colon",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "former_title",
+            "former_section",
+            "title",
+            "section",
+            "now_at",
+            "first_year",
+            "last_year"
+          ]
+        },
+        {
+          "dataset": "agency-registry-current-successors",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_original",
+              "fields": [
+                "original"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            },
+            {
+              "name": "by_successor",
+              "fields": [
+                "successor"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "original",
+            "successor"
+          ]
+        },
+        {
+          "dataset": "agency-registry-fiscal-codes",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_namespace_and_value",
+              "fields": [
+                "namespace",
+                "value"
+              ],
+              "keyEncoding": "colon",
+              "cardinality": "one-to-many"
+            },
+            {
+              "name": "by_holder",
+              "fields": [
+                "holder"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "holder",
+            "namespace",
+            "kind",
+            "value",
+            "row_locator"
+          ]
+        },
+        {
+          "dataset": "agency-projection",
+          "hashShardCount": 1,
+          "shardHashAlgorithm": "sha256_be_u32_mod",
+          "lookupIndexes": [
+            {
+              "name": "by_source_value",
+              "fields": [
+                "source_value"
+              ],
+              "keyEncoding": "raw",
+              "cardinality": "one-to-many"
+            }
+          ],
+          "payloadFields": [
+            "source_value",
+            "source_value_kind",
+            "org",
+            "pref_label",
+            "relation"
+          ]
         }
       ]
     }
@@ -226,51 +684,420 @@
       "url": "https://row-search.internal/refspec",
       "schemaVersion": "ddk-graph-index-v1",
       "nodeTables": [
-        {"nodeIndex": 0, "external": false, "dataset": "agency-registry-organizations", "key": ["resource_iri"]},
-        {"nodeIndex": 1, "external": false, "dataset": "agency-anchors", "key": ["anchor"]},
-        {"nodeIndex": 2, "external": false, "dataset": "agency-projection", "key": ["source_value"]},
-        {"nodeIndex": 3, "external": false, "dataset": "agency-registry-aliases", "key": ["alias_id"]},
-        {"nodeIndex": 4, "external": false, "dataset": "agency-registry-bridges", "key": ["candidate_id"]},
-        {"nodeIndex": 5, "external": false, "dataset": "agency-registry-current-successors", "key": ["original", "successor"]},
-        {"nodeIndex": 6, "external": false, "dataset": "agency-registry-events", "key": ["event_id", "result"]},
-        {"nodeIndex": 7, "external": false, "dataset": "atlas-concepts", "key": ["resource"]},
-        {"nodeIndex": 8, "external": false, "dataset": "atlas-schemes", "key": ["scheme"]},
-        {"nodeIndex": 9, "external": false, "dataset": "atlas-labels", "key": ["label_id"]},
-        {"nodeIndex": 10, "external": false, "dataset": "atlas-relations", "key": ["statement_id"]},
-        {"nodeIndex": 11, "external": false, "dataset": "usc-oracle-subsections", "key": ["title", "section", "sub"]},
-        {"nodeIndex": 12, "external": false, "dataset": "usc-oracle-sections", "key": ["title", "section"]},
-        {"nodeIndex": 13, "external": false, "dataset": "usc-popular-names", "key": ["name_key", "name"]},
-        {"nodeIndex": 14, "external": false, "dataset": "usc-act-sections", "key": ["table3_key", "act_section"]},
-        {"nodeIndex": 15, "external": true, "catalog": "spicyentities", "dataset": "organization-crosswalk", "key": ["agency_id"]},
-        {"nodeIndex": 16, "external": true, "catalog": "spicygov", "dataset": "agency-stats", "key": ["agency_code"]},
-        {"nodeIndex": 17, "external": true, "catalog": "spicyregs", "dataset": "agency-stats", "key": ["agency_code"]},
-        {"nodeIndex": 18, "external": true, "catalog": "congressional-tech", "dataset": "organizations", "key": ["anchor"]},
-        {"nodeIndex": 19, "external": false, "dataset": "cfr-parts", "key": ["cfr_title", "cfr_part"], "label": "heading"},
-        {"nodeIndex": 20, "external": false, "dataset": "cfr-part-authorities", "key": ["cfr_title", "cfr_part", "usc_title", "usc_section"], "label": "basis"},
-        {"nodeIndex": 21, "external": false, "dataset": "usc-section-names", "key": ["title", "section"], "label": "heading"}
+        {
+          "nodeIndex": 0,
+          "external": false,
+          "dataset": "agency-registry-organizations",
+          "key": [
+            "resource_iri"
+          ]
+        },
+        {
+          "nodeIndex": 1,
+          "external": false,
+          "dataset": "agency-anchors",
+          "key": [
+            "anchor"
+          ]
+        },
+        {
+          "nodeIndex": 2,
+          "external": false,
+          "dataset": "agency-projection",
+          "key": [
+            "source_value"
+          ]
+        },
+        {
+          "nodeIndex": 3,
+          "external": false,
+          "dataset": "agency-registry-aliases",
+          "key": [
+            "alias_id"
+          ]
+        },
+        {
+          "nodeIndex": 4,
+          "external": false,
+          "dataset": "agency-registry-bridges",
+          "key": [
+            "candidate_id"
+          ]
+        },
+        {
+          "nodeIndex": 5,
+          "external": false,
+          "dataset": "agency-registry-current-successors",
+          "key": [
+            "original",
+            "successor"
+          ]
+        },
+        {
+          "nodeIndex": 6,
+          "external": false,
+          "dataset": "agency-registry-events",
+          "key": [
+            "event_id",
+            "result"
+          ]
+        },
+        {
+          "nodeIndex": 7,
+          "external": false,
+          "dataset": "atlas-concepts",
+          "key": [
+            "resource"
+          ]
+        },
+        {
+          "nodeIndex": 8,
+          "external": false,
+          "dataset": "atlas-schemes",
+          "key": [
+            "scheme"
+          ]
+        },
+        {
+          "nodeIndex": 9,
+          "external": false,
+          "dataset": "atlas-labels",
+          "key": [
+            "label_id"
+          ]
+        },
+        {
+          "nodeIndex": 10,
+          "external": false,
+          "dataset": "atlas-relations",
+          "key": [
+            "statement_id"
+          ]
+        },
+        {
+          "nodeIndex": 11,
+          "external": false,
+          "dataset": "usc-oracle-subsections",
+          "key": [
+            "title",
+            "section",
+            "sub"
+          ]
+        },
+        {
+          "nodeIndex": 12,
+          "external": false,
+          "dataset": "usc-oracle-sections",
+          "key": [
+            "title",
+            "section"
+          ]
+        },
+        {
+          "nodeIndex": 13,
+          "external": false,
+          "dataset": "usc-popular-names",
+          "key": [
+            "name_key",
+            "name"
+          ]
+        },
+        {
+          "nodeIndex": 14,
+          "external": false,
+          "dataset": "usc-act-sections",
+          "key": [
+            "table3_key",
+            "act_section"
+          ]
+        },
+        {
+          "nodeIndex": 15,
+          "external": true,
+          "catalog": "spicyentities",
+          "dataset": "organization-crosswalk",
+          "key": [
+            "agency_id"
+          ]
+        },
+        {
+          "nodeIndex": 16,
+          "external": true,
+          "catalog": "spicygov",
+          "dataset": "agency-stats",
+          "key": [
+            "agency_code"
+          ]
+        },
+        {
+          "nodeIndex": 17,
+          "external": true,
+          "catalog": "spicyregs",
+          "dataset": "agency-stats",
+          "key": [
+            "agency_code"
+          ]
+        },
+        {
+          "nodeIndex": 18,
+          "external": true,
+          "catalog": "congressional-tech",
+          "dataset": "organizations",
+          "key": [
+            "anchor"
+          ]
+        },
+        {
+          "nodeIndex": 19,
+          "external": false,
+          "dataset": "cfr-parts",
+          "key": [
+            "cfr_title",
+            "cfr_part"
+          ],
+          "label": "heading"
+        },
+        {
+          "nodeIndex": 20,
+          "external": false,
+          "dataset": "cfr-part-authorities",
+          "key": [
+            "cfr_title",
+            "cfr_part",
+            "usc_title",
+            "usc_section"
+          ],
+          "label": "basis"
+        },
+        {
+          "nodeIndex": 21,
+          "external": false,
+          "dataset": "usc-section-names",
+          "key": [
+            "title",
+            "section"
+          ],
+          "label": "heading"
+        }
       ],
       "edgeTypes": [
-        {"edgeTypeId": 0, "id": "urn:refspec:rel:agency-registry-organizations:slug:spicyentities:organization-crosswalk", "origin": "federation", "sourceNode": 0, "targetNode": 15, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 1, "id": "urn:refspec:rel:usc-oracle-subsections:title-section:local:usc-oracle-sections:current", "origin": "catalog", "sourceNode": 11, "targetNode": 12, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": {"field": "status", "equals": "current"}},
-        {"edgeTypeId": 2, "id": "urn:refspec:rel:agency-anchors:resource_iri:local:agency-registry-organizations", "origin": "catalog", "sourceNode": 1, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 3, "id": "urn:refspec:rel:agency-projection:fr_resource:local:agency-registry-organizations", "origin": "catalog", "sourceNode": 2, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 4, "id": "urn:refspec:rel:agency-projection:source_value:spicygov:agency-stats", "origin": "federation", "sourceNode": 2, "targetNode": 16, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 5, "id": "urn:refspec:rel:agency-projection:source_value:spicyregs:agency-stats", "origin": "federation", "sourceNode": 2, "targetNode": 17, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 6, "id": "urn:refspec:rel:agency-registry-aliases:fr_resource:local:agency-registry-organizations", "origin": "catalog", "sourceNode": 3, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 7, "id": "urn:refspec:rel:agency-registry-bridges:subject:local:agency-registry-organizations", "origin": "catalog", "sourceNode": 4, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 8, "id": "urn:refspec:rel:agency-registry-current-successors:original:local:agency-registry-organizations", "origin": "catalog", "sourceNode": 5, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 9, "id": "urn:refspec:rel:agency-registry-current-successors:successor:local:agency-registry-organizations", "origin": "catalog", "sourceNode": 5, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 10, "id": "urn:refspec:rel:agency-registry-events:result:local:agency-registry-organizations", "origin": "catalog", "sourceNode": 6, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 11, "id": "urn:refspec:rel:agency-registry-organizations:parent:local:agency-registry-organizations", "origin": "catalog", "sourceNode": 0, "targetNode": 0, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 12, "id": "urn:refspec:rel:atlas-concepts:scheme:local:atlas-schemes", "origin": "catalog", "sourceNode": 7, "targetNode": 8, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 13, "id": "urn:refspec:rel:atlas-labels:resource:local:atlas-concepts", "origin": "catalog", "sourceNode": 9, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 14, "id": "urn:refspec:rel:atlas-relations:object:local:atlas-concepts", "origin": "catalog", "sourceNode": 10, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 15, "id": "urn:refspec:rel:atlas-relations:subject:local:atlas-concepts", "origin": "catalog", "sourceNode": 10, "targetNode": 7, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 16, "id": "urn:refspec:rel:agency-anchors:anchor:congressional-tech:organizations", "origin": "federation", "sourceNode": 1, "targetNode": 18, "crossCatalogStub": true, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 17, "id": "urn:refspec:rel:agency-registry-organizations:resource_iri:local:agency-anchors", "origin": "catalog", "sourceNode": 0, "targetNode": 1, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 18, "id": "urn:refspec:rel:atlas-concepts:resource:local:atlas-labels", "origin": "catalog", "sourceNode": 7, "targetNode": 9, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 19, "id": "urn:refspec:rel:cfr-part-authorities:cfr_title-cfr_part:local:cfr-parts", "origin": "catalog", "sourceNode": 20, "targetNode": 19, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null},
-        {"edgeTypeId": 20, "id": "urn:refspec:rel:cfr-part-authorities:usc_title-usc_section:local:usc-section-names", "origin": "catalog", "sourceNode": 20, "targetNode": 21, "crossCatalogStub": false, "sourceWhen": null, "targetWhen": null}
+        {
+          "edgeTypeId": 0,
+          "id": "urn:refspec:rel:agency-registry-organizations:slug:spicyentities:organization-crosswalk",
+          "origin": "federation",
+          "sourceNode": 0,
+          "targetNode": 15,
+          "crossCatalogStub": true,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 1,
+          "id": "urn:refspec:rel:usc-oracle-subsections:title-section:local:usc-oracle-sections:current",
+          "origin": "catalog",
+          "sourceNode": 11,
+          "targetNode": 12,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": {
+            "field": "status",
+            "equals": "current"
+          }
+        },
+        {
+          "edgeTypeId": 2,
+          "id": "urn:refspec:rel:agency-anchors:resource_iri:local:agency-registry-organizations",
+          "origin": "catalog",
+          "sourceNode": 1,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 3,
+          "id": "urn:refspec:rel:agency-projection:fr_resource:local:agency-registry-organizations",
+          "origin": "catalog",
+          "sourceNode": 2,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 4,
+          "id": "urn:refspec:rel:agency-projection:source_value:spicygov:agency-stats",
+          "origin": "federation",
+          "sourceNode": 2,
+          "targetNode": 16,
+          "crossCatalogStub": true,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 5,
+          "id": "urn:refspec:rel:agency-projection:source_value:spicyregs:agency-stats",
+          "origin": "federation",
+          "sourceNode": 2,
+          "targetNode": 17,
+          "crossCatalogStub": true,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 6,
+          "id": "urn:refspec:rel:agency-registry-aliases:fr_resource:local:agency-registry-organizations",
+          "origin": "catalog",
+          "sourceNode": 3,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 7,
+          "id": "urn:refspec:rel:agency-registry-bridges:subject:local:agency-registry-organizations",
+          "origin": "catalog",
+          "sourceNode": 4,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 8,
+          "id": "urn:refspec:rel:agency-registry-current-successors:original:local:agency-registry-organizations",
+          "origin": "catalog",
+          "sourceNode": 5,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 9,
+          "id": "urn:refspec:rel:agency-registry-current-successors:successor:local:agency-registry-organizations",
+          "origin": "catalog",
+          "sourceNode": 5,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 10,
+          "id": "urn:refspec:rel:agency-registry-events:result:local:agency-registry-organizations",
+          "origin": "catalog",
+          "sourceNode": 6,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 11,
+          "id": "urn:refspec:rel:agency-registry-organizations:parent:local:agency-registry-organizations",
+          "origin": "catalog",
+          "sourceNode": 0,
+          "targetNode": 0,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 12,
+          "id": "urn:refspec:rel:atlas-concepts:scheme:local:atlas-schemes",
+          "origin": "catalog",
+          "sourceNode": 7,
+          "targetNode": 8,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 13,
+          "id": "urn:refspec:rel:atlas-labels:resource:local:atlas-concepts",
+          "origin": "catalog",
+          "sourceNode": 9,
+          "targetNode": 7,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 14,
+          "id": "urn:refspec:rel:atlas-relations:object:local:atlas-concepts",
+          "origin": "catalog",
+          "sourceNode": 10,
+          "targetNode": 7,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 15,
+          "id": "urn:refspec:rel:atlas-relations:subject:local:atlas-concepts",
+          "origin": "catalog",
+          "sourceNode": 10,
+          "targetNode": 7,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 16,
+          "id": "urn:refspec:rel:agency-anchors:anchor:congressional-tech:organizations",
+          "origin": "federation",
+          "sourceNode": 1,
+          "targetNode": 18,
+          "crossCatalogStub": true,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 17,
+          "id": "urn:refspec:rel:agency-registry-organizations:resource_iri:local:agency-anchors",
+          "origin": "catalog",
+          "sourceNode": 0,
+          "targetNode": 1,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 18,
+          "id": "urn:refspec:rel:atlas-concepts:resource:local:atlas-labels",
+          "origin": "catalog",
+          "sourceNode": 7,
+          "targetNode": 9,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 19,
+          "id": "urn:refspec:rel:cfr-part-authorities:cfr_title-cfr_part:local:cfr-parts",
+          "origin": "catalog",
+          "sourceNode": 20,
+          "targetNode": 19,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        },
+        {
+          "edgeTypeId": 20,
+          "id": "urn:refspec:rel:cfr-part-authorities:usc_title-usc_section:local:usc-section-names",
+          "origin": "catalog",
+          "sourceNode": 20,
+          "targetNode": 21,
+          "crossCatalogStub": false,
+          "sourceWhen": null,
+          "targetWhen": null
+        }
+      ],
+      "conduitNodeTables": [
+        "cfr-parts",
+        "agency-projection"
       ]
     }
   ]
